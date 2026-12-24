@@ -84,8 +84,8 @@ public final class RelayTunnel {
         // 32 concurrent streams at 128 KiB credit without widening other domains.
         public static Inbox remotePreview() { return new Inbox(16 * 1024 + 4, 4096, 5L * 1024 * 1024); }
 
-        // Initial WebRTC ready/offer/ICE candidates burst before fallback crosses the Relay.
-        static Inbox remoteDesktop() { return new Inbox(512 * 1024, 32, 1024 * 1024); }
+        // Initial WebRTC ready/offer/ICE candidates burst and v2 H.264 keyframes (up to 1 MiB) cross the Relay.
+        static Inbox remoteDesktop() { return new Inbox(1024 * 1024, 32, 4 * 1024 * 1024); }
 
         public synchronized void waitUntilOpen(long timeoutMs) throws RelayTunnelFailure {
             long deadline = System.currentTimeMillis() + timeoutMs;

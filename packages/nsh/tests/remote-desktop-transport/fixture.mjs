@@ -38,8 +38,8 @@ wss.on('connection', (ws, _req, data) => {
     ws.on('message', (message, isBinary) => {
       const text = isBinary ? Buffer.from(message).toString('utf8') : message.toString('utf8');
       if (text === 'revoke') { ws.close(4001, ''); return; }
-      if (text === 'oversize') { ws.send(Buffer.alloc(512 * 1024 + 1), { binary: true }); return; }
-      if (text === 'flood') { for (let index = 0; index < 10; index++) ws.send('queued'); return; }
+      if (text === 'oversize') { ws.send(Buffer.alloc(1024 * 1024 + 1), { binary: true }); return; }
+      if (text === 'flood') { for (let index = 0; index < 40; index++) ws.send('queued'); return; }
       if (text === 'done') { ws.close(1000, ''); return; }
       ws.send(text);
     });

@@ -2,6 +2,9 @@ import { describe, expect, test, vi } from 'vitest';
 import { createRemoteDesktopFrameBuffer, createRemoteDesktopKeyboard, createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
 import { remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea } from './remote-desktop-geometry';
 
+vi.mock('nsh', () => ({ nativeComponent: (name: string) => name }));
+import { computeRecommendedVirtualViewport, detectRemoteDesktopDeviceKind } from './remote-desktop-surface';
+
 function fixture(callImpl: RemoteDesktopCall = async () => true) {
   let listener: ((event: unknown) => void) | undefined;
   const snapshots: RemoteDesktopState[] = [], call = vi.fn(callImpl), unsubscribe = vi.fn();
@@ -137,7 +140,7 @@ describe('native desktop owner and decode lifecycle (no NSH runtime)', () => {
     f.session.dispose();
   });
 
-  test.each(['disabled', 'unsupported', 'helper_unavailable', 'authentication_required', 'permission_denied'])('permanent %s does not auto-retry on foreground; only explicit retry can reopen', code => {
+  test.each(['disabled', 'unsupported', 'helper_unavailable', 'authentication_required', 'permission_denied', 'local_disconnected'])('permanent %s does not auto-retry on foreground; only explicit retry can reopen', code => {
     const f = fixture(); f.session.setActive(true); f.emit({ type: 'state', phase: 'closed', code });
     f.session.setActive(false); f.session.setActive(true);
     expect(f.state()).toEqual({ phase: 'closed', code });
@@ -225,6 +228,7 @@ describe('bounded Host wire vocabulary', () => {
   test('permission/disabled/revoked/runtime errors remain distinct and localizable', () => {
     expect(remoteDesktopMessageKey('permission_required')).toBe('remoteDesktop.permissions');
     expect(remoteDesktopMessageKey('permission_denied')).toBe('remoteDesktop.denied');
+    expect(remoteDesktopMessageKey('local_disconnected')).toBe('remoteDesktop.localDisconnected');
     expect(remoteDesktopMessageKey('disabled')).toBe('settings.remoteDesktop.disabled');
     expect(remoteDesktopMessageKey('runtime_changed')).toBe('remoteDesktop.runtimeChanged');
     expect(remoteDesktopMessageKey('authentication_required')).toBe('remoteDesktop.failed');
@@ -297,5 +301,166 @@ describe('double-buffered native desktop frame slots', () => {
     buffer.loaded(0);
     expect(buffer.push(undefined)).toEqual({ slots: [undefined, undefined] });
     expect(buffer.loaded(0)).toBeUndefined();
+  });
+});
+
+describe('remote desktop v2 session controls, events and extended inputs', () => {
+  test('passes optional v2 open fields and supports resize, cursorMode, quality, clipboard and keyframe calls', async () => {
+    let listener: ((event: unknown) => void) | undefined;
+    const snapshots: RemoteDesktopState[] = [];
+    const clipboards: string[] = [];
+    const owners: Array<string | undefined> = [];
+    const call = vi.fn<RemoteDesktopCall>(async () => true);
+
+    const session = createRemoteDesktopSession({
+      scopeKey: 'pc-viewer:remote-mac',
+      hostId: 'remote-mac',
+      viewport: { width: 1440, height: 900, scale: 2 },
+      deviceKind: 'desktop',
+      cursorMode: 'local',
+      quality: 'high',
+      preferVideo: true,
+      call,
+      subscribe: fn => { listener = fn; return () => {}; },
+      changed: value => snapshots.push(value),
+      onClipboard: text => clipboards.push(text),
+      onOwnerChange: id => owners.push(id),
+    });
+
+    session.setActive(true);
+    const owner = session.owner()!;
+    expect(owner).toBeTruthy();
+    expect(owners.at(-1)).toBe(owner);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.open', {
+      owner,
+      zoomed: false,
+      hostId: 'remote-mac',
+      viewport: { width: 1440, height: 900, scale: 2 },
+      deviceKind: 'desktop',
+      cursorMode: 'local',
+      quality: 'high',
+      preferVideo: true,
+    });
+
+    listener?.({
+      owner,
+      type: 'state',
+      phase: 'live',
+      codec: 'h264',
+      transport: 'direct',
+      platform: 'macos',
+      virtualDisplay: true,
+      width: 2880,
+      height: 1800,
+      logicalWidth: 1440,
+      logicalHeight: 900,
+      scaleFactor: 2,
+    });
+    expect(snapshots.at(-1)).toMatchObject({
+      phase: 'live',
+      codec: 'h264',
+      transport: 'direct',
+      platform: 'macos',
+      virtualDisplay: true,
+      logicalWidth: 1440,
+      logicalHeight: 900,
+      scaleFactor: 2,
+    });
+
+    listener?.({
+      owner,
+      type: 'videoFrame',
+      width: 2880,
+      height: 1800,
+      codec: 'h264',
+      fps: 60,
+      rttMs: 9,
+      bitrateKbps: 4200,
+      transport: 'direct',
+      virtualDisplay: true,
+    });
+    expect(snapshots.at(-1)?.video).toEqual({
+      width: 2880,
+      height: 1800,
+      codec: 'h264',
+      fps: 60,
+      rttMs: 9,
+      bitrateKbps: 4200,
+      transport: 'direct',
+      virtualDisplay: true,
+    });
+    expect(snapshots.at(-1)?.stats).toMatchObject({ fps: 60, rttMs: 9, transport: 'direct', codec: 'h264' });
+
+    listener?.({ owner, type: 'stats', fps: 58, rttMs: 11, transport: 'tunnel', codec: 'h264', virtualDisplay: true });
+    expect(snapshots.at(-1)?.transport).toBe('tunnel');
+    expect(snapshots.at(-1)?.stats?.fps).toBe(58);
+
+    listener?.({ owner, type: 'clipboard', text: 'hello from remote' });
+    expect(clipboards).toEqual(['hello from remote']);
+
+    expect(await session.resize({ width: 1600, height: 1000, scale: 2, deviceKind: 'desktop' })).toBe(true);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.resize', {
+      owner,
+      width: 1600,
+      height: 1000,
+      scale: 2,
+      deviceKind: 'desktop',
+    });
+
+    expect(await session.setCursorMode('host')).toBe(true);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.cursorMode', { owner, mode: 'host' });
+
+    expect(await session.setQuality('saver')).toBe(true);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.quality', { owner, preset: 'saver' });
+
+    expect(await session.syncClipboard('set', 'copied')).toBe(true);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.clipboard', { owner, action: 'set', text: 'copied' });
+
+    expect(await session.requestKeyframe()).toBe(true);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.keyframe', { owner });
+
+    session.dispose();
+    expect(session.owner()).toBeUndefined();
+  });
+
+  test('validates v2 keyEvent, clipboard, and extended pointer/scroll fields strictly', () => {
+    expect(validRemoteDesktopInput({ type: 'keyEvent', action: 'down', code: 'KeyC', modifiers: 8, repeat: false })).toBe(true);
+    expect(validRemoteDesktopInput({ type: 'keyEvent', action: 'up', code: 'F12', modifiers: 0 })).toBe(true);
+    expect(validRemoteDesktopInput({ type: 'keyEvent', action: 'down', code: 'InvalidKey' })).toBe(false);
+    expect(validRemoteDesktopInput({ type: 'keyEvent', action: 'down', code: 'KeyA', modifiers: 32 })).toBe(false);
+    expect(validRemoteDesktopInput({ type: 'pointer', action: 'click', x: 0.5, y: 0.5, button: 1, buttons: 2, modifiers: 3 })).toBe(true);
+    expect(validRemoteDesktopInput({ type: 'pointer', action: 'click', x: 0.5, y: 0.5, button: 3 as 0 })).toBe(false);
+    expect(validRemoteDesktopInput({ type: 'scroll', dx: 0, dy: -120, x: 0.4, y: 0.6, modifiers: 2 })).toBe(true);
+    expect(validRemoteDesktopInput({ type: 'scroll', dx: 0, dy: -120, x: 1.5, y: 0.5 })).toBe(false);
+    expect(validRemoteDesktopInput({ type: 'clipboard', action: 'get' })).toBe(true);
+    expect(validRemoteDesktopInput({ type: 'clipboard', action: 'set', text: 'ok' })).toBe(true);
+    expect(validRemoteDesktopInput({ type: 'clipboard', action: 'set', text: 'a'.repeat(65_537) })).toBe(false);
+    expect(validRemoteDesktopInput({ type: 'key', key: 'F12' })).toBe(false);
+  });
+
+  test('normalizes desktop, tablet and small Android/iOS phone virtual viewports cleanly', () => {
+    expect(detectRemoteDesktopDeviceKind('macos', 1440, 900)).toBe('desktop');
+    expect(detectRemoteDesktopDeviceKind('windows', 1280, 800)).toBe('desktop');
+    expect(detectRemoteDesktopDeviceKind('ios', 820, 1180)).toBe('tablet');
+    expect(detectRemoteDesktopDeviceKind('android', 360, 800)).toBe('phone');
+
+    const desktopHiDpi = computeRecommendedVirtualViewport(1441, 901, 2, 'desktop', 'auto');
+    expect(desktopHiDpi.width % 2).toBe(0);
+    expect(desktopHiDpi.height % 2).toBe(0);
+    expect(desktopHiDpi.hiDPI).toBe(true);
+    expect(desktopHiDpi.encodedWidth).toBeLessThanOrEqual(2560);
+    expect(desktopHiDpi.encodedHeight).toBeLessThanOrEqual(1440);
+
+    const androidPortrait = computeRecommendedVirtualViewport(360, 800, 3, 'phone', 'auto');
+    expect(androidPortrait.width).toBe(800);
+    expect(androidPortrait.height).toBe(1280);
+    expect(androidPortrait.encodedWidth).toBe(1600);
+    expect(androidPortrait.encodedHeight).toBe(2560);
+
+    const phoneLandscape = computeRecommendedVirtualViewport(844, 390, 3, 'phone', 'auto');
+    expect(phoneLandscape.width).toBe(1280);
+    expect(phoneLandscape.height).toBe(720);
+    expect(phoneLandscape.encodedWidth).toBe(2560);
+    expect(phoneLandscape.encodedHeight).toBe(1440);
   });
 });

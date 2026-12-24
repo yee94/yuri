@@ -64,6 +64,7 @@ pub(crate) struct BridgeState {
     #[cfg(any(windows, test))]
     gui_networks: HashMap<(String, String), crate::browser_proxy::GuiSocks>,
     browser_proxy: Arc<crate::browser_proxy::BrowserProxyManager>,
+    remote_desktop_client: Option<Arc<crate::remote_desktop_client::RemoteDesktopClientManager>>,
     rt: Handle,
 }
 
@@ -100,6 +101,7 @@ impl BridgeState {
             #[cfg(any(windows, test))]
             gui_networks: HashMap::new(),
             browser_proxy: Arc::new(crate::browser_proxy::BrowserProxyManager::new()),
+            remote_desktop_client: None,
             rt,
         }
     }
@@ -157,6 +159,32 @@ impl BridgeState {
         let conn = self
             .store
             .selected()
+            .cloned()
+            .ok_or_else(|| "host_unavailable".to_owned())?;
+        conn.validate_security()?;
+        let tunnel = if conn.ssh_host_id.is_some() {
+            None
+        } else {
+            conn.relay.as_ref().map(|r| self.tunnel_for(r))
+        };
+        Ok((conn, tunnel))
+    }
+
+    pub(crate) fn resolve_connection_by_id(
+        &mut self,
+        host_id: &str,
+    ) -> Result<(SavedConnection, Option<RelayTunnel>), String> {
+        let trimmed = host_id.trim();
+        let conn = self
+            .store
+            .get(trimmed)
+            .or_else(|| {
+                if !trimmed.starts_with("ssh:") {
+                    self.store.get(&format!("ssh:{trimmed}"))
+                } else {
+                    None
+                }
+            })
             .cloned()
             .ok_or_else(|| "host_unavailable".to_owned())?;
         conn.validate_security()?;
@@ -227,6 +255,9 @@ impl BridgeState {
         self.gui_networks.retain(|(id, _), _| id != host_id);
         self.browser_proxy
             .spawn_remove_host(&self.rt, host_id.to_owned());
+        if let Some(ref rd_client) = self.remote_desktop_client {
+            rd_client.stop_for_host(host_id);
+        }
 
         let mut referenced_relays: HashSet<String> = self.store.active_relay_keys(Some(host_id));
         for active in self.streams.values() {
@@ -265,6 +296,9 @@ impl BridgeState {
         #[cfg(any(windows, test))]
         self.gui_networks.clear();
         self.browser_proxy.spawn_clear_all(&self.rt);
+        if let Some(ref rd_client) = self.remote_desktop_client {
+            rd_client.stop_all();
+        }
         self.tunnels.drain().map(|(_, t)| t).collect()
     }
 }
@@ -4791,13 +4825,92 @@ pub fn register(
         "passkey.register",
         "passkey.cancel",
         "passkey.authReset",
-        "remoteDesktop.open",
-        "remoteDesktop.close",
-        "remoteDesktop.input",
-        "remoteDesktop.view",
-        "remoteDesktop.ack",
     ] {
         host.handle(name, |call| call.resolve(Value::Null));
+    }
+
+    // ---- Desktop Remote Desktop Viewer client (v2 H.264 / JPEG + LAN Direct + Relay/SSH) ----
+    let rd_client = crate::remote_desktop_client::RemoteDesktopClientManager::new(
+        host.clone(),
+        rt.clone(),
+        Arc::clone(&state),
+        Arc::clone(&ssh_manager),
+    );
+    {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remote_desktop_client = Some(Arc::clone(&rd_client));
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.open", move |call| match rdc.open(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.close", move |call| {
+            if let Some(owner) = call.data().get("owner").and_then(Value::as_str) {
+                rdc.close(owner);
+            }
+            call.resolve(json!(true));
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.input", move |call| match rdc.send_input(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.view", move |call| match rdc.set_view(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.ack", move |call| match rdc.ack(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.resize", move |call| match rdc.resize(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.cursorMode", move |call| match rdc.set_cursor_mode(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.quality", move |call| match rdc.set_quality(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.clipboard", move |call| match rdc.clipboard(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
+    }
+    {
+        let rdc = Arc::clone(&rd_client);
+        host.handle("remoteDesktop.keyframe", move |call| match rdc.request_keyframe(call.data()) {
+            Ok(()) => call.resolve(json!(true)),
+            Err(code) => call.reject(code),
+        });
     }
 
     // ---- Native macOS Remote Desktop host settings & permissions ----
@@ -4815,6 +4928,19 @@ pub fn register(
                 return;
             };
             match rd.set_enabled(enabled) {
+                Ok(status) => call.resolve(status.to_json()),
+                Err(code) => call.reject(code),
+            }
+        });
+    }
+    {
+        let rd = Arc::clone(&remote_desktop_host);
+        host.handle("desktop.remoteDesktop.setDisplayMode", move |call| {
+            let Some(mode) = call.data().get("mode").and_then(Value::as_str) else {
+                call.reject("invalid_setting");
+                return;
+            };
+            match rd.set_display_mode(mode) {
                 Ok(status) => call.resolve(status.to_json()),
                 Err(code) => call.reject(code),
             }

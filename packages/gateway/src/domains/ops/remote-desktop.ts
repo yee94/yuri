@@ -7,8 +7,9 @@ export const REMOTE_DESKTOP_HTTP_PATH = '/api/remote-desktop';
 export const REMOTE_DESKTOP_WS_PATH = '/api/remote-desktop/ws';
 
 export const MAX_REMOTE_DESKTOP_SIGNAL_BYTES = 96 * 1024;
-export const MAX_REMOTE_DESKTOP_FRAME_BYTES = 512 * 1024;
+export const MAX_REMOTE_DESKTOP_FRAME_BYTES = 1024 * 1024;
 export const MAX_REMOTE_DESKTOP_TEXT_UTF16 = 1024;
+export const MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES = 65_536;
 export const MAX_REMOTE_DESKTOP_SDP_BYTES = 65_536;
 export const MAX_REMOTE_DESKTOP_ICE_CANDIDATES = 128;
 export const REMOTE_DESKTOP_IDLE_TIMEOUT_MS = 30_000;
@@ -31,19 +32,78 @@ const NAVIGATION_KEYS = new Set([
   'PageUp',
   'PageDown',
 ]);
+const REMOTE_DESKTOP_CODECS = new Set(['h264', 'hevc', 'jpeg']);
+const REMOTE_DESKTOP_DEVICE_KINDS = new Set(['desktop', 'tablet', 'phone']);
+const REMOTE_DESKTOP_CLIENT_PLATFORMS = new Set(['macos', 'windows', 'ios', 'android', 'web']);
+const REMOTE_DESKTOP_CURSOR_MODES = new Set(['host', 'local']);
+const REMOTE_DESKTOP_QUALITY_PRESETS = new Set(['auto', 'high', 'saver']);
+const KEY_EVENT_ACTIONS = new Set(['down', 'up']);
+const CLIPBOARD_ACTIONS = new Set(['set', 'get']);
+const W3C_KEY_CODES = new Set([
+  'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ',
+  'KeyK', 'KeyL', 'KeyM', 'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT',
+  'KeyU', 'KeyV', 'KeyW', 'KeyX', 'KeyY', 'KeyZ',
+  'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+  'Enter', 'Escape', 'Backspace', 'Tab', 'Space',
+  'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Backquote',
+  'Comma', 'Period', 'Slash',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Delete', 'Insert',
+  'CapsLock', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight',
+  'Numpad0', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6', 'Numpad7', 'Numpad8', 'Numpad9',
+  'NumpadEnter', 'NumpadAdd', 'NumpadSubtract', 'NumpadMultiply', 'NumpadDivide', 'NumpadDecimal',
+]);
+
+export type RemoteDesktopCodec = 'h264' | 'hevc' | 'jpeg';
+export type RemoteDesktopDeviceKind = 'desktop' | 'tablet' | 'phone';
+export type RemoteDesktopClientPlatform = 'macos' | 'windows' | 'ios' | 'android' | 'web';
+export type RemoteDesktopCursorMode = 'host' | 'local';
+export type RemoteDesktopQualityPreset = 'auto' | 'high' | 'saver';
 
 export type RemoteDesktopClientMessage =
-  | { type: 'ping' }
+  | { type: 'ping'; ts?: number }
   | { type: 'fallback' }
   | { type: 'ack' }
   | { type: 'view'; zoomed: boolean }
   | { type: 'answer'; sdp: string }
   | { type: 'ice'; candidate: Record<string, unknown> }
-  | { type: 'pointer'; action: 'move' | 'down' | 'up' | 'click' | 'right'; x: number; y: number }
-  | { type: 'scroll'; dx: number; dy: number }
+  | {
+      type: 'pointer';
+      action: 'move' | 'down' | 'up' | 'click' | 'right';
+      x: number;
+      y: number;
+      button?: 0 | 1 | 2;
+      buttons?: number;
+      modifiers?: number;
+    }
+  | { type: 'scroll'; dx: number; dy: number; x?: number; y?: number; modifiers?: number }
   | { type: 'text'; text: string }
   | { type: 'key'; key: string }
-  | { type: 'release' };
+  | { type: 'release' }
+  | {
+      type: 'hello';
+      protocolVersion: 2;
+      codecs: RemoteDesktopCodec[];
+      viewport: { width: number; height: number; scale: number };
+      deviceKind: RemoteDesktopDeviceKind;
+      clientPlatform?: RemoteDesktopClientPlatform;
+      cursorMode?: RemoteDesktopCursorMode;
+      quality?: RemoteDesktopQualityPreset;
+      virtualDisplay: boolean;
+    }
+  | {
+      type: 'resize';
+      width: number;
+      height: number;
+      scale: number;
+      deviceKind?: RemoteDesktopDeviceKind;
+    }
+  | { type: 'cursorMode'; mode: RemoteDesktopCursorMode }
+  | { type: 'quality'; preset: RemoteDesktopQualityPreset }
+  | { type: 'keyframe' }
+  | { type: 'keyEvent'; action: 'down' | 'up'; code: string; modifiers?: number; repeat?: boolean }
+  | { type: 'clipboard'; action: 'set'; text: string }
+  | { type: 'clipboard'; action: 'get' };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -57,26 +117,39 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function numberInRange(value: unknown, min: number, max: number): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : null;
+}
+
+function integerInRange(value: unknown, min: number, max: number): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : null;
+}
+
 /**
  * Validates and projects an incoming client JSON signal into a canonical command.
  * Returns null if the message violates size, type, range, or key-allowlist bounds.
  */
 export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClientMessage | null {
   if (Buffer.byteLength(raw, 'utf8') > MAX_REMOTE_DESKTOP_SIGNAL_BYTES) return null;
-  let parsed: unknown;
-  parsed = guard(() => JSON.parse(raw));
+  const parsed: unknown = guard(() => JSON.parse(raw));
   if (parsed === undefined) return null;
   if (!isPlainRecord(parsed) || typeof parsed.type !== 'string') return null;
 
   switch (parsed.type) {
-    case 'ping':
-      return { type: 'ping' };
+    case 'ping': {
+      if (parsed.ts === undefined) return { type: 'ping' };
+      const ts = finiteNumber(parsed.ts);
+      if (ts === null) return null;
+      return { type: 'ping', ts };
+    }
     case 'fallback':
       return { type: 'fallback' };
     case 'ack':
       return { type: 'ack' };
     case 'release':
       return { type: 'release' };
+    case 'keyframe':
+      return { type: 'keyframe' };
     case 'view': {
       if (typeof parsed.zoomed !== 'boolean') return null;
       return { type: 'view', zoomed: parsed.zoomed };
@@ -91,28 +164,138 @@ export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClien
       if (!isPlainRecord(parsed.candidate)) return null;
       return { type: 'ice', candidate: parsed.candidate };
     }
+    case 'hello': {
+      if (parsed.protocolVersion !== 2) return null;
+      if (!Array.isArray(parsed.codecs) || parsed.codecs.length === 0 || parsed.codecs.length > 16) return null;
+      const codecs: RemoteDesktopCodec[] = [];
+      const seenCodecs = new Set<string>();
+      for (const codec of parsed.codecs) {
+        if (typeof codec !== 'string' || !REMOTE_DESKTOP_CODECS.has(codec)) return null;
+        if (!seenCodecs.has(codec)) {
+          seenCodecs.add(codec);
+          codecs.push(codec as RemoteDesktopCodec);
+        }
+      }
+      if (!isPlainRecord(parsed.viewport)) return null;
+      const width = numberInRange(parsed.viewport.width, 200, 7680);
+      const height = numberInRange(parsed.viewport.height, 200, 4320);
+      const scale = numberInRange(parsed.viewport.scale, 1, 4);
+      if (width === null || height === null || scale === null) return null;
+      const deviceKind = parsed.deviceKind;
+      if (typeof deviceKind !== 'string' || !REMOTE_DESKTOP_DEVICE_KINDS.has(deviceKind)) return null;
+      const msg: Extract<RemoteDesktopClientMessage, { type: 'hello' }> = {
+        type: 'hello',
+        protocolVersion: 2,
+        codecs,
+        viewport: { width, height, scale },
+        deviceKind: deviceKind as RemoteDesktopDeviceKind,
+        virtualDisplay: true,
+      };
+      if (parsed.clientPlatform !== undefined) {
+        if (typeof parsed.clientPlatform !== 'string' || !REMOTE_DESKTOP_CLIENT_PLATFORMS.has(parsed.clientPlatform)) {
+          return null;
+        }
+        msg.clientPlatform = parsed.clientPlatform as RemoteDesktopClientPlatform;
+      }
+      if (parsed.cursorMode !== undefined) {
+        if (typeof parsed.cursorMode !== 'string' || !REMOTE_DESKTOP_CURSOR_MODES.has(parsed.cursorMode)) {
+          return null;
+        }
+        msg.cursorMode = parsed.cursorMode as RemoteDesktopCursorMode;
+      }
+      if (parsed.quality !== undefined) {
+        if (typeof parsed.quality !== 'string' || !REMOTE_DESKTOP_QUALITY_PRESETS.has(parsed.quality)) {
+          return null;
+        }
+        msg.quality = parsed.quality as RemoteDesktopQualityPreset;
+      }
+      if (parsed.virtualDisplay !== undefined) {
+        if (typeof parsed.virtualDisplay !== 'boolean') return null;
+        msg.virtualDisplay = parsed.virtualDisplay;
+      }
+      return msg;
+    }
+    case 'resize': {
+      const width = numberInRange(parsed.width, 200, 7680);
+      const height = numberInRange(parsed.height, 200, 4320);
+      const scale = numberInRange(parsed.scale, 1, 4);
+      if (width === null || height === null || scale === null) return null;
+      const msg: Extract<RemoteDesktopClientMessage, { type: 'resize' }> = {
+        type: 'resize',
+        width,
+        height,
+        scale,
+      };
+      if (parsed.deviceKind !== undefined) {
+        if (typeof parsed.deviceKind !== 'string' || !REMOTE_DESKTOP_DEVICE_KINDS.has(parsed.deviceKind)) {
+          return null;
+        }
+        msg.deviceKind = parsed.deviceKind as RemoteDesktopDeviceKind;
+      }
+      return msg;
+    }
+    case 'cursorMode': {
+      if (typeof parsed.mode !== 'string' || !REMOTE_DESKTOP_CURSOR_MODES.has(parsed.mode)) return null;
+      return { type: 'cursorMode', mode: parsed.mode as RemoteDesktopCursorMode };
+    }
+    case 'quality': {
+      if (typeof parsed.preset !== 'string' || !REMOTE_DESKTOP_QUALITY_PRESETS.has(parsed.preset)) return null;
+      return { type: 'quality', preset: parsed.preset as RemoteDesktopQualityPreset };
+    }
     case 'pointer': {
       const action = parsed.action;
-      const x = finiteNumber(parsed.x);
-      const y = finiteNumber(parsed.y);
+      const x = numberInRange(parsed.x, 0, 1);
+      const y = numberInRange(parsed.y, 0, 1);
       if (typeof action !== 'string' || !POINTER_ACTIONS.has(action)) return null;
-      if (x === null || y === null || x < 0 || x > 1 || y < 0 || y > 1) return null;
-      return {
+      if (x === null || y === null) return null;
+      const msg: Extract<RemoteDesktopClientMessage, { type: 'pointer' }> = {
         type: 'pointer',
         action: action as 'move' | 'down' | 'up' | 'click' | 'right',
         x,
         y,
       };
+      if (parsed.button !== undefined) {
+        const button = integerInRange(parsed.button, 0, 2);
+        if (button === null) return null;
+        msg.button = button as 0 | 1 | 2;
+      }
+      if (parsed.buttons !== undefined) {
+        const buttons = integerInRange(parsed.buttons, 0, 31);
+        if (buttons === null) return null;
+        msg.buttons = buttons;
+      }
+      if (parsed.modifiers !== undefined) {
+        const modifiers = integerInRange(parsed.modifiers, 0, 31);
+        if (modifiers === null) return null;
+        msg.modifiers = modifiers;
+      }
+      return msg;
     }
     case 'scroll': {
       const dx = finiteNumber(parsed.dx);
       const dy = finiteNumber(parsed.dy);
       if (dx === null || dy === null) return null;
-      return {
+      const msg: Extract<RemoteDesktopClientMessage, { type: 'scroll' }> = {
         type: 'scroll',
         dx: clamp(dx, -1000, 1000),
         dy: clamp(dy, -1000, 1000),
       };
+      if (parsed.x !== undefined) {
+        const x = numberInRange(parsed.x, 0, 1);
+        if (x === null) return null;
+        msg.x = x;
+      }
+      if (parsed.y !== undefined) {
+        const y = numberInRange(parsed.y, 0, 1);
+        if (y === null) return null;
+        msg.y = y;
+      }
+      if (parsed.modifiers !== undefined) {
+        const modifiers = integerInRange(parsed.modifiers, 0, 31);
+        if (modifiers === null) return null;
+        msg.modifiers = modifiers;
+      }
+      return msg;
     }
     case 'text': {
       if (typeof parsed.text !== 'string' || parsed.text.length === 0 || parsed.text.length > MAX_REMOTE_DESKTOP_TEXT_UTF16) {
@@ -123,6 +306,40 @@ export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClien
     case 'key': {
       if (typeof parsed.key !== 'string' || !NAVIGATION_KEYS.has(parsed.key)) return null;
       return { type: 'key', key: parsed.key };
+    }
+    case 'keyEvent': {
+      if (typeof parsed.action !== 'string' || !KEY_EVENT_ACTIONS.has(parsed.action)) return null;
+      if (typeof parsed.code !== 'string' || !W3C_KEY_CODES.has(parsed.code)) return null;
+      const msg: Extract<RemoteDesktopClientMessage, { type: 'keyEvent' }> = {
+        type: 'keyEvent',
+        action: parsed.action as 'down' | 'up',
+        code: parsed.code,
+      };
+      if (parsed.modifiers !== undefined) {
+        const modifiers = integerInRange(parsed.modifiers, 0, 31);
+        if (modifiers === null) return null;
+        msg.modifiers = modifiers;
+      }
+      if (parsed.repeat !== undefined) {
+        if (typeof parsed.repeat !== 'boolean') return null;
+        msg.repeat = parsed.repeat;
+      }
+      return msg;
+    }
+    case 'clipboard': {
+      if (typeof parsed.action !== 'string' || !CLIPBOARD_ACTIONS.has(parsed.action)) return null;
+      if (parsed.action === 'set') {
+        if (typeof parsed.text !== 'string' || Buffer.byteLength(parsed.text, 'utf8') > MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES) {
+          return null;
+        }
+        return { type: 'clipboard', action: 'set', text: parsed.text };
+      }
+      if (parsed.text !== undefined) {
+        if (typeof parsed.text !== 'string' || Buffer.byteLength(parsed.text, 'utf8') > MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES) {
+          return null;
+        }
+      }
+      return { type: 'clipboard', action: 'get' };
     }
     default:
       return null;
@@ -153,6 +370,7 @@ function isInputMessage(msg: RemoteDesktopClientMessage): boolean {
     msg.type === 'scroll' ||
     msg.type === 'text' ||
     msg.type === 'key' ||
+    msg.type === 'keyEvent' ||
     msg.type === 'release'
   );
 }
@@ -262,7 +480,20 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
         const adapter = getAdapter();
         const supported = Boolean(adapter?.supported);
         const enabled = Boolean(supported && adapter?.enabled);
-        return json({ supported, enabled }, 200, { 'Cache-Control': 'no-store' });
+        const body: Record<string, unknown> = { supported, enabled };
+        if (typeof adapter?.platform === 'string' && adapter.platform) {
+          body.platform = adapter.platform;
+        }
+        if (typeof adapter?.protocolVersion === 'number' && Number.isFinite(adapter.protocolVersion)) {
+          body.protocolVersion = adapter.protocolVersion;
+        }
+        if (Array.isArray(adapter?.codecs)) {
+          body.codecs = adapter.codecs.filter((c): c is string => typeof c === 'string' && c.length > 0);
+        }
+        if (typeof adapter?.virtualDisplay === 'boolean') {
+          body.virtualDisplay = adapter.virtualDisplay;
+        }
+        return json(body, 200, { 'Cache-Control': 'no-store' });
       }),
     );
 
@@ -377,7 +608,7 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
 
         if (msg.type === 'ping') {
           try {
-            ws.send(JSON.stringify({ type: 'pong' }));
+            ws.send(JSON.stringify(msg.ts !== undefined ? { type: 'pong', ts: msg.ts } : { type: 'pong' }));
           } catch {
             cleanupConnection(conn, 'connection_failed', 1011);
           }

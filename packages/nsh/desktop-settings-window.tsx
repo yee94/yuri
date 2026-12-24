@@ -38,6 +38,7 @@ import {
   type DesktopHostProfileTarget,
 } from './desktop-host-profile-modal';
 import { DesktopRemoteDesktopSection } from './desktop-remote-desktop-section';
+import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
 import {
   DesktopAddDeviceDialog,
   DesktopConnectedDevicesSection,
@@ -2091,6 +2092,24 @@ function DesktopHostsSettingsPane(props: {
           </View>
           <DesktopHostProfileChips node={node} />
         </View>
+        <If when={!current && Boolean(node())}>
+          <Button
+            testID={`desktop-settings-remote-desktop-${node()?.id}`}
+            accessibilityLabel={t('remoteDesktop.title')}
+            tooltip={t('remoteDesktop.title')}
+            style={desktopIconButtonStyle('ghost', 'sm')}
+            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={() => {
+              const target = node();
+              if (!target) return;
+              desktopState.settingsOpen.set(false);
+              openDesktopRemoteDesktopWindow({ hostId: target.id, label: label() });
+            }}
+          >
+            <Icon name="computer" size={14} color={p().mutedForeground} />
+          </Button>
+        </If>
         <If when={Boolean(node())}>
           <Button
             testID={`desktop-settings-agent-profile-${node()?.id}`}
@@ -2513,6 +2532,22 @@ function DesktopHostsSettingsPane(props: {
                                 </Text>
                               </Button>
                             </If>
+
+                            <Button
+                              testID={`desktop-settings-remote-desktop-${conn().id}`}
+                              accessibilityLabel={t('remoteDesktop.title')}
+                              tooltip={t('remoteDesktop.title')}
+                              style={desktopIconButtonStyle('ghost', 'sm')}
+                              hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                              onPress={() => {
+                                const target = conn();
+                                desktopState.settingsOpen.set(false);
+                                openDesktopRemoteDesktopWindow({ hostId: target.id, label: label() });
+                              }}
+                            >
+                              <Icon name="computer" size={14} color={p().mutedForeground} />
+                            </Button>
 
                             {renderProfileButton()}
                             <Button

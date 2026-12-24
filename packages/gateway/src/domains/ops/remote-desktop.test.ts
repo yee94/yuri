@@ -10,9 +10,11 @@ import { startGatewayServer } from '../../server.ts';
 import {
   createRemoteDesktopService,
   isAuthorizedRemoteDesktopAuth,
+  MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES,
   MAX_REMOTE_DESKTOP_FRAME_BYTES,
   parseRemoteDesktopClientMessage,
   REMOTE_DESKTOP_HTTP_PATH,
+  REMOTE_DESKTOP_MAX_INPUTS_PER_WINDOW,
   REMOTE_DESKTOP_WS_PATH,
 } from './remote-desktop.ts';
 
@@ -91,6 +93,249 @@ describe('remote desktop protocol parser & auth policy', () => {
     expect(parseRemoteDesktopClientMessage('{invalid')).toBeNull();
   });
 
+  it('validates v2 protocol messages and rejects invalid payloads', () => {
+    expect(MAX_REMOTE_DESKTOP_FRAME_BYTES).toBe(1024 * 1024);
+
+    // ping with optional numeric ts
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'ping', ts: 1700000000123 }))).toEqual({
+      type: 'ping',
+      ts: 1700000000123,
+    });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'ping', ts: 'bad' }))).toBeNull();
+
+    // hello defaults & full options
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['h264', 'jpeg', 'h264'],
+          viewport: { width: 1440, height: 900, scale: 2 },
+          deviceKind: 'desktop',
+        }),
+      ),
+    ).toEqual({
+      type: 'hello',
+      protocolVersion: 2,
+      codecs: ['h264', 'jpeg'],
+      viewport: { width: 1440, height: 900, scale: 2 },
+      deviceKind: 'desktop',
+      virtualDisplay: true,
+    });
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['hevc', 'h264', 'jpeg'],
+          viewport: { width: 393, height: 852, scale: 3 },
+          deviceKind: 'phone',
+          clientPlatform: 'ios',
+          cursorMode: 'local',
+          quality: 'high',
+          virtualDisplay: false,
+        }),
+      ),
+    ).toEqual({
+      type: 'hello',
+      protocolVersion: 2,
+      codecs: ['hevc', 'h264', 'jpeg'],
+      viewport: { width: 393, height: 852, scale: 3 },
+      deviceKind: 'phone',
+      clientPlatform: 'ios',
+      cursorMode: 'local',
+      quality: 'high',
+      virtualDisplay: false,
+    });
+    // invalid hello cases
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 1,
+          codecs: ['h264'],
+          viewport: { width: 1280, height: 720, scale: 1 },
+          deviceKind: 'desktop',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: [],
+          viewport: { width: 1280, height: 720, scale: 1 },
+          deviceKind: 'desktop',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['vp9'],
+          viewport: { width: 1280, height: 720, scale: 1 },
+          deviceKind: 'desktop',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['h264'],
+          viewport: { width: 199, height: 720, scale: 1 },
+          deviceKind: 'desktop',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['h264'],
+          viewport: { width: 1280, height: 720, scale: 5 },
+          deviceKind: 'desktop',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['h264'],
+          viewport: { width: 1280, height: 720, scale: 1 },
+          deviceKind: 'tv',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['h264'],
+          viewport: { width: 1280, height: 720, scale: 1 },
+          deviceKind: 'desktop',
+          clientPlatform: 'linux',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({
+          type: 'hello',
+          protocolVersion: 2,
+          codecs: ['h264'],
+          viewport: { width: 1280, height: 720, scale: 1 },
+          deviceKind: 'desktop',
+          virtualDisplay: 'yes',
+        }),
+      ),
+    ).toBeNull();
+
+    // resize, cursorMode, quality, keyframe
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'resize', width: 2560, height: 1440, scale: 2, deviceKind: 'tablet' })),
+    ).toEqual({ type: 'resize', width: 2560, height: 1440, scale: 2, deviceKind: 'tablet' });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'resize', width: 7681, height: 1080, scale: 1 }))).toBeNull();
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'resize', width: 1920, height: 4321, scale: 1 }))).toBeNull();
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'resize', width: 1920, height: 1080, scale: 0.5 }))).toBeNull();
+
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'cursorMode', mode: 'local' }))).toEqual({
+      type: 'cursorMode',
+      mode: 'local',
+    });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'cursorMode', mode: 'hidden' }))).toBeNull();
+
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'quality', preset: 'saver' }))).toEqual({
+      type: 'quality',
+      preset: 'saver',
+    });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'quality', preset: 'ultra' }))).toBeNull();
+
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyframe' }))).toEqual({ type: 'keyframe' });
+
+    // extended pointer & scroll
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({ type: 'pointer', action: 'click', x: 0.4, y: 0.6, button: 1, buttons: 4, modifiers: 9 }),
+      ),
+    ).toEqual({ type: 'pointer', action: 'click', x: 0.4, y: 0.6, button: 1, buttons: 4, modifiers: 9 });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'pointer', action: 'down', x: 0.5, y: 0.5, button: 3 })),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'pointer', action: 'down', x: 0.5, y: 0.5, buttons: 32 })),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'pointer', action: 'down', x: 0.5, y: 0.5, modifiers: -1 })),
+    ).toBeNull();
+
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'scroll', dx: 120, dy: -240, x: 0.5, y: 0.25, modifiers: 2 })),
+    ).toEqual({ type: 'scroll', dx: 120, dy: -240, x: 0.5, y: 0.25, modifiers: 2 });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'scroll', dx: 0, dy: 10, x: 1.5, y: 0.5 })),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'scroll', dx: 0, dy: 10, modifiers: 32 })),
+    ).toBeNull();
+
+    // keyEvent with W3C KeyboardEvent.code allowlist
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({ type: 'keyEvent', action: 'down', code: 'KeyC', modifiers: 8, repeat: false }),
+      ),
+    ).toEqual({ type: 'keyEvent', action: 'down', code: 'KeyC', modifiers: 8, repeat: false });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyEvent', action: 'up', code: 'F12' })),
+    ).toEqual({ type: 'keyEvent', action: 'up', code: 'F12' });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyEvent', action: 'down', code: 'NumpadDecimal', modifiers: 31 })),
+    ).toEqual({ type: 'keyEvent', action: 'down', code: 'NumpadDecimal', modifiers: 31 });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyEvent', action: 'press', code: 'KeyA' })),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyEvent', action: 'down', code: 'F13' })),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyEvent', action: 'down', code: 'KeyA', modifiers: 32 })),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyEvent', action: 'down', code: 'KeyA', repeat: 'yes' })),
+    ).toBeNull();
+
+    // clipboard set & get
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'clipboard', action: 'set', text: 'hello 世界' })),
+    ).toEqual({ type: 'clipboard', action: 'set', text: 'hello 世界' });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'clipboard', action: 'set', text: '' })),
+    ).toEqual({ type: 'clipboard', action: 'set', text: '' });
+    expect(
+      parseRemoteDesktopClientMessage(JSON.stringify({ type: 'clipboard', action: 'get' })),
+    ).toEqual({ type: 'clipboard', action: 'get' });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'clipboard', action: 'set' }))).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({ type: 'clipboard', action: 'set', text: 'a'.repeat(MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES + 1) }),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteDesktopClientMessage(
+        JSON.stringify({ type: 'clipboard', action: 'set', text: '你'.repeat(21_846) }),
+      ),
+    ).toBeNull();
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'clipboard', action: 'clear' }))).toBeNull();
+  });
+
   it('rejects loopback/none bypasses and requires paired client or password owner', () => {
     expect(isAuthorizedRemoteDesktopAuth(undefined)).toBe(false);
     expect(isAuthorizedRemoteDesktopAuth({ authenticated: true, method: 'none' })).toBe(false);
@@ -126,6 +371,145 @@ describe('createRemoteDesktopService', () => {
     enabled = true;
     const res2 = await Effect.runPromise(router.handle(new Request(`http://127.0.0.1${REMOTE_DESKTOP_HTTP_PATH}`)));
     expect(await res2.json()).toEqual({ supported: true, enabled: true });
+  });
+
+  it('includes v2 metadata on GET /api/remote-desktop when adapter exposes it', async () => {
+    const router = new GatewayRouter();
+    const adapter: RemoteDesktopAdapter = {
+      supported: true,
+      enabled: true,
+      platform: 'macos',
+      protocolVersion: 2,
+      codecs: ['h264', 'jpeg'],
+      virtualDisplay: true,
+      start: vi.fn(),
+    };
+    const svc = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
+    svc.register(router);
+
+    const res = await Effect.runPromise(router.handle(new Request(`http://127.0.0.1${REMOTE_DESKTOP_HTTP_PATH}`)));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({
+      supported: true,
+      enabled: true,
+      platform: 'macos',
+      protocolVersion: 2,
+      codecs: ['h264', 'jpeg'],
+      virtualDisplay: true,
+    });
+  });
+
+  it('forwards v2 messages, echoes ping ts, rate-limits keyEvent, and streams 1 MiB YR video frames', async () => {
+    const router = new GatewayRouter();
+    let startOpts: RemoteDesktopStartOptions | null = null;
+    const handled: unknown[] = [];
+
+    const adapter: RemoteDesktopAdapter = {
+      supported: true,
+      enabled: true,
+      platform: 'macos',
+      protocolVersion: 2,
+      codecs: ['h264', 'jpeg'],
+      virtualDisplay: true,
+      start: vi.fn(async (opts) => {
+        startOpts = opts;
+        return {
+          handle: (msg: unknown) => {
+            handled.push(msg);
+          },
+          close: vi.fn(),
+        };
+      }),
+    };
+    const svc = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
+    svc.register(router);
+
+    const handler = router.matchWs(REMOTE_DESKTOP_WS_PATH)!.handler;
+    const client = createMockWs();
+    handler.open?.(client.ws, makeCtx({ authenticated: true, method: 'pairing', clientId: 'cli_v2' }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // ping with ts echoes ts directly
+    handler.message?.(client.ws, JSON.stringify({ type: 'ping', ts: 4242 }));
+    expect(JSON.parse(String(client.sent[0]))).toEqual({ type: 'pong', ts: 4242 });
+
+    // v2 control & input messages forward cleanly
+    handler.message?.(
+      client.ws,
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: 2,
+        codecs: ['h264', 'jpeg'],
+        viewport: { width: 1440, height: 900, scale: 2 },
+        deviceKind: 'desktop',
+        clientPlatform: 'macos',
+        cursorMode: 'local',
+        quality: 'auto',
+      }),
+    );
+    handler.message?.(client.ws, JSON.stringify({ type: 'resize', width: 1920, height: 1080, scale: 2 }));
+    handler.message?.(client.ws, JSON.stringify({ type: 'cursorMode', mode: 'host' }));
+    handler.message?.(client.ws, JSON.stringify({ type: 'quality', preset: 'high' }));
+    handler.message?.(client.ws, JSON.stringify({ type: 'keyframe' }));
+    handler.message?.(client.ws, JSON.stringify({ type: 'clipboard', action: 'set', text: 'copied' }));
+    handler.message?.(client.ws, JSON.stringify({ type: 'clipboard', action: 'get' }));
+    handler.message?.(
+      client.ws,
+      JSON.stringify({ type: 'keyEvent', action: 'down', code: 'KeyV', modifiers: 8, repeat: false }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(handled).toEqual([
+      {
+        type: 'hello',
+        protocolVersion: 2,
+        codecs: ['h264', 'jpeg'],
+        viewport: { width: 1440, height: 900, scale: 2 },
+        deviceKind: 'desktop',
+        clientPlatform: 'macos',
+        cursorMode: 'local',
+        quality: 'auto',
+        virtualDisplay: true,
+      },
+      { type: 'resize', width: 1920, height: 1080, scale: 2 },
+      { type: 'cursorMode', mode: 'host' },
+      { type: 'quality', preset: 'high' },
+      { type: 'keyframe' },
+      { type: 'clipboard', action: 'set', text: 'copied' },
+      { type: 'clipboard', action: 'get' },
+      { type: 'keyEvent', action: 'down', code: 'KeyV', modifiers: 8, repeat: false },
+    ]);
+
+    // keyEvent participates in input rate limiting, while control messages still pass
+    handled.length = 0;
+    for (let i = 0; i < REMOTE_DESKTOP_MAX_INPUTS_PER_WINDOW + 10; i += 1) {
+      handler.message?.(client.ws, JSON.stringify({ type: 'keyEvent', action: 'down', code: 'KeyA' }));
+    }
+    handler.message?.(client.ws, JSON.stringify({ type: 'keyframe' }));
+    await new Promise((r) => setTimeout(r, 15));
+    // 1 keyEvent was already sent in the same window above
+    const keyEventsForwarded = handled.filter((m) => (m as { type?: string }).type === 'keyEvent').length;
+    expect(keyEventsForwarded).toBe(REMOTE_DESKTOP_MAX_INPUTS_PER_WINDOW - 1);
+    expect(handled[handled.length - 1]).toEqual({ type: 'keyframe' });
+
+    // 1 MiB "YR" H.264 video frame succeeds, 1 MiB + 1 byte is rejected
+    const yrFrame = new Uint8Array(1024 * 1024);
+    yrFrame[0] = 0x59; // 'Y'
+    yrFrame[1] = 0x52; // 'R'
+    yrFrame[2] = 0x01; // version
+    yrFrame[3] = 0x01; // h264
+    yrFrame[4] = 0x07; // keyframe | sps/pps | virtualDisplay
+    expect(startOpts!.send(yrFrame)).toBe(true);
+    const forwardedFrame = client.sent[1] as Uint8Array;
+    expect(forwardedFrame).toBeInstanceOf(Uint8Array);
+    expect(forwardedFrame.byteLength).toBe(1024 * 1024);
+    expect(forwardedFrame[0]).toBe(0x59);
+    expect(forwardedFrame[1]).toBe(0x52);
+    expect(startOpts!.send(new Uint8Array(1024 * 1024 + 1))).toBe(false);
+
+    svc.stopAll();
   });
 
   it('enforces auth, enabled state, single-session occupancy, streaming frames, ping/pong, and client revocation', async () => {

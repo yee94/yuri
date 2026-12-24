@@ -20,6 +20,10 @@ export interface RemoteDesktopSession {
 export interface RemoteDesktopAdapter {
   readonly supported: boolean;
   readonly enabled: boolean;
+  readonly platform?: string;
+  readonly protocolVersion?: number;
+  readonly codecs?: readonly string[];
+  readonly virtualDisplay?: boolean;
   readonly start: (options: RemoteDesktopStartOptions) => Promise<RemoteDesktopSession>;
   readonly stop?: () => void;
 }

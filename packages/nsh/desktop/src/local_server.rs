@@ -238,6 +238,10 @@ impl LocalServerManager {
                 "type": "remoteDesktopState",
                 "supported": supported,
                 "enabled": enabled,
+                "platform": crate::os::platform_name(),
+                "protocolVersion": 2,
+                "codecs": ["h264", "jpeg"],
+                "virtualDisplay": true,
             }),
         );
     }
@@ -400,6 +404,10 @@ impl LocalServerManager {
                     "type": "remoteDesktopState",
                     "supported": supported,
                     "enabled": enabled,
+                    "platform": crate::os::platform_name(),
+                    "protocolVersion": 2,
+                    "codecs": ["h264", "jpeg"],
+                    "virtualDisplay": true,
                 }),
             );
         }

@@ -189,8 +189,13 @@ function createHostRpcChannel() {
   const hostChangeListeners = new Set();
   const remoteDesktopStateListeners = new Set();
   let remoteDesktopState = {
-    supported: process.platform === 'darwin',
+    supported: process.platform === 'darwin' || process.platform === 'win32',
     enabled: false,
+    ...(process.platform === 'darwin'
+      ? { platform: 'macos' }
+      : process.platform === 'win32'
+        ? { platform: 'windows' }
+        : {}),
   };
 
   const handleMessage = (msg) => {
@@ -209,6 +214,14 @@ function createHostRpcChannel() {
       remoteDesktopState = {
         supported: Boolean(msg.supported),
         enabled: Boolean(msg.supported && msg.enabled),
+        ...(typeof msg.platform === 'string' && msg.platform ? { platform: msg.platform } : {}),
+        ...(typeof msg.protocolVersion === 'number' && Number.isFinite(msg.protocolVersion)
+          ? { protocolVersion: msg.protocolVersion }
+          : {}),
+        ...(Array.isArray(msg.codecs)
+          ? { codecs: msg.codecs.filter((c) => typeof c === 'string' && c.length > 0) }
+          : {}),
+        ...(typeof msg.virtualDisplay === 'boolean' ? { virtualDisplay: msg.virtualDisplay } : {}),
       };
       for (const listener of remoteDesktopStateListeners) {
         try {
@@ -417,8 +430,9 @@ function createHostRpcChannel() {
 
 const RD_FRAME_JSON = 0x01;
 const RD_FRAME_JPEG = 0x02;
+const RD_FRAME_VIDEO = 0x03;
 const RD_MAX_JSON_BYTES = 96 * 1024;
-const RD_MAX_JPEG_BYTES = 512 * 1024;
+const MAX_REMOTE_DESKTOP_FRAME_BYTES = 1024 * 1024;
 
 function encodeRdFrame(kind, payloadBuf) {
   const frame = Buffer.allocUnsafe(5 + payloadBuf.length);
@@ -453,6 +467,18 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
     get enabled() {
       const s = rpc.getRemoteDesktopState();
       return Boolean(s.supported && s.enabled);
+    },
+    get platform() {
+      return rpc.getRemoteDesktopState().platform;
+    },
+    get protocolVersion() {
+      return rpc.getRemoteDesktopState().protocolVersion;
+    },
+    get codecs() {
+      return rpc.getRemoteDesktopState().codecs;
+    },
+    get virtualDisplay() {
+      return rpc.getRemoteDesktopState().virtualDisplay;
     },
     async start({ send, onEnded, signal }) {
       const state = rpc.getRemoteDesktopState();
@@ -532,8 +558,9 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
         while (!disposed && pendingBuf.length - offset >= 5) {
           const kind = pendingBuf[offset];
           const len = pendingBuf.readUInt32BE(offset + 1);
-          const max = kind === RD_FRAME_JPEG ? RD_MAX_JPEG_BYTES : RD_MAX_JSON_BYTES;
-          if ((kind !== RD_FRAME_JSON && kind !== RD_FRAME_JPEG) || len > max) {
+          const isBinaryFrame = kind === RD_FRAME_JPEG || kind === RD_FRAME_VIDEO;
+          const max = isBinaryFrame ? MAX_REMOTE_DESKTOP_FRAME_BYTES : RD_MAX_JSON_BYTES;
+          if ((kind !== RD_FRAME_JSON && !isBinaryFrame) || len > max) {
             teardown('desktop_failed');
             return;
           }
@@ -543,12 +570,12 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
           const payload = pendingBuf.subarray(offset + 5, offset + 5 + len);
           offset += 5 + len;
 
-          if (kind === RD_FRAME_JPEG) {
+          if (isBinaryFrame) {
             // Copy into an isolated Uint8Array slice so remaining pendingBuf can be reclaimed immediately.
             const frameBytes = new Uint8Array(payload.length);
             frameBytes.set(payload);
             const ok = send(frameBytes);
-            if (ok === false && !disposed && !socket.destroyed) {
+            if (kind === RD_FRAME_JPEG && ok === false && !disposed && !socket.destroyed) {
               // Notify host encoder to recover rather than stalling on a dropped frame.
               socket.write(encodeRdFrame(RD_FRAME_JSON, Buffer.from('{"type":"ack"}', 'utf8')));
             }

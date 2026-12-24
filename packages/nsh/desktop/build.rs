@@ -32,6 +32,144 @@ fn embed_windows_icon() {
     println!("cargo:rustc-link-arg={}", resource.display());
 }
 
+#[cfg(target_os = "windows")]
+fn find_msvc_tool(tool_name: &str) -> PathBuf {
+    if let Some(vc_dir) = env::var_os("VCToolsInstallDir") {
+        let candidate = PathBuf::from(vc_dir).join("bin/Hostx64/x64").join(tool_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
+        let vswhere = PathBuf::from(pf86).join("Microsoft Visual Studio/Installer/vswhere.exe");
+        if vswhere.is_file()
+            && let Ok(output) = Command::new(vswhere)
+                .args([
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ])
+                .output()
+            && output.status.success()
+        {
+            let install = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !install.is_empty() {
+                let tools_root = PathBuf::from(install).join("VC/Tools/MSVC");
+                if let Ok(entries) = std::fs::read_dir(tools_root)
+                    && let Some(found) = entries
+                        .flatten()
+                        .map(|d| d.path().join("bin/Hostx64/x64").join(tool_name))
+                        .filter(|p| p.is_file())
+                        .max()
+                {
+                    return found;
+                }
+            }
+        }
+    }
+    PathBuf::from(tool_name)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_msvc_tool(tool_name: &str) -> PathBuf {
+    PathBuf::from(tool_name)
+}
+
+fn compile_windows_remote_desktop() {
+    println!("cargo:rerun-if-changed=native/windows_remote_desktop.cpp");
+    println!("cargo:rerun-if-env-changed=CXX");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=LIB_EXE");
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let source = manifest_dir.join("native/windows_remote_desktop.cpp");
+    let object = out_dir.join("windows_remote_desktop.obj");
+    let archive = out_dir.join("yuri_windows_remote_desktop.lib");
+
+    let cxx = env::var_os("CXX")
+        .or_else(|| env::var_os("CC"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| find_msvc_tool("cl.exe"));
+    let lib_exe = env::var_os("LIB_EXE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| find_msvc_tool("lib.exe"));
+
+    let cxx_name = cxx
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_gnu = cxx_name.contains("g++") || (cxx_name.contains("clang++") && !cxx_name.contains("clang-cl"));
+
+    let status = if is_gnu {
+        Command::new(&cxx)
+            .args(["-std=c++17", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("Failed to execute C++ compiler for native/windows_remote_desktop.cpp")
+    } else {
+        let mut fo = std::ffi::OsString::from("/Fo");
+        fo.push(&object);
+        Command::new(&cxx)
+            .args(["/nologo", "/std:c++17", "/O2", "/EHsc", "/MD", "/W3", "/DUNICODE", "/D_UNICODE", "/c"])
+            .arg(&fo)
+            .arg(&source)
+            .status()
+            .expect("Failed to execute MSVC cl.exe for native/windows_remote_desktop.cpp")
+    };
+    assert!(
+        status.success(),
+        "C++ compiler failed compiling native/windows_remote_desktop.cpp"
+    );
+
+    let ar_status = if is_gnu {
+        Command::new("ar")
+            .arg("rcs")
+            .arg(&archive)
+            .arg(&object)
+            .status()
+            .expect("Failed to execute ar for yuri_windows_remote_desktop.lib")
+    } else {
+        let mut out_arg = std::ffi::OsString::from("/OUT:");
+        out_arg.push(&archive);
+        Command::new(&lib_exe)
+            .arg("/nologo")
+            .arg(&out_arg)
+            .arg(&object)
+            .status()
+            .expect("Failed to execute lib.exe for yuri_windows_remote_desktop.lib")
+    };
+    assert!(
+        ar_status.success(),
+        "archiver failed creating yuri_windows_remote_desktop.lib"
+    );
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=yuri_windows_remote_desktop");
+    for lib in [
+        "d3d11",
+        "dxgi",
+        "mfplat",
+        "mf",
+        "mfuuid",
+        "user32",
+        "gdi32",
+        "ole32",
+        "windowscodecs",
+        "iphlpapi",
+        "ws2_32",
+    ] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(yuri_scaled_overlay_anchors)");
     println!("cargo:rerun-if-env-changed=YURI_SCALED_OVERLAY_ANCHORS");
@@ -44,10 +182,13 @@ fn main() {
         println!("cargo::rustc-cfg=yuri_terminal_cell_press");
     }
     println!("cargo:rerun-if-changed=native/macos_remote_desktop.m");
+    println!("cargo:rerun-if-changed=native/windows_remote_desktop.cpp");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "windows" {
-        return embed_windows_icon();
+        embed_windows_icon();
+        compile_windows_remote_desktop();
+        return;
     }
     if target_os != "macos" {
         return;
@@ -112,6 +253,7 @@ fn main() {
     // runtime checks @available(macOS 12.3, *).
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     for framework in [
+        "AVFoundation",
         "AppKit",
         "ApplicationServices",
         "CoreGraphics",
@@ -121,6 +263,8 @@ fn main() {
         "Foundation",
         "IOKit",
         "ImageIO",
+        "QuartzCore",
+        "VideoToolbox",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

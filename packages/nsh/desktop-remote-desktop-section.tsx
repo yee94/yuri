@@ -19,6 +19,8 @@ import {
   desktopPalette,
 } from './desktop-theme';
 
+export type DesktopRemoteDesktopDisplayMode = 'curtain' | 'blackout' | 'extend';
+
 export type DesktopRemoteDesktopStatus = {
   supported: boolean;
   enabled: boolean;
@@ -26,6 +28,10 @@ export type DesktopRemoteDesktopStatus = {
   accessibility: boolean;
   helperAvailable: boolean;
   ready: boolean;
+  virtualDisplay?: boolean;
+  virtualDisplayDriverMissing?: boolean;
+  displayMode?: DesktopRemoteDesktopDisplayMode | string;
+  platform?: string;
 };
 
 async function callRemoteDesktopStatus(): Promise<DesktopRemoteDesktopStatus> {
@@ -36,6 +42,12 @@ async function callRemoteDesktopSetEnabled(enabled: boolean): Promise<DesktopRem
   return (await host.call('desktop.remoteDesktop.setEnabled', { enabled })) as DesktopRemoteDesktopStatus;
 }
 
+async function callRemoteDesktopSetDisplayMode(
+  mode: DesktopRemoteDesktopDisplayMode,
+): Promise<DesktopRemoteDesktopStatus> {
+  return (await host.call('desktop.remoteDesktop.setDisplayMode', { mode })) as DesktopRemoteDesktopStatus;
+}
+
 async function callRemoteDesktopRequestPermission(
   permission: 'screen' | 'accessibility',
 ): Promise<DesktopRemoteDesktopStatus> {
@@ -44,7 +56,9 @@ async function callRemoteDesktopRequestPermission(
 
 export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
   const { desktopShowToast } = useDesktopWindowActions();
-  if (platform.os !== 'macos') return null;
+  if (platform.os !== 'macos' && platform.os !== 'windows') return null;
+  const isMac = platform.os === 'macos';
+  const isWindows = platform.os === 'windows';
 
   const p = desktopPalette;
   const [st, setSt] = createStore({
@@ -95,6 +109,21 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
     }
   }
 
+  async function changeDisplayMode(mode: DesktopRemoteDesktopDisplayMode) {
+    if (st.busy() || displayMode() === mode) return;
+    setSt({ busy: true, error: false });
+    try {
+      const next = await callRemoteDesktopSetDisplayMode(mode);
+      setSt({ status: next, error: false });
+    } catch {
+      setSt('error', true);
+      desktopShowToast(t('settings.remoteDesktop.failed'), 'error');
+      void refreshStatus();
+    } finally {
+      setSt('busy', false);
+    }
+  }
+
   effect(() => {
     if (props.active()) {
       void refreshStatus();
@@ -108,8 +137,17 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
   const screenGranted = () => current()?.screenRecording === 'granted';
   const accessibilityGranted = () => current()?.accessibility === true;
   const toggleDisabled = () => st.busy() || (!enabled() && !ready());
+  const displayMode = (): DesktopRemoteDesktopDisplayMode => {
+    const raw = current()?.displayMode;
+    return raw === 'blackout' || raw === 'extend' ? raw : 'curtain';
+  };
+  const displayModeOptions: readonly DesktopRemoteDesktopDisplayMode[] = isMac
+    ? ['curtain', 'blackout', 'extend']
+    : ['blackout', 'extend'];
+  const showDisplayModeSelector = () => ready() && (isMac || current()?.virtualDisplay === true);
 
-  const allPermissionsGranted = () => screenGranted() && accessibilityGranted();
+  const allPermissionsGranted = () => (isMac ? screenGranted() && accessibilityGranted() : ready());
+  const vddMissing = () => isWindows && current()?.virtualDisplayDriverMissing === true;
 
   return (
     <If when={supported()}>
@@ -164,7 +202,7 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
                 >
                   {t('remoteDesktop.title')}
                 </Text>
-                <If when={allPermissionsGranted()}>
+                <If when={isMac && allPermissionsGranted()}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                       <Icon name="check" size={11} color={p().success} />
@@ -178,6 +216,14 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
                         {t('settings.remoteDesktop.accessibility')}
                       </Text>
                     </View>
+                  </View>
+                </If>
+                <If when={isWindows && ready()}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Icon name="check" size={11} color={p().success} />
+                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                      {t('settings.remoteDesktop.ready')}
+                    </Text>
                   </View>
                 </If>
               </View>
@@ -219,7 +265,7 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
           </View>
 
           {/* Compact inline permission pills when any permission still needs authorization */}
-          <If when={!allPermissionsGranted()}>
+          <If when={isMac && !allPermissionsGranted()}>
             <View
               style={{
                 paddingHorizontal: 14,
@@ -357,6 +403,108 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
                   </Button>
                 </If>
               </View>
+            </View>
+          </If>
+          <If when={showDisplayModeSelector()}>
+            <View
+              testID="desktop-remote-desktop-display-mode"
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 9,
+                borderTopWidth: 0.5,
+                borderTopColor: desktopGlassDividerColor(),
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                {t('settings.remoteDesktop.displayMode')}
+              </Text>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 2,
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: desktopGlassInsetFill(),
+                }}
+              >
+                {displayModeOptions.map(mode => {
+                  const selected = () =>
+                    isMac
+                      ? displayMode() === mode
+                      : mode === 'blackout'
+                        ? displayMode() !== 'extend'
+                        : displayMode() === 'extend';
+                  const label = () =>
+                    mode === 'blackout'
+                      ? t('settings.remoteDesktop.displayMode.blackout')
+                      : mode === 'extend'
+                        ? t('settings.remoteDesktop.displayMode.extend')
+                        : t('settings.remoteDesktop.displayMode.curtain');
+                  return (
+                    <Button
+                      testID={`desktop-remote-desktop-mode-${mode}`}
+                      disabled={st.busy()}
+                      selected={selected()}
+                      accessibilityLabel={label()}
+                      style={{
+                        height: 22,
+                        paddingHorizontal: 9,
+                        borderRadius: 6,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
+                        opacity: st.busy() ? 0.5 : 1,
+                      }}
+                      hoverStyle={selected() || st.busy() ? undefined : desktopButtonHoverStyle('ghost')}
+                      onPress={() => {
+                        void changeDisplayMode(mode);
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: selected() ? '600' : '400',
+                          color: selected() ? p().foreground : p().mutedForeground,
+                        }}
+                      >
+                        {label()}
+                      </Text>
+                    </Button>
+                  );
+                })}
+              </View>
+            </View>
+          </If>
+          <If when={vddMissing()}>
+            <View
+              testID="desktop-remote-desktop-vdd-note"
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderTopWidth: 0.5,
+                borderTopColor: desktopGlassDividerColor(),
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: p().warning,
+                  flexShrink: 0,
+                }}
+              />
+              <Text style={{ fontSize: 11.5, color: p().mutedForeground, flex: 1 }}>
+                {t('settings.remoteDesktop.vddMissing')}
+              </Text>
             </View>
           </If>
         </View>

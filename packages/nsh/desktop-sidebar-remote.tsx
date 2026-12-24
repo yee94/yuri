@@ -16,6 +16,7 @@ import type { Point } from 'nsh';
 import { nativeAppearance } from './appearance';
 import { nativeWebThemeForVariant } from './appearance-core';
 import { useDesktopWindowActions } from './desktop-state';
+import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
 import { subscribeDesktopPrimaryModifier } from './desktop-shortcuts';
 import { resolveDesktopSessionHoverModel } from './desktop-session-hover-core';
 import {
@@ -1315,6 +1316,16 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         icon: remoteMenuIcon('refresh'),
         onSelect: () => {
           void reconnectRemoteHost(entry);
+        },
+      },
+      {
+        label: t('remoteDesktop.title'),
+        icon: remoteMenuIcon('computer'),
+        onSelect: () => {
+          openDesktopRemoteDesktopWindow({
+            hostId: entry.project.hostId,
+            label: entry.host?.name || entry.project.hostId,
+          });
         },
       },
       {

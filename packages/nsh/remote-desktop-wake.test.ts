@@ -9,7 +9,7 @@ test.skipIf(process.platform !== 'darwin')('macOS wakes before capture and on sl
   const directory = mkdtempSync(path.join(tmpdir(), 'nsh-display-wake-'));
   const probe = path.join(directory, 'probe');
   try {
-    const frameworks = ['AppKit', 'ApplicationServices', 'CoreGraphics', 'CoreImage', 'CoreMedia', 'CoreVideo', 'IOKit', 'ImageIO', 'ScreenCaptureKit'];
+    const frameworks = ['AVFoundation', 'AppKit', 'ApplicationServices', 'CoreGraphics', 'CoreImage', 'CoreMedia', 'CoreVideo', 'IOKit', 'ImageIO', 'QuartzCore', 'ScreenCaptureKit', 'VideoToolbox'];
     execFileSync('clang', ['-fobjc-arc', '-mmacosx-version-min=12.3', ...frameworks.flatMap(name => ['-framework', name]),
       fileURLToPath(new URL('./tests/remote-desktop/display-wake.m', import.meta.url)), '-o', probe]);
     execFileSync(probe);

@@ -112,6 +112,7 @@ public final class NativeHandlers {
         add(reflective(terminal));
         remoteDesktop = new RemoteDesktopBridge(activity, leases, view);
         add(reflective(remoteDesktop));
+        RemoteDesktopSurface.install(view);
         passkeys = new PasskeyBridge(activity, leases, view);
         passkeys.install();
         notifications = new NotificationBridge(activity, leases, view);

@@ -35,6 +35,14 @@ actor NativeSocketInbox {
         maxMessageBytes = 1024 * 1024
         maxMessages = 4096; bufferedByteBudget = 8 * 1024 * 1024
     }
+    /// Remote desktop v2 video keyframes can reach 1 MiB and stream without stop-and-wait ACK.
+    static func remoteDesktop() -> NativeSocketInbox {
+        NativeSocketInbox(remoteDesktop: ())
+    }
+    private init(remoteDesktop: Void) {
+        maxMessageBytes = 1024 * 1024
+        maxMessages = 32; bufferedByteBudget = 4 * 1024 * 1024
+    }
     /// GUI TCP egress frames are at most one 16 KiB chunk plus the 4-byte stream ID.
     /// The budget covers 32 streams at 128 KiB credit without widening other domains.
     static func guiNetwork() -> NativeSocketInbox {
@@ -379,7 +387,7 @@ actor RelayTunnel {
         guard webSockets.count < 4, pending.count + webSockets.count < Self.maxStreams,
               nextStream <= UInt64(UInt32.max) else { throw Failure.limit }
         let id = UInt32(nextStream); nextStream += 2
-        let inbox = sessionStream ? NativeSocketInbox.sessionStream() : guiNetwork ? NativeSocketInbox.guiNetwork() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
+        let inbox = sessionStream ? NativeSocketInbox.sessionStream() : guiNetwork ? NativeSocketInbox.guiNetwork() : path == "/api/remote-desktop/ws" ? NativeSocketInbox.remoteDesktop() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
         var query = URLComponents(); query.queryItems = [URLQueryItem(name: "yuri_url_token", value: urlToken)]
         if let lastEventID, !lastEventID.isEmpty { query.queryItems?.append(URLQueryItem(name: "lastEventId", value: lastEventID)) }
         if sessionStream && omitReasoning { query.queryItems?.append(URLQueryItem(name: "includeReasoning", value: "false")) }

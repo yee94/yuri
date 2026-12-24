@@ -26,6 +26,7 @@ static void releaseAssertion(IOPMAssertionID identifier) {
 
 @interface CaptureProbe : NSObject
 @property(nonatomic, readonly) NSArray<SCDisplay *> *displays;
+@property(nonatomic, readonly) NSArray<SCWindow *> *windows;
 @end
 @implementation CaptureProbe
 + (void)getShareableContentExcludingDesktopWindows:(BOOL)exclude onScreenWindowsOnly:(BOOL)only
@@ -57,16 +58,16 @@ static void blankScreen(YuriRemoteDesktopSession *session) {
 
 int main(void) {
     @autoreleasepool {
-        void *denied = yuri_rd_session_start(0, NULL, NULL, NULL, NULL);
+        void *denied = yuri_rd_session_start(0, 0, 0, 0, 0, 1440, 900, 0, 1440, 900, NULL, NULL, NULL, NULL, NULL);
         yuri_rd_session_stop(denied);
         assert(!captures && !wakes && !sleepReleases && !wakeReleases);
 
         trusted = YES;
-        void *handle = yuri_rd_session_start(0, NULL, NULL, NULL, NULL);
+        void *handle = yuri_rd_session_start(0, 0, 0, 0, 0, 1440, 900, 0, 1440, 900, NULL, NULL, NULL, NULL, NULL);
         YuriRemoteDesktopSession *session = (__bridge YuriRemoteDesktopSession *)handle;
         assert(captures == 1 && awakeAtCapture && wakes == 1 && !posts);
         awake = NO;
-        [session injectPointerAction:3 x:0.5 y:0.5];
+        [session injectPointerAction:3 x:0.5 y:0.5 button:0 modifiers:0];
         dispatch_sync(session->_inputQueue, ^{});
         assert(awake && wakes == 2 && !posts);
         [session injectKeyCode:36];
@@ -78,7 +79,7 @@ int main(void) {
         // An unsuccessful power request must not leak an assertion or prevent a later blank-frame wake.
         wakes = 0;
         failWake = YES;
-        handle = yuri_rd_session_start(0, NULL, NULL, NULL, NULL);
+        handle = yuri_rd_session_start(0, 0, 0, 0, 0, 1440, 900, 0, 1440, 900, NULL, NULL, NULL, NULL, NULL);
         session = (__bridge YuriRemoteDesktopSession *)handle;
         assert(captures == 2 && !wakes);
         failWake = NO;

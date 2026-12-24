@@ -21,6 +21,8 @@ mod ota;
 mod popup_panel_frame;
 mod relay;
 mod remote_desktop;
+mod remote_desktop_client;
+mod remote_desktop_surface;
 mod resources;
 mod ssh;
 mod store;
@@ -344,6 +346,7 @@ fn main() -> ExitCode {
         ..Default::default()
     };
     composer_inline_chips::register(&options.components);
+    remote_desktop_surface::register(&options.components);
 
     #[cfg(feature = "dev")]
     if let Some(ws_url) = dev_server {

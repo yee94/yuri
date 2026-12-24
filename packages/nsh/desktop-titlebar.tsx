@@ -68,6 +68,7 @@ import {
   openNewDesktopWindow,
   switchDesktopWindowConnection,
 } from './desktop-window-manager';
+import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
 import {
   desktopState,
   desktopWorkStatusFits,
@@ -2272,6 +2273,28 @@ function DesktopServicesPopover(props: {
                           }}
                         >
                           <Icon name="refresh" size={13} color={p().error} />
+                        </Button>
+                      </If>
+                      <If when={conn().id !== 'local'}>
+                        <Button
+                          testID={`desktop-services-remote-desktop-${conn().id}`}
+                          accessibilityLabel={t('remoteDesktop.title')}
+                          tooltip={t('remoteDesktop.title')}
+                          style={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: 6,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...DESKTOP_BTN_TRANSITION,
+                          }}
+                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          onPress={() => {
+                            desktopState.servicesMenuOpen.set(false);
+                            openDesktopRemoteDesktopWindow({ hostId: conn().id, label: label() });
+                          }}
+                        >
+                          <Icon name="computer" size={13} color={detailInk()} />
                         </Button>
                       </If>
                       <Button

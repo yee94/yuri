@@ -126,6 +126,7 @@ import CryptoKit
         NativeChatHeaderCollapse.install(on: surface)
         NativeChatHeaderEdge.install(on: surface)
         NativeOuterHeaderEdge.install(on: surface)
+        RemoteDesktopSurface.install(on: surface)
         view.addSubview(surface); surface.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([surface.topAnchor.constraint(equalTo: view.topAnchor), surface.bottomAnchor.constraint(equalTo: view.bottomAnchor), surface.leadingAnchor.constraint(equalTo: view.leadingAnchor), surface.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         do {

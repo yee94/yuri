@@ -14,10 +14,10 @@ import java.util.concurrent.TimeoutException;
  * direct connection.
  */
 public final class RemoteDesktopTransport {
-    public static final int INCOMING_LIMIT = 512 * 1024;
+    public static final int INCOMING_LIMIT = 1024 * 1024;
     private static final java.util.Set<String> KNOWN = java.util.Set.of(
             "authentication_required", "unsupported", "disabled", "permission_denied", "permission_required",
-            "helper_unavailable", "invalid_message", "occupied", "rate_limited", "runtime_changed",
+            "helper_unavailable", "invalid_message", "occupied", "rate_limited", "runtime_changed", "local_disconnected",
             "connection_failed", "decode_failed");
 
     public static final class Response {

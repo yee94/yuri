@@ -219,6 +219,7 @@ import {
 import { archiveDesktopSessions } from './desktop-session-mutations';
 import { cycleDesktopTheme, DESKTOP_GEOMETRY, desktopPalette, desktopStageOpaqueColor } from './desktop-theme';
 import { DesktopHeader, DesktopTitlebarLeftControls, titleBarRightInset } from './desktop-titlebar';
+import { DesktopRemoteDesktopWindows } from './desktop-remote-desktop-window';
 
 const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
   import('./desktop-chat').then(m => m.DesktopChat),
@@ -3089,6 +3090,7 @@ export function YuriDesktopApp() {
           }}
         </Each>
       </If>
+      <DesktopRemoteDesktopWindows />
     </View>
   );
 }

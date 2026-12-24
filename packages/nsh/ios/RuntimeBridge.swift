@@ -1363,7 +1363,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)!
                     components.scheme = connection.url.scheme == "https" ? "wss" : "ws"
                     request.url = components.url; request.timeoutInterval = 20
-                    let socket = DesktopDirectConnection(request: request)
+                    let socket = DesktopDirectConnection(request: request, incomingLimit: 1024 * 1024, inbox: NativeSocketInbox.remoteDesktop())
                     // Register before suspension, so a Host switch cancels upgrade.
                     self.desktopSockets[ticket] = { socket.close() }
                     try await socket.open()
@@ -2701,7 +2701,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     nonisolated func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        Task { @MainActor in
+        Task { @MainActor [self] in
             guard !self.ended else { return }
             do { try self.inbox.didOpen() } catch { self.close(error: error); return }
             self.reader = Task { [weak self] in
@@ -2737,7 +2737,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 /// the bounded mailbox fails closed rather than silently dropping screen/control.
 @MainActor private final class DesktopDirectConnection: NSObject, URLSessionWebSocketDelegate {
     private let request: URLRequest
-    private let inbox = NativeSocketInbox()
+    private let inbox: NativeSocketInbox
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
@@ -2748,8 +2748,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private let outgoingLimit: Int
     private let pullMessages: Bool
     private var didOpen = false
-    init(request: URLRequest, incomingLimit: Int = 512 * 1024, outgoingLimit: Int = 96 * 1024, pullMessages: Bool = false) {
-        self.request = request; self.incomingLimit = incomingLimit; self.outgoingLimit = outgoingLimit; self.pullMessages = pullMessages
+    init(request: URLRequest, incomingLimit: Int = 512 * 1024, outgoingLimit: Int = 96 * 1024, pullMessages: Bool = false, inbox: NativeSocketInbox = NativeSocketInbox()) {
+        self.request = request; self.incomingLimit = incomingLimit; self.outgoingLimit = outgoingLimit; self.pullMessages = pullMessages; self.inbox = inbox
     }
     func open() async throws {
         try Task.checkCancellation()
@@ -2821,7 +2821,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     nonisolated func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        Task { @MainActor in
+        Task { @MainActor [self] in
             guard !self.ended else { return }
             self.didOpen = true
             do { try await self.inbox.didOpen() } catch { self.close(error: error); return }
