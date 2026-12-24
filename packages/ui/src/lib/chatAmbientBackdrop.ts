@@ -17,9 +17,11 @@
  * 3. `bamboo-grove` — Zero glow: tall vertical left-margin bamboo scroll with
  *    two separated, out-of-phase root-pivoted swaying jointed stalks and solitary
  *    Perler bamboo leaves drifting along slow S-curves across the right margin.
- * 4. `desk-figurine` — Zero glow: charming studio vinyl astro-bot desk figurine
- *    standing on a minimalist plinth in the lower-right with a slow curious head
- *    tilt, floating pixel cube, and quiet upper-left studio blocks.
+ * 4. `desk-figurine` — Zero glow: tabletop brass observatory refractor telescope
+ *    on a three-leg tripod in the lower-right scanning slowly upward toward a
+ *    tilted ringed planet (Saturn) in the upper-left, balanced by a quiet
+ *    crescent moon & compass star in the lower-left (retains persisted ID
+ *    `desk-figurine` for session-binding compatibility).
  * 5. `arcane-magic` — Restrained storybook magic (no giant glow blobs): pointed
  *    star-band wizard hat & levitating star wand in the lower-right, corked magic
  *    potion flask in the upper-left, and four tiny pinpoint starlight glints.
@@ -470,98 +472,120 @@ const BEAD_ARTWORKS: Readonly<Record<string, BeadGridSpec>> = Object.freeze({
     ],
   },
 
-  // ==================== 4. DESK FIGURINE (Studio Vinyl Astro-Bot Figurine 🤖) ====================
-  // Exact shared grid (20, 14), pitch 8.4 — crisp designer-toy proportions on a sleek display plinth.
-  'figurine-body': {
-    viewWidth: 212,
-    viewHeight: 266,
-    ox: 20,
+  // ==================== 4. OBSERVATORY TELESCOPE (Tabletop Brass Refractor & Saturn 🔭🪐) ====================
+  // Exact shared grid (14, 14), pitch 9.2 — brass refractor barrel aimed diagonally up-left
+  // toward the ringed planet, articulated cleanly at the tripod mount axle with zero overlap.
+  'telescope-stand': {
+    viewWidth: 286,
+    viewHeight: 249,
+    ox: 14,
     oy: 14,
-    pitch: 8.4,
+    pitch: 9.2,
     rows: [
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '....................',
-      '......22444422......',
-      '....332111111233....',
-      '...34211155111243...',
-      '...34211155111243...',
-      '...34211111111243...',
-      '...34.21144112.43...',
-      '...33.22111122.33...',
-      '......22222222......',
-      '......211..112......',
-      '......211..112......',
-      '.....2211..1122.....',
-      '.....4444..4444.....',
-      '..3333333333333333..',
-      '.322222222222222223.',
-      '..5555555555555555..',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '.............252............',
+      '.............212............',
+      '............22522...........',
+      '...........21.2.12..........',
+      '..........21..2..12.........',
+      '.........21...2...12........',
+      '.........23113531132........',
+      '........21....2....12.......',
+      '.......21.....2.....12......',
+      '......21......3......12.....',
+      '.....21...............12....',
+      '.....55...............55....',
     ],
   },
-  'figurine-head': {
-    viewWidth: 212,
-    viewHeight: 266,
-    ox: 20,
+  'telescope-tube': {
+    viewWidth: 286,
+    viewHeight: 249,
+    ox: 14,
     oy: 14,
-    pitch: 8.4,
+    pitch: 9.2,
     rows: [
-      '.........55.........',
-      '.........55.........',
-      '.........22.........',
-      '.....3333333333.....',
-      '...33444444444433...',
-      '..3442222222222443..',
-      '.534211111111112435.',
-      '.534214411114412435.',
-      '.534214511114512435.',
-      '.534211111111112435.',
-      '..3442222222222443..',
-      '...33444444444433...',
-      '.....3322222233.....',
+      '............................',
+      '...44.......................',
+      '..44331.....................',
+      '.44311153...................',
+      '.4311153333.................',
+      '..21151111333....433........',
+      '...221111111333..2113.......',
+      '.....221111111333..2........',
+      '.......221111111333.........',
+      '.........22111111153........',
+      '...........2211115133.......',
+      '.............221511133......',
+      '................2111533.....',
+      '..................225112....',
+      '....................22524...',
+      '......................2244..',
+      '.......................2.4..',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
+      '............................',
     ],
   },
-  'figurine-cube': {
-    viewWidth: 68,
-    viewHeight: 68,
-    ox: 10,
-    oy: 10,
-    pitch: 8.6,
-    rows: [
-      '..444.',
-      '.43354',
-      '.43554',
-      '.42224',
-      '..222.',
-    ],
-  },
-  'desk-blocks': {
-    viewWidth: 140,
-    viewHeight: 120,
+  // Upper-left tilted ringed planet (Saturn) in the telescope's line of sight with crisp air gaps
+  'ringed-planet': {
+    viewWidth: 258,
+    viewHeight: 152,
     ox: 14,
     oy: 14,
     pitch: 8.8,
     rows: [
-      '........555...',
-      '.......54445..',
-      '........555...',
-      '..............',
-      '..33333.......',
-      '..34443..2222.',
-      '..34443..2332.',
-      '..33333..2222.',
-      '..............',
-      '.222222222222.',
+      '..........................',
+      '..........44444...........',
+      '........443331122...4433..',
+      '.......43311111222.43..34.',
+      '......4311111112222....44.',
+      '......3111111222222..443..',
+      '......3111122222255443....',
+      '...43..1112222555422......',
+      '..43...122255542222.......',
+      '.43...55554222222.........',
+      '.44..454..22222...........',
+      '..4444....................',
+      '.....................4....',
+      '..........................',
+    ],
+  },
+  // Lower-left quiet crescent moon & four-point compass star balancing the desktop margin
+  'crescent-moon': {
+    viewWidth: 166,
+    viewHeight: 138,
+    ox: 12,
+    oy: 12,
+    pitch: 8.8,
+    rows: [
+      '................',
+      '......4311......',
+      '....43111.......',
+      '...4311.....5...',
+      '..4311.....545..',
+      '..431.......5...',
+      '..431...........',
+      '..431...........',
+      '..4311..........',
+      '...4311.....2...',
+      '....43111.......',
+      '......4311......',
+      '................',
     ],
   },
 
@@ -896,8 +920,8 @@ function renderGlintSvg(kind: string, palette: ChatAmbientPalette, dark: boolean
 
 /**
  * Six distinct curated exhibition scenes — varied subjects (oceanic whale,
- * Eastern mountain range, bamboo grove, studio desk figurine, storybook wizard
- * hat & potion magic, hanging glass wind chime), varied footprints, strict
+ * Eastern mountain range, bamboo grove, brass observatory telescope, storybook
+ * wizard hat & potion magic, hanging glass wind chime), varied footprints, strict
  * lighting restraint, and seamless parent-child rigged GPU animations.
  */
 export const CHAT_AMBIENT_BACKDROP_PROFILES: Readonly<
@@ -1466,71 +1490,73 @@ export const CHAT_AMBIENT_BACKDROP_PROFILES: Readonly<
     ],
   },
 
-  // 4. DESK FIGURINE — Zero glow: studio designer-toy astro-bot figurine on plinth + floating pixel cube
+  // 4. OBSERVATORY TELESCOPE (persisted slot ID `desk-figurine`) — Zero glow:
+  //    tabletop brass refractor telescope scanning toward a ringed planet + crescent moon
   'desk-figurine': {
     id: 'desk-figurine',
     palette: {
       dark: {
-        primary: '#739CC2',
-        secondary: '#BEAC98',
-        soft: '#DCD3C6',
-        highlight: '#F2EFE9',
-        accent: '#E48466',
+        primary: '#C89B62',
+        secondary: '#7F9BB5',
+        soft: '#D9CBB6',
+        highlight: '#F5F0E6',
+        accent: '#E08360',
         shine: '#FFFFFF',
-        glowPrimary: '#DFCEAF',
-        glowSecondary: '#A8BBC7',
+        glowPrimary: '#EAD5B3',
+        glowSecondary: '#9AB3C9',
       },
       light: {
-        primary: '#466B8E',
-        secondary: '#8F7A65',
-        soft: '#B5A899',
-        highlight: '#D0CBC0',
-        accent: '#C45B3C',
+        primary: '#8F6432',
+        secondary: '#4C6B8A',
+        soft: '#A4927B',
+        highlight: '#C2B8A8',
+        accent: '#BE5A38',
         shine: '#FFFDF8',
-        glowPrimary: '#BEA67E',
-        glowSecondary: '#7E97A6',
+        glowPrimary: '#C4A476',
+        glowSecondary: '#738FA8',
       },
     },
     elements: [
       {
-        id: 'figurine-hero',
+        id: 'observatory-telescope',
         role: 'hero',
         anchor: 'bottom-right',
-        x: '4.5%',
-        y: '13%',
-        size: { widthRatio: 0.17, minWidth: 122, maxWidth: 204, aspectRatio: 212 / 266 },
+        x: '4%',
+        y: '12%',
+        size: { widthRatio: 0.205, minWidth: 144, maxWidth: 244, aspectRatio: 286 / 249 },
         fit: 'contain',
         mobileVisible: true,
         rigMotion: {
-          transformOrigin: '50% 94%',
+          transformOrigin: '50% 96%',
           idle: {
-            duration: 20400,
+            duration: 22400,
             keyframes: [
               { scaleY: 1.0 },
-              { scaleY: 1.012 },
+              { scaleY: 1.008 },
               { scaleY: 1.0 },
             ],
           },
           loading: {
-            duration: 11800,
+            duration: 12800,
             keyframes: [
               { scaleY: 1.0 },
-              { scaleY: 1.022 },
+              { scaleY: 1.015 },
               { scaleY: 1.0 },
             ],
           },
         },
         parts: [
           {
-            id: 'body',
-            artworkKey: 'bead:figurine-body',
+            id: 'stand',
+            artworkKey: 'bead:telescope-stand',
           },
           {
-            id: 'head',
-            artworkKey: 'bead:figurine-head',
-            transformOrigin: '49.1% 45.8%',
+            id: 'tube',
+            artworkKey: 'bead:telescope-tube',
+            // Exact tripod mount axle center inside 286x249 (col 14, row 12 -> 147.4, 129.0)
+            transformOrigin: '51.5% 51.8%',
             idle: {
-              duration: 16400,
+              duration: 17600,
               keyframes: [
                 { rotate: -2.6 },
                 { rotate: 3.0 },
@@ -1539,77 +1565,78 @@ export const CHAT_AMBIENT_BACKDROP_PROFILES: Readonly<
               ],
             },
             loading: {
-              duration: 9400,
+              duration: 10000,
               keyframes: [
-                { rotate: -4.8 },
-                { rotate: 5.2 },
+                { rotate: -4.6 },
+                { rotate: 5.0 },
                 { rotate: 0 },
-                { rotate: -4.8 },
+                { rotate: -4.6 },
               ],
             },
           },
         ],
       },
       {
-        id: 'figurine-cube',
+        id: 'ringed-planet',
         role: 'secondary',
-        anchor: 'bottom-right',
-        x: '21.5%',
-        y: '39%',
-        size: { widthRatio: 0.048, minWidth: 38, maxWidth: 58, aspectRatio: 1 },
+        anchor: 'top-left',
+        x: '5%',
+        y: '13%',
+        size: { widthRatio: 0.16, minWidth: 112, maxWidth: 192, aspectRatio: 258 / 152 },
         fit: 'contain',
         mobileVisible: true,
         parts: [
           {
-            id: 'cube',
-            artworkKey: 'bead:figurine-cube',
+            id: 'planet',
+            artworkKey: 'bead:ringed-planet',
             transformOrigin: '50% 50%',
             idle: {
-              duration: 15200,
+              duration: 21600,
               keyframes: [
-                { translateY: 6, rotate: -6, opacity: 0.72 },
-                { translateY: -8, rotate: 6, opacity: 1 },
-                { translateY: 6, rotate: -6, opacity: 0.72 },
+                { translateY: 5, rotate: -1.8, opacity: 0.8 },
+                { translateY: -6, rotate: 1.8, opacity: 1 },
+                { translateY: 5, rotate: -1.8, opacity: 0.8 },
               ],
             },
             loading: {
-              duration: 8800,
+              duration: 12400,
               keyframes: [
-                { translateY: 10, rotate: -12, opacity: 0.64 },
-                { translateY: -12, rotate: 12, opacity: 1 },
-                { translateY: 10, rotate: -12, opacity: 0.64 },
+                { translateY: 8, rotate: -3.2, opacity: 0.72 },
+                { translateY: -10, rotate: 3.2, opacity: 1 },
+                { translateY: 8, rotate: -3.2, opacity: 0.72 },
               ],
             },
           },
         ],
       },
       {
-        id: 'desk-blocks',
+        id: 'crescent-moon',
         role: 'secondary',
-        anchor: 'top-left',
-        x: '5%',
-        y: '14%',
-        size: { widthRatio: 0.115, minWidth: 82, maxWidth: 136, aspectRatio: 140 / 120 },
+        anchor: 'bottom-left',
+        x: '6%',
+        y: '18%',
+        size: { widthRatio: 0.1, minWidth: 76, maxWidth: 122, aspectRatio: 166 / 138 },
         fit: 'contain',
         mobileVisible: false,
         parts: [
           {
-            id: 'blocks',
-            artworkKey: 'bead:desk-blocks',
+            id: 'moon',
+            artworkKey: 'bead:crescent-moon',
+            transformOrigin: '50% 50%',
             idle: {
-              duration: 22000,
+              duration: 24200,
               keyframes: [
-                { translateY: 3, opacity: 0.74 },
-                { translateY: -4, opacity: 1 },
-                { translateY: 3, opacity: 0.74 },
+                { translateY: 4, rotate: -1.6, opacity: 0.74 },
+                { translateY: -5, rotate: 1.6, opacity: 1 },
+                { translateY: 4, rotate: -1.6, opacity: 0.74 },
               ],
             },
             loading: {
-              duration: 12800,
+              duration: 13800,
               keyframes: [
-                { translateY: 5, opacity: 0.68 },
-                { translateY: -6, opacity: 1 },
-                { translateY: 5, opacity: 0.68 },
+                { translateY: 7, rotate: -2.8, opacity: 0.66 },
+                { translateY: -8, rotate: 2.8, opacity: 1 },
+                { translateY: 7, rotate: -2.8, opacity: 0.66 },
               ],
             },
           },
@@ -2110,7 +2137,7 @@ const KEYWORD_AFFINITY_SCORES: Readonly<Record<string, SceneBonusMap>> = Object.
   ultra: { 'mist-peaks': 2 },
   max: { 'mist-peaks': 1 },
 
-  // desk-figurine: coding / studio / orbital / mechanical companion
+  // desk-figurine (brass observatory): coding / studio / orbital / precision instrument imagery
   coder: { 'desk-figurine': 4 },
   code: { 'desk-figurine': 4 },
   codex: { 'desk-figurine': 4 },

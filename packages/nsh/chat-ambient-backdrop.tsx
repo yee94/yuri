@@ -364,7 +364,7 @@ function SceneElementView(props: {
     </Each>
   );
 
-  // Parent rig container ensures articulated child parts (e.g. whale tail/fin, figurine head,
+  // Parent rig container ensures articulated child parts (e.g. whale tail/fin, telescope tube,
   // wind-chime paper strip) always inherit the exact same parent motion and never detach.
   const riggedContent = () => {
     const rig = el().rigMotion;

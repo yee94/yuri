@@ -269,4 +269,29 @@ describe('chatAmbientBackdrop', () => {
     expect(shouldRealignChatAmbientBackdropForModel('desk-figurine', { modelID: 'deepseek-v4.1-flash' })).toBe(true);
     expect(shouldRealignChatAmbientBackdropForModel('desk-figurine', { modelID: 'plain-model-v1' })).toBe(false);
   });
+
+  it('renders the redesigned brass observatory telescope scene under the persisted desk-figurine slot with zero overlapping rig beads', () => {
+    const profile = CHAT_AMBIENT_BACKDROP_PROFILES['desk-figurine'];
+    expect(profile.elements.map(el => el.id)).toEqual([
+      'observatory-telescope',
+      'ringed-planet',
+      'crescent-moon',
+    ]);
+
+    const hero = profile.elements[0]!;
+    expect(hero.parts.map(p => p.id)).toEqual(['stand', 'tube']);
+    expect(hero.parts[1]!.transformOrigin).toBeDefined();
+
+    const standSvg = buildChatAmbientArtworkSvg('desk-figurine', 'bead:telescope-stand', true);
+    const tubeSvg = buildChatAmbientArtworkSvg('desk-figurine', 'bead:telescope-tube', true);
+    const extractCoords = (svg: string) =>
+      new Set(Array.from(svg.matchAll(/<circle cx="([^"]+)" cy="([^"]+)"/g), m => `${m[1]},${m[2]}`));
+    const standCoords = extractCoords(standSvg);
+    const tubeCoords = extractCoords(tubeSvg);
+    expect(standCoords.size).toBeGreaterThan(40);
+    expect(tubeCoords.size).toBeGreaterThan(60);
+    for (const coord of tubeCoords) {
+      expect(standCoords.has(coord)).toBe(false);
+    }
+  });
 });
