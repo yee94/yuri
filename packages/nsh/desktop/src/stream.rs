@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -71,16 +71,34 @@ impl SseParser {
     }
 }
 
-fn shared_sse_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .build();
-        config.into()
-    })
+const SSE_REMOTE_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn build_sse_agent() -> Arc<ureq::Agent> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .build();
+    Arc::new(config.into())
+}
+
+fn sse_agent_slot() -> &'static RwLock<Arc<ureq::Agent>> {
+    static AGENT: OnceLock<RwLock<Arc<ureq::Agent>>> = OnceLock::new();
+    AGENT.get_or_init(|| RwLock::new(build_sse_agent()))
+}
+
+fn shared_sse_agent() -> Arc<ureq::Agent> {
+    sse_agent_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn reset_shared_sse_agent() {
+    let mut guard = sse_agent_slot()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = build_sse_agent();
 }
 
 fn is_urgent_sse_payload(data: &str) -> bool {
@@ -273,10 +291,13 @@ pub fn spawn_event_stream(
                         let mut batch: Vec<String> = Vec::with_capacity(max_batch);
                         let mut flush_tick = tokio::time::interval(flush_interval);
                         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        let is_remote = connection.id != "local";
+                        let mut idle_deadline = tokio::time::Instant::now() + SSE_REMOTE_READ_IDLE_TIMEOUT;
                         loop {
                             tokio::select! {
                                 maybe_chunk = chunk_rx.recv() => {
                                     let Some(chunk) = maybe_chunk else { break; };
+                                    idle_deadline = tokio::time::Instant::now() + SSE_REMOTE_READ_IDLE_TIMEOUT;
                                     let mut urgent = false;
                                     parser.push(&chunk, |data| {
                                         if is_urgent_sse_payload(&data) {
@@ -291,10 +312,15 @@ pub fn spawn_event_stream(
                                 _ = flush_tick.tick(), if !batch.is_empty() => {
                                     flush_batch(&mut batch);
                                 }
+                                _ = tokio::time::sleep_until(idle_deadline), if is_remote => {
+                                    // Half-open TCP after sleep/wake or network switch: gateway sends
+                                    // `: heartbeat` every 15s, so 60s of silence means the socket is dead.
+                                    break;
+                                }
                             }
                         }
                         flush_batch(&mut batch);
-                        let _ = reader_handle.await;
+                        reader_handle.abort();
                         Ok(())
                     }
                     Ok(Ok(401 | 403)) => {

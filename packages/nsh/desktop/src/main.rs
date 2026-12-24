@@ -28,6 +28,7 @@ mod ssh;
 mod store;
 mod stream;
 mod system_proxy;
+mod system_resume;
 mod text_field_alignment;
 mod tts_media;
 mod view_export;

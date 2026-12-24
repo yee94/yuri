@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,6 +21,16 @@ use url::Url;
 use crate::store::RelayConfiguration;
 
 const MAX_PAYLOAD: usize = 65_526;
+const RELAY_PING_INTERVAL: Duration = Duration::from_secs(20);
+const RELAY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+const RELAY_STALE_TIMEOUT_RESET_MS: u64 = 15_000;
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 struct KeyLen64;
 impl KeyType for KeyLen64 {
@@ -252,7 +263,28 @@ pub(crate) struct TunnelInner {
     outbound: mpsc::UnboundedSender<(u8, u32, Vec<u8>)>,
     streams: Arc<Mutex<HashMap<u32, StreamEntry>>>,
     next_id: Mutex<u32>,
+    last_rx_ms: Arc<AtomicU64>,
+    dead: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
+}
+
+async fn drain_streams(streams: &Arc<Mutex<HashMap<u32, StreamEntry>>>, reason: &str) {
+    let mut map = streams.lock().await;
+    for (_, entry) in map.drain() {
+        match entry {
+            StreamEntry::Http { done, .. } => {
+                if let Some(tx) = done {
+                    let _ = tx.send(Err(reason.to_owned()));
+                }
+            }
+            StreamEntry::Ws { open, tx, .. } => {
+                if let Some(o) = open {
+                    let _ = o.send(Err(reason.to_owned()));
+                }
+                let _ = tx.send(RelayWsMessage::Closed(1006));
+            }
+        }
+    }
 }
 
 impl Drop for TunnelInner {
@@ -303,10 +335,41 @@ impl RelayTunnel {
     }
 
     pub async fn close(&self) {
-        let mut guard = self.inner.lock().await;
-        if let Some(active) = guard.take() {
+        let active = {
+            let mut guard = self.inner.lock().await;
+            guard.take()
+        };
+        if let Some(active) = active {
+            active.dead.store(true, Ordering::Release);
             active.task.abort();
+            drain_streams(&active.streams, "relay_disconnected").await;
         }
+    }
+
+    async fn invalidate_inner(&self, target: &Arc<TunnelInner>) {
+        let removed = {
+            let mut guard = self.inner.lock().await;
+            if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, target)) {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(active) = removed {
+            active.dead.store(true, Ordering::Release);
+            active.task.abort();
+            drain_streams(&active.streams, "relay_disconnected").await;
+        }
+    }
+
+    /// Force-close any stale half-open WebSocket tunnel (e.g. after system wake or network change)
+    /// and proactively establish a fresh tunnel in the background.
+    pub fn reset_and_warmup(&self, rt: &tokio::runtime::Handle) {
+        let tunnel = self.clone();
+        rt.spawn(async move {
+            tunnel.close().await;
+            let _ = tunnel.ensure_connected().await;
+        });
     }
 
     async fn ensure_connected(&self) -> Result<Arc<TunnelInner>, String> {
@@ -315,6 +378,7 @@ impl RelayTunnel {
             let guard = self.inner.lock().await;
             if let Some(active) = guard.as_ref()
                 && !active.task.is_finished()
+                && !active.dead.load(Ordering::Acquire)
             {
                 return Ok(active.clone());
             }
@@ -327,6 +391,7 @@ impl RelayTunnel {
             let guard = self.inner.lock().await;
             if let Some(active) = guard.as_ref()
                 && !active.task.is_finished()
+                && !active.dead.load(Ordering::Acquire)
             {
                 return Ok(active.clone());
             }
@@ -402,12 +467,17 @@ impl RelayTunnel {
         let streams_bg = streams.clone();
         let out_tx_pong = out_tx.clone();
         let (mut encryptor, mut decryptor) = crypto.into_parts();
+        let last_rx_ms = Arc::new(AtomicU64::new(now_epoch_ms()));
+        let last_rx_bg = Arc::clone(&last_rx_ms);
+        let dead = Arc::new(AtomicBool::new(false));
+        let dead_bg = Arc::clone(&dead);
 
         let task = tokio::spawn(async move {
+            let (writer_done_tx, mut writer_done_rx) = oneshot::channel::<()>();
             let writer = tokio::spawn(async move {
                 let mut ping_interval = tokio::time::interval_at(
-                    tokio::time::Instant::now() + Duration::from_secs(30),
-                    Duration::from_secs(30),
+                    tokio::time::Instant::now() + RELAY_PING_INTERVAL,
+                    RELAY_PING_INTERVAL,
                 );
                 loop {
                     tokio::select! {
@@ -456,11 +526,22 @@ impl RelayTunnel {
                         }
                     }
                 }
+                let _ = writer_done_tx.send(());
             });
 
-            while let Some(msg) = stream.next().await {
+            loop {
+                let msg = tokio::select! {
+                    _ = &mut writer_done_rx => break,
+                    res = tokio::time::timeout(RELAY_READ_IDLE_TIMEOUT, stream.next()) => {
+                        match res {
+                            Ok(Some(msg)) => msg,
+                            Ok(None) | Err(_) => break,
+                        }
+                    }
+                };
                 match msg {
                     Ok(Message::Binary(bytes)) => {
+                        last_rx_bg.store(now_epoch_ms(), Ordering::Relaxed);
                         let Ok(frame) = decryptor.decrypt(&bytes) else { break };
                         if frame.len() < 5 {
                             break;
@@ -635,39 +716,30 @@ impl RelayTunnel {
                             }
                         }
                     }
-                    Ok(Message::Text(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {}
+                    Ok(Message::Text(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {
+                        last_rx_bg.store(now_epoch_ms(), Ordering::Relaxed);
+                    }
                     _ => break,
                 }
             }
 
+            dead_bg.store(true, Ordering::Release);
             writer.abort();
-            let mut map = streams_bg.lock().await;
-            for (_, entry) in map.drain() {
-                match entry {
-                    StreamEntry::Http { done, .. } => {
-                        if let Some(tx) = done {
-                            let _ = tx.send(Err("relay_disconnected".to_owned()));
-                        }
-                    }
-                    StreamEntry::Ws { open, tx, .. } => {
-                        if let Some(o) = open {
-                            let _ = o.send(Err("relay_disconnected".to_owned()));
-                        }
-                        let _ = tx.send(RelayWsMessage::Closed(1006));
-                    }
-                }
-            }
+            drain_streams(&streams_bg, "relay_disconnected").await;
         });
 
         let inner = Arc::new(TunnelInner {
             outbound: out_tx,
             streams,
             next_id: Mutex::new(1),
+            last_rx_ms,
+            dead,
             task,
         });
         let mut guard = self.inner.lock().await;
         if let Some(existing) = guard.as_ref()
             && !existing.task.is_finished()
+            && !existing.dead.load(Ordering::Acquire)
         {
             inner.task.abort();
             return Ok(existing.clone());
@@ -684,26 +756,6 @@ impl RelayTunnel {
         body: Option<Vec<u8>>,
         timeout_secs: u64,
     ) -> Result<RelayHttpResponse, String> {
-        let inner = self.ensure_connected().await?;
-        let id = {
-            let mut n = inner.next_id.lock().await;
-            let cur = *n;
-            *n = cur.wrapping_add(2);
-            cur
-        };
-        let (tx, rx) = oneshot::channel();
-        inner.streams.lock().await.insert(
-            id,
-            StreamEntry::Http {
-                status: None,
-                headers: HashMap::new(),
-                gzip: false,
-                body: Vec::new(),
-                on_head: None,
-                on_chunk: None,
-                done: Some(tx),
-            },
-        );
         let (pathname, query_str) = split_path_and_query(path);
         let mut head_obj = serde_json::Map::new();
         head_obj.insert("method".into(), json!(method));
@@ -715,22 +767,57 @@ impl RelayTunnel {
         }
         let head = Value::Object(head_obj).to_string().into_bytes();
 
-        inner
-            .outbound
-            .send((1, id, head))
-            .map_err(|_| "relay_closed".to_owned())?;
+        // Retry connect once if the cached tunnel died before the first frame entered its queue.
+        let (inner, id, rx) = {
+            let mut attempt = 0u8;
+            loop {
+                let inner = self.ensure_connected().await?;
+                let id = {
+                    let mut n = inner.next_id.lock().await;
+                    let cur = *n;
+                    *n = cur.wrapping_add(2);
+                    cur
+                };
+                let (tx, rx) = oneshot::channel();
+                inner.streams.lock().await.insert(
+                    id,
+                    StreamEntry::Http {
+                        status: None,
+                        headers: HashMap::new(),
+                        gzip: false,
+                        body: Vec::new(),
+                        on_head: None,
+                        on_chunk: None,
+                        done: Some(tx),
+                    },
+                );
+                if inner.outbound.send((1, id, head.clone())).is_err() {
+                    inner.streams.lock().await.remove(&id);
+                    self.invalidate_inner(&inner).await;
+                    if attempt == 0 {
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err("relay_closed".to_owned());
+                }
+                break (inner, id, rx);
+            }
+        };
+
         if let Some(data) = body {
             for chunk in data.chunks(MAX_PAYLOAD) {
-                inner
-                    .outbound
-                    .send((2, id, chunk.to_vec()))
-                    .map_err(|_| "relay_closed".to_owned())?;
+                if inner.outbound.send((2, id, chunk.to_vec())).is_err() {
+                    inner.streams.lock().await.remove(&id);
+                    self.invalidate_inner(&inner).await;
+                    return Err("relay_closed".to_owned());
+                }
             }
         }
-        inner
-            .outbound
-            .send((4, id, Vec::new()))
-            .map_err(|_| "relay_closed".to_owned())?;
+        if inner.outbound.send((4, id, Vec::new())).is_err() {
+            inner.streams.lock().await.remove(&id);
+            self.invalidate_inner(&inner).await;
+            return Err("relay_closed".to_owned());
+        }
 
         let result = if timeout_secs == 0 {
             Some(rx.await)
@@ -746,6 +833,11 @@ impl RelayTunnel {
             None => {
                 inner.streams.lock().await.remove(&id);
                 let _ = inner.outbound.send((5, id, Vec::new()));
+                if now_epoch_ms().saturating_sub(inner.last_rx_ms.load(Ordering::Relaxed))
+                    >= RELAY_STALE_TIMEOUT_RESET_MS
+                {
+                    self.invalidate_inner(&inner).await;
+                }
                 Err("relay_timeout".to_owned())
             }
         }
@@ -1003,6 +1095,8 @@ mod tests {
             outbound: tx,
             streams: Arc::new(Mutex::new(HashMap::new())),
             next_id: Mutex::new(1),
+            last_rx_ms: Arc::new(AtomicU64::new(now_epoch_ms())),
+            dead: Arc::new(AtomicBool::new(false)),
             task: tokio::spawn(async {}),
         };
 
@@ -1117,6 +1211,75 @@ mod tests {
         assert_eq!(reply["body"], STANDARD.encode(b"{} "));
         server.await.unwrap();
         tunnel.close().await;
+    }
+
+    #[tokio::test]
+    async fn close_drains_inflight_request_and_subsequent_request_dials_fresh_socket() {
+        let (key, host_enc_pub_jwk) = mock_host_key();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel = RelayTunnel::new(RelayConfiguration {
+            relay_url: format!("ws://{}", listener.local_addr().unwrap()),
+            server_id: "fixture".into(),
+            host_enc_pub_jwk,
+        });
+        let (stalled_tx, stalled_rx) = oneshot::channel::<()>();
+        let (second_dial_tx, second_dial_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            // Connection 1: accept request and intentionally never reply (half-open stall).
+            let (socket1, _) = listener.accept().await.unwrap();
+            let (mut ws1, mut rx1, _tx1) = accept_mock_relay(socket1, key).await;
+            while let Some(Ok(Message::Binary(bytes))) = ws1.next().await {
+                let frame = rx1.decrypt(&bytes).unwrap();
+                if frame[0] == 4 {
+                    let _ = stalled_tx.send(());
+                    break;
+                }
+            }
+            // Wait for the client to dial a fresh WebSocket after tunnel.close().
+            let (socket2, _) = listener.accept().await.unwrap();
+            let mut ws2 = accept_async(socket2).await.unwrap();
+            if let Some(Ok(Message::Text(hello))) = ws2.next().await {
+                let v: Value = serde_json::from_str(&hello).unwrap();
+                assert_eq!(v["t"], "hello");
+                let _ = second_dial_tx.send(());
+            }
+            let _ = ws2.close(None).await;
+            drop(ws1);
+        });
+
+        let req_tunnel = tunnel.clone();
+        let inflight = tokio::spawn(async move {
+            req_tunnel
+                .request("/api/session/s/prompt", "POST", HashMap::new(), Some(b"{}".to_vec()), 30)
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), stalled_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // System resume closes the stalled tunnel -> in-flight request fails immediately with relay_disconnected.
+        tunnel.close().await;
+        let res = tokio::time::timeout(Duration::from_secs(3), inflight)
+            .await
+            .unwrap()
+            .unwrap();
+        let err = match res {
+            Err(e) => e,
+            Ok(_) => panic!("expected relay_disconnected error"),
+        };
+        assert_eq!(err, "relay_disconnected");
+
+        // Next request must dial a brand new WebSocket connection instead of reusing the closed tunnel.
+        let _ = tunnel
+            .request("/health", "GET", HashMap::new(), None, 3)
+            .await;
+        tokio::time::timeout(Duration::from_secs(3), second_dial_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        server.await.unwrap();
     }
 
     #[cfg(target_os = "macos")]

@@ -67,6 +67,7 @@ import { createChangesOwner, matchGitRelevantRuntimeEvent, workspaceChangesDirec
 import {
   computeMultiRepoSectionLayouts,
   createInitialMultiRepoAccordionState,
+  expandDiscoveredSubRepositories,
   focusMultiRepoSection,
   reconcileInitialMultiRepoExpansion,
   resolveDesktopGitWorkspaceDirectories,
@@ -328,6 +329,7 @@ function DesktopSingleRepoGitChanges(props: {
   directory: string;
   remote?: RemoteRuntimeTarget;
   visible?: () => boolean;
+  onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void;
 }) {
   const { desktopBumpGitStatus, desktopOpenFileDiff, desktopState } = useDesktopWindowActions();
   const alive = createActive(undefined, false);
@@ -339,6 +341,12 @@ function DesktopSingleRepoGitChanges(props: {
     { kind: 'workspace', directory: props.directory, ...(props.remote ? { remote: props.remote } : {}) },
     alive,
   );
+  if (props.onSubRepositories) {
+    effect(() => {
+      const subs = owner.state().subRepositories;
+      if (subs.length > 0) untracked(() => props.onSubRepositories?.(props.directory, subs));
+    });
+  }
 
   // Track external gitStatusRevision bumps vs. self-initiated bumps so we never
   // double-refetch our own reader, and defer hidden refreshes until visible again.
@@ -457,6 +465,7 @@ function DesktopMultiRepoGitChanges(props: {
   directories: readonly string[];
   remote?: RemoteRuntimeTarget;
   visible?: () => boolean;
+  onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void;
 }) {
   const { desktopBumpGitStatus, desktopOpenFileDiff, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
@@ -476,6 +485,14 @@ function DesktopMultiRepoGitChanges(props: {
       ),
     ]),
   );
+  if (props.onSubRepositories) {
+    effect(() => {
+      for (const [dir, owner] of owners) {
+        const subs = owner.state().subRepositories;
+        if (subs.length > 0) untracked(() => props.onSubRepositories?.(dir, subs));
+      }
+    });
+  }
 
   let lastSeenGitRev = untracked(desktopState.gitStatusRevision);
   let lastSeenRevalidateRev = untracked(desktopState.gitRevalidateRevision);
@@ -847,23 +864,47 @@ export function DesktopGitDirectoryChanges(props: {
   remote?: RemoteRuntimeTarget;
   visible?: () => boolean;
 }) {
-  const directories = workspaceChangesDirectories(props.directory, props.workspaceDirectories);
-  if (directories.length > 1) {
-    return (
-      <DesktopMultiRepoGitChanges
-        directory={props.directory}
-        directories={directories}
-        remote={props.remote}
-        visible={props.visible}
-      />
-    );
-  }
+  const baseDirectories = workspaceChangesDirectories(props.directory, props.workspaceDirectories);
+  const baseSet = new Set(baseDirectories);
+  const discovered = signal<ReadonlyMap<string, readonly string[]>>(new Map());
+  const directories = computed(() => {
+    const subs = discovered();
+    return subs.size > 0 ? expandDiscoveredSubRepositories(baseDirectories, subs) : baseDirectories;
+  });
+  const onSubRepositories = (dir: string, subs: readonly string[]) => {
+    if (!subs.length || !baseSet.has(dir)) return;
+    const prev = untracked(discovered);
+    const existing = prev.get(dir);
+    if (existing && existing.length === subs.length && existing.every((v, i) => v === subs[i])) return;
+    const next = new Map(prev);
+    next.set(dir, [...subs]);
+    discovered.set(next);
+  };
   return (
-    <DesktopSingleRepoGitChanges
-      directory={directories[0] ?? props.directory}
-      remote={props.remote}
-      visible={props.visible}
-    />
+    <Each of={[directories()]} key={dirs => JSON.stringify(dirs)}>
+      {dirsAccessor => {
+        const dirs = untracked(dirsAccessor);
+        if (dirs.length > 1 || untracked(discovered).size > 0) {
+          return (
+            <DesktopMultiRepoGitChanges
+              directory={props.directory}
+              directories={dirs}
+              remote={props.remote}
+              visible={props.visible}
+              onSubRepositories={onSubRepositories}
+            />
+          );
+        }
+        return (
+          <DesktopSingleRepoGitChanges
+            directory={dirs[0] ?? props.directory}
+            remote={props.remote}
+            visible={props.visible}
+            onSubRepositories={onSubRepositories}
+          />
+        );
+      }}
+    </Each>
   );
 }
 

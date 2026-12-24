@@ -201,11 +201,13 @@ struct SshInner {
 }
 
 type CredentialsRefreshCallback = Arc<dyn Fn(&SshHostConfig, &str, &str) + Send + Sync>;
+type UnexpectedExitCallback = Arc<dyn Fn(String) + Send + Sync>;
 
 pub struct SshManager {
     path: PathBuf,
     host_channel: Option<HostChannel>,
     on_credentials_refreshed: Mutex<Option<CredentialsRefreshCallback>>,
+    on_unexpected_exit: Mutex<Option<UnexpectedExitCallback>>,
     inner: Mutex<SshInner>,
 }
 
@@ -2407,6 +2409,7 @@ impl SshManager {
             path,
             host_channel,
             on_credentials_refreshed: Mutex::new(None),
+            on_unexpected_exit: Mutex::new(None),
             inner: Mutex::new(SshInner {
                 hosts: loaded.hosts,
                 statuses,
@@ -2423,6 +2426,43 @@ impl SshManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *guard = Some(handler);
+    }
+
+    pub fn set_unexpected_exit_handler(&self, handler: UnexpectedExitCallback) {
+        let mut guard = self
+            .on_unexpected_exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(handler);
+    }
+
+    fn notify_unexpected_exit(&self, host_id: &str) {
+        let handler = self
+            .on_unexpected_exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = handler {
+            cb(host_id.to_owned());
+        }
+    }
+
+    pub fn is_disconnected(&self, id: &str) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .statuses
+            .get(id)
+            .is_none_or(|st| st.phase == SshConnectionPhase::Disconnected)
+    }
+
+    pub fn active_or_errored_host_ids(&self) -> Vec<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .statuses
+            .iter()
+            .filter(|(_, st)| st.phase != SshConnectionPhase::Disconnected)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     fn notify_credentials_refreshed(&self, cfg: &SshHostConfig, local_url: &str, token: &str) {
@@ -2962,6 +3002,7 @@ impl SshManager {
                                 st.error = Some(last_err);
                             }
                         });
+                        mgr.notify_unexpected_exit(&host_id);
                     }
                 })
                 .ok();

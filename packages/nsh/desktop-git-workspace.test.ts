@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
   computeMultiRepoSectionLayouts,
   createInitialMultiRepoAccordionState,
+  expandDiscoveredSubRepositories,
   focusMultiRepoSection,
   reconcileInitialMultiRepoExpansion,
   resolveDesktopGitWorkspaceDirectories,
@@ -305,5 +306,25 @@ describe('multi-repo collapsible accordion state and layout', () => {
       expect(layouts.get(dir)?.expanded).toBe(false);
       expect(layouts.get(dir)?.fillsRemainingSpace).toBe(false);
     }
+  });
+
+  test('expandDiscoveredSubRepositories replaces non-Git parents with depth-1 child repos while preserving Git roots and order', () => {
+    expect(
+      expandDiscoveredSubRepositories(
+        ['/workspace/feature'],
+        new Map([['/workspace/feature', ['/workspace/feature/repo-a', '/workspace/feature/repo-b']]]),
+      ),
+    ).toEqual(['/workspace/feature/repo-a', '/workspace/feature/repo-b']);
+
+    // Multi-path workspace mixes a non-Git parent and a direct Git repo; deduplicates overlaps.
+    expect(
+      expandDiscoveredSubRepositories(
+        ['/workspace/feature/', '/workspace/standalone', '/workspace/feature/repo-a'],
+        new Map([['/workspace/feature', ['/workspace/feature/repo-a/', '/workspace/feature/repo-b']]]),
+      ),
+    ).toEqual(['/workspace/feature/repo-a', '/workspace/feature/repo-b', '/workspace/standalone']);
+
+    // Plain Git directory with no sub-repos stays unchanged.
+    expect(expandDiscoveredSubRepositories(['/workspace/standalone'], new Map())).toEqual(['/workspace/standalone']);
   });
 });

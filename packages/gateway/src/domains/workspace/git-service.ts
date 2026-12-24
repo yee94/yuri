@@ -16,7 +16,66 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 const DIFF_STATS_MAX_FILES = 500;
 const UNTRACKED_STATS_MAX_BYTES = 1024 * 1024;
 const UNTRACKED_STATS_CONCURRENCY = 16;
+const SUB_REPO_SCAN_MAX_ENTRIES = 256;
+const SUB_REPO_MAX_RESULTS = 32;
+const SUB_REPO_GITFILE_MAX_BYTES = 4096;
+const SUB_REPO_SKIP_NAMES = new Set(['node_modules']);
 const HASH = /^[0-9a-fA-F]{7,40}$/;
+
+async function hasGitMarker(directory: string): Promise<boolean> {
+  const dotGit = path.join(directory, '.git');
+  const stat = await fsp.stat(dotGit).catch(() => null);
+  if (!stat) return false;
+  if (stat.isDirectory()) {
+    return fsp.access(path.join(dotGit, 'HEAD')).then(() => true, () => false);
+  }
+  if (stat.isFile() && stat.size > 0 && stat.size <= SUB_REPO_GITFILE_MAX_BYTES) {
+    const raw = await fsp.readFile(dotGit, 'utf8').catch(() => '');
+    return /^gitdir:\s*\S+/i.test(raw.trim());
+  }
+  return false;
+}
+
+/**
+ * Bounded, non-recursive depth-1 scan for immediate child Git repositories under a
+ * non-Git parent directory. Never descends into grandchildren; callers only invoke
+ * this after confirming `directory` itself is not a Git repository (nearest-first).
+ */
+export async function discoverSubRepositories(directory: string): Promise<string[]> {
+  const entries = await fsp.readdir(directory, { withFileTypes: true }).catch(() => null);
+  if (!entries?.length) return [];
+
+  const canonicalParent = await canonicalize(directory);
+  const seenCanonical = new Set<string>([canonicalParent]);
+  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+  const results: string[] = [];
+  let inspected = 0;
+
+  for (const entry of sorted) {
+    if (entry.name.startsWith('.') || SUB_REPO_SKIP_NAMES.has(entry.name)) continue;
+    const isDir = entry.isDirectory();
+    const isSymlink = !isDir && entry.isSymbolicLink();
+    if (!isDir && !isSymlink) continue;
+
+    inspected += 1;
+    if (inspected > SUB_REPO_SCAN_MAX_ENTRIES) break;
+
+    const child = path.join(directory, entry.name);
+    if (isSymlink) {
+      const targetStat = await fsp.stat(child).catch(() => null);
+      if (!targetStat?.isDirectory()) continue;
+    }
+    if (!(await hasGitMarker(child))) continue;
+
+    const canonicalChild = await canonicalize(child);
+    if (seenCanonical.has(canonicalChild) || isWithin(canonicalChild, canonicalParent)) continue;
+    seenCanonical.add(canonicalChild);
+    results.push(child);
+    if (results.length >= SUB_REPO_MAX_RESULTS) break;
+  }
+
+  return results;
+}
 
 function countTextLines(buffer: Buffer): number {
   if (!buffer.length || buffer.subarray(0, 8000).includes(0)) return 0;
@@ -185,7 +244,17 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     const dirStat = await fsp.stat(directory).catch(() => null);
     if (!dirStat?.isDirectory()) return { isGitRepository: false as const, files: [], branch: null, ahead: 0, behind: 0 };
     const fast = await Effect.runPromise(native.gitStatusFast(directory));
-    if (!fast.isGitRepository) return { isGitRepository: false as const, files: [], branch: null, ahead: 0, behind: 0 };
+    if (!fast.isGitRepository) {
+      const subRepositories = light ? [] : await discoverSubRepositories(directory);
+      return {
+        isGitRepository: false as const,
+        files: [],
+        branch: null,
+        ahead: 0,
+        behind: 0,
+        ...(subRepositories.length > 0 ? { subRepositories } : {}),
+      };
+    }
     const root = await canonicalize(await repoRoot(directory));
     const scope = path.relative(root, await canonicalize(directory)).split(path.sep).join('/');
     const inScope = (file: string) => !scope || file === scope || file.startsWith(`${scope}/`);
@@ -511,6 +580,13 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     }));
     get('primary-root', async (directory) => ({ root: await primaryRoot(directory) }));
     get('toplevel', async (directory) => ({ root: await repoRoot(directory) }));
+    get('repositories', async (directory) => {
+      const dirStat = await fsp.stat(directory).catch(() => null);
+      if (!dirStat?.isDirectory()) return { isGitRepository: false, repositories: [] as string[] };
+      const isRepo = (await Effect.runPromise(native.gitStatusFast(directory))).isGitRepository;
+      if (isRepo) return { isGitRepository: true, repositories: [directory] };
+      return { isGitRepository: false, repositories: await discoverSubRepositories(directory) };
+    });
     router.get('/api/git/discover', route(async (ctx) => {
       const directories = ctx.query.getAll('directories').filter(Boolean).slice(0, 200);
       if (!directories.length) throw fail(400, 'validation_error', 'directories parameter is required');

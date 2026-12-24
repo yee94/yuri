@@ -33,6 +33,7 @@ import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
   report,
+  resumeChatOperations,
   type ActiveHostRuntime,
   type CapturedHostOperation,
   type NotificationCatalogState,
@@ -292,7 +293,8 @@ type InternalHostEntry = {
   readonly streamKey: string;
   isActive: () => boolean;
   syncFromPool: (connection: Connection | null, lease: RuntimeScope | null) => void;
-  recoverTransport: () => void;
+  recoverTransport: (options?: { force?: boolean }) => void;
+  markTransportOffline: () => void;
   handleEvent: (event: RuntimeEvent, envelope: Row) => void;
   handleDisconnected: (envelope: Row) => void;
   dispose: () => void;
@@ -328,6 +330,7 @@ function createDesktopHostPool() {
   let stopDisconnectedListener: (() => void) | undefined;
   let stopVoiceSettingsListener: (() => void) | undefined;
   let stopSshStatusListener: (() => void) | undefined;
+  let stopSystemResumeListener: (() => void) | undefined;
 
   function resolveTargetEntry(envelope: Row): InternalHostEntry | undefined {
     const expected = runtimeScopeFrom(envelope.expectedHost);
@@ -408,6 +411,10 @@ function createDesktopHostPool() {
           : `ssh:${hostId}`;
       const entry = entries.get(connId);
       if (!entry || !entry.isActive()) return;
+      if (data.phase === 'error' || data.phase === 'disconnected') {
+        entry.markTransportOffline();
+        return;
+      }
       const bg = record(data.backgroundUpdate);
       const upgraded = bg.state === 'succeeded';
       const reconnectedWhileOffline =
@@ -419,11 +426,40 @@ function createDesktopHostPool() {
           applyPoolSnapshot(snap);
           const nextEntry = entries.get(connId);
           if (nextEntry && untracked(nextEntry.instance.epoch) === prevEpoch) {
-            nextEntry.recoverTransport();
+            nextEntry.recoverTransport({ force: true });
           }
+          resumeChatOperations();
         })
         .catch(() => {
-          entries.get(connId)?.recoverTransport();
+          entries.get(connId)?.recoverTransport({ force: true });
+          resumeChatOperations();
+        });
+    });
+
+    stopSystemResumeListener = host.on('desktop.system.resume', () => {
+      const activeRemoteIds = [...entries.values()]
+        .filter(entry => entry.isActive() && entry.connectionId !== 'local')
+        .map(entry => entry.connectionId);
+      if (!activeRemoteIds.length) return;
+      const prevEpochs = new Map(
+        activeRemoteIds.map(id => [id, untracked(entries.get(id)!.instance.epoch)] as const),
+      );
+      void native<unknown>('connection.list')
+        .then(snap => {
+          applyPoolSnapshot(snap);
+          for (const id of activeRemoteIds) {
+            const nextEntry = entries.get(id);
+            if (nextEntry && nextEntry.isActive() && untracked(nextEntry.instance.epoch) === prevEpochs.get(id)) {
+              nextEntry.recoverTransport({ force: true });
+            }
+          }
+          resumeChatOperations();
+        })
+        .catch(() => {
+          for (const id of activeRemoteIds) {
+            entries.get(id)?.recoverTransport({ force: true });
+          }
+          resumeChatOperations();
         });
     });
   }
@@ -437,11 +473,13 @@ function createDesktopHostPool() {
     stopDisconnectedListener?.();
     stopVoiceSettingsListener?.();
     stopSshStatusListener?.();
+    stopSystemResumeListener?.();
     stopEventListener = undefined;
     stopEventsListener = undefined;
     stopDisconnectedListener = undefined;
     stopVoiceSettingsListener = undefined;
     stopSshStatusListener = undefined;
+    stopSystemResumeListener = undefined;
   }
 
   function applyPoolSnapshot(raw: unknown) {
@@ -1449,17 +1487,45 @@ function createDesktopHostPool() {
       disposed: () => disposed,
     };
 
-    function recoverTransport() {
+    function restartActiveChatStreams(scope: RuntimeScope) {
+      for (const [key, entry] of chatStreams) {
+        if (!entry.subscribers.size) continue;
+        entry.scope = scope;
+        entry.ready = false;
+        entry.started = native<void>('runtime.stream', {
+          key,
+          ownerID: entry.ownerID,
+          expectedHost: scope,
+          path: entry.path,
+          mode: entry.mode,
+        }).catch(error => {
+          if (chatStreams.get(key) === entry) entry.started = undefined;
+          throw error;
+        });
+        void entry.started.catch(() => {});
+      }
+    }
+
+    function markTransportOffline() {
+      if (disposed || refCount <= 0) return;
+      transportOpened = false;
+      connectivityRevision++;
+      globalDisconnected = true;
+      onlineSig.set(false);
+    }
+
+    function recoverTransport(options?: { force?: boolean }) {
       if (disposed || refCount <= 0) return;
       const scope = untracked(runtimeScopeSig);
       if (!scope) {
         void activateAndStart();
         return;
       }
-      if (globalDisconnected || !untracked(onlineSig) || untracked(authExpiredSig)) {
+      if (options?.force || globalDisconnected || !untracked(onlineSig) || untracked(authExpiredSig)) {
         authExpiredSig.set(false);
         const token = ++activationSeq;
         startTransportForScope(scope, token);
+        restartActiveChatStreams(scope);
       } else {
         void refresh().catch(() => {});
       }
@@ -1472,6 +1538,7 @@ function createDesktopHostPool() {
       isActive: () => !disposed && refCount > 0,
       syncFromPool,
       recoverTransport,
+      markTransportOffline,
       handleEvent,
       handleDisconnected,
       dispose,

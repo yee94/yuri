@@ -172,6 +172,7 @@ const BACKGROUND_READ_PREFIXES = [
   '/api/git/check',
   '/api/git/primary-root',
   '/api/git/discover',
+  '/api/git/repositories',
   '/api/git/status',
   '/api/git/worktrees',
   '/api/quota',

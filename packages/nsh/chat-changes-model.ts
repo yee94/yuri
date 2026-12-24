@@ -156,11 +156,15 @@ export function patchLines(patch: string): PatchLine[] {
   });
 }
 
-type ChangesState = { snapshot: ChangesSnapshot | null; statusAuthorityRevision: number; gitRepository: boolean | null; loading: boolean; error: string; path: string; staged: boolean; diff: HistoricalChange | null; diffLoading: boolean; diffError: string; diffUnavailable: boolean; diffTooLarge: boolean };
+type ChangesState = { snapshot: ChangesSnapshot | null; statusAuthorityRevision: number; gitRepository: boolean | null; subRepositories: readonly string[]; loading: boolean; error: string; path: string; staged: boolean; diff: HistoricalChange | null; diffLoading: boolean; diffError: string; diffUnavailable: boolean; diffTooLarge: boolean };
 const emptyDiff = { diff: null as HistoricalChange | null, diffLoading: false, diffError: '', diffUnavailable: false, diffTooLarge: false };
+function parseSubRepositories(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map(entry => entry.trim()))];
+}
 /** A page-owned reader, not a second cache: close/Host/selection fences all awaits. */
 export function createChangesReader(source: ChangesSource, read: ChangesRead, current: () => boolean = () => true, notify: () => void = () => {}) {
-  let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, loading: false, error: '', path: '', staged: false, ...emptyDiff };
+  let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, subRepositories: [], loading: false, error: '', path: '', staged: false, ...emptyDiff };
   let statusSerial = 0, diffSerial = 0;
   const update = (next: Partial<ChangesState>) => { state = { ...state, ...next }; notify(); };
   // A Host that rejects the historical request (400) or no longer has it (404) answers the same on retry.
@@ -183,23 +187,30 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
         else state = { ...state, statusAuthorityRevision: readRevision };
         return false;
       }
+      if (body.isGitRepository === false && typeof body.isClean !== 'boolean') {
+        const subRepositories = parseSubRepositories(body.subRepositories);
+        if (subRepositories.length > 0) {
+          update({ snapshot: null, statusAuthorityRevision: readRevision, gitRepository: false, subRepositories, error: '' });
+          return false;
+        }
+      }
       const snapshot = changesSnapshot(raw);
       const changed = !sameChangesSnapshot(previous, snapshot);
       if (silent && !changed) {
         const synced = snapshot.revision && snapshot.revision !== previous?.revision
           ? { ...previous!, revision: snapshot.revision }
           : previous!;
-        if (state.error) update({ snapshot: synced, statusAuthorityRevision: readRevision, gitRepository: true, error: '' });
-        else state = { ...state, snapshot: synced, statusAuthorityRevision: readRevision, gitRepository: true };
+        if (state.error) update({ snapshot: synced, statusAuthorityRevision: readRevision, gitRepository: true, subRepositories: [], error: '' });
+        else state = { ...state, snapshot: synced, statusAuthorityRevision: readRevision, gitRepository: true, subRepositories: [] };
         return false;
       }
-      update({ snapshot, statusAuthorityRevision: readRevision, gitRepository: true, error: '' });
+      update({ snapshot, statusAuthorityRevision: readRevision, gitRepository: true, subRepositories: [], error: '' });
       return changed;
     } catch (cause) {
       if (valid() && !silent) {
         update({ error: errMsg(cause) });
         // A status error alone never means "not Git" or an empty working tree.
-        try { if (record(await read(`/api/git/check?directory=${enc(source.directory)}`)).isGitRepository === false && valid()) update({ gitRepository: false, snapshot: null, error: '' }); } catch { /* Preserve the original failed status and its prior snapshot. */ }
+        try { if (record(await read(`/api/git/check?directory=${enc(source.directory)}`)).isGitRepository === false && valid()) update({ gitRepository: false, subRepositories: [], snapshot: null, error: '' }); } catch { /* Preserve the original failed status and its prior snapshot. */ }
       }
       return false;
     } finally { if (valid() && !silent) update({ loading: false }); }

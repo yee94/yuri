@@ -1,10 +1,11 @@
-import { cleanup, computed, effect, List, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { cleanup, computed, effect, List, signal, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { NativeChangesSheet } from './chat-changes';
 import type { ChangesGenerationContext } from './chat-changes-generation';
 import type { NativeDiffLayoutPreference } from './chat-changes-layout';
 import type { ChangesSource } from './chat-changes-model';
 import { workspaceChangesDirectories } from './chat-changes-owner';
+import { expandDiscoveredSubRepositories } from './desktop-git-workspace';
 import { createNativeChatStatusPopovers, NativeTaskList, NativeTaskProgress } from './chat-tasks';
 import { summarizeTasks, type NativeTask } from './chat-tasks-model';
 import { createDesktopComposerChanges, type DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
@@ -51,13 +52,49 @@ type Props = {
 
 /** Desktop counterpart of Web `StatusRow`: pending changes on the left, tasks on the right. */
 export function DesktopComposerStatus(props: Props) {
-  const scope = computed(() => ({
-    directory: props.target.directory,
-    directories: workspaceChangesDirectories(props.target.directory, props.workspaceDirectories),
-  }));
+  const baseScope = computed(() => {
+    const directories = workspaceChangesDirectories(props.target.directory, props.workspaceDirectories);
+    return {
+      key: JSON.stringify([epoch(), props.target.directory, directories]),
+      directory: props.target.directory,
+      directories,
+    };
+  });
+  const discovered = signal<{ key: string; map: ReadonlyMap<string, readonly string[]> }>({
+    key: '',
+    map: new Map(),
+  });
+  const scope = computed(() => {
+    const base = baseScope();
+    const cur = discovered();
+    const directories =
+      cur.key === base.key && cur.map.size > 0
+        ? expandDiscoveredSubRepositories(base.directories, cur.map)
+        : base.directories;
+    return { directory: base.directory, directories };
+  });
+  const onSubRepositories = (dir: string, subs: readonly string[]) => {
+    if (!subs.length) return;
+    const base = untracked(baseScope);
+    if (!base.directories.includes(dir)) return;
+    const prev = untracked(discovered);
+    const prevMap = prev.key === base.key ? prev.map : new Map<string, readonly string[]>();
+    const existing = prevMap.get(dir);
+    if (existing && existing.length === subs.length && existing.every((v, i) => v === subs[i])) return;
+    const nextMap = new Map(prevMap);
+    nextMap.set(dir, [...subs]);
+    discovered.set({ key: base.key, map: nextMap });
+  };
   return (
     <Each of={[scope()]} key={s => JSON.stringify([epoch(), s.directory, s.directories])}>
-      {s => <DesktopComposerStatusScope options={props} directory={s().directory} directories={s().directories} />}
+      {s => (
+        <DesktopComposerStatusScope
+          options={props}
+          directory={s().directory}
+          directories={s().directories}
+          onSubRepositories={onSubRepositories}
+        />
+      )}
     </Each>
   );
 }
@@ -123,7 +160,12 @@ function ChangeStats(props: { insertions: number; deletions: number }) {
   );
 }
 
-function DesktopComposerStatusScope(context: { options: Props; directory: string; directories: readonly string[] }) {
+function DesktopComposerStatusScope(context: {
+  options: Props;
+  directory: string;
+  directories: readonly string[];
+  onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void;
+}) {
   const { desktopOpenFileDiff, desktopOpenRightSidebar, desktopState } = useDesktopWindowActions();
   const props = context.options;
   const p = () => desktopPalette();
@@ -141,6 +183,14 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
     writeRevision: () => desktopState.gitStatusRevision(),
     revalidateRevision: () => desktopState.gitRevalidateRevision(),
   });
+  if (context.onSubRepositories) {
+    effect(() => {
+      for (const [dir, owner] of changes.workspace.owners) {
+        const subs = owner.state().subRepositories;
+        if (subs.length > 0) untracked(() => context.onSubRepositories?.(dir, subs));
+      }
+    });
+  }
   if (props.onWorkspaceGitStatus) {
     const publish = props.onWorkspaceGitStatus;
     const handle = { read: changes.workStatusGit };

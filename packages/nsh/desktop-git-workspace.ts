@@ -73,6 +73,30 @@ export function resolveDesktopGitWorkspaceDirectories(input: DesktopGitWorkspace
   return dedupeWorkspaceDirectories(primary, members);
 }
 
+/**
+ * Expands any non-Git directory that discovered depth-1 child Git repositories into
+ * those child repositories, preserving order and deduplicating normalized paths.
+ * Directories that are themselves Git repositories (absent from `subReposByDir`) stay untouched.
+ */
+export function expandDiscoveredSubRepositories(
+  directories: readonly string[],
+  subReposByDir: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of directories) {
+    const subs = subReposByDir.get(dir) ?? subReposByDir.get(normalizeDirectoryKey(dir));
+    const candidates = subs && subs.length > 0 ? subs : [dir];
+    for (const candidate of candidates) {
+      const key = normalizeDirectoryKey(candidate);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      expanded.push(key);
+    }
+  }
+  return expanded;
+}
+
 export type MultiRepoAccordionState = Readonly<{
   expanded: ReadonlySet<string>;
   focusedRepo: string;

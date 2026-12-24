@@ -1825,4 +1825,94 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     releaseA();
     releaseB();
   });
+
+  it('recovers active remote global and chat streams on desktop.system.resume even when online was still true', async () => {
+    const baseMock = createMultiHostMock();
+    hoisted.setCallHandler(baseMock.handler);
+
+    const localRt = desktopHostPool.getOrCreate('local');
+    const remoteRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseLocal = localRt.acquire();
+    const releaseRemote = remoteRt.acquire();
+    await flushMicrotasks(24);
+
+    expect(remoteRt.online()).toBe(true);
+    const scope = remoteRt.runtimeScope()!;
+    const chatStream = remoteRt.acquireChatStream!(scope, '/api/event?directory=%2Fwork', 'sse', 'win-1:chat-1');
+    await chatStream.start();
+    await flushMicrotasks(12);
+
+    const localStreamsBefore = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && (c.body.expectedHost as { hostID?: string })?.hostID === 'local',
+    ).length;
+    const remoteGlobalBefore = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && c.body.key === 'global:ssh:prod',
+    ).length;
+    const remoteChatBefore = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && c.body.key === chatStream.key,
+    ).length;
+
+    // Emit native wake/network resume while ssh:prod still looks online (half-open TCP scenario).
+    hoisted.rt.host.emit('desktop.system.resume', { reason: 'wake' });
+    await flushMicrotasks(24);
+
+    const localStreamsAfter = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && (c.body.expectedHost as { hostID?: string })?.hostID === 'local',
+    ).length;
+    const remoteGlobalAfter = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && c.body.key === 'global:ssh:prod',
+    ).length;
+    const remoteChatAfter = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && c.body.key === chatStream.key,
+    ).length;
+
+    // Local runtime is untouched; remote runtime restarts both global and active chat streams.
+    expect(localStreamsAfter).toBe(localStreamsBefore);
+    expect(remoteGlobalAfter).toBeGreaterThan(remoteGlobalBefore);
+    expect(remoteChatAfter).toBeGreaterThan(remoteChatBefore);
+
+    chatStream.release();
+    releaseLocal();
+    releaseRemote();
+  });
+
+  it('marks active SSH runtime offline on desktop.ssh.status error and recovers when phase returns to connected', async () => {
+    const baseMock = createMultiHostMock();
+    hoisted.setCallHandler(baseMock.handler);
+
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks(24);
+    expect(sshRt.online()).toBe(true);
+
+    // Tunnel drops unexpectedly -> Rust emits phase: 'error'.
+    hoisted.rt.host.emit('desktop.ssh.status', {
+      id: 'prod',
+      phase: 'error',
+      connectionId: 'ssh:prod',
+      error: 'ssh_tunnel_closed',
+      updatedAt: Date.now(),
+    });
+    expect(sshRt.online()).toBe(false);
+
+    const streamsBefore = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && c.body.key === 'global:ssh:prod',
+    ).length;
+
+    // Auto-reconnect brings tunnel back -> Rust emits phase: 'connected'.
+    hoisted.rt.host.emit('desktop.ssh.status', {
+      id: 'prod',
+      phase: 'connected',
+      connectionId: 'ssh:prod',
+      updatedAt: Date.now(),
+    });
+    await flushMicrotasks(24);
+
+    const streamsAfter = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && c.body.key === 'global:ssh:prod',
+    ).length;
+    expect(streamsAfter).toBeGreaterThan(streamsBefore);
+
+    releaseSsh();
+  });
 });

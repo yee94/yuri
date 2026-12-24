@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, platform, safeArea, Scroll, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, platform, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { token } from './appearance-colors';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
@@ -17,6 +17,7 @@ import { epoch } from './state';
 import { nativeChatTextStyle } from './appearance';
 import { nativeChangeLocation, nativeSourceHunks, type ChangesSource, type HistoricalChange } from './chat-changes-model';
 import { createChangesOwner, createWorkspaceChangesOwners, workspaceChangesDirectories } from './chat-changes-owner';
+import { expandDiscoveredSubRepositories } from './desktop-git-workspace';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
 import type { ChangesGenerationContext } from './chat-changes-generation';
 import { isImageFile } from '../ui/src/lib/toolHelpers';
@@ -40,16 +41,43 @@ const ComposerChangeStats = (p: { insertions: number; deletions: number }) => (
 
 /** Same authoritative workspace status and pure summary rules as PendingChangesBar. */
 export function NativeComposerChanges(props: ComposerChangesProps) {
-  const scope = computed(() => ({ directory: props.directory, workspaceDirectories: workspaceChangesDirectories(props.directory, props.workspaceDirectories) }));
-  return <Each of={[scope()]} key={s => JSON.stringify([epoch(), s.directory, s.workspaceDirectories])}>{s => <NativeComposerChangesScope options={props} scope={s()} />}</Each>;
+  const baseScope = computed(() => {
+    const workspaceDirectories = workspaceChangesDirectories(props.directory, props.workspaceDirectories);
+    return { key: JSON.stringify([epoch(), props.directory, workspaceDirectories]), directory: props.directory, workspaceDirectories };
+  });
+  const discovered = signal<{ key: string; map: ReadonlyMap<string, readonly string[]> }>({ key: '', map: new Map() });
+  const scope = computed(() => {
+    const base = baseScope(), cur = discovered();
+    const workspaceDirectories = cur.key === base.key && cur.map.size > 0 ? expandDiscoveredSubRepositories(base.workspaceDirectories, cur.map) : base.workspaceDirectories;
+    return { directory: base.directory, workspaceDirectories };
+  });
+  const onSubRepositories = (dir: string, subs: readonly string[]) => {
+    if (!subs.length) return;
+    const base = untracked(baseScope);
+    if (!base.workspaceDirectories.includes(dir)) return;
+    const prev = untracked(discovered), prevMap = prev.key === base.key ? prev.map : new Map<string, readonly string[]>();
+    const existing = prevMap.get(dir);
+    if (existing && existing.length === subs.length && existing.every((v, i) => v === subs[i])) return;
+    const nextMap = new Map(prevMap); nextMap.set(dir, [...subs]);
+    discovered.set({ key: base.key, map: nextMap });
+  };
+  return <Each of={[scope()]} key={s => JSON.stringify([epoch(), s.directory, s.workspaceDirectories])}>{s => <NativeComposerChangesScope options={props} scope={s()} onSubRepositories={onSubRepositories} />}</Each>;
 }
 
-function NativeComposerChangesScope(context: { options: ComposerChangesProps; scope: { directory: string; workspaceDirectories: readonly string[] } }) {
+function NativeComposerChangesScope(context: { options: ComposerChangesProps; scope: { directory: string; workspaceDirectories: readonly string[] }; onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void }) {
   const props = context.options;
   const [ui, setUi] = createStore({ expanded: false, openedDirectory: null as string | null, pendingFile: null as { directory: string; path: string; staged: boolean } | null });
   const expanded = () => props.expanded ?? ui.expanded(), setExpanded = (open: boolean) => { if (props.expanded === undefined) setUi('expanded', open); props.onExpandedChange?.(open); };
   const current = createActive(() => props.active), workspace = createWorkspaceChangesOwners({ kind: 'workspace', ...context.scope }, current);
   const { directories, owners } = workspace, multi = directories.length > 1, labels = multi ? buildWorkspaceRepoLabels(directories) : null;
+  if (context.onSubRepositories) {
+    effect(() => {
+      for (const [dir, owner] of owners) {
+        const subs = owner.state().subRepositories;
+        if (subs.length > 0) untracked(() => context.onSubRepositories?.(dir, subs));
+      }
+    });
+  }
   const refresh = () => { for (const owner of owners.values()) void owner.reader.refresh(); };
   const admitted = () => current() && directories.some(d => owners.get(d)!.reader.current());
   effect(() => { const visible = admitted(); untracked(() => { if (!visible) { setExpanded(false); setUi('openedDirectory', null); } }); });
@@ -98,16 +126,46 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
 
 /** Workspace, staged, historical turn and Host identities own separate lifetimes. */
 export function NativeChangesSheet(props: ChangesSheetProps) {
-  const identity = (s: ChangesSource) => JSON.stringify([epoch(), s.kind, s.directory, s.path, s.targetLine, s.kind === 'workspace' ? [s.staged, s.workspaceDirectories] : [s.sessionID, s.messageID, s.revision]]);
-  return <Each of={[props.source]} key={identity}>{s => <NativeChangesSheetPage {...props} source={s()} />}</Each>;
+  const baseKey = (s: ChangesSource) => JSON.stringify([epoch(), s.kind, s.directory, s.path, s.targetLine, s.kind === 'workspace' ? [s.staged, s.workspaceDirectories] : [s.sessionID, s.messageID, s.revision]]);
+  const discovered = signal<{ key: string; map: ReadonlyMap<string, readonly string[]> }>({ key: '', map: new Map() });
+  const effectiveSource = computed<ChangesSource>(() => {
+    const s = props.source;
+    if (s.kind !== 'workspace' || props.owner || props.workspace) return s;
+    const key = baseKey(s), cur = discovered();
+    if (cur.key !== key || cur.map.size === 0) return s;
+    const baseDirs = workspaceChangesDirectories(s.directory, s.workspaceDirectories);
+    const expanded = expandDiscoveredSubRepositories(baseDirs, cur.map);
+    return { ...s, workspaceDirectories: expanded };
+  });
+  const onSubRepositories = (dir: string, subs: readonly string[]) => {
+    if (!subs.length) return;
+    const s = props.source;
+    if (s.kind !== 'workspace' || props.owner || props.workspace) return;
+    const baseDirs = workspaceChangesDirectories(s.directory, s.workspaceDirectories);
+    if (!baseDirs.includes(dir)) return;
+    const key = baseKey(s), prev = untracked(discovered), prevMap = prev.key === key ? prev.map : new Map<string, readonly string[]>();
+    const existing = prevMap.get(dir);
+    if (existing && existing.length === subs.length && existing.every((v, i) => v === subs[i])) return;
+    const nextMap = new Map(prevMap); nextMap.set(dir, [...subs]);
+    discovered.set({ key, map: nextMap });
+  };
+  return <Each of={[effectiveSource()]} key={baseKey}>{s => <NativeChangesSheetPage {...props} source={s()} onSubRepositories={onSubRepositories} />}</Each>;
 }
 
-function NativeChangesSheetPage(props: ChangesSheetProps) {
+function NativeChangesSheetPage(props: ChangesSheetProps & { onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void }) {
   const generation = epoch(), alive = createActive(undefined, false);
   let wasOpen = false, pendingPreview: { path: string; line?: number; directory?: string } | undefined;
   const current = () => alive() && epoch() === generation && props.open && props.active && lifecycle() === 'active';
   const workspace = props.workspace ?? (!props.owner && props.source.kind === 'workspace' ? createWorkspaceChangesOwners(props.source, current) : undefined);
   const owners = workspace?.owners ?? new Map([[props.source.directory, props.owner ?? createChangesOwner(props.source, current)]]);
+  if (props.onSubRepositories && workspace && !props.workspace) {
+    effect(() => {
+      for (const [dir, o] of owners) {
+        const subs = o.state().subRepositories;
+        if (subs.length > 0) untracked(() => props.onSubRepositories?.(dir, subs));
+      }
+    });
+  }
   const initialDirectory = owners.has(props.source.directory) ? props.source.directory : workspace!.initialDirectory;
   const [sheet, setSheet] = createStore({ closing: false, selected: initialDirectory });
   const owner = () => owners.get(sheet.selected())!, directories = workspace?.directories ?? [initialDirectory], multi = directories.length > 1, labels = multi ? buildWorkspaceRepoLabels(directories) : null;

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use base64::Engine;
@@ -31,12 +31,17 @@ use crate::store::{
     ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
     StagedAttachmentStore, staged_attachments_dir,
 };
-use crate::stream::{TerminalSession, open_terminal_socket, spawn_event_stream};
+use crate::stream::{
+    TerminalSession, open_terminal_socket, reset_shared_sse_agent, spawn_event_stream,
+};
 
 struct ActiveStream {
     owner_id: Option<String>,
     host_id: String,
     relay_key: Option<String>,
+    path: String,
+    key: String,
+    expected_host: Value,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -51,6 +56,7 @@ pub(crate) struct BridgeState {
     drafts: DraftFileStore,
     tunnels: HashMap<String, RelayTunnel>,
     streams: HashMap<(String, String), ActiveStream>,
+    ssh_reconnect_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
     terminals: HashMap<String, TerminalEntry>,
     staged_attachments: StagedAttachmentStore,
     resource_leases: HashMap<String, ResourceLease>,
@@ -68,17 +74,46 @@ pub(crate) struct BridgeState {
     rt: Handle,
 }
 
-fn shared_http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+fn build_http_agent() -> Arc<ureq::Agent> {
+    Arc::new(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(60)))
             .build()
-            .into()
-    })
+            .into(),
+    )
+}
+
+fn http_agent_slot() -> &'static RwLock<Arc<ureq::Agent>> {
+    static AGENT: OnceLock<RwLock<Arc<ureq::Agent>>> = OnceLock::new();
+    AGENT.get_or_init(|| RwLock::new(build_http_agent()))
+}
+
+fn shared_http_agent() -> Arc<ureq::Agent> {
+    http_agent_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn reset_shared_http_agent() {
+    let mut guard = http_agent_slot()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = build_http_agent();
+}
+
+fn is_non_retryable_ssh_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("password_required")
+        || lower.contains("ssh_auth_failed")
+        || lower.contains("ssh_host_not_found")
+        || lower.contains("invalid_ssh_host")
+        || lower.contains("permission denied")
+        || lower.contains("host key verification failed")
+        || lower.contains("authentication failed")
 }
 
 impl BridgeState {
@@ -88,6 +123,7 @@ impl BridgeState {
             drafts: DraftFileStore::new(),
             tunnels: HashMap::new(),
             streams: HashMap::new(),
+            ssh_reconnect_tasks: HashMap::new(),
             terminals: HashMap::new(),
             staged_attachments: StagedAttachmentStore::load(),
             resource_leases: HashMap::new(),
@@ -301,6 +337,201 @@ impl BridgeState {
         }
         self.tunnels.drain().map(|(_, t)| t).collect()
     }
+
+    fn cancel_ssh_reconnect(&mut self, host_id: &str) {
+        if let Some(handle) = self.ssh_reconnect_tasks.remove(host_id) {
+            handle.abort();
+        }
+    }
+}
+
+fn spawn_ssh_auto_reconnect(
+    ssh: Arc<SshManager>,
+    st: Arc<Mutex<BridgeState>>,
+    rt: Handle,
+    srv: Arc<LocalServerManager>,
+    host_notify: HostChannel,
+    host_id: String,
+    immediate: bool,
+) {
+    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.ssh_reconnect_tasks.get(&host_id)
+        && !existing.is_finished()
+    {
+        return;
+    }
+    let st_task = Arc::clone(&st);
+    let rt_task = rt.clone();
+    let id_key = host_id.clone();
+    let handle = rt.spawn(async move {
+        const BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15, 15, 30, 30];
+        let conn_id = format!("ssh:{host_id}");
+        for (attempt, &delay_secs) in BACKOFF_SECS.iter().enumerate() {
+            if attempt > 0 || !immediate {
+                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+            }
+            if ssh.is_disconnected(&host_id) || ssh.get_host(&host_id).is_none() {
+                break;
+            }
+            if ssh.healthy_active_tunnel(&host_id).await.is_some() {
+                break;
+            }
+            let mut candidate_tokens: Vec<String> = Vec::new();
+            if let Some(stored) = {
+                let guard = st_task.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .store
+                    .get(&conn_id)
+                    .map(|c| c.token.clone())
+                    .filter(|t| !t.is_empty())
+            } {
+                candidate_tokens.push(stored);
+            }
+            for legacy in lookup_legacy_ssh_tokens(&host_id) {
+                if !candidate_tokens.contains(&legacy) {
+                    candidate_tokens.push(legacy);
+                }
+            }
+            match ssh.establish_tunnel(&host_id, None, &candidate_tokens).await {
+                Ok((cfg, local_url, token, remote_version)) => {
+                    let store_res = {
+                        let mut guard = st_task.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.store.upsert_ssh(
+                            &cfg.id,
+                            cfg.label.clone(),
+                            local_url.clone(),
+                            token.clone(),
+                            false,
+                        ).map(|(conn, _, credentials_changed)| {
+                            let old = if credentials_changed {
+                                guard.stop_streams_for_host(&conn.id)
+                            } else {
+                                Vec::new()
+                            };
+                            let has_pending = !guard.store.pending_retirements().is_empty();
+                            (conn, old, has_pending)
+                        })
+                    };
+                    if let Ok((conn, old_tunnels, has_pending)) = store_res {
+                        if !old_tunnels.is_empty() {
+                            close_tunnels(&rt_task, old_tunnels);
+                        }
+                        if has_pending {
+                            let _ = host_notify.send("authorization.cache.pending", json!({}));
+                        }
+                        let _ = ssh.mark_connected(&host_id, &local_url, &conn.id, remote_version);
+                        ssh.spawn_auto_check_if_enabled(host_id.clone(), token, rt_task.clone());
+                        srv.notify_hosts_changed();
+                    }
+                    break;
+                }
+                Err(err) => {
+                    if is_non_retryable_ssh_error(&err) {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut guard = st_task.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ssh_reconnect_tasks.remove(&host_id);
+    });
+    guard.ssh_reconnect_tasks.insert(id_key, handle);
+}
+
+fn handle_system_resume(
+    reason: &'static str,
+    ssh: &Arc<SshManager>,
+    st: &Arc<Mutex<BridgeState>>,
+    rt: &Handle,
+    srv: &Arc<LocalServerManager>,
+    host: &HostChannel,
+) {
+    // Drop pooled idle keep-alive sockets so subsequent HTTP/SSE calls never hit half-open TCP.
+    reset_shared_http_agent();
+    reset_shared_sse_agent();
+
+    let (tunnels_to_reset, streams_to_restart, active_ssh_ids) = {
+        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+        let tunnels: Vec<RelayTunnel> = guard.tunnels.values().cloned().collect();
+        let mut restart = Vec::new();
+        let remote_keys: Vec<(String, String)> = guard
+            .streams
+            .keys()
+            .filter(|(host_id, _)| host_id != "local")
+            .cloned()
+            .collect();
+        for composite in remote_keys {
+            if let Some(old) = guard.streams.remove(&composite) {
+                old.handle.abort();
+                if let Some(conn) = guard.store.get(&old.host_id).cloned() {
+                    let tunnel = if conn.ssh_host_id.is_some() {
+                        None
+                    } else {
+                        conn.relay.as_ref().map(|r| guard.tunnel_for(r))
+                    };
+                    restart.push((composite, old.host_id, old.relay_key, old.owner_id, old.path, old.key, old.expected_host, conn, tunnel));
+                }
+            }
+        }
+        for (composite, host_id, relay_key, owner_id, path, key, expected_host, conn, tunnel) in &restart {
+            let handle = spawn_event_stream(
+                rt.clone(),
+                host.clone(),
+                conn.clone(),
+                tunnel.clone(),
+                path.clone(),
+                key.clone(),
+                expected_host.clone(),
+                owner_id.clone(),
+            );
+            guard.streams.insert(
+                composite.clone(),
+                ActiveStream {
+                    owner_id: owner_id.clone(),
+                    host_id: host_id.clone(),
+                    relay_key: relay_key.clone(),
+                    path: path.clone(),
+                    key: key.clone(),
+                    expected_host: expected_host.clone(),
+                    handle,
+                },
+            );
+        }
+        let mut ssh_ids: HashSet<String> = ssh.active_or_errored_host_ids().into_iter().collect();
+        for active in guard.streams.values() {
+            if let Some(ssh_id) = active.host_id.strip_prefix("ssh:")
+                && !ssh.is_disconnected(ssh_id)
+            {
+                ssh_ids.insert(ssh_id.to_owned());
+            }
+        }
+        (tunnels, restart.len(), ssh_ids)
+    };
+    let _ = streams_to_restart;
+
+    // Tear down stale half-open Relay WebSockets immediately and warm up fresh tunnels.
+    for tunnel in tunnels_to_reset {
+        tunnel.reset_and_warmup(rt);
+    }
+
+    // Verify every active/errored SSH tunnel and auto-reconnect any dead tunnel immediately.
+    for ssh_id in active_ssh_ids {
+        let ssh = Arc::clone(ssh);
+        let st = Arc::clone(st);
+        let rt_clone = rt.clone();
+        let srv = Arc::clone(srv);
+        let host_notify = host.clone();
+        rt.spawn(async move {
+            if ssh.is_disconnected(&ssh_id) {
+                return;
+            }
+            if ssh.healthy_active_tunnel(&ssh_id).await.is_none() {
+                spawn_ssh_auto_reconnect(ssh, st, rt_clone, srv, host_notify, ssh_id, true);
+            }
+        });
+    }
+
+    let _ = host.send("desktop.system.resume", json!({ "reason": reason }));
 }
 
 async fn lookup_desktop_image_cache(
@@ -1577,6 +1808,39 @@ pub fn register(
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
+        let srv = Arc::clone(&local_server);
+        let host_notify = host.clone();
+        ssh_manager.set_unexpected_exit_handler(Arc::new(move |host_id| {
+            spawn_ssh_auto_reconnect(
+                Arc::clone(&ssh),
+                Arc::clone(&st),
+                rt_clone.clone(),
+                Arc::clone(&srv),
+                host_notify.clone(),
+                host_id,
+                false,
+            );
+        }));
+    }
+
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        let srv = Arc::clone(&local_server);
+        let host_notify = host.clone();
+        crate::system_resume::install(
+            rt.clone(),
+            Arc::new(move |reason| {
+                handle_system_resume(reason, &ssh, &st, &rt_clone, &srv, &host_notify);
+            }),
+        );
+    }
+
+    {
+        let ssh = Arc::clone(&ssh_manager);
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
         let st_stream = Arc::clone(&state);
         local_server.set_relay_stream_handler(
             rt.clone(),
@@ -2651,9 +2915,9 @@ pub fn register(
                 host_clone.clone(),
                 conn,
                 tunnel,
-                path,
+                path.clone(),
                 key.clone(),
-                expected,
+                expected.clone(),
                 owner_id.clone(),
             );
             guard.streams.insert(
@@ -2662,6 +2926,9 @@ pub fn register(
                     owner_id,
                     host_id,
                     relay_key,
+                    path,
+                    key: key.clone(),
+                    expected_host: expected,
                     handle,
                 },
             );
@@ -5610,6 +5877,10 @@ pub fn register(
                 }
                 let conn_id = format!("ssh:{id}");
                 let res = tokio::task::spawn_blocking(move || {
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.cancel_ssh_reconnect(&id);
+                    }
                     let hosts = ssh.remove_host(&id)?;
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = guard.store.remove(&conn_id);
@@ -5679,6 +5950,10 @@ pub fn register(
                     .unwrap_or(false);
 
                 let conn_id = format!("ssh:{id}");
+                {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.cancel_ssh_reconnect(&id);
+                }
                 if reuse_if_connected
                     && password.is_none()
                     && let Some((_cfg, status, _local_url)) = ssh.healthy_active_tunnel(&id).await
@@ -5809,6 +6084,10 @@ pub fn register(
                 }
                 let conn_id = format!("ssh:{id}");
                 let res = tokio::task::spawn_blocking(move || {
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.cancel_ssh_reconnect(&id);
+                    }
                     let status = ssh.disconnect(&id);
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = guard.store.disconnect(Some(&conn_id));

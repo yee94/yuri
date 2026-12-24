@@ -558,6 +558,61 @@ describe('workspace git', () => {
     expect(plainBranches.data.all).toEqual([]);
     expect(plainBranches.data.current).toBe('');
   });
+
+  it('discovers depth-1 child Git repositories under a non-Git parent without recursing and stops immediately on Git roots', async () => {
+    const parent = path.join(root, 'multi-repo-parent');
+    const repoA = path.join(parent, 'repo-a');
+    const repoB = path.join(parent, 'repo-b');
+    const hiddenRepo = path.join(parent, '.hidden-repo');
+    const nodeModulesRepo = path.join(parent, 'node_modules', 'dep-repo');
+    const nestedParent = path.join(parent, 'nested');
+    const grandchildRepo = path.join(nestedParent, 'grandchild-repo');
+    const fakeGitDir = path.join(parent, 'fake-git');
+    const worktreeChild = path.join(parent, 'worktree-child');
+
+    for (const dir of [repoA, repoB, hiddenRepo, nodeModulesRepo, grandchildRepo]) {
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'pipe' });
+    }
+    fs.mkdirSync(path.join(fakeGitDir, '.git'), { recursive: true }); // empty .git without HEAD
+    fs.mkdirSync(worktreeChild, { recursive: true });
+    fs.writeFileSync(path.join(worktreeChild, '.git'), `gitdir: ${path.join(repoA, '.git')}\n`);
+    // Duplicate symlink pointing to repoA and ancestor cycle symlink pointing to parent.
+    fs.symlinkSync(repoA, path.join(parent, 'repo-a-link'));
+    fs.symlinkSync(parent, path.join(parent, 'self-link'));
+
+    // Non-Git parent status returns immediate depth-1 child repos only (no recursion, no hidden/node_modules/fake/duplicates).
+    const parentStatus = await call('GET', `/api/git/status?${query(parent)}`);
+    expect(parentStatus.status).toBe(200);
+    expect(parentStatus.data.isGitRepository).toBe(false);
+    expect(parentStatus.data.subRepositories).toEqual([repoA, repoB, worktreeChild]);
+
+    // Light mode stays lightweight and omits subRepositories scan.
+    const parentLight = await call('GET', `/api/git/status?${query(parent)}&mode=light`);
+    expect(parentLight.status).toBe(200);
+    expect(parentLight.data.isGitRepository).toBe(false);
+    expect(parentLight.data.subRepositories).toBeUndefined();
+
+    // /api/git/repositories reports depth-1 child repos for non-Git parent.
+    const parentRepos = await call('GET', `/api/git/repositories?${query(parent)}`);
+    expect(parentRepos.status).toBe(200);
+    expect(parentRepos.data).toEqual({
+      isGitRepository: false,
+      repositories: [repoA, repoB, worktreeChild],
+    });
+
+    // Nearest-first: if a directory itself is a Git repo (even with a nested child repo), stop immediately.
+    const nestedInsideRepoA = path.join(repoA, 'inner-repo');
+    fs.mkdirSync(nestedInsideRepoA, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: nestedInsideRepoA, stdio: 'pipe' });
+    const repoARepos = await call('GET', `/api/git/repositories?${query(repoA)}`);
+    expect(repoARepos.status).toBe(200);
+    expect(repoARepos.data).toEqual({ isGitRepository: true, repositories: [repoA] });
+    const repoAStatus = await call('GET', `/api/git/status?${query(repoA)}`);
+    expect(repoAStatus.status).toBe(200);
+    expect(repoAStatus.data.isGitRepository).toBe(true);
+    expect(repoAStatus.data.subRepositories).toBeUndefined();
+  });
 });
 
 describe('preview proxy', () => {

@@ -265,4 +265,25 @@ describe('native Changes authority', () => {
     expect(notifications).toEqual([{ loading: false, isClean: true, error: '' }]);
     expect(sameChangesSnapshot(reader.state().snapshot, { isClean: true, current: 'main', revision: 'full:rev2', files: [], diffStats: {} })).toBe(true);
   });
+
+  test('captures depth-1 subRepositories directly from non-Git status without extra check round-trip', async () => {
+    const calls: string[] = [];
+    const reader = createChangesReader({ kind: 'workspace', directory: '/workspace/parent' }, async route => {
+      calls.push(route);
+      return {
+        isGitRepository: false,
+        files: [],
+        branch: null,
+        ahead: 0,
+        behind: 0,
+        subRepositories: ['/workspace/parent/repo-a', '/workspace/parent/repo-b', '/workspace/parent/repo-a'],
+      };
+    });
+    expect(await reader.refresh()).toBe(false);
+    expect(calls).toEqual(['/api/git/status?directory=%2Fworkspace%2Fparent']);
+    expect(reader.state().gitRepository).toBe(false);
+    expect(reader.state().snapshot).toBeNull();
+    expect(reader.state().error).toBe('');
+    expect(reader.state().subRepositories).toEqual(['/workspace/parent/repo-a', '/workspace/parent/repo-b']);
+  });
 });
