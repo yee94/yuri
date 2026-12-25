@@ -15,6 +15,7 @@ import {
   type EditorDefinitionRequest,
   type EditorPosition,
   type EditorRef,
+  type EditorSearchResult,
 } from 'nsh/base';
 import { buildWorkspaceRepoLabels } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
@@ -126,7 +127,8 @@ import {
   type DesktopCodeDefinitionResponse,
   type DesktopCodeNavEntry,
 } from './desktop-code-navigation';
-import { setDesktopTerminalFocused } from './desktop-shortcuts';
+import { desktopShortcutsForWindow, setDesktopTerminalFocused } from './desktop-shortcuts';
+import { DesktopTranscriptFindBar } from './desktop-transcript-find';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -950,6 +952,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     runInWindow,
     desktopBumpGitStatus,
     desktopCanNavigateCodeBack,
+    desktopHasOpenModal,
     desktopCanNavigateCodeForward,
     desktopNavigateCodeBack,
     desktopNavigateCodeForward,
@@ -1327,6 +1330,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     anchor: Bounds | ViewRef;
   };
   let editorRef: EditorRef | null = null;
+  let editorFocused = false;
   let lastCaretPosition: EditorPosition = { line: 0, column: 0 };
   let appliedNavigationKey = 0;
   let highlightLineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1349,6 +1353,45 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   let editorClearedWhilePressed = false;
   const editorSelectionOwner = {};
   const editorSelection = signal<EditorCodeSelectionState | null>(null);
+  const { desktopShortcutCaptureActive } = desktopShortcutsForWindow(owner);
+  const ownsFind = signal(false);
+  const findOpen = signal(false);
+  const findQuery = signal('');
+  const findTick = signal(0);
+  const findResult = signal<EditorSearchResult>({ count: 0 });
+  let revealMatch = false;
+  const setFindQuery = (value: string) => {
+    if (value === untracked(findQuery)) return;
+    revealMatch = value.length > 0;
+    findQuery.set(value);
+  };
+  const fileFind = {
+    open: findOpen,
+    query: findQuery,
+    focusTick: findTick,
+    setQuery: setFindQuery,
+    total: () => findResult().count,
+    activeIndex: () => findResult().current ?? -1,
+    step: (delta: -1 | 1) => { editorRef?.run(delta > 0 ? 'findNext' : 'findPrevious'); },
+    closeFind: (restoreFocus = true) => {
+      findOpen.set(false);
+      setFindQuery('');
+      if (restoreFocus) editorRef?.focus();
+    },
+  };
+  const openFileFind = (query?: string) => {
+    dismissEditorSelection(false);
+    batch(() => {
+      if (query !== undefined) setFindQuery(query);
+      findOpen.set(true);
+      findTick.set(untracked(findTick) + 1);
+    });
+  };
+  effect(() => {
+    if (!isVisibleActive() || !ownsFind() || !desktopWindowAcceptsKeys() || desktopHasOpenModal() || desktopShortcutCaptureActive()) return;
+    cleanup(keymap.bind('mod+f', () => openFileFind(untracked(editorSelection)?.text),
+      { when: 'always', overFocused: true, scope: owner.windowId === 'main' ? undefined : 'window' }));
+  });
 
   const canSendCodeToChat = () => {
     const active = desktopState.activeChat();
@@ -1428,6 +1471,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       lastCaretPosition = { line: primary.head.line, column: primary.head.column };
     }
     const normalized = normalizeEditorSelectionRange(primary);
+    if (untracked(findOpen) && !editorFocused) return;
     if (!normalized) {
       editorSelectionSeq++;
       if (!untracked(editorSelection)) return;
@@ -1482,6 +1526,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   };
 
   const handleEditorBlur = () => {
+    editorFocused = false;
     if (!untracked(editorSelection)) return;
     if (editorMenuPressed) {
       editorClearedWhilePressed = true;
@@ -1829,6 +1874,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       !fileQuery.error();
     if (!visible) {
       untracked(() => {
+        fileFind.closeFind(false);
         dismissEditorSelection(false);
         dismissDefinitionPicker();
         clearTimeout(definitionHoverTimer);
@@ -2114,30 +2160,54 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           <If
             when={st.previewMarkdown() && isMarkdown()}
             else={() => (
-              <Editor
-                ref={r => {
-                  editorRef = r;
-                  applyPendingNavigation();
-                }}
-                value={st.content()}
-                onChange={e => {
-                  contentRevision += 1;
-                  setSt('content', e.value);
-                }}
-                onSelectionChange={e => handleEditorSelectionChange(e.selections)}
-                onDefinitionRequest={handleEditorDefinitionRequest}
-                onBlur={handleEditorBlur}
-                onScroll={() => {
-                  if (untracked(editorSelection)) dismissEditorSelection(false);
-                  if (untracked(definitionPicker)) dismissDefinitionPicker();
-                }}
-                decorations={definitionHighlightDecorations()}
-                styles={{ definitionLink: { color: p().primary } }}
-                language={basename(props.tab.path) || undefined}
-                fontSize={desktopEditorFontSize()}
-                lineNumbers
-                style={{ flex: 1 }}
-              />
+              <View
+                style={{ flex: 1, paddingTop: findOpen() ? 44 : 0 }}
+                onFocusIn={() => ownsFind.set(true)}
+                onFocusOut={() => ownsFind.set(false)}
+              >
+                <Editor
+                  search={findQuery() ? { query: findQuery() } : undefined}
+                  onSearchChange={({ result }) => {
+                    findResult.set(result);
+                    if (!revealMatch) return;
+                    revealMatch = false;
+                    if (result.count && result.current == null) editorRef?.run('findNext');
+                  }}
+                  onFindWithSelection={e => openFileFind(e.query)}
+                  ref={r => {
+                    editorRef = r;
+                    applyPendingNavigation();
+                  }}
+                  value={st.content()}
+                  onChange={e => {
+                    contentRevision += 1;
+                    setSt('content', e.value);
+                  }}
+                  onSelectionChange={e => handleEditorSelectionChange(e.selections)}
+                  onDefinitionRequest={handleEditorDefinitionRequest}
+                  onFocus={() => { editorFocused = true; }}
+                  onBlur={handleEditorBlur}
+                  onScroll={() => {
+                    if (untracked(editorSelection)) dismissEditorSelection(false);
+                    if (untracked(definitionPicker)) dismissDefinitionPicker();
+                  }}
+                  decorations={definitionHighlightDecorations()}
+                  styles={{ definitionLink: { color: p().primary } }}
+                  language={basename(props.tab.path) || undefined}
+                  fontSize={desktopEditorFontSize()}
+                  lineNumbers
+                  style={{ flex: 1 }}
+                />
+                <DesktopTranscriptFindBar
+                  file
+                  controller={fileFind}
+                  windowId={owner.windowId}
+                  active={isVisibleActive}
+                  acceptsKeys={ownsFind}
+                  topOffset={() => 4}
+                  rightReserve={() => 0}
+                />
+              </View>
             )}
           >
             <Scroll

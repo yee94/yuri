@@ -1116,6 +1116,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
       if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
       if (id === 'radashi') return radashi;
+      if (id === '../ui/src/lib/gui-plugins/chrome-decorations') return { readGuiBranding: () => null, readGuiChromeDecorations: () => [] };
+      if (id === '../ui/src/contexts/theme-validation') return { isValidTheme: () => false };
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 
@@ -1319,6 +1321,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
       if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
       if (id === 'radashi') return radashi;
+      if (id === '../ui/src/lib/gui-plugins/chrome-decorations') return { readGuiBranding: () => null, readGuiChromeDecorations: () => [] };
+      if (id === '../ui/src/contexts/theme-validation') return { isValidTheme: () => false };
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 
@@ -1541,6 +1545,7 @@ describe('desktop zoom shortcuts & state persistence', () => {
         return {
           batch: (fn: () => void) => fn(),
           Clipboard: { writeText: async () => {} },
+          platform: { os: 'macos' },
           cleanup: (fn: () => void) => cleanups.push(fn),
           computed: <T,>(fn: () => T) => fn,
           effect: (fn: () => void) => {
@@ -1695,6 +1700,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       }
       if (id === './desktop-shortcuts') return shortcuts;
       if (id === 'radashi') return radashi;
+      if (id === './desktop-selection') return { desktopAddConversationQuote: () => {} };
+      if (id === './desktop-terminal-file-link') return { extractTerminalPathCandidates: () => [] };
       throw new Error(`Unexpected desktop-terminal-dock require: ${id}`);
     };
 
@@ -1892,6 +1899,8 @@ describe('desktop zoom shortcuts & state persistence', () => {
       if (id === './settings-entries') return { normalizeSettingsPage: (page: string) => page };
       if (id === './desktop-code-navigation') return { pushCodeNavEntry: (stack: unknown[], entry: unknown) => ({ stack: [...stack, entry], index: stack.length }) };
       if (id === 'radashi') return radashi;
+      if (id === '../ui/src/lib/gui-plugins/chrome-decorations') return { readGuiBranding: () => null, readGuiChromeDecorations: () => [] };
+      if (id === '../ui/src/contexts/theme-validation') return { isValidTheme: () => false };
       throw new Error(`Unexpected desktop-state require: ${id}`);
     };
 

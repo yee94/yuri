@@ -3764,6 +3764,48 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos', mixedTaskOrder: true });
   }, 60_000);
 
+  test('routes Cmd+F to the focused file editor and back to the conversation', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.press("id:desktop-header-right-panel-button");
+      await app.waitFor("GUIDE.md");
+      await app.press("GUIDE.md");
+      await app.waitFor("Migration steps");
+      await app.press("Migration steps");
+      await app.keyboard.press("mod+f");
+      expect(app.shows("id:desktop-transcript-find-bar")).toBe(false);
+      await app.waitFor("id:desktop-file-find-input");
+      await app.type("id:desktop-file-find-input", "Migration");
+      await app.waitFor("1 / 1");
+      await app.clear("id:desktop-file-find-input");
+      await app.type("id:desktop-file-find-input", "i");
+      await app.waitFor("2 / 3");
+      await app.keyboard.press("mod+g");
+      await app.waitFor("3 / 3");
+      await app.keyboard.press("shift+enter");
+      await app.waitFor("2 / 3");
+      await app.keyboard.press("mod+f");
+      expect(app.shows("id:desktop-transcript-find-bar")).toBe(false);
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-file-find-bar", { state: "gone" });
+      await app.type("id:desktop-composer-editor", "draft");
+      await app.keyboard.press("mod+f");
+      await app.waitFor("id:desktop-transcript-find-bar");
+      await app.press("Migration steps");
+      await app.keyboard.press("mod+f");
+      await app.waitFor("id:desktop-file-find-input");
+      await app.type("id:desktop-file-find-input", "not-in-file");
+      await app.waitFor("0 / 0");
+      expect(app.enabled("id:desktop-file-find-next")).toBe(false);
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-file-find-bar", { state: "gone" });
+      expect(app.shows("id:desktop-transcript-find-bar")).toBe(true);
+    `, { platform: 'macos' });
+  }, 60_000);
+
   test('supports Cmd+F in-conversation find with compact floating bar, match navigation, and auto-scroll', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);

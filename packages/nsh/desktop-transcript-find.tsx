@@ -374,6 +374,7 @@ export function createDesktopTranscriptFind(deps: DesktopTranscriptFindDeps) {
     open,
     query,
     hits,
+    total: () => hits().length,
     activeIndex,
     activeHit,
     focusTick,
@@ -389,7 +390,9 @@ export function createDesktopTranscriptFind(deps: DesktopTranscriptFindDeps) {
 }
 
 export interface DesktopTranscriptFindBarProps {
-  controller: DesktopTranscriptFindController;
+  controller: Pick<DesktopTranscriptFindController, 'open' | 'focusTick' | 'query' | 'setQuery' | 'step' | 'closeFind' | 'total' | 'activeIndex'>;
+  file?: boolean;
+  acceptsKeys?: () => boolean;
   windowId: string;
   active: () => boolean;
   topOffset: () => number;
@@ -399,11 +402,14 @@ export interface DesktopTranscriptFindBarProps {
 }
 
 /**
- * Compact 36px floating macOS 26 Liquid Glass in-conversation find capsule (Cmd/Ctrl+F).
+ * Shared desktop find bar for the conversation and file editor.
  */
 export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
   const p = () => desktopPalette();
   const composing = signal(false);
+  const id = props.file ? 'desktop-file-find' : 'desktop-transcript-find';
+  const label = () => t(props.file ? 'filesView.editor.findInFile' : 'chat.find.label');
+  const acceptsKeys = () => props.controller.open() && props.active() && (props.acceptsKeys?.() ?? true);
   let inputRef: InputRef | null = null;
 
   const focusAndSelect = () => {
@@ -427,12 +433,12 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
 
   bindDesktopEscapeBlocker(
     () => props.windowId,
-    () => props.controller.open() && props.active(),
+    acceptsKeys,
   );
 
   // Register local find navigation shortcuts while open.
   effect(() => {
-    if (!props.controller.open() || !props.active() || !desktopWindowAcceptsKeys()) return;
+    if (!acceptsKeys() || !desktopWindowAcceptsKeys()) return;
     const isSecondaryOrMini = props.miniChat === true || props.windowId !== 'main';
     const keyOpts = isSecondaryOrMini
       ? { when: 'always' as const, overFocused: true, scope: 'window' as const }
@@ -474,8 +480,8 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
     });
   });
 
-  const hasQuery = () => props.controller.query().trim().length > 0;
-  const total = () => props.controller.hits().length;
+  const hasQuery = () => (props.file ? props.controller.query() : props.controller.query().trim()).length > 0;
+  const total = props.controller.total;
   const noMatches = () => hasQuery() && total() === 0;
   const countText = () =>
     t('chat.find.count', {
@@ -504,13 +510,14 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
   return (
     <If when={props.controller.open()}>
       <View
-        testID="desktop-transcript-find-bar"
-        accessibilityLabel={t('chat.find.label')}
+        testID={`${id}-bar`}
+        accessibilityLabel={label()}
         style={{
           position: 'absolute',
           top: props.topOffset(),
           right: 16 + props.rightReserve(),
           width: barWidth(),
+          ...(props.file ? { maxWidth: '94%' as const } : {}),
           height: 36,
           zIndex: 24,
           flexDirection: 'row',
@@ -534,10 +541,10 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
               focusAndSelect();
             }
           }}
-          testID="desktop-transcript-find-input"
+          testID={`${id}-input`}
           value={props.controller.query()}
-          placeholder={t('chat.find.label')}
-          accessibilityLabel={t('chat.find.label')}
+          placeholder={label()}
+          accessibilityLabel={label()}
           autoFocus
           autoCapitalize="none"
           autoCorrect={false}
@@ -563,7 +570,7 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
         />
         <If when={hasQuery()}>
           <Text
-            testID="desktop-transcript-find-count"
+            testID={`${id}-count`}
             style={{
               fontSize: 11,
               fontVariant: ['tabular-nums'],
@@ -586,7 +593,7 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
           }}
         />
         <Button
-          testID="desktop-transcript-find-prev"
+          testID={`${id}-prev`}
           disabled={total() === 0}
           accessibilityLabel={t('chat.find.previous')}
           tooltip={t('chat.find.previous')}
@@ -598,7 +605,7 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
           <Icon name="arrow-up-s" size={14} color={p().foreground} />
         </Button>
         <Button
-          testID="desktop-transcript-find-next"
+          testID={`${id}-next`}
           disabled={total() === 0}
           accessibilityLabel={t('chat.find.next')}
           tooltip={t('chat.find.next')}
@@ -610,7 +617,7 @@ export function DesktopTranscriptFindBar(props: DesktopTranscriptFindBarProps) {
           <Icon name="arrow-down-s" size={14} color={p().foreground} />
         </Button>
         <Button
-          testID="desktop-transcript-find-close"
+          testID={`${id}-close`}
           accessibilityLabel={t('chat.find.close')}
           tooltip={t('chat.find.close')}
           style={iconBtnStyle(false)}

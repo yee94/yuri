@@ -417,7 +417,6 @@ function buildDesktopMenus(
         { type: 'separator' },
         {
           label: t('chat.find.label'),
-          shortcut: menuShortcutFor('find_in_conversation'),
           onSelect: openFindInConversationFromMenu,
         },
       ],
@@ -1511,17 +1510,6 @@ function YuriDesktopShell(props: {
       else desktopOpenSettings();
     });
     bindConnected('toggle_sidebar', () => desktopToggleSidebar());
-    bindConnected(
-      'find_in_conversation',
-      () => {
-        if (isDesktopTerminalFocused(props.windowId)) return;
-        const tab = desktopState.activeMainTab();
-        if ((tab === 'chat' && desktopState.activeChat()) || tab === 'assistant') {
-          emitDesktopShortcutCommand('find-in-conversation', props.windowId);
-        }
-      },
-      { when: 'always', overFocused: true },
-    );
     bindConnected('toggle_prompt_navigator', () => {
       if (desktopState.activeMainTab() !== 'chat' || !desktopState.promptNavigatorEnabled()) return;
       emitDesktopShortcutCommand('toggle-prompt-navigator', props.windowId);

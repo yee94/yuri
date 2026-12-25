@@ -154,6 +154,7 @@ import { createDesktopScrollController, desktopScrollSnapshots } from './desktop
 import {
   desktopShortcutOverrides,
   getEffectiveDesktopShortcutCombos,
+  safeBindDesktopKeymap,
   shortcutComboToNshKeystroke,
 } from './desktop-shortcut-registry';
 import {
@@ -3218,6 +3219,20 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   isTranscriptFindProgrammaticScroll = transcriptFind.isProgrammaticScroll;
   openTranscriptFindRef = transcriptFind.openFind;
+
+  const chatFocused = signal(false);
+  const conversationOwnsFind = () => props.miniChat === true ||
+    (chatFocused() && !isDesktopTerminalFocused(effectiveWindowId));
+  effect(() => {
+    if (props.miniChat || contextPanel() || !viewActive() || !chat.active() || !hostWindowFocused() ||
+        !desktopWindowAcceptsKeys() || desktopShortcutCaptureActive() || desktopHasOpenModal() || !conversationOwnsFind()) return;
+    for (const combo of getEffectiveDesktopShortcutCombos('find_in_conversation', desktopShortcutOverrides())) {
+      cleanup(safeBindDesktopKeymap(shortcutComboToNshKeystroke(combo), () => {
+        desktopClearSidebarEnterRename(effectiveWindowId);
+        transcriptFind.openFind();
+      }, { when: 'always', scope: effectiveWindowId === 'main' ? undefined : 'window' }));
+    }
+  });
   effect(() => {
     if (!viewActive() || !chat.active()) {
       untracked(() => transcriptFind.closeFind(false));
@@ -4418,6 +4433,8 @@ export function DesktopChat(props: DesktopChatProps) {
   return (
     <View
       testID="desktop-chat-view"
+      onFocusIn={() => chatFocused.set(true)}
+      onFocusOut={() => chatFocused.set(false)}
       style={{
         flex: 1,
         position: 'relative',
@@ -5392,6 +5409,7 @@ export function DesktopChat(props: DesktopChatProps) {
         <If when={!contextPanel()}>
           <DesktopTranscriptFindBar
             controller={transcriptFind}
+            acceptsKeys={conversationOwnsFind}
             windowId={effectiveWindowId}
             active={() => viewActive() && chat.active() && !contextPanel()}
             topOffset={() => (tallHeader() ? 108 : DESKTOP_GEOMETRY.headerHeight + 8)}
