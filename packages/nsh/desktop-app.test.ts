@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -432,7 +432,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { run: { ...scheduleRun(id), logs: 'Log for ' + id, trace: [] } };
           } else if (p === '/api/session/active') {
             body = { data: {
-              ses_desk_run: { type: 'running' },
+              ...(${options?.missedStart === true} && !serverPinnedSessionIds.length ? {} : { ses_desk_run: { type: 'running' } }),
               ...(pinnedSessions ? { ses_pin_yuri: { type: 'running' } } : {}),
             } };
           } else if (longHistoryCount && p.startsWith('/api/session/ses_desk_run/message')) {
@@ -2755,6 +2755,20 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.host.send('runtime.event', { ...stream, data: frame('session.execution.succeeded') });
       await app.waitFor(indicator, { state: 'gone' });
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('recovers a missed first start on the next index notification in Tasks', () => {
+    runDesktopSmoke(`
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Live running task');
+      const indicator = 'id:desktop-task-running-elapsed';
+      expect(app.shows(indicator)).toBe(false);
+      // Pinning a different row sends only an index notification from the fixture Host.
+      await app.rightClick('id:desktop-session-row-ses_desk_1');
+      await app.chooseMenuItem('Pin');
+      await app.waitFor(indicator, { timeout: 5000 });
+      expect(app.count(indicator)).toBe(1);
+    `, { platform: 'macos', missedStart: true });
   }, 60_000);
 
   test('allows manual message sync from the sidebar while a session is running', () => {

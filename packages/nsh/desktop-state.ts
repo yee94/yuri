@@ -1609,11 +1609,12 @@ export function isDesktopWindowSessionRestoring(): boolean {
 export function planDesktopWindowRestore(
   savedEntries: readonly PersistedDesktopWindowEntry[],
   availableConnectionIds: Iterable<string>,
-  savedSshHostIds: Iterable<string> = [],
+  savedSshHostIds: Iterable<string> | null = [],
 ): PlannedDesktopWindowRestore[] {
   const availableList = [...availableConnectionIds].filter(id => typeof id === 'string' && id.trim().length > 0);
   const availableSet = new Set(availableList);
-  const sshHostSet = new Set(
+  // An unavailable inventory cannot establish deletion. Keep the saved target for reconnect.
+  const sshHostSet = savedSshHostIds === null ? null : new Set(
     [...savedSshHostIds].filter(id => typeof id === 'string' && id.trim().length > 0),
   );
   const fallbackConnectionId = availableSet.has('local') ? 'local' : (availableList[0] ?? 'local');
@@ -1624,7 +1625,7 @@ export function planDesktopWindowRestore(
   for (const entry of normalized) {
     if (entry.connectionId.startsWith('ssh:')) {
       const sshHostId = entry.connectionId.slice('ssh:'.length).trim();
-      if (sshHostId && sshHostSet.has(sshHostId)) {
+      if (sshHostId && (sshHostSet === null || sshHostSet.has(sshHostId) || availableSet.has(entry.connectionId))) {
         planned.push({
           windowId: entry.windowId,
           connectionId: `ssh:${sshHostId}`,

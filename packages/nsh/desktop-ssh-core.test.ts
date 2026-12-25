@@ -384,6 +384,12 @@ describe('formatters and phase helpers', () => {
 });
 
 describe('bridge wrappers and status subscriptions', () => {
+  test('listSshHosts distinguishes a missing inventory from an empty inventory', async () => {
+    mocks.call.mockResolvedValueOnce({}).mockResolvedValueOnce({ hosts: [] });
+    await expect(listSshHosts()).rejects.toThrow('invalid_ssh_host_list');
+    expect((await listSshHosts()).hosts).toEqual([]);
+  });
+
   test('listSshHosts and discoverSshConfig normalize bridge responses', async () => {
     mocks.call.mockResolvedValueOnce({
       hosts: [

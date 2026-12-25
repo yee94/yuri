@@ -1286,6 +1286,9 @@ function createDesktopHostPool() {
         const entry = chatStreams.get(text(envelope.key));
         if (!entry || entry.ownerID !== envelope.ownerID) return;
         if (event.type === 'reconnected') entry.ready = true;
+        else if (event.type === 'session.step.started' || event.type.startsWith('session.execution.')) {
+          activeWork?.verifyChatStatus(event);
+        }
       }
       const scope = untracked(runtimeScopeSig);
       if (!scope) return;

@@ -403,7 +403,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation', 'instances-settings'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'ssh-inventory-unavailable', 'remote-delayed-activation', 'instances-settings'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
     const testRoot = path.join(nshRoot, '.nsh', 'test');
     mkdirSync(testRoot, { recursive: true });
     const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
@@ -413,10 +413,12 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
       `
       export const params = { desktop: true, platform: ${JSON.stringify(scenario === 'first-run-chat' ? 'windows' : 'macos')} };
       export function createHost() {
-        const remote = { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
+        const restoreSSH = ${scenario === 'ssh-inventory-unavailable'};
+        const remote = restoreSSH ? { id: 'ssh:devbox', label: 'Dev Box', url: 'http://127.0.0.1:41001', transport: 'ssh', sshHostId: 'devbox', lastUsedAt: 1 }
+          : { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
         const scenario = ${JSON.stringify(scenario)};
-        const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation', 'instances-settings'].includes(scenario);
+        const remoteReady = restoreSSH || ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation', 'instances-settings'].includes(scenario);
         const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
         const localScope = { hostID: local.id, lease: 'local-lease' };
         const verifySettings = scenario === 'local-new-window';
@@ -425,8 +427,8 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
           [remote.id]: { shortcutOverrides: { toggle_sidebar: 'mod+alt+r' }, config: '{"model":"host/remote"}' },
         };
         const cold = scenario === 'cold-local' || scenario === 'first-run-chat';
-        let selected = cold ? null : remote.id;
-        let registered = false;
+        let selected = cold ? null : restoreSSH ? local.id : remote.id;
+        let registered = restoreSSH;
         let remoteActivated = scenario !== 'remote-delayed-activation';
         let localStartAttempts = 0;
         const snapshot = () => ({
@@ -441,6 +443,8 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             if (name === 'authorization.cache.list') return [];
             if (name === 'authorization.cache.retry') return true;
             if (name === 'connection.list') return snapshot();
+            if (restoreSSH && name === 'desktop.ssh.list') throw new Error('temporarily_unavailable');
+            if (restoreSSH && name === 'desktop.ssh.connect') return { connection: remote, runtimeScope: remoteScope, snapshot: snapshot(), status: { id: 'devbox', phase: 'connected', connectionId: remote.id } };
             if (name === 'desktop.ssh.list' && scenario === 'instances-settings') {
               return { hosts: [{ id: 'local-ssh', label: 'Local SSH Box', host: 'local-ssh.example.test' }] };
             }
@@ -541,6 +545,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
                 'yuri.nsh.desktop.windowSession.v1': JSON.stringify(
                   scenario === 'remote-with-local-window'
                     ? [{ windowId: 'main', connectionId: 'remote-box' }, { windowId: 'main-2', connectionId: 'local' }]
+                    : scenario === 'ssh-inventory-unavailable' ? [{ windowId: 'main', connectionId: 'local' }, { windowId: 'main-2', connectionId: 'ssh:devbox' }]
                     : scenario === 'ssh-restore-failure' ? [{ windowId: 'main', connectionId: 'ssh:devbox' }] : [],
                 ),
               })},
@@ -565,6 +570,14 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.waitFor("Remote Workspace Repo");
               await app.waitFor("id:desktop-app-root >> nth=1 >> id:desktop-onboarding-retry-server");
               expect(app.count("id:desktop-onboarding-retry-server")).toBe(1);
+            ` : ''}
+            ${scenario === 'ssh-inventory-unavailable' ? `
+              const main = 'id:desktop-app-root >> nth=0 >> text:';
+              const ssh = 'id:desktop-app-root >> nth=1 >> text:';
+              await app.waitFor(main + 'Local Workspace Repo');
+              await app.waitFor(ssh + 'Remote Workspace Repo');
+              expect(app.count(ssh + 'Local Workspace Repo')).toBe(0);
+              expect(app.count(main + 'Remote Workspace Repo')).toBe(0);
             ` : ''}
             ${scenario === 'ssh-restore-failure' ? `
               await app.waitFor('text:Instance "Dev Box" is unreachable');

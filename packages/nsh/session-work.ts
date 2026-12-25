@@ -27,7 +27,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   const boundaryFlights = new Map<string, { dirty: boolean }>(), identityFlights = new Set<string>(), retryIdentityAt = new Map<string, number>(), ended = new Set<string>();
   let activeRead: Map<string, boolean> | undefined, shellRead: Set<string> | undefined, clearedLocations: Set<string> | undefined;
   let activeRefreshPending = false, queued = false, liveEvents = false, loadedActive = false, identitiesDirty = false;
-  let recheckTimer: ReturnType<typeof setTimeout> | undefined, recheckDue = 0, lastRecheckAt = -Infinity;
+  let recheckTimer: ReturnType<typeof setTimeout> | undefined, recheckDue = 0, lastRecheckAt = -Infinity, activeCheckPending = false;
   const acceptStatus = createSessionStatusEventFence();
   const identity = (id: string) => identities.get(id) ?? catalog.get(id);
   const hasShellOwner = (id: string) => [...inventory.values()].some(s => s.sessionID === id);
@@ -47,20 +47,29 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   function scheduleRecheck(delay: number) {
-    if (!input.current() || (!last.running.size && !last.shells.length)) { cancelRecheck(); return; }
+    if (!input.current() || (!activeCheckPending && !last.running.size && !last.shells.length)) { cancelRecheck(); return; }
     const now = Date.now(), due = Math.max(now + delay, lastRecheckAt + minRecheckGapMs);
     if (recheckTimer !== undefined && recheckDue <= due) return;
     cancelRecheck(); recheckDue = due;
     recheckTimer = setTimeout(() => {
       recheckTimer = undefined;
-      if (!input.current() || (!last.running.size && !last.shells.length)) return;
+      if (!input.current()) return;
       lastRecheckAt = Date.now();
       // Product events apply immediately. These reads repair gaps without
       // reloading the project catalog or each session's transcript.
-      if (executing.size && !activeRead) void refreshActive();
+      if (!activeRead && (activeCheckPending || executing.size)) {
+        activeCheckPending = false;
+        void refreshActive();
+      }
       if (last.shells.length && !shellRead) void refreshShells(new Set(last.shells.map(s => s.directory)));
-      scheduleRecheck(workRecheckMs);
+      // A slow read may predate the hint. Keep one follow-up without invalidating that read.
+      scheduleRecheck(activeCheckPending ? indexRecheckMs : workRecheckMs);
     }, due - now);
+  }
+
+  function requestActiveCheck() {
+    activeCheckPending = true;
+    scheduleRecheck(indexRecheckMs);
   }
 
   function schedule() {
@@ -179,8 +188,17 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     setCatalog(sessions: readonly Identity[]) { catalog = new Map(sessions.map(r => [r.id, r])); for (const r of sessions) if (r.parentID) remember(r, r.directory); schedule(); },
     enableLiveEvents() { if (!liveEvents) { liveEvents = true; schedule(); } },
     refresh: () => Promise.all([refreshActive(), refreshShells()]), dispose: cancelRecheck,
+    verifyChatStatus(event: RuntimeEvent) {
+      // Chat and product streams have independent clocks. A mismatch is a hint, not a write.
+      const busy = eventBusy(event), id = eventSessionID(event);
+      if (id && busy !== undefined && executing.has(id) !== busy) requestActiveCheck();
+    },
     event(event: RuntimeEvent) {
-      if (event.type === 'yuri:session-index-changed') { scheduleRecheck(indexRecheckMs); return; }
+      if (event.type === 'yuri:session-index-changed') {
+        // The first start may have been missed while the known running set was empty.
+        requestActiveCheck();
+        return;
+      }
       const busy = eventBusy(event), id = eventSessionID(event);
       if (id && busy !== undefined && (event.type.startsWith('session.') || event.type === 'yuri:session-status')) {
         if (!acceptStatus(id, event)) return;

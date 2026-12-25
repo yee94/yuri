@@ -400,6 +400,21 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'relay-1')).toBe(true);
   });
 
+  test('a failed SSH inventory read must not persist a local replacement for a remote window', async () => {
+    mocks.storageMap.set(DESKTOP_WINDOW_SESSION_STORAGE_KEY, JSON.stringify([
+      { windowId: 'main', connectionId: 'local' },
+      { windowId: 'main-2', connectionId: 'ssh:devbox', activeChat: { kind: 'session', id: 'remote', title: 'Build', directory: '/srv' } },
+    ]));
+    mocks.state.nativeHandler = async name => {
+      if (name === 'connection.list') return { connections: [{ id: 'local', url: 'http://localhost' }], selected: 'local' };
+      if (name === 'desktop.ssh.list' || name === 'desktop.ssh.connect') throw new Error('temporarily_unavailable');
+      return null;
+    };
+    await restoreDesktopWindowSessionOnStartup({ ensureLocalReady: async () => {} });
+    expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('ssh:devbox');
+    expect((await readPersistedDesktopWindowSession())[1]).toMatchObject({ connectionId: 'ssh:devbox', activeChat: { id: 'remote' } });
+  });
+
   test('SSH reconnect failure on relaunch is isolated and never blocks restoring local or relay windows', async () => {
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
     const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 1, transport: 'relay' };

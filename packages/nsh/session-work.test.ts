@@ -142,6 +142,49 @@ test('an older busy frame cannot restore running after a newer completion', asyn
   expect(state.running.has('root')).toBe(false);
 });
 
+test('an index change repairs a missed first start, coalesces bursts and returns to idle', async () => {
+  vi.useFakeTimers();
+  try {
+    let state = emptySessionWork;
+    const active = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({ root: { type: 'running' } }).mockResolvedValue({});
+    const owner = createSessionWork({ current: () => true, request: async path => path === '/api/session/active' ? active() : [], publish: next => { state = next; } });
+    owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+    owner.enableLiveEvents(); await owner.refresh();
+    const changed = () => owner.event({ key: 'global', type: 'yuri:session-index-changed', directory: '', body: {} });
+    for (let i = 0; i < 100; i++) changed();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(state.running.has('root')).toBe(true);
+    expect(active).toHaveBeenCalledTimes(2);
+    changed();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(state.running.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(active).toHaveBeenCalledTimes(3);
+    changed(); owner.dispose();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(active).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+test('index hints during a slow active read keep one follow-up without starving the current snapshot', async () => {
+  vi.useFakeTimers();
+  try {
+    let state = emptySessionWork, complete!: (value: unknown) => void;
+    const active = vi.fn().mockImplementationOnce(() => new Promise(resolve => { complete = resolve; })).mockResolvedValue({});
+    const owner = createSessionWork({ current: () => true, request: async path => path === '/api/session/active' ? active() : [], publish: next => { state = next; } });
+    owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+    const startup = owner.refresh();
+    owner.event({ key: 'global', type: 'yuri:session-index-changed', directory: '', body: {} });
+    await vi.advanceTimersByTimeAsync(1000);
+    complete({ root: { type: 'running' } }); await startup; await flush();
+    expect(state.running.has('root')).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(active).toHaveBeenCalledTimes(2);
+    expect(state.running.size).toBe(0);
+    owner.dispose();
+  } finally { vi.useRealTimers(); }
+});
+
 test('known work recovers a lost completion without polling idle or expired Hosts', async () => {
   vi.useFakeTimers();
   try {

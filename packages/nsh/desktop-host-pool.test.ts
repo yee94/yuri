@@ -784,6 +784,40 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     release();
   });
 
+  it('repairs missed global work from a live chat only on the bound SSH host', async () => {
+    const mock = createMultiHostMock();
+    const id = 'ssh:devbox', expectedHost = { hostID: id, lease: 'ssh-lease' };
+    mock.conns.set(id, { ...localConn, id, transport: 'ssh', url: 'http://localhost:41001' });
+    mock.leases.set(id, expectedHost);
+    let running = false, reads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/session/active' && (body.expectedHost as { hostID: string }).hostID === id) {
+        reads++;
+        return { status: 200, body: running ? { s: { type: 'running' } } : {} };
+      }
+      return mock.handler(name, body);
+    });
+    const local = desktopHostPool.getOrCreate('local'), ssh = desktopHostPool.getOrCreate(id);
+    const releaseLocal = local.acquire(), releaseSSH = ssh.acquire();
+    await flushMicrotasks(40);
+    const wire = ssh.acquireChatStream!(expectedHost, '/api/event', 'auto', 'test-owner');
+    try {
+      await wire.start();
+      const emit = (ownerID: string) => hoisted.rt.host.emit('runtime.event', {
+        expectedHost, key: wire.key, ownerID, data: JSON.stringify({ type: 'session.step.started', properties: { sessionID: 's' } }),
+      });
+      reads = 0; running = true;
+      emit('retired'); await vi.advanceTimersByTimeAsync(1000);
+      expect(reads).toBe(0);
+      emit(wire.ownerID); await vi.advanceTimersByTimeAsync(1000);
+      expect(ssh.sessionWork().running.has('s')).toBe(true);
+      expect(local.sessionWork().running.has('s')).toBe(false);
+      for (let i = 0; i < 100; i++) emit(wire.ownerID);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(reads).toBe(1);
+    } finally { wire.release(); releaseSSH(); releaseLocal(); }
+  });
+
   it('tracks Relay window work across bootstrap, single and batched root events with local focused', async () => {
     const mock = createMultiHostMock();
     const id = 'relay-1';

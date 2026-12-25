@@ -395,12 +395,12 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
     const [savedEntries, rawSnapshot, sshListResult] = await Promise.all([
       readPersistedDesktopWindowSession(),
       syncHostPoolFromNative(),
-      listSshHosts().catch(() => ({ hosts: [], statuses: {} })),
+      listSshHosts().catch(() => null),
     ]);
 
     const connections = rawSnapshot?.connections ?? untracked(app.connections);
     const availableConnectionIds = new Set(connections.map(c => c.id));
-    const savedSshHostIds = sshListResult.hosts.map(h => h.id);
+    const savedSshHostIds = rawSnapshot && sshListResult ? sshListResult.hosts.map(h => h.id) : null;
 
     // If there is no prior multi-window session yet, preserve legacy single-window startup semantics.
     if (savedEntries.length === 0) {
@@ -479,7 +479,7 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
     if (main.connectionId === 'local') {
       tasks.push(options.ensureLocalReady(true));
     } else if (connectRemotePrimary && main.sshHostId) {
-      const sshHost = sshListResult.hosts.find(host => host.id === main.sshHostId);
+      const sshHost = sshListResult?.hosts.find(host => host.id === main.sshHostId);
       const connection = connections.find(c => c.id === main.connectionId) ?? {
         id: main.connectionId,
         label: sshHost?.label || sshHost?.host || main.sshHostId,

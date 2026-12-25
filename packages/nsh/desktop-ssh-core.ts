@@ -1313,6 +1313,7 @@ export async function listSshHosts(): Promise<{
   statuses: Record<string, SshHostStatus>;
 }> {
   const response = record(await native('desktop.ssh.list', {}));
+  if (!Array.isArray(response.hosts)) throw new Error('invalid_ssh_host_list');
   return {
     hosts: normalizeHostList(response.hosts),
     statuses: normalizeStatusMap(response.statuses),
