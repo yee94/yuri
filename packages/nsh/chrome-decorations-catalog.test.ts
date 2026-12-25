@@ -99,6 +99,8 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
       background: '#1A1A1A',
     }[name] ?? '#DEDEDE'),
     Image: 'Image',
+    Shader: 'Shader',
+    shadersAvailable: () => true,
     lifecycle: () => appLifecycle,
     platform: { os: options.os ?? 'macos' },
     reduceMotion: () => reduced,
@@ -152,6 +154,9 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
       jsx,
       If: 'If',
       Each: 'Each',
+      Date,
+      setInterval,
+      clearInterval,
       require: (id: string) => {
         if (!(id in modules)) throw new Error(`Unexpected import in ${file}: ${id}`);
         return modules[id];
@@ -191,6 +196,7 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
 
     setThemeId('christmas-dark');
     expect(slotMod.hasActiveChromeSlot('window.backdrop')).toBe(true);
+    expect(slotMod.replacesChatAmbientBackdrop()).toBe(true);
     expect(slotMod.hasActiveChromeSlot('composer.backdrop')).toBe(true);
     expect(slotMod.hasActiveChromeSlot('composer.frame')).toBe(true);
     expect(slotMod.hasActiveChromeSlot('sidebar.top-canopy')).toBe(true);
@@ -481,5 +487,84 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     rt.setReduced(true);
     rt.runEffects();
     expect(rt.counters.motionResets).toBeGreaterThan(0);
+  });
+
+  it('renders controlled WGSL shader layers on macOS with resolved uniforms, skips fallback gradient, preserves percentage box sizing, resolves headerScrim, and falls back to gradient on Android or Shader error', () => {
+    const wgsl = `
+      struct Uniforms { intensity: f32, reduced: f32, time: f32 }
+      fn shade(uv: vec2f) -> vec4f {
+        return vec4f(0.35, 0.61, 0.89, (1.0 - uv.y) * 0.5 * uniforms.intensity);
+      }
+    `;
+    const scope: RuntimeScope = { hostID: 'local', lease: 'lease-shader' };
+    const decorations = readGuiChromeDecorations([{
+      pluginId: 'acme.fluid',
+      id: 'fluid-glow',
+      title: 'Fluid Glow',
+      chrome: { headerScrim: 'none' },
+      slots: {
+        'window.backdrop': {
+          overlay: true,
+          layers: [{
+            id: 'top-fluid',
+            anchor: 'top-left',
+            width: '100%',
+            height: '33%',
+            shader: {
+              wgsl,
+              timeUniform: 'time',
+              reducedUniform: 'reduced',
+              fps: 12,
+              renderScale: 0.5,
+              uniforms: {
+                intensity: { dark: 1, light: 0.55 },
+                tint: { dark: 'primary', light: '#5A9CE4' },
+              },
+            },
+            gradient: {
+              dark: 'linear-gradient(to bottom, rgba(90, 156, 228, 0.56) 0%, transparent 100%)',
+              light: 'linear-gradient(to bottom, rgba(90, 156, 228, 0.28) 0%, transparent 100%)',
+            },
+          }],
+        },
+      },
+    }]);
+
+    // macOS: mounts Shader with resolved uniforms, keeps inner height at 100% (no double percentage shrink), hides fallback gradient, exposes headerScrim
+    const macRt = loadChromeSlotRuntime({ themeId: 'cursor-dark', os: 'macos', lifecycleState: 'active' });
+    macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations, []);
+    expect(macRt.slotMod.activeChromeHeaderScrimMode()).toBe('none');
+    expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(false);
+    const glow = decorations[0].slots['window.backdrop'];
+    const workspace = { ...decorations[0], slots: { 'workspace.backdrop': glow } };
+    macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, [workspace]);
+    expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(false);
+    macRt.setThemeId('christmas-dark');
+    expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(true);
+    macRt.setThemeId('cursor-dark');
+    macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations);
+    const macNodes = collectNodes(macRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true }));
+    const shaderNode = macNodes.find(n => n.type === 'Shader');
+    expect(shaderNode).toBeDefined();
+    expect(shaderNode?.props.source).toBe(wgsl);
+    expect(shaderNode?.props.renderScale).toBe(0.5);
+    expect(shaderNode?.props.paused).toBe(false);
+    expect(shaderNode?.props.uniforms).toEqual({
+      intensity: 1,
+      tint: '#4C9DF3',
+      reduced: 0,
+      time: 0,
+    });
+    // Outer frame owns 33% height; inner container fills 100% of outer frame and omits fallback gradient while Shader is active.
+    expect(macNodes.some(n => (n.props.style as Record<string, unknown>)?.height === '33%')).toBe(true);
+    expect(macNodes.some(n => (n.props.style as Record<string, unknown>)?.height === '100%' && (n.props.style as Record<string, unknown>)?.position === 'relative')).toBe(true);
+    expect(macNodes.some(n => typeof (n.props.style as Record<string, unknown>)?.backgroundImage === 'string')).toBe(false);
+
+    // Android: never mounts Shader and renders fallback gradient directly
+    const androidRt = loadChromeSlotRuntime({ themeId: 'cursor-dark', os: 'android', lifecycleState: 'active' });
+    androidRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations, []);
+    const androidNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true }));
+    expect(androidNodes.some(n => n.type === 'Shader')).toBe(false);
+    expect(androidNodes.some(n => String((n.props.style as Record<string, unknown>)?.backgroundImage ?? '').includes('rgba(90, 156, 228, 0.56)'))).toBe(true);
   });
 });

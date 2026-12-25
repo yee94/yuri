@@ -42,7 +42,7 @@ import {
 } from './chat-ambient-backdrop-preference';
 
 export { bindChatAmbientBackdropSession };
-import { hasActiveChromeSlot } from './desktop-chrome-slot';
+import { replacesChatAmbientBackdrop } from './desktop-chrome-slot';
 import { desktopPalette } from './desktop-theme';
 
 const COMPACT_LAYOUT_BREAKPOINT = 600;
@@ -508,10 +508,6 @@ export function ChatAmbientBackdrop(props: {
     });
   }
 
-  const hasThemeBackdrop = computed(
-    () => hasActiveChromeSlot('window.backdrop') || hasActiveChromeSlot('workspace.backdrop'),
-  );
-
   const touchOs = isTouchSurface();
   if (touchOs) {
     void loadChatAmbientBackdropPreference();
@@ -529,7 +525,7 @@ export function ChatAmbientBackdrop(props: {
     return chatAmbientBackdropLoaded() && chatAmbientBackdropEnabled();
   });
 
-  const visible = computed(() => backdropEnabled() && !hasThemeBackdrop());
+  const visible = computed(() => backdropEnabled() && !replacesChatAmbientBackdrop());
 
   const presetId = computed<ChatAmbientBackdropId>(() => {
     const key = props.sessionKey?.();

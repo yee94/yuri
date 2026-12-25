@@ -5,6 +5,7 @@ import {
   readGuiThemeChrome,
   type GuiChromeBrandReplacement,
   type GuiChromeDecoration,
+  type GuiChromeHeaderScrimMode,
   type GuiChromeRimStyle,
   type GuiChromeSlotId,
   type GuiChromeSlotSpec,
@@ -37,6 +38,7 @@ type ResolvedThemeChrome = Readonly<{
   slots: Partial<Record<GuiChromeSlotId, GuiChromeSlotSpec>>;
   composerRim?: GuiChromeRimStyle;
   sidebarRim?: GuiChromeRimStyle;
+  headerScrim?: GuiChromeHeaderScrimMode;
   brand?: GuiChromeBrandReplacement;
 }>;
 
@@ -256,6 +258,7 @@ function resolveThemeChrome(
     const slots: Partial<Record<GuiChromeSlotId, GuiChromeSlotSpec>> = {};
     let composerRim: GuiChromeRimStyle | undefined;
     let sidebarRim: GuiChromeRimStyle | undefined;
+    let headerScrim: GuiChromeHeaderScrimMode | undefined;
     let mark: GuiChromeBrandReplacement['mark'];
     let wordmark: GuiChromeBrandReplacement['wordmark'];
     for (const item of combined) {
@@ -265,6 +268,7 @@ function resolveThemeChrome(
       }
       if (item.chrome?.composerRim) composerRim = item.chrome.composerRim;
       if (item.chrome?.sidebarRim) sidebarRim = item.chrome.sidebarRim;
+      if (item.chrome?.headerScrim) headerScrim = item.chrome.headerScrim;
       if (item.brand?.mark) mark = item.brand.mark;
       if (item.brand?.wordmark) wordmark = item.brand.wordmark;
     }
@@ -286,6 +290,7 @@ function resolveThemeChrome(
       slots: Object.freeze(slots),
       ...(composerRim ? { composerRim } : {}),
       ...(sidebarRim ? { sidebarRim } : {}),
+      ...(headerScrim ? { headerScrim } : {}),
       ...(brand ? { brand } : {}),
     });
   }
@@ -322,6 +327,14 @@ export function activeChromeRim(
   activeTheme?: Theme,
 ): GuiChromeRimStyle | undefined {
   return resolveThemeChrome(hostID, themeId, activeTheme)[kind];
+}
+
+export function activeChromeHeaderScrim(
+  hostID: string | undefined | null,
+  themeId: string | undefined,
+  activeTheme?: Theme,
+): GuiChromeHeaderScrimMode | undefined {
+  return resolveThemeChrome(hostID, themeId, activeTheme).headerScrim;
 }
 
 export function activeBrandReplacement(

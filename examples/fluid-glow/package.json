@@ -1,0 +1,7 @@
+{
+  "name": "yuri-fluid-glow",
+  "version": "0.1.0",
+  "private": true,
+  "exports": { "./gui-experimental": "./gui-experimental.cjs" },
+  "files": ["gui-experimental.cjs"]
+}

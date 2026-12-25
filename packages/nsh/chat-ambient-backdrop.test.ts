@@ -164,7 +164,7 @@ function loadBackdropComponent(options?: {
         ),
     },
     './desktop-chrome-slot': {
-      hasActiveChromeSlot: (slot: string) => activeSlots.has(slot),
+      replacesChatAmbientBackdrop: () => activeSlots.has('window.backdrop') || activeSlots.has('workspace.backdrop'),
     },
     './desktop-theme': {
       desktopPalette: () => ({ dark }),

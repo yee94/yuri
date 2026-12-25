@@ -6,6 +6,8 @@ import {
   lifecycle,
   platform,
   reduceMotion,
+  Shader,
+  shadersAvailable,
   signal,
   token,
   untracked,
@@ -17,9 +19,11 @@ import type {
   GuiChromeColorVariant,
   GuiChromeDimension,
   GuiChromeGradientVariant,
+  GuiChromeHeaderScrimMode,
   GuiChromeLayer,
   GuiChromeLayerAction,
   GuiChromeMotionSpec,
+  GuiChromeShaderSpec,
   GuiChromeSlotId,
   GuiChromeSlotSpec,
   GuiChromeStateStyle,
@@ -27,7 +31,7 @@ import type {
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
-import { activeChromeSlot } from './chrome-decorations-catalog';
+import { activeChromeHeaderScrim, activeChromeSlot } from './chrome-decorations-catalog';
 import { desktopPalette } from './desktop-theme';
 
 const DEFAULT_TILE_SIZE = 256;
@@ -64,6 +68,20 @@ function activeWindowChromeScope(): {
 export function hasActiveChromeSlot(slot: GuiChromeSlotId): boolean {
   const { hostID, themeId, activeTheme } = activeWindowChromeScope();
   return activeChromeSlot(hostID, themeId, slot, activeTheme) !== undefined;
+}
+
+export function replacesChatAmbientBackdrop(): boolean {
+  const { hostID, themeId, activeTheme } = activeWindowChromeScope();
+  const replaces = (slot: 'window.backdrop' | 'workspace.backdrop') => {
+    const spec = activeChromeSlot(hostID, themeId, slot, activeTheme);
+    return !!spec && !spec.overlay;
+  };
+  return replaces('window.backdrop') || replaces('workspace.backdrop');
+}
+
+export function activeChromeHeaderScrimMode(): GuiChromeHeaderScrimMode | undefined {
+  const { hostID, themeId, activeTheme } = activeWindowChromeScope();
+  return activeChromeHeaderScrim(hostID, themeId, activeTheme);
 }
 
 function resolveColorVariant(
@@ -253,6 +271,89 @@ function playMotionSpec(motion: ReturnType<typeof createMotion>, spec: GuiChrome
   );
 }
 
+const DEFAULT_SHADER_FPS = 12;
+const DEFAULT_SHADER_RENDER_SCALE = 0.5;
+
+function canRunRuntimeShader(): boolean {
+  if (platform.os === 'android') return false;
+  return typeof shadersAvailable === 'function' && shadersAvailable() && Shader !== undefined;
+}
+
+function ChromeShaderLayerView(props: {
+  spec: GuiChromeShaderSpec;
+  active: () => boolean;
+  onError: () => void;
+}) {
+  if (platform.os === 'android') return null;
+  const { spec } = props;
+  const mobile = isMobileChrome();
+  const elapsed = signal(0);
+  const fps = Math.min(15, Math.max(1, spec.fps ?? DEFAULT_SHADER_FPS));
+  const intervalMs = Math.ceil(1000 / fps);
+  const renderScale = Math.min(1, Math.max(0.25, spec.renderScale ?? DEFAULT_SHADER_RENDER_SCALE));
+
+  if (spec.timeUniform && !mobile) {
+    let clock = 0;
+    effect(() => {
+      const running = props.active() && lifecycle() !== 'background' && !reduceMotion();
+      if (!running || typeof setInterval !== 'function') return;
+      let lastTickAt = Date.now();
+      const timer = setInterval(() => {
+        const now = Date.now();
+        clock += Math.min(0.25, Math.max(0, (now - lastTickAt) / 1000));
+        lastTickAt = now;
+        elapsed.set(clock);
+      }, intervalMs);
+      return () => clearInterval(timer);
+    });
+  }
+
+  const uniforms = (): Record<string, number | string> => {
+    const dark = activeChromeDark();
+    const out: Record<string, number | string> = {};
+    if (spec.uniforms) {
+      for (const [key, value] of Object.entries(spec.uniforms)) {
+        if (typeof value === 'number') {
+          out[key] = value;
+        } else if (typeof value.dark === 'number') {
+          out[key] = dark ? value.dark : (value.light as number);
+        } else {
+          const resolved = resolveColorVariant(value as GuiChromeColorVariant, dark);
+          if (resolved !== undefined) out[key] = resolved;
+        }
+      }
+    }
+    if (spec.reducedUniform) {
+      out[spec.reducedUniform] = reduceMotion() ? 1 : 0;
+    }
+    if (spec.timeUniform) {
+      out[spec.timeUniform] = mobile || reduceMotion() ? 0 : elapsed();
+    }
+    return out;
+  };
+
+  return (
+    <Shader
+      source={spec.wgsl}
+      paused={mobile || !props.active() || lifecycle() === 'background' || reduceMotion()}
+      uniforms={uniforms()}
+      renderScale={renderScale}
+      onError={props.onError}
+      accessible={false}
+      accessibilityElementsHidden
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        pointerEvents: 'none',
+        backgroundColor: 'transparent',
+      }}
+    />
+  );
+}
+
 function ChromeSlotLayerView(props: {
   layer: GuiChromeLayer;
   active: () => boolean;
@@ -408,14 +509,20 @@ function ChromeSlotLayerView(props: {
     };
   };
 
+  const shaderFailed = layer.shader ? signal(false) : null;
+  const shaderActive = () => !!layer.shader && canRunRuntimeShader() && !(shaderFailed && shaderFailed());
+
   const innerStyle = (): ViewStyle => {
-    const bg = fillColor();
-    const grad = gradientBg();
-    const fillsBox = layer.anchor === 'fill' || isTiled || (!!grad && w === undefined) || (!!bg && w === undefined);
+    const useFallbackPaint = !shaderActive();
+    const bg = useFallbackPaint ? fillColor() : undefined;
+    const grad = useFallbackPaint ? gradientBg() : undefined;
+    const innerW = layer.shader && typeof w === 'string' ? '100%' : w;
+    const innerH = layer.shader && typeof h === 'string' ? '100%' : h;
+    const fillsBox = layer.anchor === 'fill' || isTiled || !!layer.shader || (!!grad && innerW === undefined) || (!!bg && innerW === undefined);
     return {
-      ...(w !== undefined ? { width: w } : fillsBox ? { width: '100%' } : {}),
-      ...(h !== undefined ? { height: h } : fillsBox ? { height: '100%' } : {}),
-      ...(isTiled ? { position: 'relative', overflow: 'hidden' } : {}),
+      ...(innerW !== undefined ? { width: innerW } : fillsBox ? { width: '100%' } : {}),
+      ...(innerH !== undefined ? { height: innerH } : fillsBox ? { height: '100%' } : {}),
+      ...(isTiled || layer.shader ? { position: 'relative', overflow: 'hidden' } : {}),
       ...(bg ? { backgroundColor: bg } : {}),
       ...(grad ? { backgroundImage: grad } : {}),
       pointerEvents: interactive ? 'auto' : 'none',
@@ -424,6 +531,16 @@ function ChromeSlotLayerView(props: {
   };
 
   // Mount Image views once per layer so appearance/palette updates only update props without remount/fade reloads.
+  const shaderNode = layer.shader ? (
+    <If when={shaderActive()}>
+      <ChromeShaderLayerView
+        spec={layer.shader}
+        active={props.active}
+        onError={() => shaderFailed?.set(true)}
+      />
+    </If>
+  ) : null;
+
   const imageNode = isTiled && tileLayout ? (
     <View style={{ position: 'absolute', left: tileLayout().startX, top: 0, pointerEvents: 'none' }}>
       <Each of={tileLayout().cells} key={tile => tile.key}>
@@ -460,6 +577,7 @@ function ChromeSlotLayerView(props: {
           onPress={() => props.onAction(layer.onPress!, playSelf)}
           style={innerStyle()}
         >
+          {shaderNode}
           {imageNode}
         </View>
       </View>
@@ -469,6 +587,7 @@ function ChromeSlotLayerView(props: {
   return (
     <View style={outerStyle()}>
       <View style={innerStyle()}>
+        {shaderNode}
         {imageNode}
       </View>
     </View>
@@ -579,7 +698,7 @@ function ChromeSlotMounted(props: {
     >
       <Each
         of={props.spec().layers}
-        key={layer =>
+        key={layer => layer.shader ? JSON.stringify(layer) :
           `${layer.id}:${layer.fit ?? ''}:${layer.asset?.dark.slice(-12) ?? ''}:${layer.asset?.light.slice(-12) ?? ''}:${layer.gradient?.dark.slice(-12) ?? ''}:${layer.fill?.dark ?? ''}`
         }
       >

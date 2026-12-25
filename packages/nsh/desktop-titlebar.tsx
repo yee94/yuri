@@ -108,7 +108,7 @@ import {
   desktopPalette,
   desktopStageOpaqueColor,
 } from './desktop-theme';
-import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { activeChromeHeaderScrimMode, DesktopChromeSlot } from './desktop-chrome-slot';
 import { DesktopShortcutKbd } from './desktop-shortcuts';
 import {
   formatDesktopShortcutDisplay,
@@ -1359,21 +1359,32 @@ export function DesktopHeader(props: {
       }}
     >
       {/* Soft top edge fade so scrolled messages glide beneath the floating Liquid Glass pills */}
-      <View
-        accessible={false}
-        accessibilityElementsHidden
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: p().dark ? 62 : 56,
-          pointerEvents: 'none',
-          backgroundImage: p().dark
-            ? `linear-gradient(to bottom, ${desktopColorWithAlpha(p().background, 0.98)} 0%, ${desktopColorWithAlpha(p().background, 0.94)} 14%, ${desktopColorWithAlpha(p().background, 0.56)} 58%, ${desktopColorWithAlpha(p().background, 0)} 100%)`
-            : `linear-gradient(to bottom, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.92)} 0%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.68)} 34%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.24)} 74%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0)} 100%)`,
-        }}
-      />
+      <If when={(activeChromeHeaderScrimMode() ?? 'default') !== 'none'}>
+        <View
+          accessible={false}
+          accessibilityElementsHidden
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: p().dark ? 62 : 56,
+            pointerEvents: 'none',
+            backgroundImage: (() => {
+              const subtle = activeChromeHeaderScrimMode() === 'subtle';
+              if (subtle) {
+                const base = p().dark ? p().background : desktopStageOpaqueColor();
+                const topAlpha = p().dark ? 0.34 : 0.28;
+                const midAlpha = p().dark ? 0.14 : 0.12;
+                return `linear-gradient(to bottom, ${desktopColorWithAlpha(base, topAlpha)} 0%, ${desktopColorWithAlpha(base, midAlpha)} 45%, ${desktopColorWithAlpha(base, 0)} 100%)`;
+              }
+              return p().dark
+                ? `linear-gradient(to bottom, ${desktopColorWithAlpha(p().background, 0.98)} 0%, ${desktopColorWithAlpha(p().background, 0.94)} 14%, ${desktopColorWithAlpha(p().background, 0.56)} 58%, ${desktopColorWithAlpha(p().background, 0)} 100%)`
+                : `linear-gradient(to bottom, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.92)} 0%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.68)} 34%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.24)} 74%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0)} 100%)`;
+            })(),
+          }}
+        />
+      </If>
       <DesktopChromeSlot
         slot="header.backdrop"
         containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none' }}

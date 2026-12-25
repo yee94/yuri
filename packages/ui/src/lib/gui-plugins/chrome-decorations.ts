@@ -98,6 +98,34 @@ export type GuiChromeLayerAction =
         feedbackMotion?: GuiChromeMotionSpec;
     }>;
 
+export type GuiChromeHeaderScrimMode = 'default' | 'subtle' | 'none';
+export const GUI_CHROME_HEADER_SCRIM_MODES = ['default', 'subtle', 'none'] as const;
+
+export type GuiChromeNumberVariant = Readonly<{
+    dark: number;
+    light: number;
+}>;
+
+export type GuiChromeShaderUniformValue =
+    | number
+    | GuiChromeNumberVariant
+    | GuiChromeColorVariant;
+
+export type GuiChromeShaderSpec = Readonly<{
+    /** WGSL fragment shader source exposing `fn shade(uv: vec2f) -> vec4f`. */
+    wgsl: string;
+    /** Optional scalar or color uniforms (literal colors, semantic tokens, or dark/light variants). */
+    uniforms?: Readonly<Record<string, GuiChromeShaderUniformValue>>;
+    /** Host-managed low-frequency elapsed-seconds uniform name (e.g. `'time'`). Omit for static shaders. */
+    timeUniform?: string;
+    /** Optional host-managed reduced-motion uniform name (`1` when reduced motion is enabled, `0` otherwise). */
+    reducedUniform?: string;
+    /** Low-frequency clock cap in Hz (1..15, default 12). */
+    fps?: number;
+    /** Render scale multiplier (0.25..1, default 0.5). */
+    renderScale?: number;
+}>;
+
 export type GuiChromeLayer = Readonly<{
     id: string;
     asset?: GuiChromeAssetVariant;
@@ -107,6 +135,7 @@ export type GuiChromeLayer = Readonly<{
     tintColor?: GuiChromeColorVariant;
     gradient?: GuiChromeGradientVariant;
     fill?: GuiChromeColorVariant;
+    shader?: GuiChromeShaderSpec;
     mask?: GuiChromeGradientVariant;
     anchor?: GuiChromeAnchor;
     x?: GuiChromeDimension;
@@ -124,6 +153,8 @@ export type GuiChromeLayer = Readonly<{
 }>;
 
 export type GuiChromeSlotSpec = Readonly<{
+    /** Keep the user's chat scene visible under a decorative backdrop. */
+    overlay?: boolean;
     width?: number;
     height?: number;
     marginTop?: number;
@@ -150,6 +181,7 @@ export type GuiChromeDecoration = Readonly<{
     chrome?: Readonly<{
         composerRim?: GuiChromeRimStyle;
         sidebarRim?: GuiChromeRimStyle;
+        headerScrim?: GuiChromeHeaderScrimMode;
     }>;
     slots: Readonly<Partial<Record<GuiChromeSlotId, GuiChromeSlotSpec>>>;
 }>;
@@ -167,6 +199,7 @@ const SLOT_SET = new Set<string>(GUI_CHROME_SLOT_IDS);
 const ANCHOR_SET = new Set<string>(GUI_CHROME_ANCHORS);
 const FIT_SET = new Set<string>(GUI_CHROME_FITS);
 const SEMANTIC_TOKEN_SET = new Set<string>(GUI_CHROME_SEMANTIC_TOKENS);
+const HEADER_SCRIM_SET = new Set<string>(GUI_CHROME_HEADER_SCRIM_MODES);
 const EASING_SET = new Set<string>(['linear', 'easeIn', 'easeOut', 'easeInOut']);
 const PERCENT_RE = /^-?\d+(?:\.\d+)?%$/;
 const PNG_DATA_URI_RE = /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/;
@@ -175,8 +208,15 @@ const JPEG_DATA_URI_RE = /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/;
 const SVG_DATA_URI_RE = /^data:image\/svg\+xml,[^\r\n]+$/;
 const COLOR_RE = /^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|rgba?\([^()\r\n]{1,64}\))$/i;
 const GRADIENT_RE = /^(?:linear|radial)-gradient\([A-Za-z0-9#%,.\s()+-]{4,512}\)$/i;
+const WGSL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+const WGSL_SHADE_FN_RE = /\bfn\s+shade\s*\(/;
+const WGSL_NSH_TIME_RE = /\bnsh\s*\.\s*time\b/;
+const WGSL_UNBOUNDED_LOOP_RE = /\b(?:for|while|loop)\b/;
 const MAX_ASSET_BYTES = 1024 * 1024;
 const MAX_SVG_BYTES = 64 * 1024;
+const MAX_SHADER_WGSL_BYTES = 16 * 1024;
+const MAX_SHADER_UNIFORMS = 16;
+const MAX_SHADERS_PER_DECORATION = 2;
 const MAX_PLUGIN_BYTES = 4 * 1024 * 1024;
 const MAX_WINDOW_BYTES = 8 * 1024 * 1024;
 const MAX_CONTRIBUTIONS_PER_PLUGIN = 8;
@@ -411,6 +451,71 @@ function validateRim(raw: unknown): GuiChromeRimStyle {
     });
 }
 
+function validateWgslIdentifier(value: unknown, label: string): string {
+    const str = safeString(value, 32, label).trim();
+    if (!WGSL_IDENT_RE.test(str)) throw new Error(`Invalid ${label}`);
+    return str;
+}
+
+function validateShaderUniformValue(raw: unknown, label: string): GuiChromeShaderUniformValue {
+    if (typeof raw === 'number') {
+        return finiteNumber(raw, -10_000, 10_000, label);
+    }
+    if (typeof raw === 'string') {
+        return validateColorVariant(raw, label);
+    }
+    const obj = record(raw, `Invalid ${label}`);
+    if (typeof obj.dark === 'number') {
+        const dark = finiteNumber(obj.dark, -10_000, 10_000, `${label}.dark`);
+        const light = obj.light === undefined ? dark : finiteNumber(obj.light, -10_000, 10_000, `${label}.light`);
+        return Object.freeze({ dark, light });
+    }
+    return validateColorVariant(obj, label);
+}
+
+function validateShader(raw: unknown): GuiChromeShaderSpec {
+    const obj = record(raw, 'Invalid chrome shader');
+    const wgsl = safeString(obj.wgsl, MAX_SHADER_WGSL_BYTES, 'shader.wgsl');
+    if (new TextEncoder().encode(wgsl).byteLength > MAX_SHADER_WGSL_BYTES) {
+        throw new Error('Chrome shader WGSL exceeds 16 KiB limit');
+    }
+    if (!WGSL_SHADE_FN_RE.test(wgsl)) {
+        throw new Error('Chrome shader WGSL must define fn shade(uv: vec2f) -> vec4f');
+    }
+    if (WGSL_NSH_TIME_RE.test(wgsl) || /\bnsh\b(?!\s*\.\s*size\b)/.test(wgsl)) {
+        throw new Error('Chrome shader WGSL must not read nsh.time directly; declare timeUniform instead');
+    }
+    if (WGSL_UNBOUNDED_LOOP_RE.test(wgsl)) {
+        throw new Error('Chrome shader WGSL must not use for, while or loop statements');
+    }
+    let uniforms: Readonly<Record<string, GuiChromeShaderUniformValue>> | undefined;
+    if (obj.uniforms !== undefined) {
+        const map = record(obj.uniforms, 'Invalid shader.uniforms');
+        const entries = Object.entries(map);
+        if (entries.length > MAX_SHADER_UNIFORMS) {
+            throw new Error(`Chrome shader allows at most ${MAX_SHADER_UNIFORMS} uniforms`);
+        }
+        const next: Record<string, GuiChromeShaderUniformValue> = {};
+        for (const [key, val] of entries) {
+            const name = validateWgslIdentifier(key, 'shader uniform name');
+            next[name] = validateShaderUniformValue(val, `shader.uniforms.${name}`);
+        }
+        if (Object.keys(next).length > 0) uniforms = Object.freeze(next);
+    }
+    const timeUniform = obj.timeUniform === undefined ? undefined : validateWgslIdentifier(obj.timeUniform, 'shader.timeUniform');
+    const reducedUniform = obj.reducedUniform === undefined ? undefined : validateWgslIdentifier(obj.reducedUniform, 'shader.reducedUniform');
+    const fps = obj.fps === undefined ? undefined : finiteNumber(obj.fps, 1, 15, 'shader.fps');
+    const renderScale = obj.renderScale === undefined ? undefined : finiteNumber(obj.renderScale, 0.25, 1, 'shader.renderScale');
+    return Object.freeze({
+        wgsl,
+        ...(uniforms ? { uniforms } : {}),
+        ...(timeUniform ? { timeUniform } : {}),
+        ...(reducedUniform ? { reducedUniform } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+        ...(renderScale !== undefined ? { renderScale } : {}),
+    });
+}
+
 function validateLayer(raw: unknown, seenIds: Set<string>, normalizeAsset: (v: unknown) => string): GuiChromeLayer {
     const obj = record(raw, 'Invalid chrome layer');
     const id = safeString(obj.id, 128, 'layer.id');
@@ -419,8 +524,9 @@ function validateLayer(raw: unknown, seenIds: Set<string>, normalizeAsset: (v: u
     const asset = obj.asset === undefined ? undefined : validateAssetVariant(obj.asset, normalizeAsset);
     const gradient = obj.gradient === undefined ? undefined : validateGradientVariant(obj.gradient, 'layer.gradient');
     const fill = obj.fill === undefined ? undefined : validateColorVariant(obj.fill, 'layer.fill');
-    if (!asset && !gradient && !fill) {
-        throw new Error('Chrome layer requires at least one visual source (asset, gradient, or fill)');
+    const shader = obj.shader === undefined ? undefined : validateShader(obj.shader);
+    if (!asset && !gradient && !fill && !shader) {
+        throw new Error('Chrome layer requires at least one visual source (asset, gradient, fill, or shader)');
     }
     const fit = obj.fit === undefined ? undefined : String(obj.fit);
     if (fit !== undefined && !FIT_SET.has(fit)) throw new Error(`Invalid chrome layer fit: ${fit}`);
@@ -461,6 +567,7 @@ function validateLayer(raw: unknown, seenIds: Set<string>, normalizeAsset: (v: u
         ...(tintColor ? { tintColor } : {}),
         ...(gradient ? { gradient } : {}),
         ...(fill ? { fill } : {}),
+        ...(shader ? { shader } : {}),
         ...(mask ? { mask } : {}),
         ...(anchor ? { anchor: anchor as GuiChromeAnchor } : {}),
         ...(x !== undefined ? { x } : {}),
@@ -480,6 +587,7 @@ function validateLayer(raw: unknown, seenIds: Set<string>, normalizeAsset: (v: u
 
 function validateSlot(raw: unknown, normalizeAsset: (v: unknown) => string): GuiChromeSlotSpec {
     const obj = record(raw, 'Invalid chrome slot');
+    if (obj.overlay !== undefined && typeof obj.overlay !== 'boolean') throw new Error('Invalid slot.overlay');
     if (!Array.isArray(obj.layers) || obj.layers.length === 0 || obj.layers.length > MAX_LAYERS_PER_SLOT) {
         throw new Error(`Chrome slot requires 1–${MAX_LAYERS_PER_SLOT} layers`);
     }
@@ -502,6 +610,7 @@ function validateSlot(raw: unknown, normalizeAsset: (v: unknown) => string): Gui
         ...(height !== undefined ? { height } : {}),
         ...(marginTop !== undefined ? { marginTop } : {}),
         ...(marginBottom !== undefined ? { marginBottom } : {}),
+        ...(obj.overlay === true ? { overlay: true } : {}),
         ...(states ? { states } : {}),
         ...(onPress ? { onPress } : {}),
         layers,
@@ -536,19 +645,34 @@ function validateDecoration(
         const rawChrome = record(obj.chrome, 'Invalid chrome rim configuration');
         const composerRim = rawChrome.composerRim === undefined ? undefined : validateRim(rawChrome.composerRim);
         const sidebarRim = rawChrome.sidebarRim === undefined ? undefined : validateRim(rawChrome.sidebarRim);
-        if (composerRim || sidebarRim) {
+        let headerScrim: GuiChromeHeaderScrimMode | undefined;
+        if (rawChrome.headerScrim !== undefined) {
+            const mode = safeString(rawChrome.headerScrim, 16, 'chrome.headerScrim').trim();
+            if (!HEADER_SCRIM_SET.has(mode)) throw new Error(`Invalid chrome.headerScrim: ${mode}`);
+            headerScrim = mode as GuiChromeHeaderScrimMode;
+        }
+        if (composerRim || sidebarRim || headerScrim) {
             chrome = Object.freeze({
                 ...(composerRim ? { composerRim } : {}),
                 ...(sidebarRim ? { sidebarRim } : {}),
+                ...(headerScrim ? { headerScrim } : {}),
             });
         }
     }
 
     const rawSlots = obj.slots === undefined ? {} : record(obj.slots, 'Invalid chrome slots');
     const slots: Partial<Record<GuiChromeSlotId, GuiChromeSlotSpec>> = {};
+    let shaderCount = 0;
     for (const [slotId, slotValue] of Object.entries(rawSlots)) {
         if (!SLOT_SET.has(slotId)) throw new Error(`Unsupported chrome slot: ${slotId}`);
-        slots[slotId as GuiChromeSlotId] = validateSlot(slotValue, normalizeAsset);
+        const slot = validateSlot(slotValue, normalizeAsset);
+        for (const layer of slot.layers) {
+            if (layer.shader) shaderCount += 1;
+        }
+        if (shaderCount > MAX_SHADERS_PER_DECORATION) {
+            throw new Error(`Chrome decoration allows at most ${MAX_SHADERS_PER_DECORATION} shader layers`);
+        }
+        slots[slotId as GuiChromeSlotId] = slot;
     }
     if (!brand && !chrome && Object.keys(slots).length === 0) {
         throw new Error('Chrome decoration must provide at least one brand, slot, or chrome rim');
@@ -592,8 +716,12 @@ export function readGuiThemeChrome(themeId: string, raw: unknown): GuiChromeDeco
         const obj = raw as Record<string, unknown>;
         const encoded = JSON.stringify(obj);
         if (new TextEncoder().encode(encoded).byteLength > MAX_PLUGIN_BYTES) return null;
-        const rimSource = obj.chrome ?? (obj.composerRim !== undefined || obj.sidebarRim !== undefined
-            ? { ...(obj.composerRim !== undefined ? { composerRim: obj.composerRim } : {}), ...(obj.sidebarRim !== undefined ? { sidebarRim: obj.sidebarRim } : {}) }
+        const rimSource = obj.chrome ?? (obj.composerRim !== undefined || obj.sidebarRim !== undefined || obj.headerScrim !== undefined
+            ? {
+                ...(obj.composerRim !== undefined ? { composerRim: obj.composerRim } : {}),
+                ...(obj.sidebarRim !== undefined ? { sidebarRim: obj.sidebarRim } : {}),
+                ...(obj.headerScrim !== undefined ? { headerScrim: obj.headerScrim } : {}),
+            }
             : undefined);
         const normalizedInput: Record<string, unknown> = {
             id: `theme:${themeId}`,

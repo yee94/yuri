@@ -190,4 +190,131 @@ describe('yuri.chrome-decorations contract', () => {
     expect(wireBrand[0].logo?.dark).toBe(VALID_PNG);
     expect(() => readGuiBranding([{ key: 'k', pluginId: 'acme', title: 'Empty' }])).toThrow();
   });
+
+  it('validates controlled WGSL shader layers and headerScrim, and rejects nsh.time, unbounded loops, and excess shader counts', () => {
+    const validWgsl = `
+      struct Uniforms { intensity: f32, reduced: f32, time: f32 }
+      fn shade(uv: vec2f) -> vec4f {
+        let alpha = (1.0 - uv.y) * 0.5 * uniforms.intensity;
+        return vec4f(0.35, 0.6, 0.9, alpha);
+      }
+    `;
+    const catalog = new GuiPluginChromeDecorations();
+    catalog.replace('acme.fluid', [{
+      id: 'fluid-glow',
+      title: 'Fluid Glow',
+      chrome: { headerScrim: 'none' },
+      slots: {
+        'window.backdrop': {
+          layers: [
+            {
+              id: 'top-fluid',
+              anchor: 'top-left',
+              width: '100%',
+              height: '33%',
+              shader: {
+                wgsl: validWgsl,
+                timeUniform: 'time',
+                reducedUniform: 'reduced',
+                fps: 12,
+                renderScale: 0.5,
+                uniforms: {
+                  intensity: { dark: 1, light: 0.55 },
+                  tint: { dark: 'primary', light: '#5A9CE4' },
+                },
+              },
+              gradient: {
+                dark: 'linear-gradient(to bottom, rgba(90, 156, 228, 0.56) 0%, transparent 100%)',
+                light: 'linear-gradient(to bottom, rgba(90, 156, 228, 0.28) 0%, transparent 100%)',
+              },
+            },
+          ],
+        },
+      },
+    }]);
+
+    const snap = catalog.getSnapshot();
+    expect(snap).toHaveLength(1);
+    expect(snap[0].chrome?.headerScrim).toBe('none');
+    const layer = snap[0].slots['window.backdrop']?.layers[0];
+    expect(layer?.shader?.timeUniform).toBe('time');
+    expect(layer?.shader?.reducedUniform).toBe('reduced');
+    expect(layer?.shader?.fps).toBe(12);
+    expect(layer?.shader?.renderScale).toBe(0.5);
+    expect(layer?.shader?.uniforms?.intensity).toEqual({ dark: 1, light: 0.55 });
+    expect(layer?.shader?.uniforms?.tint).toEqual({ dark: 'primary', light: '#5A9CE4' });
+    // Wire round-trip remains valid
+    expect(readGuiChromeDecorations(snap)).toHaveLength(1);
+
+    // Inline Host Theme JSON supports top-level headerScrim and shader layers
+    const inline = readGuiThemeChrome('fluid-dark', {
+      headerScrim: 'subtle',
+      slots: {
+        'window.backdrop': {
+          layers: [{ id: 's', anchor: 'fill', shader: { wgsl: validWgsl } }],
+        },
+      },
+    });
+    expect(inline?.chrome?.headerScrim).toBe('subtle');
+    expect(inline?.slots['window.backdrop']?.layers[0].shader?.wgsl).toContain('fn shade');
+
+    // Reject direct nsh.time access
+    expect(() => catalog.replace('bad.time', [{
+      id: 'bad-time',
+      slots: {
+        'window.backdrop': {
+          layers: [{ id: 's', shader: { wgsl: 'fn shade(uv: vec2f) -> vec4f { return vec4f(nsh.time, 0.0, 0.0, 1.0); }' } }],
+        },
+      },
+    }])).toThrow(/nsh\.time/);
+
+    // Reject unbounded loops
+    expect(() => catalog.replace('bad.loop', [{
+      id: 'bad-loop',
+      slots: {
+        'window.backdrop': {
+          layers: [{ id: 's', shader: { wgsl: 'fn shade(uv: vec2f) -> vec4f { while (true) {} return vec4f(0.0); }' } }],
+        },
+      },
+    }])).toThrow(/while or loop/);
+
+    // Reject missing shade entry point and out-of-range fps / renderScale
+    expect(() => catalog.replace('bad.fn', [{
+      id: 'bad-fn',
+      slots: {
+        'window.backdrop': {
+          layers: [{ id: 's', shader: { wgsl: 'fn helper() -> f32 { return 1.0; }' } }],
+        },
+      },
+    }])).toThrow(/fn shade/);
+
+    expect(() => catalog.replace('bad.fps', [{
+      id: 'bad-fps',
+      slots: {
+        'window.backdrop': {
+          layers: [{ id: 's', shader: { wgsl: validWgsl, fps: 60 } }],
+        },
+      },
+    }])).toThrow(/shader\.fps/);
+
+    // Reject > 2 shader layers per decoration
+    expect(() => catalog.replace('bad.count', [{
+      id: 'too-many-shaders',
+      slots: {
+        'window.backdrop': {
+          layers: [
+            { id: 's1', shader: { wgsl: validWgsl } },
+            { id: 's2', shader: { wgsl: validWgsl } },
+            { id: 's3', shader: { wgsl: validWgsl } },
+          ],
+        },
+      },
+    }])).toThrow(/at most 2 shader layers/);
+
+    // Reject invalid headerScrim
+    expect(() => catalog.replace('bad.scrim', [{
+      id: 'bad-scrim',
+      chrome: { headerScrim: 'opaque' },
+    }])).toThrow(/headerScrim/);
+  });
 });
