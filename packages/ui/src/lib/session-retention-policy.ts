@@ -23,18 +23,21 @@ export const isSystemOwnedSession = (session: Pick<VisibilitySession, 'metadata'
   if (!yuri || typeof yuri !== 'object') return false;
   const record = yuri as {
     assistant?: { assistantID?: unknown };
+    assistantTrigger?: { visible?: unknown };
     assigned?: { from?: unknown };
-    scheduledTask?: { taskID?: unknown };
+    scheduledTask?: { taskID?: unknown; visible?: unknown };
+    script?: { visible?: unknown };
     smallModel?: { purpose?: unknown };
     llm?: { purpose?: unknown };
     worker?: { parentSessionID?: unknown };
   };
   if (nonEmptySystemID(record.worker?.parentSessionID)) return true;
-  if (record.assigned?.from === 'contact') return false;
-  if (nonEmptySystemID(record.assistant?.assistantID)) return true;
-  if (nonEmptySystemID(record.scheduledTask?.taskID)) return true;
+  if (record.script?.visible === false) return true;
   if (nonEmptySystemID(record.smallModel?.purpose)) return true;
   if (nonEmptySystemID(record.llm?.purpose)) return true;
+  if (record.assigned?.from === 'contact') return false;
+  if (nonEmptySystemID(record.assistant?.assistantID) && record.assistantTrigger?.visible !== true) return true;
+  if (nonEmptySystemID(record.scheduledTask?.taskID) && record.scheduledTask?.visible !== true) return true;
   return false;
 };
 

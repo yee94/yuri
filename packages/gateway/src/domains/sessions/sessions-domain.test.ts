@@ -1075,6 +1075,7 @@ describe('session titles', () => {
     ['subagent', { parentID: 'ses_parent' }],
     ['assistant', { metadata: { yuri: { assistant: { assistantID: 'asst' } } } }],
     ['scheduled task', { metadata: { yuri: { scheduledTask: { taskID: 'task' } } } }],
+    ['hidden script', { metadata: { yuri: { script: { runId: 'run_1', visible: false } } } }],
     ['worker', { metadata: { yuri: { worker: { parentSessionID: 'ses_parent' } } } }],
     ['system', { metadata: { yuri: { llm: { purpose: 'gateway' } } } }],
   ])('skips %s sessions', async (_name, initial) => {
@@ -1086,6 +1087,27 @@ describe('session titles', () => {
     await titles.whenIdle();
     await titles.requestManual('ses_t', 1);
     expect(generator).not.toHaveBeenCalled();
+  });
+
+  it('preserves script-provided titles on visible scheduled sessions during auto refresh while allowing manual refresh', async () => {
+    const { session, titles, enqueue } = await setup({
+      title: 'CNB Issue #13: Fix login',
+      metadata: { yuri: { scheduledTask: { taskID: 'task_1', projectId: 'ws_1', runId: 'run_1', visible: true } } },
+    });
+    const generator = vi.fn(async () => 'Renamed');
+    titles.setGenerator(generator);
+    titles.observe({
+      type: 'session.created',
+      sessionId: 'ses_t',
+      properties: { info: session },
+    });
+    enqueue();
+    await titles.whenIdle();
+    expect(generator).not.toHaveBeenCalled();
+    expect(session.title).toBe('CNB Issue #13: Fix login');
+
+    expect(await titles.requestManual('ses_t', 10)).toBe(true);
+    expect(session.title).toBe('Renamed');
   });
 
   it('refreshes a fork once on its first send', async () => {

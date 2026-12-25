@@ -347,6 +347,21 @@ describe('scheduled script tasks', () => {
   it('stores adhoc runs with an empty task id and no task bookkeeping', async () => {
     const { service } = await createHarness();
     const store = service.scriptRunStore;
+    const globalTask = await service.upsert('', {
+      name: 'Global Digest',
+      schedule: daily,
+      execution: { kind: 'script', source: 'return 1;' },
+    });
+    await store.begin({
+      runId: 'run_task',
+      trigger: 'manual',
+      caller: { kind: 'user' },
+      task: { taskId: globalTask.task.id, projectId: '', name: 'Global Digest' },
+      name: 'Global Digest',
+      source: 'return 1;',
+      startedAt: 900,
+    });
+    await store.finish({ outcome: outcome('run_task', { result: 1, startedAt: 900, finishedAt: 950 }) });
     await store.begin({ runId: 'run_adhoc', trigger: 'adhoc', caller: { kind: 'session', sessionID: 's1' }, task: null, name: 'Quick', source: 'return 1', startedAt: 1_000 });
     await store.finish({ outcome: outcome('run_adhoc', { result: 7 }) });
     expect(service.getRun('run_adhoc')).toMatchObject({
@@ -358,7 +373,9 @@ describe('scheduled script tasks', () => {
       result: 7,
       caller: { kind: 'session', sessionID: 's1' },
     });
-    expect(service.listPendingResults().runs).toHaveLength(0);
+    expect(service.listRuns().runs.map((run) => run.id)).toEqual(['run_task']);
+    expect(service.listRuns({ projectId: '' }).runs.map((run) => run.id)).toEqual(['run_task']);
+    expect(service.listPendingResults().runs.map((run) => run.id)).toEqual(['run_task']);
   });
 
   it('treats malformed or non-object script_state as empty', async () => {

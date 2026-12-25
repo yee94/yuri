@@ -117,7 +117,7 @@
 | `active({ directory?, target? })` | 正在运行的会话 | ✓ | A `list_active_sessions` → `api.session.active` |
 | `read(sessionID, { limit?, before?, target? })` | 读取消息（有界） | ✓ | A `read_session`、S `read-session` → `listSessionMessages` |
 | `changes(sessionID, { target? })` | 会话改动的文件摘要 | ✓ | 新开放 → `sessions/turn-pages-and-cache.ts:1133` |
-| `create({ project \| directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reportTo?, wait?, target? })` | 新建会话并发送提示词。`reuse: sessionID` 续写已有会话；`reportTo: 助手` 时会话结束后结果交给该助手；`wait: true` 时等会话结束再返回 | ✓ | A `assign_session`、S `create-session` → `assign.ts` `assignSession`；`reportTo` 复用 `upsertContactWatch` |
+| `create({ project \| directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reportTo?, wait?, visible?, target? })` | 新建会话并发送提示词。`reuse: sessionID` 续写已有会话；`reportTo: 助手` 时会话结束后结果交给该助手；`wait: true` 时等会话结束再返回；所有脚本新建会话默认隐藏，传 `visible: true` 后在外层会话列表与任务视图可见 | ✓ | A `assign_session`、S `create-session` → `assign.ts` `assignSession`；`reportTo` 复用 `upsertContactWatch` |
 | `prompt(sessionID, text, { wait?, target? })` | 向已有会话追加消息 | ✓ | A `steer_session`、S `prompt-session` |
 | `wait(sessionID, { target? })` | 等会话结束，返回 `{ status, error? }` | ✓ | 复用定时任务的结算判断（`checkSessionState` / `probeUpstreamSessionState`） |
 | `stop(sessionID, { target? })` | 中止运行 | ✓ | A `stop_session` |
@@ -205,9 +205,9 @@
 
 | 运行类型 | 写入 `metadata.yuri` | 默认标题 | 可见性 |
 |---|---|---|---|
-| 任务运行（`scheduled` / `manual`） | `scheduledTask: { taskID, projectId, runId }` | `formatScheduledSessionTitle(任务名)` | 与现有定时任务会话一致：不进侧边栏与项目会话列表、算作系统会话、不触发项目 review |
-| `adhoc`，调用方为助手 | `assistant: { assistantID }`、`assigned: { from: 'contact' }` | 脚本传入的 `title` 或首条提示词 | 与助手 `assign_session` 一致，可见 |
-| `adhoc`，调用方为用户或会话 | 不写隐藏标记 | 同上 | 普通会话，可见 |
+| 任务运行（`scheduled` / `manual`） | `scheduledTask: { taskID, projectId, runId, visible?: true }` | 默认 `formatScheduledSessionTitle(任务名)`；`visible: true` 时不带 `[Scheduled]` 前缀，保留显式 `title` 或任务名 | 默认不进侧边栏与任务视图、算作系统会话；传 `visible: true` 时在外层会话列表与任务视图可见，且自动智能标题不覆盖脚本标题，仍不触发项目 review |
+| `adhoc`，调用方为助手 | 默认 `assistant: { assistantID }`；`visible: true` 时附带 `assigned: { from: 'contact', assistantID }` | 脚本传入的 `title` 或首条提示词 | 默认隐藏；传 `visible: true` 时与助手 `assign_session` 一致，可见 |
+| `adhoc`，调用方为用户或会话 | 默认 `script: { runId, visible: false }`；`visible: true` 时不写隐藏标记 | 同上 | 默认隐藏；传 `visible: true` 时作为普通会话可见 |
 
 - 现有读取方（`sessions/session-index.ts` `isVisibleSession`、`sessions/metadata-and-folders.ts` `isSystemOwnedSession`、`packages/ui/src/lib/session-retention-policy.ts`、`packages/nsh/projects-remote-catalog.ts`、`assistants/contact-runner.ts` 项目 review 跳过逻辑）无需修改。
 - `reuse` 续写已有会话时不改写其 metadata。

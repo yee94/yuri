@@ -227,8 +227,18 @@ const isSystemOwnedSession = (session: Json): boolean => {
   const yuri = session.metadata?.yuri;
   if (!yuri) return false;
   if (yuri.worker?.parentSessionID) return true;
+  if (yuri.script?.visible === false) return true;
+  if (yuri.smallModel?.purpose || yuri.llm?.purpose) return true;
   if (yuri.assigned?.from === 'contact') return false;
-  return Boolean(yuri.assistant?.assistantID || yuri.scheduledTask?.taskID || yuri.smallModel?.purpose || yuri.llm?.purpose);
+  if (yuri.assistant?.assistantID && yuri.assistantTrigger?.visible !== true) return true;
+  if (yuri.scheduledTask?.taskID && yuri.scheduledTask?.visible !== true) return true;
+  return false;
+};
+
+/** Automation-created visible sessions keep their script-provided title unless refreshed manually. */
+const hasAutomationManagedTitle = (session: Json): boolean => {
+  const yuri = session.metadata?.yuri;
+  return Boolean(yuri?.scheduledTask?.taskID || yuri?.assistantTrigger?.triggerId);
 };
 
 const stripSystemReminders = (text: string) => (text.includes('<system-reminder>')
@@ -388,6 +398,7 @@ export const createSessionTitles = (options: {
     if (!input.manual && (await readConfig?.().catch(() => null))?.sessionTitleRefreshEnabled === false) return false;
     const session = await read(sessionID);
     if (session.parentID || isSystemOwnedSession(session)) return false;
+    if (!input.manual && hasAutomationManagedTitle(session)) return false;
     const title = typeof session.title === 'string' ? session.title : '';
     if (isMultiRunTitle(title)) return false;
     const authorityOf = (value: Json) => {
@@ -499,7 +510,7 @@ export const createSessionTitles = (options: {
   /** Fork first send, or a new session whose creation event never arrived. */
   const recover = async (sessionID: string, record: MessageRecord) => {
     const session = await read(sessionID);
-    if (session.parentID || isSystemOwnedSession(session) || jobs.has(sessionID)) return;
+    if (session.parentID || isSystemOwnedSession(session) || hasAutomationManagedTitle(session) || jobs.has(sessionID)) return;
     const refresh = session.metadata?.yuri?.titleRefresh;
     const title = typeof session.title === 'string' ? session.title : '';
     const isFork = forks.has(sessionID) || (Boolean(session.fork?.sessionID) && FORK_TITLE_RE.test(title));
@@ -532,7 +543,7 @@ export const createSessionTitles = (options: {
       remember(forks, sessionID);
     } else if (type === 'session.created') {
       const created = info ?? properties;
-      if (created.parentID || isSystemOwnedSession(created)) return;
+      if (created.parentID || isSystemOwnedSession(created) || hasAutomationManagedTitle(created)) return;
       if (typeof created.title === 'string' && FORK_TITLE_RE.test(created.title)) remember(forks, sessionID);
       else arm(sessionID);
     } else if (type === 'session.deleted') {

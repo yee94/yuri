@@ -2,6 +2,7 @@ import { normalizeDirectoryKey as norm } from '../ui/src/lib/pathNormalization';
 import { createRemoteProjectOwnerResolver, parseRemoteHostSummaries, type RemoteHostSummaries, type RemoteWorktreeTopology } from '../ui/src/lib/remote-projects/summaries';
 import { parseHostCatalog, parseRemoteHost, type HostCatalog, type RemoteHost, type RemoteProject } from '../ui/src/lib/remote-projects/types';
 import { readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
+import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { ProjectSortOrder } from '../ui/src/lib/projectOrder';
 import { nameOf, record, text, type RemoteProjectDraftTarget, type Row } from './model';
@@ -85,8 +86,9 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
   const rows = value.data.flatMap(input => {
     const r = record(input), time = record(r.time), yuri = record(record(r.metadata).yuri), id = text(r.id), title = text(r.title), path = text(record(r.location).directory) || text(r.directory) || directory;
     if (!id) throw new Error('Invalid remote session identity');
-    if (!path || text(r.parentID).trim() !== parentId || (Number(time.archived) > 0) !== archived || title === 'smartfetch-secondary' || /^\[(Scheduled|Assistant|yuri-llm)\]/.test(title) || text(record(yuri.worker).parentSessionID).trim()
-      || (record(yuri.assigned).from !== 'contact' && [record(yuri.assistant).assistantID, record(yuri.scheduledTask).taskID, record(yuri.smallModel).purpose, record(yuri.llm).purpose].some(f => text(f).trim()))) return [];
+    const rawMetadata = r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata) ? (r.metadata as Row) : undefined;
+    if (!path || text(r.parentID).trim() !== parentId || (Number(time.archived) > 0) !== archived
+      || !isVisibleGlobalSession({ title, metadata: rawMetadata }, { includeChildren: true })) return [];
     const updated = Number(time.updated) || Number(time.created) || 0;
     const rawModel = record(r.model);
     const modelProviderID = text(rawModel.providerID).trim();
@@ -97,7 +99,6 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
       : undefined;
     const rawBranch = (text(record(yuri.worktree).branch) || text(yuri.branch) || text(record(r.metadata).branch)).trim();
     const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch : undefined;
-    const rawMetadata = r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata) ? (r.metadata as Row) : undefined;
     return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt: Number(time.archived) || 0, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined, ...(branch ? { branch } : {}), ...(model ? { model } : {}), ...(rawMetadata ? { metadata: rawMetadata } : {}) }];
   });
   return { rows, cursor: text(record(value.cursor).next) || null };

@@ -348,19 +348,59 @@ describe('script runtime wiring', () => {
     expect(prompts[0]).toMatchObject({ sessionID: 'ses_1', text: 'Summarize' });
   });
 
-  it('marks assistant-submitted sessions as assigned and leaves user sessions unmarked', async () => {
-    const { run, created, ports, projectDir } = await boot();
-    const source = `const s = await yuri.sessions.create({ directory: ${JSON.stringify(projectDir)}, prompt: 'Do it', title: 'Work' }); return s.sessionID;`;
-    expect((await run(source)).body.run.status).toBe('success');
-    expect(created[0].metadata).toEqual({});
-    expect(isVisibleSession({ title: created[0].title, metadata: created[0].metadata })).toBe(true);
+  it('shows task-created sessions in the outer session list when visible: true and binds workspaceId for workspaces', async () => {
+    const { call, createScriptTask, waitForRun, created, projectDir } = await boot();
+    const subA = path.join(projectDir, 'sub-a');
+    const subB = path.join(projectDir, 'sub-b');
+    fs.mkdirSync(subA);
+    fs.mkdirSync(subB);
+    const addWs = await call('POST', '/api/yuri/scripts/run?wait=1', {
+      source: `return await yuri.projects.add({ paths: [${JSON.stringify(subA)}, ${JSON.stringify(subB)}], label: 'Combo' });`,
+    });
+    const wsId = addWs.body.run.result.project.id as string;
+    expect(addWs.body.run.result.project.paths).toEqual([subA, subB]);
 
-    const outcome = await ports.runScript!({ source, assistantID: 'ast_1', wait: true });
-    expect(outcome.outcome).toMatchObject({ status: 'success' });
-    expect(created[1].metadata).toEqual({
+    const taskId = await createScriptTask(
+      `const s = await yuri.sessions.create({ project: ${JSON.stringify(wsId)}, prompt: 'Fix #13', title: 'CNB Issue #13: Fix login', visible: true }); return s.sessionID;`,
+    );
+    const started = await call('POST', `/api/yuri/scheduled-tasks/${taskId}/run`);
+    const finished = await waitForRun(started.body.run.id as string);
+    expect(finished).toMatchObject({ status: 'success', result: 'ses_1' });
+    expect(created).toHaveLength(1);
+    expect(created[0].title).toBe('CNB Issue #13: Fix login');
+    expect(created[0].metadata).toEqual({
+      yuri: {
+        scheduledTask: { taskID: taskId, projectId: '', runId: finished.id, visible: true },
+        workspaceId: wsId,
+      },
+    });
+    expect(isVisibleSession({ title: created[0].title, metadata: created[0].metadata })).toBe(true);
+  });
+
+  it('hides adhoc sessions by default and opts into outer visibility with visible: true', async () => {
+    const { run, created, ports, projectDir } = await boot();
+    const hiddenSource = `const s = await yuri.sessions.create({ directory: ${JSON.stringify(projectDir)}, prompt: 'Do it', title: 'Hidden Work' }); return s.sessionID;`;
+    const hiddenUser = await run(hiddenSource);
+    expect(hiddenUser.body.run.status).toBe('success');
+    expect(created[0].metadata).toEqual({ yuri: { script: { runId: hiddenUser.body.run.id, visible: false } } });
+    expect(isVisibleSession({ title: created[0].title, metadata: created[0].metadata })).toBe(false);
+
+    const hiddenAssistant = await ports.runScript!({ source: hiddenSource, assistantID: 'ast_1', wait: true });
+    expect(hiddenAssistant.outcome).toMatchObject({ status: 'success' });
+    expect(created[1].metadata).toEqual({ yuri: { assistant: { assistantID: 'ast_1' } } });
+    expect(isVisibleSession({ title: created[1].title, metadata: created[1].metadata })).toBe(false);
+
+    const visibleSource = `const s = await yuri.sessions.create({ directory: ${JSON.stringify(projectDir)}, prompt: 'Do it', title: 'Visible Work', visible: true }); return s.sessionID;`;
+    expect((await run(visibleSource)).body.run.status).toBe('success');
+    expect(created[2].metadata).toEqual({});
+    expect(isVisibleSession({ title: created[2].title, metadata: created[2].metadata })).toBe(true);
+
+    const visibleAssistant = await ports.runScript!({ source: visibleSource, assistantID: 'ast_1', wait: true });
+    expect(visibleAssistant.outcome).toMatchObject({ status: 'success' });
+    expect(created[3].metadata).toEqual({
       yuri: { assistant: { assistantID: 'ast_1' }, assigned: { from: 'contact', assistantID: 'ast_1' } },
     });
-    expect(isVisibleSession({ title: created[1].title, metadata: created[1].metadata })).toBe(true);
+    expect(isVisibleSession({ title: created[3].title, metadata: created[3].metadata })).toBe(true);
   });
 
   it('cancels an assistant-started run when its signal aborts', async () => {

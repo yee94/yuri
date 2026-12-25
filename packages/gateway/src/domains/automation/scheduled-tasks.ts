@@ -867,6 +867,9 @@ export function makeScheduledTasksService(options: {
       // Assistant trigger runs live in the same run table so `/api/yuri/scripts/runs/:id` works uniformly,
       // but stay out of scheduled-task history unless queried explicitly by `triggerId`.
       filters.push('trigger_id IS NULL');
+      // Adhoc script runs (session/assistant one-offs and editor dry-runs) stay queryable by `runId`
+      // without appearing in scheduled-task history.
+      filters.push("trigger<>'adhoc'");
     }
     if (projectId !== null) {
       filters.push('project_id=?');

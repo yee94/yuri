@@ -311,6 +311,22 @@ export function makeScriptHandlerMap(services: ScriptWiringServices): ScriptHand
         };
         const directory = reuseScope?.directory ?? input.directory;
         if (!directory) throw new ScriptCallError('validation_error', 'A directory is required.');
+        // Bind multi-directory / explicit workspaces (`ws_*`) onto new sessions so they land in the
+        // workspace rather than a single-path project that happens to share the same primary directory.
+        let sessionMetadata = input.metadata;
+        if (!reuseScope && !remote && input.project) {
+          const found = localProjects(await services.readSettings()).find((entry) => entry.id === input.project);
+          if (found && (found.id.startsWith('ws_') || (Array.isArray(found.paths) && found.paths.length > 1))) {
+            const baseYuri =
+              sessionMetadata?.yuri && typeof sessionMetadata.yuri === 'object' && !Array.isArray(sessionMetadata.yuri)
+                ? (sessionMetadata.yuri as JsonObject)
+                : {};
+            sessionMetadata = {
+              ...(sessionMetadata ?? {}),
+              yuri: { ...baseYuri, workspaceId: found.id },
+            };
+          }
+        }
         if (!input.prompt) {
           if (reuseScope) return { sessionID: reuseScope.sessionID, directory, title: reuseScope.title, reused: true };
           const model = typeof input.model === 'object' ? input.model : input.model ? await resolveModel(directory) : null;
@@ -320,7 +336,7 @@ export function makeScriptHandlerMap(services: ScriptWiringServices): ScriptHand
               location: { directory },
               ...(input.agent ? { agent: input.agent } : {}),
               ...(model ? { model: { id: model.modelID, providerID: model.providerID, ...(input.variant ? { variant: input.variant } : {}) } } : {}),
-              ...(input.metadata ? { metadata: input.metadata } : {}),
+              ...(sessionMetadata ? { metadata: sessionMetadata } : {}),
             },
             sdk,
           );
@@ -336,7 +352,7 @@ export function makeScriptHandlerMap(services: ScriptWiringServices): ScriptHand
           ...(reuseScope ? { sessionID: reuseScope.sessionID, title: input.title ?? reuseScope.title } : input.title ? { title: input.title } : {}),
           ...(input.variant ? { variant: input.variant } : {}),
           // Always explicit: without it assignSession would stamp the assistant-contact default.
-          metadata: input.metadata ?? {},
+          metadata: sessionMetadata ?? {},
           useTargetDefaults,
           resolveModel,
           assistant: input.agent ? { agent: input.agent } : {},

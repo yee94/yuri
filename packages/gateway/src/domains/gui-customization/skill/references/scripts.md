@@ -69,9 +69,8 @@
 
 由 Host 根据运行上下文写入，脚本参数不能指定或覆盖：
 
-- 任务运行（`scheduled` / `manual`）里 `yuri.sessions.create` 建的会话：与现有定时任务会话一致，不出现在侧边栏和项目会话列表，算作系统会话，不触发项目 review，标题带任务名与时间。
-- `adhoc` 且调用方是助手：会话归属该助手，按助手派发的会话处理，可见。
-- `adhoc` 且调用方是用户或会话：普通可见会话。
+- 所有脚本运行（`scheduled` / `manual` / `event` / `adhoc`）里 `yuri.sessions.create` 新建的会话默认都不出现在侧边栏与外层任务视图，算作系统会话，不触发项目 review；定时任务与助理触发器的默认标题带 `[Scheduled]` 与时间。
+- 需要让会话出现在外层会话列表与任务视图时，统一传 `visible: true`（保留来源标记，定时/触发器默认标题不加 `[Scheduled]` 前缀，且自动智能标题刷新不会覆盖脚本设置的 `title`；`adhoc` 助手调用按助手派发会话展示）。
 - `reuse` 续写已有会话时不改它的来源和标题。
 - `yuri.assistants.send` 发出的消息会注明来自脚本或哪个定时任务，助手据此区分「脚本触发」与「用户本人发言」。
 
@@ -92,8 +91,9 @@
 - `active({ directory?, target? })` → `{ items }` 正在运行的会话
 - `read(sessionID, { limit?, before?, target? })` 读取消息，`limit` 1–50，默认 20
 - `changes(sessionID, { target? })` 会话改动的文件摘要
-- `create({ project | directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reuseFallback?, reportTo?, wait?, failOnError?, target? })`
+- `create({ project | directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reuseFallback?, reportTo?, wait?, failOnError?, visible?, target? })`
   - 返回 `{ sessionID, directory, title?, messageID?, reused, status, target?, reportTo?, watchError? }`；`wait: true` 时等会话结束，成功返回 `status: 'idle'` 和 `outputSummary?`，失败默认直接抛 `YuriError('session_failed')`（仅在需要自行检查失败对象时才传 `failOnError: false`）
+  - `visible`（可选布尔，默认 `false`）：控制新建会话是否出现在外层会话列表与任务视图。所有脚本运行默认隐藏，需要用户在外层直接查看和跟进的会话（如按 Issue 编号自动修复）传 `visible: true` 并搭配明确的 `title`。当 `project` 为多目录工作区（`ws_*`）时自动绑定 `workspaceId`
   - `model` 是 `'provider/model'` 或 `{ providerID, modelID, variant? }`（可直接传 `models.match` 的结果）；显式顶层 `variant` 优先于 `model.variant`
   - `reuse: sessionID` 续写已有会话，必须带 `prompt`，不能与 `branch` 同用；`wait` 也必须带 `prompt`
   - `reuseFallback: true` 允许无 prompt 地复用已验证的会话，并要求指定项目或目录。会话已不存在时新建；本机也可在旧会话无法验证时新建。远程验证失败时直接报错，只有明确的会话不存在才允许在该远程机器上新建

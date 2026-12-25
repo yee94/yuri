@@ -166,20 +166,73 @@ describe('sessions.create provenance', () => {
     expect(createInput(deps).metadata).toBeDefined();
   });
 
-  it('adhoc assistant caller writes assistant and assigned markers', async () => {
-    const { handlers, deps } = makeDeps();
-    await call(handlers, 'sessions.create', [{ project: 'p', prompt: 'go' }], makeCtx({ caller: { kind: 'assistant', assistantID: 'ast_9' } }));
-    const input = createInput(deps);
-    expect(input.metadata).toEqual({ yuri: { assistant: { assistantID: 'ast_9' }, assigned: { from: 'contact', assistantID: 'ast_9' } } });
-    expect(input.title).toBeUndefined();
+  it('scheduled and trigger runs opt into outer visibility via visible: true without [Scheduled] title prefix', async () => {
+    const sched = makeDeps();
+    const schedCtx = makeCtx({ trigger: 'scheduled', task: { taskId: 't1', projectId: 'p1', name: 'CNB Issue 自动修复' } });
+    await call(sched.handlers, 'sessions.create', [{ project: 'p', prompt: 'go', visible: true }], schedCtx);
+    expect(createInput(sched.deps).metadata).toEqual({
+      yuri: { scheduledTask: { taskID: 't1', projectId: 'p1', runId: 'run_1', visible: true } },
+    });
+    expect(createInput(sched.deps).title).toBe('CNB Issue 自动修复');
+
+    const named = makeDeps();
+    await call(named.handlers, 'sessions.create', [{ project: 'p', prompt: 'go', title: 'CNB Issue #13: Fix', visible: true }], schedCtx);
+    expect(createInput(named.deps).title).toBe('CNB Issue #13: Fix');
+    expect(createInput(named.deps).metadata).toEqual({
+      yuri: { scheduledTask: { taskID: 't1', projectId: 'p1', runId: 'run_1', visible: true } },
+    });
+
+    const trig = makeDeps();
+    const trigCtx = makeCtx({
+      trigger: 'event',
+      assistantTrigger: { triggerId: 'trg_1', assistantId: 'ast_1', name: 'Follow up', causalDepth: 1 },
+    });
+    await call(trig.handlers, 'sessions.create', [{ project: 'p', prompt: 'go', visible: true }], trigCtx);
+    expect(createInput(trig.deps).metadata).toEqual({
+      yuri: {
+        assistantTrigger: { triggerId: 'trg_1', assistantId: 'ast_1', runId: 'run_1', causalDepth: 2, visible: true },
+        assistant: { assistantID: 'ast_1' },
+      },
+    });
+    expect(createInput(trig.deps).title).toBe('Follow up');
   });
 
-  it('adhoc user and session callers write no marker', async () => {
+  it('adhoc runs default to hidden and opt into outer visibility with visible: true', async () => {
+    const hiddenAssistant = makeDeps();
+    await call(
+      hiddenAssistant.handlers,
+      'sessions.create',
+      [{ project: 'p', prompt: 'go' }],
+      makeCtx({ caller: { kind: 'assistant', assistantID: 'ast_9' } }),
+    );
+    expect(createInput(hiddenAssistant.deps).metadata).toEqual({ yuri: { assistant: { assistantID: 'ast_9' } } });
+    expect(createInput(hiddenAssistant.deps).title).toBeUndefined();
+
+    const visibleAssistant = makeDeps();
+    await call(
+      visibleAssistant.handlers,
+      'sessions.create',
+      [{ project: 'p', prompt: 'go', visible: true }],
+      makeCtx({ caller: { kind: 'assistant', assistantID: 'ast_9' } }),
+    );
+    expect(createInput(visibleAssistant.deps).metadata).toEqual({
+      yuri: { assistant: { assistantID: 'ast_9' }, assigned: { from: 'contact', assistantID: 'ast_9' } },
+    });
+
     for (const caller of [{ kind: 'user' }, { kind: 'session', sessionID: 'sx' }] as const) {
-      const { handlers, deps } = makeDeps();
-      await call(handlers, 'sessions.create', [{ project: 'p', prompt: 'go' }], makeCtx({ caller }));
-      expect(createInput(deps).metadata).toBeUndefined();
+      const hidden = makeDeps();
+      await call(hidden.handlers, 'sessions.create', [{ project: 'p', prompt: 'go' }], makeCtx({ caller }));
+      expect(createInput(hidden.deps).metadata).toEqual({ yuri: { script: { runId: 'run_1', visible: false } } });
+
+      const visible = makeDeps();
+      await call(visible.handlers, 'sessions.create', [{ project: 'p', prompt: 'go', visible: true }], makeCtx({ caller }));
+      expect(createInput(visible.deps).metadata).toBeUndefined();
     }
+
+    const invalidRun = makeDeps();
+    await expect(
+      call(invalidRun.handlers, 'sessions.create', [{ project: 'p', prompt: 'go', visible: 'yes' as unknown as boolean }]),
+    ).rejects.toMatchObject({ code: 'validation_error' });
   });
 
   it('script arguments cannot inject metadata', async () => {

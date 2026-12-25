@@ -110,7 +110,9 @@ export function createProjectsAttentionSource(input: { attention: ReturnType<typ
       const session = indexed ?? input.workSession?.(id);
       if (blocking) input.attention.ingestBlocking(key, event, session?.directory);
       else if (session) {
-        const awaitClassification = terminalEvents.has(event.type) && (!indexed || indexed.title?.startsWith('[Scheduled] ') || !!record(indexed.metadata?.yuri).scheduledTask);
+        const scheduledMeta = record(record(indexed?.metadata?.yuri).scheduledTask);
+        const hiddenScheduled = Boolean(scheduledMeta.taskID) && scheduledMeta.visible !== true;
+        const awaitClassification = terminalEvents.has(event.type) && (!indexed || indexed.title?.startsWith('[Scheduled] ') || hiddenScheduled);
         input.attention.ingest(key, event, session, awaitClassification);
       }
     },

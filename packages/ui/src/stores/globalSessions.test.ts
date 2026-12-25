@@ -206,6 +206,27 @@ describe('listGlobalSessionPages', () => {
         },
       },
     } as never)).toBe(true)
+    expect(isVisibleGlobalSession({
+      title: 'CNB Issue #13: Fix login',
+      metadata: {
+        yuri: {
+          scheduledTask: { taskID: 'task_1', projectId: 'ws_1', runId: 'run_1', visible: true },
+        },
+      },
+    } as never)).toBe(true)
+    expect(isVisibleGlobalSession({
+      title: 'Trigger follow-up',
+      metadata: {
+        yuri: {
+          assistant: { assistantID: 'assistant_1' },
+          assistantTrigger: { triggerId: 'trg_1', assistantId: 'assistant_1', runId: 'run_1', visible: true },
+        },
+      },
+    } as never)).toBe(true)
+    expect(isVisibleGlobalSession({
+      title: 'Hidden adhoc helper',
+      metadata: { yuri: { script: { runId: 'run_1', visible: false } } },
+    } as never)).toBe(false)
   })
 
   test.each(['[Scheduled]', '[Assistant]', '[yuri-llm]'])('hides reserved background tag %s without metadata', (tag) => {

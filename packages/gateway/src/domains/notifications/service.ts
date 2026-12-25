@@ -69,7 +69,7 @@ const bag = (value: unknown): Body => (value && typeof value === 'object' ? (val
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
 function scheduledTaskKey(session: SessionMeta): string | undefined {
   const task = bag(bag(session.metadata?.yuri).scheduledTask);
-  if (str(task.taskID)) return JSON.stringify([str(task.projectId), task.taskID]);
+  if (str(task.taskID)) return task.visible === true ? undefined : JSON.stringify([str(task.projectId), task.taskID]);
   return session.title?.startsWith('[Scheduled] ') ? 'legacy' : undefined;
 }
 

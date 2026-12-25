@@ -19,7 +19,7 @@ export const builtinScriptApi = [
     ['active({ directory?, target? }?)', 'List running sessions.', true],
     ['read(sessionID, { limit?, before?, target? }?)', 'Read a page of session messages.', true],
     ['changes(sessionID, { target? }?)', 'Read session file changes.', true],
-    ['create({ project | directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reuseFallback?, reportTo?, wait?, failOnError?, target? })', 'Create or reuse a session and optionally send a prompt. Throws session_failed when wait is true and the session fails.', true],
+    ['create({ project | directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reuseFallback?, reportTo?, wait?, failOnError?, visible?, target? })', 'Create or reuse a session and optionally send a prompt. Sessions are hidden from the outer session list and task view by default; pass visible: true to show them. Throws session_failed when wait is true and the session fails.', true],
     ['prompt(sessionID, text, { wait?, failOnError?, target?, model?, agent? }?)', 'Send a prompt to a session. Throws session_failed when wait is true and the session fails.', true],
     ['command(sessionID, { name, arguments? }, { wait?, failOnError?, target? }?)', 'Run a session command. Throws session_failed when wait is true and the command fails.', true],
     ['wait(sessionID, { failOnError?, target? }?)', 'Wait for a session to settle. Throws session_failed if the session fails.', true],

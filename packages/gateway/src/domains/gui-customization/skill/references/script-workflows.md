@@ -65,7 +65,7 @@ return { sessionID: s.sessionID, summary: s.outputSummary };
 - `wait` 必须带 `prompt`，没有 prompt 的会话不会运行。
 - `model` 可直接传 `yuri.models.match` 的结果（含 `variant`）；显式的顶层 `variant` 优先于 `model.variant`。
 - 同一任务的上一次运行没结束时，下一次定时触发会被跳过（`overlap`），长会话不会重叠运行。
-- 任务运行里建的会话是隐藏的系统会话，不出现在侧边栏；要让用户看到，用 `reportTo` 让助手汇报，并在消息里放 `yuri.links.session(sessionID)`。
+- 任务运行里建的会话默认是隐藏的系统会话，不出现在侧边栏与外层任务视图；若某类任务（例如按 Issue 编号逐个自动修复）需要用户在外层直接查看和跟进，在 `yuri.sessions.create` 中传 `visible: true` 并给出带编号的明确 `title`（脚本设置的标题不会被自动智能标题覆盖）；后台静默巡检保持默认省略即可，需要汇报时再配合 `reportTo` 或 `yuri.links.session(sessionID)`。
 
 ## 4. 唤醒助手与通知用户
 

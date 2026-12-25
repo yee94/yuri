@@ -58,6 +58,8 @@ export type SessionModelSelection =
 export interface CreateSessionInput {
   /** Resolved authoritative directory. Absent only when `reuse` continues an existing session. */
   readonly directory?: string;
+  /** Registered project/workspace ID when explicitly passed by the script. */
+  readonly project?: string;
   /** Existing session to continue; metadata and title are never rewritten. */
   readonly reuse?: string;
   readonly reuseFallback?: boolean;
@@ -158,18 +160,34 @@ const defaultSleep = (ms: number, signal: AbortSignal): Promise<void> =>
 
 /**
  * Provenance of a new session comes from the run context only (spec §5.5); script arguments
- * can neither set nor override it.
+ * can neither set nor override ownership markers, and may only opt into/out of outer session
+ * list / task-view visibility via `visible`.
  */
-export function sessionProvenance(ctx: ScriptCallContext): { metadata?: JsonObject; defaultTitle?: string } {
+export function sessionProvenance(
+  ctx: ScriptCallContext,
+  visible?: boolean,
+): { metadata?: JsonObject; defaultTitle?: string } {
+  const isVisible = visible === true;
   if ((ctx.trigger === 'scheduled' || ctx.trigger === 'manual') && ctx.task) {
+    const taskName = ctx.task.name.trim();
     return {
       metadata: {
-        yuri: { scheduledTask: { taskID: ctx.task.taskId, projectId: ctx.task.projectId, runId: ctx.runId } },
+        yuri: {
+          scheduledTask: {
+            taskID: ctx.task.taskId,
+            projectId: ctx.task.projectId,
+            runId: ctx.runId,
+            ...(isVisible ? { visible: true } : {}),
+          },
+        },
       },
-      defaultTitle: formatScheduledSessionTitle(ctx.task.name),
+      ...(isVisible
+        ? (taskName ? { defaultTitle: taskName } : {})
+        : { defaultTitle: formatScheduledSessionTitle(ctx.task.name) }),
     };
   }
   if (ctx.assistantTrigger) {
+    const triggerName = ctx.assistantTrigger.name.trim();
     const causalDepth = (ctx.assistantTrigger.causalDepth ?? 0) + 1;
     return {
       metadata: {
@@ -179,17 +197,29 @@ export function sessionProvenance(ctx: ScriptCallContext): { metadata?: JsonObje
             assistantId: ctx.assistantTrigger.assistantId,
             runId: ctx.runId,
             causalDepth,
+            ...(isVisible ? { visible: true } : {}),
           },
           assistant: { assistantID: ctx.assistantTrigger.assistantId },
         },
       },
-      defaultTitle: formatScheduledSessionTitle(ctx.assistantTrigger.name),
+      ...(isVisible
+        ? (triggerName ? { defaultTitle: triggerName } : {})
+        : { defaultTitle: formatScheduledSessionTitle(ctx.assistantTrigger.name) }),
     };
   }
   if (ctx.trigger === 'adhoc' && ctx.caller.kind === 'assistant') {
     const assistantID = ctx.caller.assistantID;
     return {
-      metadata: { yuri: { assistant: { assistantID }, assigned: { from: 'contact', assistantID } } },
+      metadata: {
+        yuri: isVisible
+          ? { assistant: { assistantID }, assigned: { from: 'contact', assistantID } }
+          : { assistant: { assistantID } },
+      },
+    };
+  }
+  if (!isVisible) {
+    return {
+      metadata: { yuri: { script: { runId: ctx.runId, visible: false } } },
     };
   }
   return {};
@@ -432,14 +462,15 @@ export function makeSessionsHandlers(deps: SessionsHandlerDeps): ScriptHandlerMa
     },
 
     'sessions.create': async (args, ctx) => {
-      requireArgCount(args, 1, 1, 'sessions.create({ project | directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reportTo?, wait?, failOnError?, target? })');
+      requireArgCount(args, 1, 1, 'sessions.create({ project | directory, prompt?, title?, model?, agent?, variant?, branch?, reuse?, reportTo?, wait?, failOnError?, visible?, target? })');
       const options = optionsAt(
         args,
         0,
-          ['project', 'directory', 'prompt', 'title', 'model', 'agent', 'variant', 'branch', 'reuse', 'reuseFallback', 'reportTo', 'wait', 'failOnError', 'target'],
+          ['project', 'directory', 'prompt', 'title', 'model', 'agent', 'variant', 'branch', 'reuse', 'reuseFallback', 'reportTo', 'wait', 'failOnError', 'visible', 'target'],
         'sessions.create',
       );
       const target = parseTarget(options.target);
+      const project = optionalToken(options.project, 'project', 256);
       const reuse = optionalToken(options.reuse, 'reuse', 512);
       const reuseFallback = optionalBoolean(options.reuseFallback, 'reuseFallback') ?? false;
       const prompt = optionalString(options.prompt, 'prompt', MAX_PROMPT);
@@ -454,6 +485,7 @@ export function makeSessionsHandlers(deps: SessionsHandlerDeps): ScriptHandlerMa
       const reportTo = optionalString(options.reportTo, 'reportTo', 256);
       const wait = optionalBoolean(options.wait, 'wait') ?? false;
       const failOnError = optionalBoolean(options.failOnError, 'failOnError') ?? true;
+      const visible = optionalBoolean(options.visible, 'visible');
       if (reuse && !prompt && !reuseFallback) throw invalid('prompt is required when reuse continues an existing session.');
       if (wait && !prompt) throw invalid('wait requires a prompt: a session without a prompt never runs.');
       if (reuse && branch) throw invalid('branch cannot be combined with reuse.');
@@ -466,12 +498,13 @@ export function makeSessionsHandlers(deps: SessionsHandlerDeps): ScriptHandlerMa
       const assistant = reportTo ? await guarded(() => deps.resolveAssistant({ ref: reportTo, signal: ctx.signal })) : null;
 
       // Provenance is bound to the run context; a continued session keeps its own metadata and title.
-      const provenance = !reuse || reuseFallback ? sessionProvenance(ctx) : {};
+      const provenance = !reuse || reuseFallback ? sessionProvenance(ctx, visible) : {};
       const effectiveTitle = title ?? provenance.defaultTitle;
 
       const created = await guarded(() =>
         deps.createSession({
           ...(directory ? { directory } : {}),
+          ...(project ? { project } : {}),
           ...(reuse ? { reuse } : {}),
           ...(reuseFallback ? { reuseFallback } : {}),
           ...(prompt ? { prompt } : {}),

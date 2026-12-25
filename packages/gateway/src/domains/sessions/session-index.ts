@@ -23,7 +23,7 @@ const timestamp = (value: unknown): number => (typeof value === 'number' && Numb
 const bounded = (value: unknown, max = 512): string | null =>
   typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
 
-/** Same visibility contract as the sidebar: subagent workers, scheduled, assistant and LLM helpers stay out. */
+/** Same visibility contract as the sidebar: subagent workers, hidden scheduled/trigger/script, assistant and LLM helpers stay out. */
 export const isVisibleSession = (session: Json | null | undefined): boolean => {
   if (!session) return false;
   if (session.title === 'smartfetch-secondary') return false;
@@ -31,8 +31,11 @@ export const isVisibleSession = (session: Json | null | undefined): boolean => {
   const yuri = session.metadata?.yuri;
   if (!isPlainObject(yuri)) return true;
   if (yuri.worker?.parentSessionID) return false;
-  if (yuri.assistant?.assistantID && yuri.assigned?.from !== 'contact') return false;
-  return !(yuri.scheduledTask?.taskID || yuri.smallModel?.purpose || yuri.llm?.purpose);
+  if (yuri.script?.visible === false) return false;
+  if (yuri.smallModel?.purpose || yuri.llm?.purpose) return false;
+  if (yuri.assistant?.assistantID && yuri.assigned?.from !== 'contact' && yuri.assistantTrigger?.visible !== true) return false;
+  if (yuri.scheduledTask?.taskID && yuri.scheduledTask?.visible !== true) return false;
+  return true;
 };
 
 const lexicalDirectory = (value: unknown): string | null => {

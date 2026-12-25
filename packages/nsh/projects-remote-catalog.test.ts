@@ -4,6 +4,7 @@ import {
   createRemoteProjectCatalog,
   createRemoteProjectCatalogCache,
   prewarmRemoteProjectsCatalog,
+  readRemoteSessionPage,
   remoteCatalogCacheScope,
   remoteProjectEntries,
 } from './projects-remote-catalog';
@@ -22,6 +23,19 @@ const session = (id: string, directory: string, updated: number, workspaceId?: s
   id, directory, time: { updated }, ...(workspaceId ? { metadata: { yuri: { workspaceId } } } : {}),
 });
 const page = (data: unknown[], next?: string) => ({ data, cursor: { next } });
+
+test('readRemoteSessionPage keeps visible scheduled/trigger sessions and hides background ones', () => {
+  const result = readRemoteSessionPage(
+    page([
+      { ...session('hidden-sched', '/repo', 10), title: 'Patrol', metadata: { yuri: { scheduledTask: { taskID: 't1' } } } },
+      { ...session('visible-sched', '/repo', 20), title: 'CNB Issue #13: Fix login', metadata: { yuri: { scheduledTask: { taskID: 't1', visible: true } } } },
+      { ...session('hidden-script', '/repo', 30), title: 'Adhoc helper', metadata: { yuri: { script: { runId: 'r1', visible: false } } } },
+      { ...session('visible-trigger', '/repo', 40), title: 'Follow up', metadata: { yuri: { assistant: { assistantID: 'a1' }, assistantTrigger: { triggerId: 'trg1', visible: true } } } },
+    ]),
+    '/repo',
+  );
+  expect(result.rows.map(r => r.id)).toEqual(['visible-sched', 'visible-trigger']);
+});
 
 test('Hub catalog admits only complete matching identities and retains the authoritative project order', () => {
   const projects = [project('a', 'workspace', '/repo', ['/repo', '/member two']), project('b', 'peer'), project('a', 'solo'),
