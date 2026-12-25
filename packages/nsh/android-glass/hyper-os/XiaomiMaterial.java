@@ -173,11 +173,11 @@ public final class XiaomiMaterial {
 
     private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 
-    // HyperLight SOFT_GLASS_API.md §3.4 slot order. Keep the refraction and rim light
-    // visible, but stay readable on the 50% theme surface that Decor paints underneath.
+    // HyperLight SOFT_GLASS_API.md §3.4. Keep light surfaces neutral: the curve (4),
+    // brightness bias (6) and highlight darkening (7) otherwise turn pale backdrops gray.
     static float[] optics(boolean dark, float edge, float thickness) {
         return new float[] {
-            .67f,.16f,.09f,0f,.24f,dark ? 1.25f : 1.35f,dark ? 0f : -.02f,dark ? .15f : .18f,.6f,1f,
+            .67f,.16f,.09f,0f,dark ? .24f : 0f,dark ? 1.25f : 1.35f,0f,dark ? .15f : 0f,.6f,1f,
             .03f,1f,1f,1f,dark ? 0f : .06f,dark ? 0f : .08f,dark ? 0f : .12f,1f,1f,edge,
             3.8f,thickness,800f,1.15f,dark ? .55f : .85f,-.4f,.6f,-.8f,dark ? .65f : 1.15f,dark ? .32f : .55f,
             .8f,1.15f,3.2f,1.5f,dark ? .08f : 0f,0f,0f,0f,0f,0f,0f,0f

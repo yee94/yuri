@@ -18,6 +18,12 @@ public final class XiaomiMaterialTest {
 
     private static boolean near(float a, float b) { return Math.abs(a - b) < 1e-3f; }
 
+    private static void checkLightGlass(View view) {
+        float[] p = view.optics;
+        check(p[4] == 0f && p[6] == 0f && p[7] == 0f,
+                "light glass must not dim the background: curve=" + p[4] + ", brightness=" + p[6] + ", darker=" + p[7]);
+    }
+
     private static boolean endsWith(List<String> calls, List<String> tail) {
         return calls.size() >= tail.size() && calls.subList(calls.size() - tail.size(), calls.size()).equals(tail);
     }
@@ -78,6 +84,10 @@ public final class XiaomiMaterialTest {
         check(staticMenu.calls.contains("blur:40,96") && staticMenu.calls.contains("size:360.0,240.0")
                 && !staticMenu.calls.contains("window:true") && noVivo(staticMenu.calls),
                 "HyperOS menu uses richer blur and stays isolated: " + staticMenu.calls);
+        check(XiaomiMaterial.applyMenu(staticMenu, false, 48f), "switch menu to light glass");
+        checkLightGlass(staticMenu);
+        check(XiaomiMaterial.updateMenuMorph(staticMenu, true, false, 360, 240, 48f, new float[42], 1f), "light menu morph");
+        checkLightGlass(staticMenu);
 
         // In-place HyperOS Bionics spring expansion directly on popup View with live 42-slot optical pulse.
         Box button = new Box();
@@ -182,14 +192,14 @@ public final class XiaomiMaterialTest {
         float edge = Math.min(52f, Math.min(20f, 40 * .45f)), thickness = Math.min(56f, Math.min(20f, 40 * .48f));
         check(near(o.optics[19], edge) && near(o.optics[21], thickness), "edge and thickness follow radius and bounds");
         check(o.optics[32] >= 3f && near(o.optics[32], 3.2f) && o.optics[18] == 1f, "visible refraction, full alpha");
-        check(near(o.optics[5], 1.35f) && near(o.optics[7], .18f) && near(o.optics[28], 1.15f) && near(o.optics[24], .85f)
+        check(near(o.optics[5], 1.35f) && near(o.optics[28], 1.15f) && near(o.optics[24], .85f)
                 && near(o.optics[14], .06f) && near(o.optics[15], .08f) && near(o.optics[16], .12f) && o.optics[34] == 0f, "light optics");
         int count = o.calls.size();
         o.layout.onLayoutChange(o, 1, 1, 201, 41, 0, 0, 200, 40);
         check(count == o.calls.size(), "translation does not resubmit glass");
         float light = o.optics[28];
         AndroidGlass.update(o, od, true, 0xff101010, 2);
-        check(o.optics[28] < light && near(o.optics[5], 1.25f) && near(o.optics[7], .15f) && near(o.optics[24], .55f)
+        check(o.optics[28] < light && near(o.optics[4], .24f) && near(o.optics[5], 1.25f) && near(o.optics[7], .15f) && near(o.optics[24], .55f)
                 && o.optics[14] == 0 && o.optics[15] == 0 && o.optics[16] == 0 && near(o.optics[34], .08f) && o.optics[32] >= 3f,
                 "dark theme: lower highlights, no fixed white layer, same refraction");
         o.width = 310;
@@ -199,6 +209,15 @@ public final class XiaomiMaterialTest {
         int writes = o.glassWrites;
         o.attach.onViewDetachedFromWindow(o);
         check(o.glassWrites == writes && endsWith(o.calls, CLEAR), "detach clears without an empty setMiGlass");
+
+        // Round header action on a warm light surface, even with a dark system appearance.
+        View action = view(84, 84);
+        action.getResources().getConfiguration().uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        Decor actionDecor = new Decor();
+        actionDecor.radii[0] = 42f;
+        AndroidGlass.update(action, actionDecor, true, 0xfffbfaf3, 2);
+        check(actionDecor.androidGlass.active && action.optics[32] >= 3f && near(action.optics[28], light), "light button retains refraction and rim");
+        checkLightGlass(action);
 
         View partial = view(200, 40);
         partial.rejectEnhance = true;

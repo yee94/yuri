@@ -152,6 +152,7 @@ const remoteState = {
     stale: false,
     revision: 1,
     pinnedSessionIds: ['rem_pin_1'],
+    unread: { revision: 1, sessions: { rem_pin_1: { unreadCount: 1, revision: 1 } } },
     directories: [{ directory: '/srv/agent', lastSyncedAt: 1, sessions: [] }],
   },
   paths: ['/srv/agent'],
@@ -194,7 +195,7 @@ mount(() => <View class="flex-1 bg-background p-4">
     <View testID="fixture-local-pinned-row" class="overflow-hidden">
       <View class="flex-row items-center bg-transparent" style={{ minHeight: geo.rowHeight }}>
         <Button testID="project-session-loc_pin_1" class="flex-1 flex-row items-center bg-transparent" style={{ minHeight: geo.rowHeight, ...geo.sessionMain }} onPress={() => {}}>
-          <ProjectsSessionIndicator indicator="idle" sessionID="loc_pin_1" active />
+          <ProjectsSessionIndicator indicator="idle" sessionID="loc_pin_1" active pinned />
           <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
             <View class="flex-row items-center" style={{ gap: 6 * nativeDensity().scale }}>
               <NativeShimmerText active={false} text="Local pinned title" class="text-foreground font-medium" shimmerBaseColor={String(token('muted-foreground'))} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, flexShrink: 1, color: token('foreground'), ...projectHomeGeometry.sessionTitle }} current={() => true} />
@@ -219,7 +220,8 @@ mount(() => <View class="flex-1 bg-background p-4">
         'await app.waitFor("id:projects-pinned-session-project-rem_pin_1");',
         'await app.waitFor("id:projects-pinned-session-checkout-rem_pin_1");',
         'await app.waitFor("id:projects-indicator-loc_pin_1-idle");',
-        'await app.waitFor("id:projects-indicator-rem_pin_1-idle");',
+        'await app.waitFor("id:projects-unread-dot-rem_pin_1");',
+        'expect(app.shows("id:projects-unread-dot-loc_pin_1")).toBe(false);',
         'await app.waitFor("id:project-session-menu-loc_pin_1");',
         'await app.waitFor("id:projects-remote-pinned-menu-rp-1-rem_pin_1");',
         'expect(app.texts()).toContain("WeChat App");',
@@ -229,7 +231,10 @@ mount(() => <View class="flex-1 bg-background p-4">
         'const localRow = app.layout("id:project-session-loc_pin_1");',
         'const remoteRowBox = app.layout("id:projects-remote-pinned-session-rp-1-rem_pin_1");',
         'expect(Math.abs(remoteRowBox.height - localRow.height)).toBeLessThanOrEqual(1);',
-        'expect(Math.abs(app.layout("id:projects-indicator-rem_pin_1-idle").x - app.layout("id:projects-indicator-loc_pin_1-idle").x) <= 1).toBe(true);',
+        'const pin = app.layout("id:projects-indicator-rem_pin_1-completed-unread"), dot = app.layout("id:projects-unread-dot-rem_pin_1");',
+        'expect(Math.abs(pin.x - app.layout("id:projects-indicator-loc_pin_1-idle").x) <= 1).toBe(true);',
+        'expect(dot.x).toBeGreaterThan(remoteRowBox.x);',
+        'expect(dot.x + dot.width).toBeLessThan(pin.x);',
         'const localMenu = app.layout("id:project-session-menu-loc_pin_1");',
         'const remoteMenu = app.layout("id:projects-remote-pinned-menu-rp-1-rem_pin_1");',
         'expect(Math.abs(remoteMenu.x - localMenu.x) <= 1).toBe(true);',

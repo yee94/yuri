@@ -25,6 +25,13 @@ export function ProjectsSessionIndicator(props: { indicator: MobileSessionIndica
   const showPin = () => props.pinned === true && props.indicator !== 'question' && props.indicator !== 'permission' && props.indicator !== 'running';
   const label = () => labels[props.indicator] ? t(labels[props.indicator]!) : showPin() ? t('sessions.sidebar.session.status.pinned') : undefined;
   return <View testID={`projects-indicator-${props.sessionID}-${props.indicator}`} class="items-center justify-center" style={{ width: 12, height: 12 }} accessibilityLabel={label()}>
-    <If when={props.indicator === 'question'} else={<If when={props.indicator === 'permission'} else={<If when={props.indicator === 'running'} else={<If when={showPin()} else={<View class="rounded-full" style={{ width: 5, height: 5, backgroundColor: props.indicator === 'completed-unread' ? projectsStatusColor('info') : String(token('muted-foreground')), opacity: props.indicator === 'completed-unread' ? 1 : .35 }} />}><Icon name="pushpin" size={12} color={props.indicator === 'completed-unread' ? projectsStatusColor('info') : String(token('muted-foreground'))} /></If>}><View class={spinning() ? 'animate-spin' : undefined}><Image src={busyRing()} style={{ width: 14, height: 14 }} /></View></If>}><Icon name="shield" size={14} color={String(token('destructive'))} /></If>}><Icon name="question" size={14} color={projectsStatusColor('warning')} /></If>
+    <If when={props.indicator === 'question'}><Icon name="question" size={14} color={projectsStatusColor('warning')} /></If>
+    <If when={props.indicator === 'permission'}><Icon name="shield" size={14} color={String(token('destructive'))} /></If>
+    <If when={props.indicator === 'running'}><View class={spinning() ? 'animate-spin' : undefined}><Image src={busyRing()} style={{ width: 14, height: 14 }} /></View></If>
+    <If when={showPin()}><Icon name="pushpin" size={12} color={props.indicator === 'completed-unread' ? projectsStatusColor('info') : String(token('muted-foreground'))} /></If>
+    <If when={props.indicator === 'completed-unread'}>
+      <View testID={`projects-unread-dot-${props.sessionID}`} class="rounded-full" style={{ backgroundColor: projectsStatusColor('info'), ...(props.pinned ? { position: 'absolute', left: -8, top: 3, width: 6, height: 6 } : { width: 5, height: 5 }), opacity: 1 }} />
+    </If>
+    <If when={props.indicator === 'idle' && !props.pinned}><View class="rounded-full" style={{ width: 5, height: 5, backgroundColor: String(token('muted-foreground')), opacity: .35 }} /></If>
   </View>;
 }

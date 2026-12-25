@@ -5,14 +5,14 @@ import { expect, test } from 'vitest';
 import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-function runHomePopoverFixture(steps: string[]) {
+function runHomePopoverFixture(steps: string[], platform: 'web' | 'ios' | 'android' = 'web') {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
     const testEntry = 'home-popover.test.tsx';
     writeFileSync(path.join(fixture.directory, testEntry), [
       'import { expect, open, test } from "nsh/test";',
-      'test("Projects Home popover on the non-iOS surface", async () => {',
-      `const app = await open(${JSON.stringify(fixture.entry)}, { platform: 'web' });`,
+      `test("Projects Home on ${platform}", async () => {`,
+      `const app = await open(${JSON.stringify(fixture.entry)}, { platform: ${JSON.stringify(platform)} });`,
       'try {', ...steps, '} finally { app.dispose(); }', '});',
     ].join('\n'));
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', testEntry, '--web-host', fixture.host], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000 });
@@ -419,7 +419,7 @@ test('Tasks show elapsed time even when the index has no busy status', () => {
   ]);
 }, 60000);
 
-test('Projects Home only shows the Pinned card for explicitly pinned sessions', () => {
+test.each(['ios', 'android'] as const)('Projects Home shows unread beside the pin until the pinned session is opened on %s', platform => {
   runHomePopoverFixture([
     'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
     'expect(app.shows("id:projects-pinned-card")).toBe(false);',
@@ -428,11 +428,21 @@ test('Projects Home only shows the Pinned card for explicitly pinned sessions', 
     'await app.waitFor("id:projects-pinned-card");',
     'expect(app.shows("text:Pinned")).toBe(true);',
     'expect(app.shows("id:project-session-touch-__pinned__-projects_session")).toBe(true);',
+    'const dot = "id:projects-unread-dot-projects_session >> nth=0";',
+    'const project = "id:projects-pinned-session-project-projects_session";',
+    'expect(app.shows(dot)).toBe(false);',
+    'await app.press("id:fixture-tasks-complete-product");',
+    'await app.waitFor(dot);',
+    'const labelX = app.layout(project).x;',
+    'expect(app.layout(dot).x + app.layout(dot).width).toBeLessThan(labelX);',
+    'await app.press("id:project-session-projects_session >> nth=0");',
+    'await app.waitFor(dot, {state:"gone"});',
+    'expect(app.layout(project).x).toBe(labelX);',
     'await app.press("id:project-session-menu-projects_session >> nth=0");',
     'await app.press("id:projects-session-option-pin");',
     'await app.waitFor("id:projects-pinned-card", {state:"gone"});',
-    'expect(app.shows("id:projects-indicator-projects_session-running >> nth=0")).toBe(true);',
-  ]);
+    'expect(app.shows("id:projects-indicator-projects_session-idle >> nth=0")).toBe(true);',
+  ], platform);
 }, 60000);
 
 test('Projects archive Undo floats above the list and restores the session or opens archived sessions', () => {

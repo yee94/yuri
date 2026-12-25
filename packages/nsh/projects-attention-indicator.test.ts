@@ -55,7 +55,7 @@ describe('native Projects Web indicator parity without an engine', () => {
     expect(fixture({ reduceMotion: true })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
     expect(fixture({ motionInFlight: true })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
   });
-  it('shows pushpin in the dot slot when pinned and not blocked or running, yielding to loading/blocking states', () => {
+  it('shows a separate unread dot beside the pin without moving the title, yielding to loading/blocking states', () => {
     const render = fixture();
     const pinnedIdle = render('idle', true, true);
     expect(pinnedIdle[0].props.accessibilityLabel).toBe('sessions.sidebar.session.status.pinned');
@@ -65,6 +65,10 @@ describe('native Projects Web indicator parity without an engine', () => {
     const pinnedUnread = render('completed-unread', true, true);
     expect(pinnedUnread[0].props.accessibilityLabel).toBe('sessions.sidebar.session.status.unread');
     expect(pinnedUnread.find(node => node.type === 'Icon')?.props).toMatchObject({ name: 'pushpin', size: 12, color: '#1111ee' });
+    expect(pinnedUnread.find(node => node.props.class === 'rounded-full')?.props.style).toMatchObject({ position: 'absolute', backgroundColor: '#1111ee' });
+    for (const status of ['question', 'permission', 'running'] as const) {
+      expect(render(status, true, true).some(node => node.props.class === 'rounded-full')).toBe(false);
+    }
 
     const pinnedRunning = render('running', true, true);
     expect(pinnedRunning.some(node => node.type === 'Image')).toBe(true);
