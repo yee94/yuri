@@ -241,6 +241,8 @@ fn main() {
         return;
     }
 
+    println!("cargo:rerun-if-changed=../../../assets/brand/yuri/yuri-b-mark-white.svg");
+    println!("cargo:rerun-if-changed=native/remote_control.svg");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let source = manifest_dir.join("native/macos_remote_desktop.m");
@@ -256,6 +258,7 @@ fn main() {
 
     let mut clang = Command::new("clang");
     clang
+        .arg("-std=gnu23")
         .arg("-fobjc-arc")
         .arg("-O3")
         .arg("-Wall")

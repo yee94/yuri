@@ -128,92 +128,49 @@ static BOOL yuri_rd_prefer_zh_locale(void) {
     return lang && [lang hasPrefix:@"zh"];
 }
 
-// ---- Minimal Cozy Cartoon SVG Privacy Screensaver (Excluded from ScreenCaptureKit) ----
+// ---- Local privacy curtain (excluded from ScreenCaptureKit) ----
 
-static NSString *yuri_rd_curtain_base_svg(void) {
-    return
-        @"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"340\" height=\"220\" viewBox=\"0 0 340 220\" fill=\"none\">"
-        // Soft warm ambient cushion behind the desk scene (no grid, no radar rings)
-        "<ellipse cx=\"168\" cy=\"126\" rx=\"118\" ry=\"72\" fill=\"#F5E6D3\" fill-opacity=\"0.045\"/>"
+static const NSTimeInterval YURI_RD_LOCAL_ESCAPE_INTERVAL = 1.5;
 
-        // Simple rounded desk horizon line
-        "<path d=\"M48 186 H292\" stroke=\"#3A3D45\" stroke-width=\"2.5\" stroke-linecap=\"round\"/>"
-        "<path d=\"M298 186 H308\" stroke=\"#3A3D45\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-opacity=\"0.55\"/>"
+// Use the same mark in the packaged app and the standalone native host.
+static const unsigned char yuri_rd_mark_svg[] = {
+#embed "../../../../assets/brand/yuri/yuri-b-mark-white.svg"
+};
 
-        // Little warm ceramic coffee mug on the left
-        "<rect x=\"64\" y=\"158\" width=\"24\" height=\"26\" rx=\"6\" fill=\"#262830\" stroke=\"#E8E2D9\" stroke-width=\"2.2\"/>"
-        "<path d=\"M88 164 H93 C96.5 164 98.5 166.2 98.5 169.5 C98.5 172.8 96.5 175 93 175 H88\" stroke=\"#E8E2D9\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
-        "<path d=\"M70 166 H82\" stroke=\"#E8B87D\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-opacity=\"0.65\"/>"
+static const unsigned char yuri_rd_scene_svg[] = {
+#embed "remote_control.svg"
+};
+static const CGSize YURI_RD_SCENE_SIZE = {400, 224};
+static const CFTimeInterval YURI_RD_SIGNAL_CYCLE = 4.2;
 
-        // Minimalist rounded cartoon monitor
-        "<rect x=\"108\" y=\"78\" width=\"136\" height=\"92\" rx=\"18\" fill=\"#23262E\" stroke=\"#ECE7DF\" stroke-width=\"2.5\"/>"
-        "<rect x=\"118\" y=\"88\" width=\"116\" height=\"68\" rx=\"11\" fill=\"#181A20\"/>"
-        // Friendly sleeping/relaxed cartoon face inside screen
-        "<path d=\"M149 121 Q156 113 163 121\" stroke=\"#ECE7DF\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>"
-        "<path d=\"M189 121 Q196 113 203 121\" stroke=\"#ECE7DF\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>"
-        "<path d=\"M171 129 Q176 134 181 129\" stroke=\"#ECE7DF\" stroke-width=\"2.3\" stroke-linecap=\"round\"/>"
-        // Soft coral rosy cheeks
-        "<ellipse cx=\"145\" cy=\"129\" rx=\"5.5\" ry=\"3.2\" fill=\"#F29E8E\" fill-opacity=\"0.55\"/>"
-        "<ellipse cx=\"207\" cy=\"129\" rx=\"5.5\" ry=\"3.2\" fill=\"#F29E8E\" fill-opacity=\"0.55\"/>"
-        // Tiny warm status dot on chin bezel
-        "<circle cx=\"176\" cy=\"163\" r=\"2.2\" fill=\"#7DD3A8\"/>"
-        // Cute stubby monitor stand
-        "<path d=\"M164 170 L160 185 H192 L188 170\" fill=\"#23262E\" stroke=\"#ECE7DF\" stroke-width=\"2.4\" stroke-linejoin=\"round\"/>"
-        "<path d=\"M150 185 H202\" stroke=\"#ECE7DF\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>"
+static NSString *const yuri_rd_pointer_svg =
+    @"<svg xmlns='http://www.w3.org/2000/svg' width='22' height='24' viewBox='0 0 22 24'>"
+     "<path d='M2 2L19 12L12 13L16 20L12 22L8 15L4 20Z' fill='white' stroke='rgb(21,45,37)' stroke-width='2.2' stroke-linejoin='round'/>"
+     "</svg>";
 
-        // Cute curled-up napping cartoon cat resting peacefully on top of the monitor
-        "<path d=\"M144 78 C144 59 156 50 174 50 C191 50 202 58 206 72 C207 75 206 78 202 78 Z\" fill=\"#F4EFE6\" stroke=\"#ECE7DF\" stroke-width=\"2.2\" stroke-linejoin=\"round\"/>"
-        // Cat ears
-        "<path d=\"M150 56 L147 42 L160 51 Z\" fill=\"#F4EFE6\" stroke=\"#ECE7DF\" stroke-width=\"2.2\" stroke-linejoin=\"round\"/>"
-        "<path d=\"M164 51 L172 41 L177 52 Z\" fill=\"#F4EFE6\" stroke=\"#ECE7DF\" stroke-width=\"2.2\" stroke-linejoin=\"round\"/>"
-        "<path d=\"M151 53 L150 47 L156 51 Z\" fill=\"#F29E8E\" fill-opacity=\"0.65\"/>"
-        "<path d=\"M168 50 L172 46 L174 51 Z\" fill=\"#F29E8E\" fill-opacity=\"0.65\"/>"
-        // Sleeping cat face (closed eyes + tiny pink nose)
-        "<path d=\"M154 63 Q157 66 160 63\" stroke=\"#23262E\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>"
-        "<path d=\"M166 63 Q169 66 172 63\" stroke=\"#23262E\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>"
-        "<circle cx=\"163\" cy=\"67\" r=\"1.3\" fill=\"#E88C7D\"/>"
-        // Cute curled tail draping lightly over the top-right edge
-        "<path d=\"M205 74 C216 74 221 82 216 90\" stroke=\"#F4EFE6\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>"
-        "</svg>";
-}
+static NSString *const yuri_rd_pulse_svg =
+    @"<svg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='-22 -22 44 44'>"
+     "<defs><radialGradient id='glow'><stop stop-color='rgb(255,237,151)' stop-opacity='.85'/>"
+     "<stop offset='1' stop-color='orange' stop-opacity='0'/></radialGradient></defs>"
+     "<circle r='22' fill='url(#glow)'/><ellipse rx='8' ry='17' fill='none' stroke='rgb(255,239,182)' stroke-width='2.6'/>"
+     "<path d='M-22 0L0 -3L4 0L0 3Z' fill='rgb(255,222,134)'/><circle r='4' fill='white'/></svg>";
 
-static NSString *yuri_rd_curtain_steam_svg(void) {
-    return
-        @"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"340\" height=\"220\" viewBox=\"0 0 340 220\" fill=\"none\">"
-        "<path d=\"M72 151 C69 145 75 141 72 135\" stroke=\"#E8E2D9\" stroke-opacity=\"0.55\" stroke-width=\"2\" stroke-linecap=\"round\"/>"
-        "<path d=\"M80 149 C77 143 83 139 80 132\" stroke=\"#E8E2D9\" stroke-opacity=\"0.40\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>"
-        "</svg>";
-}
+static NSString *const yuri_rd_screen_light_svg =
+    @"<svg xmlns='http://www.w3.org/2000/svg' width='184' height='72' viewBox='188 74 184 72'>"
+     "<path d='M198 82L278 77Q287 77 287 87V137Q287 147 278 146L198 143Q188 143 188 133V92Q188 83 198 82Z' fill='rgb(169,255,208)' opacity='.32'/>"
+     "<path d='M352 84L362 77M355 94L369 93M351 104L359 109' stroke='rgb(129,211,171)' stroke-width='3.5' stroke-linecap='round'/></svg>";
 
-static NSString *yuri_rd_curtain_buddy_svg(void) {
-    return
-        @"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"340\" height=\"220\" viewBox=\"0 0 340 220\" fill=\"none\">"
-        // Soft dotted trail connecting the monitor to the floating little remote card/paper plane
-        "<circle cx=\"252\" cy=\"104\" r=\"2.2\" fill=\"#E8B87D\" fill-opacity=\"0.55\"/>"
-        "<circle cx=\"261\" cy=\"97\" r=\"2.4\" fill=\"#E8B87D\" fill-opacity=\"0.72\"/>"
-        // Playful floating mini cartoon remote window + tiny pointer
-        "<g transform=\"rotate(6 286 84)\">"
-        "<rect x=\"264\" y=\"66\" width=\"46\" height=\"36\" rx=\"9\" fill=\"#2A2E38\" stroke=\"#ECE7DF\" stroke-width=\"2.2\"/>"
-        "<circle cx=\"273\" cy=\"74\" r=\"1.8\" fill=\"#F29E8E\"/>"
-        "<circle cx=\"279\" cy=\"74\" r=\"1.8\" fill=\"#E8B87D\"/>"
-        "<circle cx=\"285\" cy=\"74\" r=\"1.8\" fill=\"#7DD3A8\"/>"
-        "<rect x=\"272\" y=\"81\" width=\"18\" height=\"3.2\" rx=\"1.6\" fill=\"#ECE7DF\" fill-opacity=\"0.55\"/>"
-        "<rect x=\"272\" y=\"88\" width=\"12\" height=\"3.2\" rx=\"1.6\" fill=\"#7DD3A8\" fill-opacity=\"0.70\"/>"
-        "<path d=\"M295 82 L295 96 L298.8 92.6 L302 97.6 L304 96.4 L300.8 91.4 L305.2 91 Z\" fill=\"#F4EFE6\" stroke=\"#181A20\" stroke-width=\"1.1\" stroke-linejoin=\"round\"/>"
-        "</g>"
-        "</svg>";
-}
+static NSString *const yuri_rd_click_svg =
+    @"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='-20 -20 40 40'>"
+     "<circle r='9' fill='rgb(255,193,82)'/>"
+     "<path d='M-4 0L-1 3L4 -3M-10 -6L-15 -9M-5 -10L-8 -15M2 -11L3 -16' fill='none' stroke='rgb(27,79,61)' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/></svg>";
 
-static NSString *yuri_rd_curtain_sparkles_svg(void) {
-    return
-        @"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"340\" height=\"220\" viewBox=\"0 0 340 220\" fill=\"none\">"
-        // Cute soft sleep 'z' above the napping cat + gentle cartoon stars
-        "<path d=\"M186 35 H193 L186 43 H193\" stroke=\"#E8B87D\" stroke-opacity=\"0.78\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
-        "<path d=\"M198 25 H203 L198 31 H203\" stroke=\"#E8B87D\" stroke-opacity=\"0.50\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
-        "<path d=\"M92 64 q0 4.5-4.5 4.5 q4.5 0 4.5 4.5 q0-4.5 4.5-4.5 q-4.5 0-4.5-4.5 z\" fill=\"#E8B87D\" fill-opacity=\"0.75\"/>"
-        "<path d=\"M258 144 q0 3.8-3.8 3.8 q3.8 0 3.8 3.8 q0-3.8 3.8-3.8 q-3.8 0-3.8-3.8 z\" fill=\"#7DD3A8\" fill-opacity=\"0.70\"/>"
-        "<circle cx=\"80\" cy=\"92\" r=\"2.1\" fill=\"#F29E8E\" fill-opacity=\"0.55\"/>"
-        "</svg>";
+static CAKeyframeAnimation *yuri_rd_keyframes(NSString *property, NSArray *values, NSArray<NSNumber *> *times) {
+    CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:property];
+    animation.values = values;
+    animation.keyTimes = times;
+    animation.duration = YURI_RD_SIGNAL_CYCLE;
+    return animation;
 }
 
 static NSString *yuri_rd_curtain_exit_icon_svg(void) {
@@ -228,10 +185,10 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
     NSWindow *_window;
     NSView *_rootView;
     NSView *_stageView;
-    NSImageView *_baseView;
-    NSImageView *_steamView;
-    NSImageView *_buddyView;
-    NSImageView *_sparklesView;
+    NSImageView *_pointerView;
+    CALayer *_pulseLayer;
+    NSImageView *_screenLightView;
+    NSImageView *_clickView;
     NSTextField *_titleLabel;
     NSTextField *_subtitleLabel;
     NSView *_exitPill;
@@ -257,79 +214,74 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
 
 @implementation YuriRdCurtainController
 
-- (NSImageView *)makeSvgLayer:(NSString *)svg {
-    NSData *data = [svg dataUsingEncoding:NSUTF8StringEncoding];
-    NSImage *img = [[NSImage alloc] initWithData:data];
-    NSImageView *iv = [[NSImageView alloc] initWithFrame:NSZeroRect];
+- (NSImageView *)addSvg:(NSData *)data frame:(NSRect)frame {
+    // Author all positions in the top-left coordinate space of remote_control.svg.
+    frame.origin.y = YURI_RD_SCENE_SIZE.height - NSMaxY(frame);
+    NSImageView *iv = [[NSImageView alloc] initWithFrame:frame];
     iv.wantsLayer = YES;
-    iv.image = img;
+    iv.image = [[NSImage alloc] initWithData:data];
     iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [_stageView addSubview:iv];
     return iv;
 }
 
-- (void)attachGentleAnimations {
-    if ([[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion]) {
+- (void)updateMotion:(NSNotification *)notification {
+    [self setMotionEnabled:(_window && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)];
+}
+
+- (void)setMotionEnabled:(BOOL)enabled {
+    if (!enabled) {
+        [_pointerView.layer removeAnimationForKey:@"remotePointer"];
+        [_pulseLayer removeAnimationForKey:@"incomingSignal"];
+        [_screenLightView.layer removeAnimationForKey:@"screenLight"];
+        [_clickView.layer removeAnimationForKey:@"remoteClick"];
         return;
     }
+    if ([_pulseLayer animationForKey:@"incomingSignal"]) return;
 
-    // 1. Floating remote mini-window gently bobs up & down
-    if (_buddyView.layer) {
-        [_buddyView.layer removeAllAnimations];
-        CABasicAnimation *bob = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-        bob.fromValue = @(-4.5);
-        bob.toValue = @(4.5);
-        bob.duration = 2.6;
-        bob.autoreverses = YES;
-        bob.repeatCount = HUGE_VALF;
-        bob.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [_buddyView.layer addAnimation:bob forKey:@"yuriRdBuddyBob"];
-    }
+    // Mirror the SVG path vertically for AppKit, from the distant mark to the display.
+    CGAffineTransform flip = CGAffineTransformMake(1, 0, 0, -1, 0, YURI_RD_SCENE_SIZE.height);
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, &flip, 96, 51);
+    CGPathAddQuadCurveToPoint(path, &flip, 177, -15, 258, 58);
+    CAKeyframeAnimation *travel = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    travel.path = path;
+    CGPathRelease(path);
+    travel.rotationMode = kCAAnimationRotateAuto;
+    travel.beginTime = 0.1 * YURI_RD_SIGNAL_CYCLE;
+    travel.duration = 0.38 * YURI_RD_SIGNAL_CYCLE;
+    travel.removedOnCompletion = NO;
+    travel.fillMode = kCAFillModeBoth;
+    travel.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+    CAAnimationGroup *signal = [CAAnimationGroup animation];
+    signal.animations = @[
+        travel,
+        yuri_rd_keyframes(@"transform.scale", @[@0.1, @0.22, @0.52, @1, @1], @[@0, @0.1, @0.31, @0.48, @1]),
+        yuri_rd_keyframes(@"opacity", @[@0, @1, @1, @0, @0], @[@0, @0.10, @0.445, @0.48, @1]),
+    ];
+    signal.duration = YURI_RD_SIGNAL_CYCLE;
+    signal.repeatCount = HUGE_VALF;
+    [_pulseLayer addAnimation:signal forKey:@"incomingSignal"];
 
-    // 2. Coffee steam drifts gently upward & breathes in opacity
-    if (_steamView.layer) {
-        [_steamView.layer removeAllAnimations];
-        CABasicAnimation *rise = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-        rise.fromValue = @(0.0);
-        rise.toValue = @(7.0);
-        rise.duration = 2.8;
-        rise.autoreverses = YES;
-        rise.repeatCount = HUGE_VALF;
-        rise.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    // The screen lights up on arrival, then the pointer selects the in-window control.
+    CAKeyframeAnimation *screen = yuri_rd_keyframes(@"opacity", @[@0, @0, @1, @0.26, @0.46, @0, @0],
+        @[@0, @0.45, @0.51, @0.65, @0.72, @0.9, @1]);
+    screen.repeatCount = HUGE_VALF;
+    [_screenLightView.layer addAnimation:screen forKey:@"screenLight"];
 
-        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fade.fromValue = @(0.32);
-        fade.toValue = @(0.92);
-        fade.duration = 2.8;
-        fade.autoreverses = YES;
-        fade.repeatCount = HUGE_VALF;
-        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    NSValue *rest = [NSValue valueWithCATransform3D:CATransform3DMakeTranslation(15, -4, 0)];
+    NSValue *contact = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    NSValue *pressed = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.8, 0.8, 1)];
+    CAKeyframeAnimation *pointer = yuri_rd_keyframes(@"transform", @[rest, rest, contact, pressed, contact, contact, rest],
+        @[@0, @0.48, @0.64, @0.68, @0.72, @0.81, @1]);
+    pointer.timingFunctions = @[ease, ease, ease, ease, ease, ease];
+    pointer.repeatCount = HUGE_VALF;
+    [_pointerView.layer addAnimation:pointer forKey:@"remotePointer"];
 
-        [_steamView.layer addAnimation:rise forKey:@"yuriRdSteamRise"];
-        [_steamView.layer addAnimation:fade forKey:@"yuriRdSteamFade"];
-    }
-
-    // 3. Sleep 'z' & warm cartoon sparkles twinkle and float softly
-    if (_sparklesView.layer) {
-        [_sparklesView.layer removeAllAnimations];
-        CABasicAnimation *drift = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-        drift.fromValue = @(-2.0);
-        drift.toValue = @(4.0);
-        drift.duration = 3.2;
-        drift.autoreverses = YES;
-        drift.repeatCount = HUGE_VALF;
-        drift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-
-        CABasicAnimation *twinkle = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        twinkle.fromValue = @(0.42);
-        twinkle.toValue = @(1.0);
-        twinkle.duration = 2.2;
-        twinkle.autoreverses = YES;
-        twinkle.repeatCount = HUGE_VALF;
-        twinkle.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-
-        [_sparklesView.layer addAnimation:drift forKey:@"yuriRdSparkleDrift"];
-        [_sparklesView.layer addAnimation:twinkle forKey:@"yuriRdSparkleTwinkle"];
-    }
+    CAKeyframeAnimation *click = yuri_rd_keyframes(@"opacity", @[@0, @0, @1, @1, @0, @0], @[@0, @0.67, @0.71, @0.87, @0.96, @1]);
+    click.repeatCount = HUGE_VALF;
+    [_clickView.layer addAnimation:click forKey:@"remoteClick"];
 }
 
 - (instancetype)initWithLogicalSize:(CGSize)size {
@@ -366,35 +318,42 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
     _rootView.layer.backgroundColor = bgColor.CGColor;
     _window.contentView = _rootView;
 
-    // Layered animated cartoon SVG stage
-    _stageView = [[NSView alloc] initWithFrame:NSZeroRect];
+    _stageView = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, YURI_RD_SCENE_SIZE}];
     _stageView.wantsLayer = YES;
+    _stageView.autoresizesSubviews = NO;
     [_rootView addSubview:_stageView];
 
-    _baseView = [self makeSvgLayer:yuri_rd_curtain_base_svg()];
-    _steamView = [self makeSvgLayer:yuri_rd_curtain_steam_svg()];
-    _buddyView = [self makeSvgLayer:yuri_rd_curtain_buddy_svg()];
-    _sparklesView = [self makeSvgLayer:yuri_rd_curtain_sparkles_svg()];
-    [_stageView addSubview:_baseView];
-    [_stageView addSubview:_steamView];
-    [_stageView addSubview:_buddyView];
-    [_stageView addSubview:_sparklesView];
+    NSData *mark = [NSData dataWithBytes:yuri_rd_mark_svg length:sizeof(yuri_rd_mark_svg)];
+    NSData *scene = [NSData dataWithBytes:yuri_rd_scene_svg length:sizeof(yuri_rd_scene_svg)];
+    [self addSvg:scene frame:_stageView.bounds];
+    [self addSvg:mark frame:NSMakeRect(36.5, 32, 70, 70)].alphaValue = 0.58;
+    _screenLightView = [self addSvg:[yuri_rd_screen_light_svg dataUsingEncoding:NSUTF8StringEncoding] frame:NSMakeRect(188, 74, 184, 72)];
+    _clickView = [self addSvg:[yuri_rd_click_svg dataUsingEncoding:NSUTF8StringEncoding] frame:NSMakeRect(231, 97.5, 40, 40)];
+    _pointerView = [self addSvg:[yuri_rd_pointer_svg dataUsingEncoding:NSUTF8StringEncoding] frame:NSMakeRect(252, 118, 18, 20)];
+    _screenLightView.layer.opacity = 0;
+    _clickView.layer.opacity = 0;
 
-    // Warm, restrained typography
-    _titleLabel = [NSTextField labelWithString:_zh ? @"正在远程使用这台电脑" : @"Remote control is active"];
+    // A standalone layer keeps its center anchor while AppKit lays out the views.
+    NSImage *pulse = [[NSImage alloc] initWithData:[yuri_rd_pulse_svg dataUsingEncoding:NSUTF8StringEncoding]];
+    _pulseLayer = [CALayer layer];
+    _pulseLayer.bounds = (CGRect){CGPointZero, pulse.size};
+    _pulseLayer.position = CGPointMake(258, YURI_RD_SCENE_SIZE.height - 58);
+    _pulseLayer.zPosition = 1;
+    _pulseLayer.contentsScale = 2;
+    _pulseLayer.contents = [pulse layerContentsForContentsScale:_pulseLayer.contentsScale];
+    _pulseLayer.opacity = 0;
+    [_stageView.layer addSublayer:_pulseLayer];
+
+    _titleLabel = [NSTextField labelWithString:_zh ? @"远程控制中" : @"Remote control is active"];
     _titleLabel.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightMedium];
     _titleLabel.textColor = [NSColor colorWithSRGBRed:0.953 green:0.945 blue:0.925 alpha:1.0];
     _titleLabel.alignment = NSTextAlignmentCenter;
     [_rootView addSubview:_titleLabel];
 
-    _subtitleLabel = [NSTextField labelWithString:_zh
-        ? @"所有窗口已收纳到虚拟桌面，远端看不到此画面"
-        : @"All windows are on the virtual desktop; this screen is hidden remotely"];
+    _subtitleLabel = [NSTextField labelWithString:@""];
     _subtitleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.553 green:0.569 blue:0.604 alpha:1.0];
+    [self resetHint];
     _subtitleLabel.alignment = NSTextAlignmentCenter;
-    _subtitleLabel.maximumNumberOfLines = 2;
-    _subtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
     [_rootView addSubview:_subtitleLabel];
 
     // Clean warm off-white manual-exit pill button
@@ -418,16 +377,16 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
     [_exitPill addSubview:_exitLabel];
 
     // Quiet shortcut footnote
-    _shortcutLabel = [NSTextField labelWithString:_zh
-        ? @"连按两次 Esc 或 ⌃⌥Esc 也可退出"
-        : @"Press Esc twice or ⌃⌥Esc to disconnect"];
-    _shortcutLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
-    _shortcutLabel.textColor = [NSColor colorWithSRGBRed:0.39 green:0.40 blue:0.44 alpha:1.0];
+    _shortcutLabel = [NSTextField labelWithString:_zh ? @"连按两次 Esc 或按 ⌃⌥Esc" : @"Press Esc twice or ⌃⌥Esc"];
+    _shortcutLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    _shortcutLabel.textColor = _subtitleLabel.textColor;
     _shortcutLabel.alignment = NSTextAlignmentCenter;
     [_rootView addSubview:_shortcutLabel];
 
     [self layoutForLogicalSize:_logicalSize];
-    [self attachGentleAnimations];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(updateMotion:)
+        name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+    [self updateMotion:nil];
     [_window orderFrontRegardless];
     return self;
 }
@@ -452,42 +411,31 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
     [_window setFrame:frame display:YES];
     _rootView.frame = frame;
 
-    CGFloat heroMaxW = fmin(340.0, w - 64.0);
-    CGFloat heroMaxH = fmin(220.0, h * 0.36);
-    CGFloat heroScale = fmin(heroMaxW / 340.0, heroMaxH / 220.0);
-    if (heroScale < 0.6) heroScale = 0.6;
-    CGFloat heroW = floor(340.0 * heroScale);
-    CGFloat heroH = floor(220.0 * heroScale);
+    CGFloat scale = fmin(1, fmin((w - 16) / YURI_RD_SCENE_SIZE.width, h / 480));
+    CGFloat heroH = YURI_RD_SCENE_SIZE.height * scale;
+    CGFloat heroW = YURI_RD_SCENE_SIZE.width * scale;
 
     CGFloat titleH = 26.0;
-    CGFloat subtitleMaxW = fmin(460.0, w - 64.0);
+    CGFloat subtitleMaxW = fmin(460.0, w - 32.0);
     CGFloat subtitleH = 22.0;
 
     [_exitLabel sizeToFit];
     CGFloat exitContentW = 15.0 + 8.0 + ceil(_exitLabel.frame.size.width);
-    CGFloat exitW = fmax(168.0, exitContentW + 44.0);
+    CGFloat exitW = fmax(148.0, exitContentW + 44.0);
     CGFloat exitH = 40.0;
     CGFloat shortcutH = 18.0;
 
-    CGFloat gap1 = 14.0; // illustration -> title
-    CGFloat gap2 = 8.0;  // title -> subtitle
-    CGFloat gap3 = 26.0; // subtitle -> button
-    CGFloat gap4 = 12.0; // button -> shortcut
+    BOOL compact = h < 380;
+    CGFloat gap1 = compact ? 8.0 : 22.0;  // illustration -> title
+    CGFloat gap2 = 4.0;                   // title -> subtitle
+    CGFloat gap3 = compact ? 14.0 : 28.0; // subtitle -> button
+    CGFloat gap4 = compact ? 8.0 : 12.0;  // button -> shortcut
 
+    // 1. Keep the signal in the same phase across display resizes.
     CGFloat totalH = heroH + gap1 + titleH + gap2 + subtitleH + gap3 + exitH + gap4 + shortcutH;
-    CGFloat topY = floor((h + totalH) * 0.5) + 8.0;
-    if (topY > h - 24.0) topY = h - 24.0;
-
-    CGFloat y = topY;
-
-    // 1. Animated cartoon illustration stage
-    y -= heroH;
+    CGFloat y = floor((h + totalH) * 0.5) - heroH;
     _stageView.frame = NSMakeRect(floor((w - heroW) * 0.5), y, heroW, heroH);
-    NSRect stageBounds = NSMakeRect(0, 0, heroW, heroH);
-    _baseView.frame = stageBounds;
-    _steamView.frame = stageBounds;
-    _buddyView.frame = stageBounds;
-    _sparklesView.frame = stageBounds;
+    _stageView.bounds = (NSRect){NSZeroPoint, YURI_RD_SCENE_SIZE};
 
     // 2. Title
     y -= (gap1 + titleH);
@@ -520,7 +468,6 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
 
 - (void)updateForLogicalSize:(CGSize)size {
     [self layoutForLogicalSize:size];
-    [self attachGentleAnimations];
     [_window orderFrontRegardless];
 }
 
@@ -539,27 +486,35 @@ static NSString *yuri_rd_curtain_exit_icon_svg(void) {
     }
 }
 
+- (void)resetHint {
+    _escArmed = NO;
+    _subtitleLabel.stringValue = _zh ? @"此画面仅本机可见" : @"This screen is visible only on this Mac";
+    _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.553 green:0.569 blue:0.604 alpha:1.0];
+}
+
 - (void)showPromptHint {
     if (_escArmed) return;
     _subtitleLabel.stringValue = _zh
-        ? @"点击下方按钮或连按两次 Esc 即可收回控制权"
-        : @"Click Disconnect below or press Esc twice to regain control";
+        ? @"点击下方按钮即可收回控制权"
+        : @"Click Disconnect to regain control";
     _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.80 green:0.79 blue:0.76 alpha:1.0];
 }
 
 - (void)showEscArmedHint {
     _escArmed = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resetHint) object:nil];
+    [self performSelector:@selector(resetHint) withObject:nil afterDelay:YURI_RD_LOCAL_ESCAPE_INTERVAL];
     _subtitleLabel.stringValue = _zh
-        ? @"再按一次 Esc 立即退出远程控制"
-        : @"Press Esc once more to disconnect immediately";
+        ? @"再按一次 Esc 即可退出"
+        : @"Press Esc again to disconnect";
     _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.961 green:0.725 blue:0.443 alpha:1.0];
 }
 
 - (void)closeCurtain {
     if (_window) {
-        [_buddyView.layer removeAllAnimations];
-        [_steamView.layer removeAllAnimations];
-        [_sparklesView.layer removeAllAnimations];
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resetHint) object:nil];
+        [self setMotionEnabled:NO];
         [_window orderOut:nil];
         [_window close];
         _window = nil;
@@ -1359,7 +1314,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         if (keyCode == 53) { // Escape
             BOOL combo = ((flags & kCGEventFlagMaskControl) != 0) && ((flags & kCGEventFlagMaskAlternate) != 0);
             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            if (combo || (_lastLocalEscTime > 0.0 && (now - _lastLocalEscTime) <= 1.5)) {
+            if (combo || (_lastLocalEscTime > 0.0 && (now - _lastLocalEscTime) <= YURI_RD_LOCAL_ESCAPE_INTERVAL)) {
                 _lastLocalEscTime = 0.0;
                 [self handleLocalManualExit];
                 return NULL;

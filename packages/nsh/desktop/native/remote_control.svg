@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="224" viewBox="0 0 400 224" fill="none">
+  <defs>
+    <linearGradient id="signal">
+      <stop stop-color="rgb(251,189,86)"/><stop offset=".48" stop-color="rgb(255,232,158)"/><stop offset="1" stop-color="rgb(255,170,66)"/>
+    </linearGradient>
+    <linearGradient id="shell" x1=".3" y1="0" x2=".7" y2="1">
+      <stop stop-color="rgb(255,250,225)"/><stop offset="1" stop-color="rgb(233,211,167)"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".25" y1="0" x2=".75" y2="1">
+      <stop stop-color="rgb(12,62,60)"/><stop offset="1" stop-color="rgb(18,124,105)"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="rgb(255,219,113)" stop-opacity=".62"/><stop offset="1" stop-color="orange" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Distant profile and orbit. The original Yuri mark is layered here by the host. -->
+  <circle cx="72" cy="68" r="43" fill="rgb(37,55,53)"/>
+  <path d="M30 78A43 43 0 0 1 100 35M112 85A43 43 0 0 1 59 109" stroke="rgb(112,169,147)" stroke-opacity=".54" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M30 72C-19 118 55 108 118 67Q158 38 112 46" stroke="rgb(127,192,164)" stroke-width="1.7" stroke-linecap="round" opacity=".72"/>
+  <circle cx="34" cy="101" r="3.3" fill="rgb(157,215,183)"/>
+  <path d="M96 51Q177 -15 258 58" stroke="url(#signal)" stroke-width="3" stroke-linecap="round"/>
+  <g stroke="rgb(255,193,92)" stroke-width="1.8">
+    <ellipse rx="2.8" ry="6.5" transform="translate(117 36) rotate(-31)" opacity=".5"/>
+    <ellipse rx="4.4" ry="9" transform="translate(151 22) rotate(-13)" opacity=".66"/>
+    <ellipse rx="5.8" ry="12.5" transform="translate(189 21) rotate(10)" opacity=".8"/>
+    <ellipse rx="7.4" ry="16" transform="translate(228 36) rotate(30)"/>
+  </g>
+  <circle cx="96" cy="51" r="14" fill="url(#aura)"/><circle cx="96" cy="51" r="3.5" fill="rgb(255,220,135)"/>
+
+  <!-- A compact desktop with a cream face, a recessed display and a vented side. -->
+  <ellipse cx="245" cy="199" rx="133" ry="13" fill="black" opacity=".32"/>
+  <g stroke="rgb(22,28,26)" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M187 167V180L285 190L320 176V161Z" fill="rgb(121,109,85)"/>
+    <path d="M187 166V180L285 190V174Z" fill="rgb(188,167,130)"/>
+    <path d="M324 147C373 151 380 169 342 181" stroke="rgb(202,183,148)" stroke-width="3.3"/>
+    <path d="M287 55Q301 53 310 58L330 68Q337 72 337 83V155Q337 166 326 171L301 182Q297 184 289 183Z" fill="rgb(182,157,115)"/>
+    <path d="M304 65L326 75Q331 78 331 89" stroke="rgb(226,201,155)" stroke-width="3"/>
+    <path d="M185 63L289 55Q305 54 305 70V168Q305 185 289 183L185 174Q171 173 171 159V78Q171 64 185 63Z" fill="url(#shell)"/>
+    <path d="M176 95V78Q176 68 186 68L285 60" stroke="white" stroke-opacity=".85" stroke-width="3"/>
+    <path d="M193 76L281 70Q293 69 293 81V142Q293 154 281 153L193 149Q182 148 182 137V88Q182 77 193 76Z" fill="rgb(32,42,38)"/>
+    <path d="M182 88Q182 77 193 76L281 70Q293 69 293 81" stroke="rgb(176,153,113)" stroke-width="3"/>
+  </g>
+  <path d="M198 82L278 77Q287 77 287 87V137Q287 147 278 146L198 143Q188 143 188 133V92Q188 83 198 82Z" fill="url(#glass)"/>
+  <path d="M188 120Q225 94 249 110Q270 123 287 100V137Q287 147 278 146L198 143Q188 143 188 133Z" fill="rgb(46,161,134)"/>
+  <path d="M188 134Q205 119 226 125Q257 137 287 118V137Q287 147 278 146L198 143Q189 143 188 134Z" fill="rgb(113,208,166)"/>
+  <path d="M194 102V93Q194 88 200 88L214 87" stroke="white" opacity=".47" stroke-width="2.5" stroke-linecap="round"/>
+  <g stroke-linecap="round">
+    <path d="M314 89V112M320 91V111M326 93V110" stroke="rgb(90,80,61)" stroke-width="3.3"/>
+    <path d="M314 139V158M320 138V156M326 137V153" stroke="rgb(90,80,61)" stroke-width="3.3"/>
+    <path d="M246 165L285 168" stroke="rgb(64,58,44)" stroke-width="4.5"/>
+    <path d="M246 169L283 172" stroke="white" stroke-width="1.4" opacity=".75"/>
+    <path d="M188 160L200 161" stroke="rgb(156,134,99)" stroke-width="8"/>
+    <path d="M188 159L200 160" stroke="rgb(69,69,51)" stroke-width="5"/>
+    <circle cx="189" cy="159" r="2.6" fill="rgb(157,255,182)"/>
+  </g>
+
+  <!-- The remote pointer presses the round control inside this window. -->
+  <g transform="rotate(-2 236 112)">
+    <rect x="207" y="94" width="58" height="41" rx="6" fill="rgb(14,47,41)" opacity=".55"/>
+    <rect x="207" y="91" width="58" height="40" rx="6" fill="rgb(255,251,229)" stroke="rgb(30,44,38)" stroke-width="2"/>
+    <path d="M208 101V97Q208 92 213 92H259Q264 92 264 97V101Z" fill="rgb(255,185,67)"/>
+    <path d="M208 101H264" stroke="rgb(30,44,38)" stroke-width="1.6"/>
+    <g fill="rgb(64,68,50)"><circle cx="214" cy="96.8" r="1.45"/><circle cx="219" cy="96.8" r="1.45"/></g>
+    <path d="M215 109L221 114L215 119M225 119H231" stroke="rgb(31,95,78)" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="251" cy="118" r="7.6" fill="rgb(9,140,109)"/>
+    <path d="M248 118H254M251 115L254 118L251 121" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Keyboard and mouse share a deliberately shallow perspective. -->
+  <g stroke="rgb(24,27,22)" stroke-linejoin="round" stroke-width="2.4">
+    <path d="M132 193V201L252 217L289 200V192Z" fill="rgb(171,146,111)"/>
+    <path d="M132 193L169 179L289 192L252 209Z" fill="url(#shell)"/>
+    <path d="M310 197C308 188 328 176 342 179Q355 181 352 190C350 201 332 209 318 205Q312 204 310 197Z" fill="rgb(176,151,111)"/>
+    <path d="M311 193C315 182 340 173 349 183C354 189 336 201 319 200Q308 199 311 193Z" fill="url(#shell)"/>
+  </g>
+  <g transform="matrix(1 .12 -2.1 1 167 184)" fill="rgb(106,93,73)">
+    <path d="M0 0H97M0 3H97M0 6H25M72 6H97" stroke="rgb(106,93,73)" stroke-width="1.9" stroke-dasharray="7 2"/>
+    <rect x="27" y="5" width="43" height="2" rx=".55" fill="rgb(237,172,60)"/>
+  </g>
+  <path d="M330 188L340 180" stroke="rgb(113,95,75)" stroke-width="2"/>
+
+  <g fill="rgb(255,203,100)">
+    <path d="M125 120Q126 132 137 133Q126 134 125 146Q124 134 113 133Q124 132 125 120Z"/>
+    <path d="M339 27Q340 36 348 37Q340 38 339 47Q338 38 330 37Q338 36 339 27Z"/>
+    <circle cx="64" cy="15" r="2.3"/><circle cx="106" cy="154" r="2.4"/>
+  </g>
+</svg>
