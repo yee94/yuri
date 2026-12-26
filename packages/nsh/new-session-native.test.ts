@@ -36,6 +36,22 @@ for (const [name, steps] of Object.entries(newSessionUIScenarios)) {
   }, 95_000);
 }
 
+test('cold remote draft cycles Agent and sends with its own model without opening either picker', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-remote-new-remote-project");',
+    'await app.press("id:projects-remote-new-remote-project");',
+    'await app.waitFor("text:Remote model only");',
+    'await app.waitFor("label:Build");',
+    'await app.press("id:new-session-agent");',
+    'await app.waitFor("label:Plan");',
+    'await app.type("id:new-session-composer", "Send through the remote project");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:complete");',
+    'await app.press("id:new-session-production-audit");',
+    'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0 remote prompt selected model and agent");',
+  ], 'android');
+}, 95_000);
+
 test('production remote project picks the target model and agent and sends the first message on that machine', () => {
   run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
     'await app.waitFor("id:projects-remote-card-remote-project");',

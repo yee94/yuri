@@ -118,6 +118,8 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     busy: false, refreshing: false, error: '', partial: seed?.partial ?? false, resolved: false,
   });
   let alive = true, serial = 0;
+  // The latest picker owns its status. Only another read of the same resource supersedes its data.
+  const latest = { agents: 0, providers: 0, preferences: 0 };
   const ready = (mode: 'model' | 'agent' | 'preferences') => mode === 'model' ? state.providersReady() && state.preferencesReady() : mode === 'preferences' ? state.preferencesReady() : state.agentsReady();
 
   function syncFromCache() {
@@ -156,9 +158,26 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     syncFromCache();
     const ticket = ++serial, valid = () => alive && ticket === serial && current(), isReady = ready(mode), failures: string[] = [];
     setState({ resolved: isReady, busy: !isReady, refreshing: true, error: '' });
-    const apply = async <T>(domain: string, read: (previous: T | undefined) => Promise<T>, publish: (value: T) => void) => {
-      try { const value = await cache.refresh(key(domain), read); if (valid()) { publish(value); const done = ready(mode); setState({ resolved: done, busy: !done }); } }
-      catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', unique(failures).join('\n')); } }
+    const apply = async <T>(domain: keyof typeof latest, read: (previous: T | undefined) => Promise<T>, publish: (value: T) => void) => {
+      latest[domain] = ticket;
+      const active = () => alive && latest[domain] === ticket && current();
+      const available = domain === 'agents' ? state.agentsReady : domain === 'providers' ? state.providersReady : state.preferencesReady;
+      const attempts = available() ? 1 : 2;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          const value = await cache.refresh(key(domain), read);
+          if (!active()) return;
+          publish(value);
+          if (valid()) { const done = ready(mode); setState({ resolved: done, busy: !done }); }
+        } catch (failure) {
+          if (!active()) return;
+          if (attempt < attempts && !available()) continue;
+          if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', unique(failures).join('\n')); }
+          return;
+        }
+        // A partial provider response without usable models is still a cold read.
+        if (available() || !active()) return;
+      }
     };
     const loadPreferences = () => apply<Row>('preferences', async previous => {
       const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));

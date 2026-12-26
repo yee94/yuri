@@ -4,6 +4,43 @@ vi.mock('./runtime', () => ({ request: vi.fn(), query: (directory: string) => `d
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => vi.resetModules());
 describe('new-session local picker catalog', () => {
+  it('shares bounded cold retries and allows a later explicit retry after recovery', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    let offline = true;
+    const send = vi.fn(async () => {
+      if (offline) throw new Error('offline');
+      return [{ name: 'build', mode: 'primary' }];
+    });
+    const page = createNewSessionCatalog('/repo', () => true, send, 'host');
+    const picker = createNewSessionCatalog('/repo', () => true, send, 'host');
+    await Promise.all([page.load('agent'), picker.load('agent')]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(picker.error()).toBe('offline');
+    expect(picker.agentsReady()).toBe(false);
+    offline = false;
+    await picker.load('agent');
+    expect(picker.agents()[0]?.name).toBe('build');
+    expect(picker.error()).toBe('');
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+  it('does not retry or publish a retired cold read', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    const send = vi.fn(async () => { throw new Error('offline'); });
+    const catalog = createNewSessionCatalog('/repo', () => true, send);
+    const job = catalog.load('agent');
+    catalog.dispose(); await job;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(catalog.error()).toBe('');
+  });
+  it.each(['agent', 'model'] as const)('publishes both cold catalogs when %s starts first', async first => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    const send = vi.fn(async (path: string) => path.includes('/agent?') ? [{ name: 'build', mode: 'primary' }]
+      : path.includes('/providers?') ? { schemaVersion: 1, providers: [{ id: 'p', models: { m: { id: 'm' } } }] } : {});
+    const catalog = createNewSessionCatalog('/cold', () => true, send, 'cold-host');
+    await Promise.all([catalog.load(first), catalog.load(first === 'agent' ? 'model' : 'agent')]);
+    expect([catalog.agents()[0]?.name, catalog.providers()[0]?.id, catalog.preferencesReady()]).toEqual(['build', 'p', true]);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
   it('closed/controller construction does no requests; model picker uses only catalog/settings GETs', async () => {
     const { createNewSessionCatalog } = await import('./new-session-selection');
     const send = vi.fn(async (path: string) => path.includes('/providers?') ? { schemaVersion: 1, providers: [{ id: 'p', models: {} }] } : { recentModels: [] });

@@ -675,6 +675,7 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   const alive = createActive(() => true, false), labelTimer = createTimeout(), catalog = props.catalog, current = () => alive() && props.active() && props.owner.current();
   const [state, setState] = createStore({ pending: false, labelVisible: false });
   let wasActive = false;
+  let initializing: Promise<void> | undefined;
   const primaryAgents = computed(() => catalog.agents().map(agent => ({ name: text(agent.name), mode: agent.mode === 'primary' ? 'primary' as const : agent.mode === 'all' ? 'all' as const : undefined })));
   async function applyDefaults() {
     const selection = props.owner.selection();
@@ -687,10 +688,10 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
     if (!agent && !model) return;
     try { await props.owner.select({ ...(agent ? { agent } : {}), ...(model ? { model } : {}) }); } catch { /* A concurrent explicit pick wins; the next load retries. */ }
   }
-  async function load(force = false) {
+  async function load(forceAgent = false) {
     const jobs = [
-      ...(force || !catalog.agentsReady() ? [catalog.load('agent')] : []),
-      ...(force || !catalog.providersReady() ? [catalog.load('model')] : !catalog.preferencesReady() ? [catalog.load('preferences')] : []),
+      ...(forceAgent || !catalog.agentsReady() ? [catalog.load('agent')] : []),
+      ...(!catalog.providersReady() ? [catalog.load('model')] : !catalog.preferencesReady() ? [catalog.load('preferences')] : []),
       ...(props.owner.ready ? [props.owner.ready] : []),
     ];
     if (jobs.length) await Promise.allSettled(jobs);
@@ -698,12 +699,14 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
     const s = props.owner.selection();
     const stored = s.agent ? findDraftAgent(catalog.agents(), s.agent) : undefined;
     const needsCanonicalAgent = !!stored && text(stored.name) !== s.agent;
-    if (!s.agent || !s.model || needsCanonicalAgent) { if (force || (!catalog.opencode().defaultAgent && !catalog.opencode().defaultModel)) await catalog.loadOpencode(); if (current()) await applyDefaults(); }
+    if (!s.agent || !s.model || needsCanonicalAgent) { if (!catalog.opencode().defaultAgent && !catalog.opencode().defaultModel) await catalog.loadOpencode(); if (current()) await applyDefaults(); }
   }
   async function cycle() {
     if (!current() || state.pending()) return;
     setState('pending', true);
     try {
+      if (initializing && !props.owner.selection().agent) await initializing;
+      if (!current()) return;
       if (!catalog.agents().length) await load(true);
       if (!current()) return;
       if (!catalog.agents().length) throw new Error('catalog-unavailable');
@@ -716,12 +719,22 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   }
   effect(() => {
     if (!current()) { wasActive = false; setState('labelVisible', false); labelTimer.clear(); }
-    else if (!wasActive) { wasActive = true; untracked(() => { catalog.syncFromCache?.(); const s = props.owner.selection(); if (!catalog.agentsReady() || !catalog.providersReady() || !catalog.preferencesReady() || !s.agent || !s.model) void load(false); }); }
+    else if (!wasActive) {
+      wasActive = true;
+      untracked(() => {
+        catalog.syncFromCache?.();
+        const s = props.owner.selection();
+        if (catalog.agentsReady() && catalog.providersReady() && catalog.preferencesReady() && s.agent && s.model) return;
+        const job = initializing = load();
+        void job.finally(() => { if (initializing === job) initializing = undefined; });
+      });
+    }
   });
   effect(() => {
     catalogHydrationRevision();
     if (!current()) return;
-    if (!catalog.agentsReady() && !catalog.providersReady()) return;
+    // A partial catalog must not turn fallback values into remembered picks ahead of settings.
+    if (initializing || (!catalog.agentsReady() && !catalog.providersReady())) return;
     const s = props.owner.selection();
     if (!s.agent || !s.model) untracked(() => { void Promise.resolve(props.owner.ready).catch(() => {}).then(() => { if (current()) return applyDefaults(); }); });
   });

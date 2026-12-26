@@ -252,6 +252,42 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
 }
 
 describe('new-session production page callback boundary', () => {
+  it('does not commit fallback picks while cold project preferences are pending', async () => {
+    const settings = Promise.withResolvers<unknown>();
+    const page = await pageFixture(path => {
+      if (path.startsWith('/api/agent?')) return [{ name: 'build', mode: 'primary' }, { name: 'plan', mode: 'primary' }];
+      if (path.startsWith('/api/config/catalog/providers?')) return { schemaVersion: 1, providers: [{ id: 'p', models: { a: { id: 'a' }, b: { id: 'b' } } }] };
+      if (path === '/api/config/settings') return settings.promise;
+      return [];
+    });
+    try {
+      page.runEffects(); await flush();
+      settings.resolve({ defaultAgent: 'plan', defaultModel: 'p/b' });
+      await flush();
+      expect(page.owners[0].owner.selection()).toMatchObject({ agent: 'plan', model: { providerID: 'p', id: 'b' } });
+    } finally { page.unmount(); }
+  });
+  it.each(['none', 'agent', 'model'])('cycles the Agent on a cold project with transient failure of %s', async failure => {
+    let agentReads = 0, modelReads = 0;
+    const page = await pageFixture(path => {
+      if (path.startsWith('/api/agent?') && ++agentReads === 1 && failure === 'agent') throw new Error('HTTP 503');
+      if (path.startsWith('/api/config/catalog/providers?') && ++modelReads === 1 && failure === 'model') return { schemaVersion: 1, partial: true, providers: [] };
+      if (path.startsWith('/api/agent?')) return [{ name: 'build', mode: 'primary' }, { name: 'plan', mode: 'primary' }];
+      if (path.startsWith('/api/config/catalog/providers?')) return { schemaVersion: 1, providers: [{ id: 'p', models: { m: { id: 'm' } } }] };
+      if (path === '/api/config/settings') return { defaultAgent: 'build', defaultModel: 'p/m' };
+      return [];
+    });
+    try {
+      await flush();
+      expect(page.owners[0].owner.selection()).toMatchObject({ agent: 'build', model: { providerID: 'p', id: 'm' } });
+      const button = page.find('new-session-agent');
+      (button.props.onPress as () => void)();
+      await flush();
+      expect(page.owners[0].owner.selection()).toMatchObject({ agent: 'plan', model: { providerID: 'p', id: 'm' } });
+      expect(modelReads).toBe(failure === 'model' ? 2 : 1);
+      expect(agentReads).toBe(failure === 'agent' ? 2 : 1);
+    } finally { page.unmount(); }
+  });
   it('defaults an unpicked draft to the active project, then to the first project like the WebView draft', async () => {
     const other = { id: 'q', name: 'Other', path: '/other' };
     const active = await pageFixture(() => [], undefined, true, undefined, { projects: [project, other], active: 'q' });
