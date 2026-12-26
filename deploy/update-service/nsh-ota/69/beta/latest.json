@@ -1,55 +1,17 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.7-beta.25",
+  "version": "0.4.7-beta.26",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.25"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.26"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     },
     "android-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.25/YuriNative-0.4.7-beta.25-android-arm64.apk",
-      "sha256": "ba2bbfa1ac61c38b53815cf22fe0ec2ffe743621f69a50b88d774a02574de3b7",
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.26/YuriNative-0.4.7-beta.26-android-arm64.apk",
+      "sha256": "0732a9de1f93bd4052db1c46557f1f8b2489201fdcc3d92d778f9569994893c0",
       "size": 57419047
     }
-  },
-  "package": {
-    "version": "0.4.7-beta.25",
-    "build": 1313,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/69/bundles/yuri-nsh-beta-1313.nshpkg",
-    "sha256": "74a8b10e9d79abf4cc81236cd1c6122d44d3d11bfb9cf1ab1d0bc8fc174c54ac",
-    "size": 5766489,
-    "minRuntime": "0.11.0",
-    "parts": [
-      "diff",
-      "editor"
-    ],
-    "deltas": [
-      {
-        "from": "0.4.7-beta.24",
-        "base": "04dbab846d9170d6539b189071935cab2041a78fb6110255cd0c04dd038f13d1",
-        "url": "https://yuri-updates.xiaobe.top/nsh-ota/69/bundles/yuri-nsh-beta-1313.nshpkg.from-1312-04dbab846d91.nshpatch",
-        "sha256": "c3e10dbb292a750fdf1e9bf184b2c874f140432562af55543dac616ba2bf89dd",
-        "size": 13952,
-        "result": "108b6bf903fc3ac1d21b54cf59abeeaec9a2fe524bca80bb1f2361c6715b09af"
-      },
-      {
-        "from": "0.4.7-beta.23",
-        "base": "dcfd50b11888578761f39dc704719acfabc3e6d3e3719154352a7acaffe88c55",
-        "url": "https://yuri-updates.xiaobe.top/nsh-ota/69/bundles/yuri-nsh-beta-1313.nshpkg.from-1311-dcfd50b11888.nshpatch",
-        "sha256": "e0afe7597fd7c3ae342b733d1e666f636c7265fbc3903b9acde8a80f46d49e6e",
-        "size": 1128964,
-        "result": "108b6bf903fc3ac1d21b54cf59abeeaec9a2fe524bca80bb1f2361c6715b09af"
-      },
-      {
-        "from": "0.4.7-beta.22",
-        "base": "5e83c117166e821c10f7497211e52c7644e350aedefd2da5849cba4b413213b3",
-        "url": "https://yuri-updates.xiaobe.top/nsh-ota/69/bundles/yuri-nsh-beta-1313.nshpkg.from-1310-5e83c117166e.nshpatch",
-        "sha256": "27785d4e719ecab1655990e7be94cdaf8d80b0d9ff43f3cf750c77332a2690ff",
-        "size": 1133157,
-        "result": "108b6bf903fc3ac1d21b54cf59abeeaec9a2fe524bca80bb1f2361c6715b09af"
-      }
-    ]
   }
 }

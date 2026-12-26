@@ -1,0 +1,49 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.7-beta.26",
+  "platforms": {
+    "macos-aarch64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.26/Yuri-0.4.7-beta.26-mac-arm64.tar.gz",
+      "sha256": "d46084002198e62d760ff6781f577513bde3b386583d30fff4e2e7688fa038c2",
+      "size": 118987767,
+      "deltas": [
+        {
+          "from": "0.4.7-beta.25",
+          "base": "47b35cbd1d1b1b3d4fbd4463bb311ac4a3fa59c656e56d1eb4d1559a65a33e39",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.26/Yuri-0.4.7-beta.26-macos-aarch64.from-0.4.7-beta.25.patch",
+          "sha256": "375a7235746f04f0491f30f30fd3f01c1d5c656a74ccd8645a14247f98b63d62",
+          "size": 4993063,
+          "result": "9c1e879cfd62187a523aef58b30580d26060ca6b80110b97a7abfe2b58d109d8"
+        }
+      ]
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.26/Yuri-0.4.7-beta.26-win-x64.zip",
+      "sha256": "d98c6390c2b8d3090cd403e925cd83d5d270c973820b76c3b099c3248776c25d",
+      "size": 142362494,
+      "deltas": [
+        {
+          "from": "0.4.7-beta.25",
+          "base": "2f2c51ba820bd78b350fe780f41cb25ef5de70da93625c51c3831479e2055f0e",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.26/Yuri-0.4.7-beta.26-windows-x86_64.from-0.4.7-beta.25.patch",
+          "sha256": "407f9e09da29cc81d0d56af9709d4ccb34d0992957838d336276a32d67fc8880",
+          "size": 7789133,
+          "result": "2ea640b025380832c8273e3fb320fcff97d1ebfeee24c2dc745fac166c917edb"
+        }
+      ]
+    }
+  },
+  "package": {
+    "version": "0.4.7-beta.26",
+    "build": 1314,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/91/bundles/yuri-nsh-desktop-beta-1314.nshpkg",
+    "sha256": "0d4ed035e40897d10e466763968f73ae5b6f10d68d4077108e38842819ea79bc",
+    "size": 6188861,
+    "minRuntime": "0.11.0",
+    "parts": [
+      "diff",
+      "editor",
+      "term"
+    ]
+  }
+}
