@@ -302,6 +302,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; vi
   const storageFailed = () => owner.durable.status() === 'error' || owner.error() === 'new-session-restore-failed';
   const sendDisabled = () => !current() || owner.status() === 'loading' || owner.durable.status() === 'loading' || storageFailed() || state.pending() || state.attaching() || state.recording() || keyboard.composing() || !owner.directory || (!hasContent() && owner.phase() === 'draft');
   const voice = createNewSessionVoice({
+    remote,
     current, enabled: () => state.mode() === 'normal', canHold: () => owner.durable.draft() === '' && keyboardFrame().height === 0,
     canStart: () => state.mode() === 'normal' && !keyboard.composing() && !state.panel() && !state.addingProject() && !state.preview() && !state.pending() && !state.attaching() && !state.branchBusy() && !ownership.transferred() && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit(),
     recording: () => state.recording(), setRecording: value => setState('recording', value), draft: owner.durable.draft, draftRevision: owner.durable.draftRevision, attachments: owner.durable.attachments,

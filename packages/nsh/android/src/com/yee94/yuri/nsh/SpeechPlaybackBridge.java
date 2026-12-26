@@ -698,7 +698,7 @@ public final class SpeechPlaybackBridge {
     private Map<String, Object> prepare(Object data) throws SpeechFailure {
         if (!(data instanceof Map)) throw SpeechFailure.of("invalid");
         Map<?, ?> value = (Map<?, ?>) data;
-        if (!Set.of("owner", "expectedHost").containsAll(value.keySet()) || !value.containsKey("owner")) {
+        if (!Set.of("owner", "expectedHost", "remoteTarget").containsAll(value.keySet()) || !value.containsKey("owner")) {
             throw SpeechFailure.of("invalid");
         }
         Object ownerValue = value.get("owner");
@@ -718,7 +718,7 @@ public final class SpeechPlaybackBridge {
         }
         HostLease captured;
         try {
-            captured = leases.capture(expectedHost);
+            captured = leases.captureVoice(expectedHost, value.get("remoteTarget"));
         } catch (Exception error) {
             throw SpeechFailure.of("unavailable");
         }

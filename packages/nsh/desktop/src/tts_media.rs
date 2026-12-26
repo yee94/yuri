@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::relay::RelayTunnel;
-use crate::store::SavedConnection;
+use crate::volcengine_voice::VoiceConnection;
 use crate::volcengine_voice::{
     VOLCENGINE_TTS_SAMPLE_RATE, VolcengineTtsEvent, VolcengineTtsTicket, now_unix_ms,
     request_tts_ticket, stream_volcengine_tts,
@@ -341,12 +341,12 @@ pub(crate) trait TtsStreamProvider: Send + Sync + 'static {
 }
 
 pub(crate) struct VolcengineTtsProvider {
-    connection: SavedConnection,
+    connection: VoiceConnection,
     tunnel: Option<RelayTunnel>,
 }
 
 impl VolcengineTtsProvider {
-    pub(crate) fn new(connection: SavedConnection, tunnel: Option<RelayTunnel>) -> Self {
+    pub(crate) fn new(connection: VoiceConnection, tunnel: Option<RelayTunnel>) -> Self {
         Self { connection, tunnel }
     }
 }

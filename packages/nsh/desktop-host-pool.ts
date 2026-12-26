@@ -1339,7 +1339,7 @@ function createDesktopHostPool() {
         } else if (event.type === 'yuri:session-work-ready') {
           activeWork?.enableLiveEvents();
           void activeWork?.refresh();
-        } else if (event.type === 'yuri:speech-settings-changed') {
+        } else if (event.type === 'yuri:speech-settings-changed' || (event.type === 'yuri:host-event' && record(event.body.payload).type === 'yuri:speech-settings-changed')) {
           invalidateNativeVoiceSettings();
         } else if (event.type === 'reconnected') {
           catalogFallbackTimer.clear();

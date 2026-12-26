@@ -1,7 +1,7 @@
 import { computed, effect, host, platform, signal, untracked, type Accessor } from 'nsh';
 import type { PageOperation } from './page-operations';
-import { native } from './runtime';
-import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { bindRemoteRequest, bindRequest, native } from './runtime';
+import { sameRuntimeScope, type RuntimeScope, type RemoteRuntimeTarget } from './runtime-scope';
 import {
   clampSpeechRate,
   createSpeechController,
@@ -38,6 +38,7 @@ export type GlobalSpeechQueueItem = {
   subtitle?: string;
   scopeKey: string;
   hostID: string;
+  remote?: RemoteRuntimeTarget;
   position: number;
   duration: number | null;
 };
@@ -93,6 +94,7 @@ function loadPersistedSnapshot(): PersistedGlobalSpeechSnapshot | null {
         subtitle: typeof entry.subtitle === 'string' ? entry.subtitle : undefined,
         scopeKey: entry.scopeKey,
         hostID: entry.hostID,
+        remote: entry.remote,
         position: typeof entry.position === 'number' && Number.isFinite(entry.position) && entry.position >= 0 ? entry.position : 0,
         duration: typeof entry.duration === 'number' && Number.isFinite(entry.duration) && entry.duration > 0 ? entry.duration : null,
       });
@@ -226,6 +228,7 @@ type GlobalSpeechInternal = {
     restart?: boolean;
     playSource?: SpeechOperationSource;
     scope: RuntimeScope;
+    remote?: RemoteRuntimeTarget;
     scopeKey: string;
     request?: PageOperation['request'];
     title?: string;
@@ -298,6 +301,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
 
   let controller: ReturnType<typeof createSpeechController> | undefined;
   let boundScope: RuntimeScope | null = null;
+  let boundRemote: RemoteRuntimeTarget | undefined;
   let boundRequest: PageOperation['request'] | null = null;
   let activeErrorHandler: ((key: GlobalSpeechErrorKey) => void) | undefined;
   let activeRevealHandler: (() => void) | undefined;
@@ -363,14 +367,15 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
     schedulePersist();
   }
 
-  function ensureController(scope: RuntimeScope, requestFn: PageOperation['request']) {
+  function ensureController(scope: RuntimeScope, requestFn: PageOperation['request'], remote?: RemoteRuntimeTarget) {
     // Keep the live audio stream alive across page closes/reopens and same-host lease refreshes.
-    if (controller && boundScope && (sameRuntimeScope(boundScope, scope) || boundScope.hostID === scope.hostID)) {
+    if (controller && boundScope && JSON.stringify(remote) === JSON.stringify(boundRemote) && (sameRuntimeScope(boundScope, scope) || boundScope.hostID === scope.hostID)) {
       boundScope = scope;
       boundRequest = requestFn;
       return controller;
     }
     const prev = controller;
+    boundRemote = remote;
     controller = undefined;
     hasLiveNativeStream = false;
     if (prev) void prev.dispose().catch(() => {});
@@ -392,7 +397,8 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
         const needsHost =
           (platform.os === 'macos' || platform.os === 'windows') &&
           ['speech.prepare', 'speech.play', 'speech.segment'].includes(name);
-        const payload = needsHost ? { ...body, expectedHost: activeScope } : body;
+        const payload = remote && name === 'speech.prepare' ? { ...body, expectedHost: activeScope, remoteTarget: remote }
+          : needsHost ? { ...body, expectedHost: activeScope } : body;
         if (name === 'speech.prepare') {
           return retrySpeechSettingsRead(() => native(name, payload), isCurrent);
         }
@@ -476,6 +482,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
 
   function schedulePersistRate(nextRate: number) {
     if (rateSaveTimer) clearTimeout(rateSaveTimer);
+    if (boundRemote) return;
     const req = boundRequest ?? captureHostRequest();
     if (!req) return;
     rateSaveTimer = setTimeout(() => {
@@ -486,7 +493,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
 
   async function playFromTrack(track: GlobalSpeechQueueItem): Promise<void> {
     const scope = source()?.scope ?? boundScope ?? app.runtimeScope();
-    if (!scope) return;
+    if (!scope || scope.hostID !== track.hostID) return;
     await singleton!.play({
       messageID: track.messageID,
       text: track.text,
@@ -494,7 +501,8 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       playSource: 'manual',
       scope,
       scopeKey: track.scopeKey,
-      request: boundRequest ?? captureHostRequest(),
+      remote: track.remote,
+      request: track.remote ? undefined : bindRequest(scope),
       title: track.title,
       subtitle: track.subtitle,
       onReveal: source()?.onReveal,
@@ -515,12 +523,14 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
     rate,
     async play(input) {
       explicitCloseRequested = false;
-      const req = input.request ?? captureHostRequest();
+      const req = input.remote ? bindRemoteRequest(input.scope, input.remote) : input.request ?? captureHostRequest();
       activeErrorHandler = input.onError;
       activeRevealHandler = input.onReveal;
       activePreferredModel = input.preferredModel;
       activePlaybackConfigured = input.playbackConfigured;
-      const ctrl = ensureController(input.scope, req);
+      const previousController = controller;
+      const involvesRemote = !!(boundRemote || input.remote);
+      const ctrl = ensureController(input.scope, req, input.remote);
       const trackId = `${input.scopeKey}::${input.messageID}`;
       upsertPlaylistTrack({
         id: trackId,
@@ -529,6 +539,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
         title: input.title,
         subtitle: input.subtitle,
         scopeKey: input.scopeKey,
+        remote: input.remote,
         hostID: input.scope.hostID,
         position: 0,
         duration: null,
@@ -545,7 +556,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       const meta: SpeechPlayMeta = {
         title: input.title,
         subtitle: input.subtitle,
-        rate: rate(),
+        rate: involvesRemote && ctrl !== previousController ? undefined : rate(),
       };
       return ctrl.play(input.messageID, input.text, input.restart ?? false, input.playSource ?? 'manual', () => true, meta);
     },
@@ -684,6 +695,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
  * active speaker state stay scoped to this surface's messages.
  */
 export function bindGlobalSpeechSurface(input: {
+  remote?: RemoteRuntimeTarget;
   current: () => boolean;
   scopeKey: () => string;
   operation?: () => PageOperation | null;
@@ -697,7 +709,7 @@ export function bindGlobalSpeechSurface(input: {
   const global = getGlobalSpeech();
   const initialRequest = captureHostRequest();
   const scope = () => (input.current() ? (input.operation ? input.operation()?.scope : app.runtimeScope()) : null);
-  const observedVoice = input.settings ? undefined : observeNativeVoiceSettings(scope);
+  const observedVoice = input.settings ? undefined : observeNativeVoiceSettings(scope, () => input.remote);
   const publicSettings = input.settings ?? (() => observedVoice?.()?.playback);
 
   const ownsPlayback = computed(() => {
@@ -741,6 +753,7 @@ export function bindGlobalSpeechSurface(input: {
       restart,
       playSource,
       scope: activeScope,
+      remote: input.remote,
       scopeKey: input.scopeKey(),
       request: op?.request ?? initialRequest,
       title: input.title?.(),

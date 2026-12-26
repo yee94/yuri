@@ -86,7 +86,7 @@ function createReactiveRuntime() {
 
 const reactive = createReactiveRuntime();
 const invalidateTicketsSpy = vi.fn();
-let hostResponse: () => Promise<unknown> | unknown = () => ({});
+let hostResponse: (remote?: { hostId: string }) => Promise<unknown> | unknown = () => ({});
 let activeScope = { hostID: 'host-a', lease: 'lease-a' };
 
 vi.mock('nsh', () => ({
@@ -101,12 +101,12 @@ vi.mock('./asr-direct-runner', () => ({
 
 vi.mock('./state', () => ({
   resolveActiveHostRuntime: () => null,
-  captureHostOperation: () => {
+  captureHostOperation: (remote?: { hostId: string }) => {
     const captured = activeScope;
     return {
       scope: captured,
       current: () => captured === activeScope,
-      request: async () => hostResponse(),
+      request: async () => hostResponse(remote),
     };
   },
 }));
@@ -124,6 +124,27 @@ const deferred = <T>() => {
 };
 
 describe('voice-settings', () => {
+  it('isolates dictation and playback for two remote machines sharing one Hub lease', async () => {
+    const mod = await import('./voice-settings');
+    activeScope = { hostID: 'shared-hub', lease: 'same-lease' };
+    const a = { hubId: 'hub', hostId: 'a', instanceId: 'first', scopeGeneration: '1' };
+    const b = { ...a, hostId: 'b', instanceId: 'second' };
+    const read = vi.fn((remote?: { hostId: string }) => ({
+      sttProvider: 'volcengine', dictationEnabled: remote?.hostId === 'a', configured: true,
+      voiceProvider: 'volcengine', ttsInputMode: 'sanitized', showMessageTTSButtons: remote?.hostId === 'b',
+    }));
+    hostResponse = read;
+    const local = mod.observeNativeVoiceSettings(() => activeScope);
+    const first = mod.observeNativeVoiceSettings(() => activeScope, () => a);
+    const second = mod.observeNativeVoiceSettings(() => activeScope, () => b);
+    mod.observeNativeVoiceSettings(() => activeScope, () => ({ ...a }));
+    await flush();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(local()).toMatchObject({ dictation: null, playback: { visible: false } });
+    expect(first()).toMatchObject({ dictation: 'volcengine', playback: { visible: false } });
+    expect(second()).toMatchObject({ dictation: null, playback: { visible: true } });
+  });
+
   afterEach(() => {
     reactive.dispose();
     invalidateTicketsSpy.mockClear();

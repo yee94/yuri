@@ -83,7 +83,7 @@ function createMockNativeBridge(options?: {
         maximumSeconds: 60,
       };
     }
-    if (name === 'runtime.request') {
+    if (name === 'runtime.request' || name === 'runtime.remoteRequest') {
       const path = String(input.path ?? '');
       const method = String(input.method ?? 'GET');
       // Native RuntimeBridge expects body to be a plain JSON object (never pre-stringified)
@@ -198,6 +198,19 @@ function createMockNativeBridge(options?: {
 describe('asr-direct-runner (native driver runtime)', () => {
   beforeEach(() => {
     resetDirectAsrCachesForTest();
+  });
+
+  it('requests separate plugin tickets per remote authority and reuses the same compiled driver', async () => {
+    const bridge = createMockNativeBridge();
+    const remote = { hubId: 'hub', hostId: 'one', instanceId: 'instance', scopeGeneration: '1' };
+    for (const remoteTarget of [remote, { ...remote }, { ...remote, hostId: 'two' }]) {
+      await prewarmDirectAsr({ expectedHost: { ...HOST_SCOPE, remoteTarget }, provider: 'plugin:mock-asr:demo', call: bridge.call });
+    }
+    expect(bridge.calls.filter(c => c.name === 'runtime.request')).toHaveLength(0);
+    const requests = bridge.calls.filter(c => c.name === 'runtime.remoteRequest');
+    expect(requests.map(c => c.input.expectedHost)).toEqual([HOST_SCOPE, HOST_SCOPE, HOST_SCOPE]);
+    expect(requests.map(c => c.input.remoteTarget)).toEqual([remote, remote, { ...remote, hostId: 'two' }]);
+    expect(getDirectAsrStatsForTest()).toMatchObject({ ticketFetchCount: 2, compileCount: 1 });
   });
 
   it('prewarms once, compiles driver strictly once in native runtime across 3 dictations, and avoids extra Host RTTs', async () => {

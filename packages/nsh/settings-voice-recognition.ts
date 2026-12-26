@@ -6,6 +6,7 @@ import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 type Provider = VoiceTestAsrSession['provider'];
 type Input = {
   expectedHost: RuntimeScope | null;
+  remoteTarget?: import('./runtime-scope').RemoteRuntimeTarget;
   call: (name: string, input: Record<string, unknown>) => Promise<unknown>;
   on: (name: string, callback: (value: unknown) => void) => () => void;
   /** Actual page/Host-generation fence, not provider configuration or draft state. */
@@ -77,7 +78,7 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
             owner,
             revision,
             provider,
-            expectedHost,
+            expectedHost: input.remoteTarget ? { ...expectedHost, remoteTarget: input.remoteTarget } : expectedHost,
             call: input.call,
             on: input.on,
             current: () => current(active),
@@ -113,7 +114,7 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
         }
       }
       try {
-        const res = object(await input.call('voiceRecognition.start', { owner, revision, provider, expectedHost, ...(input.streaming && capabilities.streaming === true ? { streaming: true } : {}) }));
+        const res = object(await input.call('voiceRecognition.start', { owner, revision, provider, expectedHost, ...(input.remoteTarget ? { remoteTarget: input.remoteTarget } : {}), ...(input.streaming && capabilities.streaming === true ? { streaming: true } : {}) }));
         if (!current(active) || res?.provider !== provider || res.owner !== owner || res.revision !== revision) throw new Error('voice-recognition-stale-start');
       } catch (error) { await cancel(active); throw error; }
       return {

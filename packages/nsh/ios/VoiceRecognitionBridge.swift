@@ -103,12 +103,13 @@ import NativeShell
     private var observers: [NSObjectProtocol] = []
     /// Called on explicit start admission so main can stop the existing shared TTS
     /// owner. This bridge never changes SpeechPlaybackBridge's registrations.
-    init(app: NshAppView, capture: @escaping (RuntimeHostScope) throws -> VoiceRecognitionTransport, beforeCapture: @escaping () -> Void) {
-        core = VoiceRecognitionCore(capture: capture, audio: { VoiceRecognitionRecorder() }, beforeCapture: beforeCapture,
+    init(app: NshAppView, capture: @escaping (RuntimeHostScope, Any?) throws -> VoiceRecognitionTransport, beforeCapture: @escaping () -> Void) {
+        core = VoiceRecognitionCore(capture: { try capture($0, nil) }, audio: { VoiceRecognitionRecorder() }, beforeCapture: beforeCapture,
             foreground: { UIApplication.shared.applicationState == .active },
             partial: { [weak app] owner, revision, text in app?.send("voiceRecognition.partial", ["owner": owner, "revision": revision, "text": text]) },
             level: { [weak app] owner, revision, level in app?.send("voiceRecognition.level", ["owner": owner, "revision": revision, "level": level]) },
             invalidated: { [weak app] owner, revision in app?.send("voiceRecognition.invalidated", ["owner": owner, "revision": revision]) })
+        core.captureRemote = { try capture($0, $1) }
         app.handle("voiceRecognition.capabilities") { input async throws -> Any? in
             guard let object = input as? [String: Any], object.isEmpty else { throw VoiceRecognitionFailure.invalid }
             return ["providers": ["local", "openai-compatible", "volcengine"], "maximumSeconds": 60, "maximumBytes": VoiceRecognitionPCM.maximumBytes, "streaming": true]

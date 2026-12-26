@@ -33,6 +33,7 @@ const MAX_ASR_BYTES: usize = 1_920_000;
 
 #[derive(Clone, Debug)]
 struct SpeechConfig {
+    remote: Option<(String, HashMap<String, String>)>,
     visible: bool,
     provider: String,
     mode: String,
@@ -46,6 +47,7 @@ struct SpeechConfig {
 impl SpeechConfig {
     fn fallback_default() -> Self {
         Self {
+            remote: None,
             visible: false,
             provider: default_tts_provider().to_owned(),
             mode: "sanitized".to_owned(),
@@ -131,6 +133,7 @@ impl SpeechConfig {
             .to_owned();
 
         Self {
+            remote: None,
             visible,
             provider,
             mode,
@@ -616,6 +619,7 @@ mod asr {
         RelayTunnel, RelayWsMessage, close_relay_ws, send_relay_ws_binary, send_relay_ws_text,
     };
     use crate::store::SavedConnection;
+    use crate::volcengine_voice::VoiceConnection;
     use crate::volcengine_voice::{
         ASR_PCM_SAMPLE_RATE, VolcengineAsrTicket, build_wav_pcm16le, decode_asr_frame,
         encode_asr_frame, encode_asr_start_frame, is_allowed_asr_provider,
@@ -1968,7 +1972,7 @@ mod asr {
         dictation_id: String,
         provider: String,
         transport_kind: AsrTransportKind,
-        connection: SavedConnection,
+        connection: VoiceConnection,
         tunnel: Option<RelayTunnel>,
         settings_authority: Value,
         cancelled: Arc<AtomicBool>,
@@ -1991,7 +1995,7 @@ mod asr {
             owner: String,
             revision: i64,
             dictation_id: String,
-            connection: SavedConnection,
+            connection: VoiceConnection,
             tunnel: Option<RelayTunnel>,
         ) -> Self {
             Self {
@@ -2117,16 +2121,18 @@ mod asr {
     }
 
     async fn fetch_voice_settings(
-        connection: &SavedConnection,
+        connection: &VoiceConnection,
         tunnel: Option<RelayTunnel>,
     ) -> Result<Value, String> {
+        let mut headers = HashMap::new();
+        let path = connection.route("/api/voice/settings", &mut headers);
         let (status, _, _, bytes) = perform_http_raw(
-            connection,
+            &connection.hub,
             tunnel,
-            "/api/voice/settings",
+            &path,
             "GET",
             None,
-            HashMap::new(),
+            headers,
             15,
         )
         .await?;
@@ -2137,7 +2143,7 @@ mod asr {
     }
 
     async fn transcribe_wav_via_host(
-        connection: &SavedConnection,
+        connection: &VoiceConnection,
         tunnel: Option<RelayTunnel>,
         pcm: &[u8],
     ) -> Result<String, String> {
@@ -2148,10 +2154,11 @@ mod asr {
         let mut headers = HashMap::new();
         headers.insert("content-type".into(), "audio/wav".into());
         headers.insert("accept".into(), "application/json".into());
+        let path = connection.route("/api/stt/transcribe", &mut headers);
         let (status, content_type, _, bytes) = perform_http_raw(
-            connection,
+            &connection.hub,
             tunnel,
-            "/api/stt/transcribe",
+            &path,
             "POST",
             Some(wav),
             headers,
@@ -2224,12 +2231,15 @@ mod asr {
     }
 
     async fn connect_and_handshake_host_ws(
-        connection: &SavedConnection,
+        connection: &VoiceConnection,
         tunnel: Option<RelayTunnel>,
         dictation_id: &str,
         provider: &str,
     ) -> Result<HandshakedHostWs, String> {
-        let mut ws = DictationWsClient::connect(connection, tunnel).await?;
+        if connection.remote.is_some() {
+            return Err("remote_dictation_ws_unavailable".to_owned());
+        }
+        let mut ws = DictationWsClient::connect(&connection.hub, tunnel).await?;
 
         // 1) Wait for `{ "type": "ready" }` and negotiate binary codec capabilities
         let ready_res = tokio::time::timeout(Duration::from_secs(10), async {
@@ -2438,6 +2448,11 @@ mod asr {
                                 return;
                             }
                         }
+                    };
+
+                    let connection = match VoiceConnection::capture(connection, call.data()) {
+                        Ok(connection) => connection,
+                        Err(error) => { call.reject(error); return; }
                     };
 
                     // Stop active TTS playback before acquiring microphone.
@@ -2658,7 +2673,7 @@ mod asr {
                             }
                         }
                     } else if resolved_provider == "openai-compatible" {
-                        if streaming_requested {
+                        if streaming_requested && connection.remote.is_none() {
                             match connect_and_handshake_host_ws(
                                 &connection,
                                 tunnel.clone(),
@@ -3289,105 +3304,6 @@ mod asr {
                         }
                     };
 
-                    let extracted = {
-                        let mut mgr = asr_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                        match mgr.active.as_mut() {
-                            Some(active) if active.owner == owner && active.revision == revision && !active.provider.is_empty() => {
-                                if let Some(ref cached) = active.cached_result {
-                                    Ok(EitherFinish::Cached(cached.clone()))
-                                } else {
-                                    active.finishing.store(true, Ordering::SeqCst);
-                                    Ok(EitherFinish::Live {
-                                        transport_kind: active.transport_kind,
-                                        provider: active.provider.clone(),
-                                        connection: active.connection.clone(),
-                                        tunnel: active.tunnel.clone(),
-                                        settings_authority: active.settings_authority.clone(),
-                                        capture: active.capture.take(),
-                                        pump_task: active.pump_task.take(),
-                                        ws_tx: active.ws_tx.take(),
-                                        reader_task: active.reader_task.take(),
-                                        io_tasks: std::mem::take(&mut active.io_tasks),
-                                        final_rx: active.final_rx.take(),
-                                        finish_timeout_ms: Arc::clone(&active.finish_timeout_ms),
-                                        dictation_id: active.dictation_id.clone(),
-                                        latest_partial: Arc::clone(&active.latest_partial),
-                                        pcm_buffer: Arc::clone(&active.pcm_buffer),
-                                    })
-                                }
-                            }
-                            _ => Err("voice_recognition_not_active".to_owned()),
-                        }
-                    };
-
-                    enum EitherFinish {
-                        Cached(String),
-                        Live {
-                            transport_kind: AsrTransportKind,
-                            provider: String,
-                            connection: SavedConnection,
-                            tunnel: Option<RelayTunnel>,
-                            settings_authority: Value,
-                            capture: Option<PlatformAudioCapture>,
-                            pump_task: Option<JoinHandle<i64>>,
-                            ws_tx: Option<mpsc::UnboundedSender<DictationWsOutbound>>,
-                            reader_task: Option<JoinHandle<()>>,
-                            io_tasks: Vec<JoinHandle<()>>,
-                            final_rx: Option<oneshot::Receiver<Result<String, String>>>,
-                            finish_timeout_ms: Arc<Mutex<u64>>,
-                            dictation_id: String,
-                            latest_partial: Arc<Mutex<String>>,
-                            pcm_buffer: Arc<Mutex<Vec<u8>>>,
-                        },
-                    }
-
-                    let live = match extracted {
-                        Ok(EitherFinish::Cached(text)) => {
-                            call.resolve(json!({ "text": text }));
-                            return;
-                        }
-                        Ok(EitherFinish::Live { .. }) => match extracted.unwrap() {
-                            EitherFinish::Live {
-                                transport_kind,
-                                provider,
-                                connection,
-                                tunnel,
-                                settings_authority,
-                                capture,
-                                pump_task,
-                                ws_tx,
-                                reader_task,
-                                io_tasks,
-                                final_rx,
-                                finish_timeout_ms,
-                                dictation_id,
-                                latest_partial,
-                                pcm_buffer,
-                            } => (
-                                transport_kind,
-                                provider,
-                                connection,
-                                tunnel,
-                                settings_authority,
-                                capture,
-                                pump_task,
-                                ws_tx,
-                                reader_task,
-                                io_tasks,
-                                final_rx,
-                                finish_timeout_ms,
-                                dictation_id,
-                                latest_partial,
-                                pcm_buffer,
-                            ),
-                            EitherFinish::Cached(_) => unreachable!(),
-                        },
-                        Err(err) => {
-                            call.reject(err);
-                            return;
-                        }
-                    };
-
                     let (
                         transport_kind,
                         provider,
@@ -3404,7 +3320,39 @@ mod asr {
                         dictation_id,
                         latest_partial,
                         pcm_buffer,
-                    ) = live;
+                    ) = {
+                        let mut mgr = asr_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(active) = mgr.active.as_mut().filter(|s| {
+                            s.owner == owner && s.revision == revision && !s.provider.is_empty()
+                        }) else {
+                            drop(mgr);
+                            call.reject("voice_recognition_not_active");
+                            return;
+                        };
+                        if let Some(text) = active.cached_result.clone() {
+                            drop(mgr);
+                            call.resolve(json!({ "text": text }));
+                            return;
+                        }
+                        active.finishing.store(true, Ordering::SeqCst);
+                        (
+                            active.transport_kind,
+                            active.provider.clone(),
+                            active.connection.clone(),
+                            active.tunnel.clone(),
+                            active.settings_authority.clone(),
+                            active.capture.take(),
+                            active.pump_task.take(),
+                            active.ws_tx.take(),
+                            active.reader_task.take(),
+                            std::mem::take(&mut active.io_tasks),
+                            active.final_rx.take(),
+                            Arc::clone(&active.finish_timeout_ms),
+                            active.dictation_id.clone(),
+                            Arc::clone(&active.latest_partial),
+                            Arc::clone(&active.pcm_buffer),
+                        )
+                    };
 
                     // 1) Stop microphone capture and flush remaining PCM frames.
                     if let Some(mut cap) = capture {
@@ -3813,6 +3761,10 @@ pub(crate) fn register(
                     call.reject("speech_unavailable");
                     return;
                 };
+                let connection = match crate::volcengine_voice::VoiceConnection::capture(connection, call.data()) {
+                    Ok(connection) => connection,
+                    Err(error) => { call.reject(error); return; }
+                };
                 let ticket = {
                     let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
                     let ticket = mgr.alloc_token();
@@ -3820,13 +3772,15 @@ pub(crate) fn register(
                     ticket
                 };
 
+                let mut headers = HashMap::new();
+                let path = connection.route("/api/voice/settings", &mut headers);
                 let response = perform_http_raw(
-                    &connection,
+                    &connection.hub,
                     tunnel,
-                    "/api/voice/settings",
+                    &path,
                     "GET",
                     None,
-                    HashMap::new(),
+                    headers,
                     15,
                 )
                 .await;
@@ -3836,7 +3790,7 @@ pub(crate) fn register(
                     return;
                 }
                 mgr.preparing.remove(&owner);
-                let config = match response {
+                let mut config = match response {
                     Ok((status, _, _, bytes)) if (200..300).contains(&status) => {
                         match serde_json::from_slice::<Value>(&bytes) {
                             Ok(v) => SpeechConfig::from_settings(&v),
@@ -3852,6 +3806,7 @@ pub(crate) fn register(
                     }
                 };
 
+                config.remote = connection.remote;
                 let public = config.public_value();
                 mgr.prepared.insert(owner, (scope, config));
                 drop(mgr);
@@ -3928,6 +3883,7 @@ pub(crate) fn register(
                     };
                     drop(st);
                     let cfg = cfg.clone();
+                    let connection = crate::volcengine_voice::VoiceConnection { hub: connection, remote: cfg.remote.clone() };
                     if !cfg.visible && source != "auto-read" && source != "settings-preview" {
                         call.reject("speech_unavailable");
                         return;
@@ -4073,6 +4029,7 @@ pub(crate) fn register(
                     };
                     drop(st);
                     let cfg = cfg.clone();
+                    let connection = crate::volcengine_voice::VoiceConnection { hub: connection, remote: cfg.remote.clone() };
                     if !cfg.visible && source != "auto-read" && source != "settings-preview" {
                         call.reject("speech_unavailable");
                         return;
@@ -4191,7 +4148,7 @@ pub(crate) fn register(
 
                 let mut temp_file: Option<PathBuf> = None;
 
-                let child = if config.provider == "say" || config.provider == "browser" {
+                let child = if (config.provider == "say" && connection.remote.is_none()) || config.provider == "browser" {
                     let voice_opt = if config.provider == "browser" {
                         (!config.browser_voice.is_empty()).then_some(config.browser_voice.clone())
                     } else {
@@ -4219,7 +4176,9 @@ pub(crate) fn register(
                         }
                     }
                 } else {
-                    let endpoint = if config.provider == "local" {
+                    let endpoint = if config.provider == "say" {
+                        "/api/tts/say/speak"
+                    } else if config.provider == "local" {
                         "/api/dictation/tts/speak"
                     } else {
                         "/api/tts/speak"
@@ -4236,10 +4195,11 @@ pub(crate) fn register(
                     headers.insert("content-type".into(), "application/json".into());
                     headers.insert("accept".into(), "audio/*, application/json".into());
 
+                    let path = connection.route(endpoint, &mut headers);
                     let http_future = perform_http_raw(
-                        &connection,
+                        &connection.hub,
                         tunnel,
-                        endpoint,
+                        &path,
                         "POST",
                         Some(body_bytes),
                         headers,

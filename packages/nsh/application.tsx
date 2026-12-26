@@ -507,7 +507,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   });
   const diagnostics = createNativeAboutDiagnosticsRoot();
   observeRuntime(() => { void run(refresh, { retry: refresh, current: () => true }); }, (event, scope) => {
-    if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') invalidateNativeVoiceSettings();
+    if (event.key === 'global' && (event.type === 'yuri:speech-settings-changed' || (event.type === 'yuri:host-event' && record(event.body.payload).type === 'yuri:speech-settings-changed'))) invalidateNativeVoiceSettings();
     notifications.onEvent(event, scope); onQuestionDelegateEvent(event); onPermissionAutoAcceptEvent(event); iosLiveActivity.onEvent(event); diagnostics.onEvent(event, scope);
   });
   cleanup(host.on('voiceSettings.changed', () => { invalidateNativeVoiceSettings(); }));
@@ -637,7 +637,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) replaceWithNewSession({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) replaceWithNewSession({ kind: 'new-session', remote }); }} />,
     'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
     'remote-desktop': (_route, ctx) => <RemoteDesktopRoute scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} />,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); pushNewSession({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChatFromSearch} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); pushNewSession({ kind: 'new-session', project, directory: project.path }); }} onOpenRemoteProject={remote => { nav.pop(); pushNewSession({ kind: 'new-session', remote }); }} onOpenChat={openChatFromSearch} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => showNewSession({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,

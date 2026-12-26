@@ -80,6 +80,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
       const mixedTaskOrder = ${options?.mixedTaskOrder === true};
       const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
+      let remoteSpeechOwner, remoteSpoken = false;
       const fixtureNow = Date.now();
       const projectOrderActivity = { since: fixtureNow - 1, byId: {} };
       const hubProjectLayout = { hubId: remoteTarget.hubId, order: ['remote-project', 'proj_1'], collapsed: {} };
@@ -130,16 +131,26 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       return {
         call(name, input) {
           if (${options?.dictation === true}) {
-            if (name === 'voiceRecognition.capabilities') return { supported: true, providers: ['local'], streaming: true };
+            if (remoteEnabled && name === 'speech.prepare') {
+              if (!input.expectedHost || Object.keys(remoteTarget).some(key => input.remoteTarget?.[key] !== remoteTarget[key])) throw new Error('Wrong playback host');
+              remoteSpeechOwner = input.owner;
+              return { visible: true, provider: 'volcengine', mode: 'sanitized', rate: 1.25 };
+            }
+            if (remoteEnabled && name === 'speech.play') {
+              remoteSpoken = !!remoteSpeechOwner && input.owner === remoteSpeechOwner && input.rate === 1.25 && input.nodes.join('').includes('Remote needle');
+              return true;
+            }
+            if (name === 'voiceRecognition.capabilities') return { supported: true, providers: ['local', 'volcengine'], streaming: true };
             if (name === 'voiceRecognition.start') {
+              if (remoteEnabled && (!remoteSpoken || input.provider !== 'volcengine' || Object.keys(remoteTarget).some(key => input.remoteTarget?.[key] !== remoteTarget[key]))) throw new Error('Wrong voice host');
               const capture = { owner: input.owner, revision: input.revision };
               player.hostEvent('voiceRecognition.partial', { ...capture, text: 'Draft from speech' });
               setTimeout(() => player.hostEvent('voiceRecognition.partial', { ...capture, text: 'Draft from speech continues' }), 700);
-              return { ...capture, ok: true, provider: 'local' };
+              return { ...capture, ok: true, provider: remoteEnabled ? 'volcengine' : 'local' };
             }
             if (name === 'voiceRecognition.finish') return { text: 'Finished speech' };
             if (name === 'voiceRecognition.cancel') return true;
-            if (name === 'runtime.request' && input.path === '/api/voice/settings') return { status: 200, body: { sttProvider: 'local', dictationEnabled: true } };
+            if (name === 'runtime.request' && input.path === '/api/voice/settings') return { status: 200, body: { sttProvider: 'local', dictationEnabled: !remoteEnabled } };
           }
           if (name === 'runtime.stagePastedAttachments') return { staged: [{ uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' }], fallbackPaths: [] };
           if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png', name: input.name, mime: 'image/png' };
@@ -234,6 +245,12 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               return { status: 403, body: {} };
             }
             const path = input.path;
+            if (path === '/api/voice/settings') return { status: 200, body: { sttProvider: 'volcengine', dictationEnabled: true, configured: true, voiceProvider: 'volcengine', showMessageTTSButtons: true, ttsInputMode: 'sanitized' } };
+            if (path.startsWith('/api/session/ses_remote/message')) return { status: 200, body: { complete: true, data: [
+              { id: 'remote-msg', type: 'assistant', parentID: 'remote-user', finish: 'stop', content: [{ type: 'text', text: 'Remote needle' }] },
+              { id: 'remote-user', type: 'user', text: 'Remote question' },
+            ] } };
+            if (path.startsWith('/api/yuri/content-search?')) return { status: 200, body: { hits: [{ sessionID: 'ses_remote', messageID: 'remote-msg', directory: remoteSession.directory, title: remoteSession.title, snippet: 'Remote needle', role: 'assistant', createdAt: 12 }] } };
             const goal = goalResponse(input);
             if (goal) return goal;
             if (mixedTaskOrder && path === '/summaries') return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, projects: [] } };
@@ -2267,6 +2284,30 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-new-session-send-button");
       await app.waitFor("Verify new");
     `);
+  }, 60_000);
+
+  test('opens a linked project and conversation from search with dictation enabled only on the remote machine', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor('Desktop smoke session');
+      await app.press('id:desktop-global-search-button');
+      await app.type('id:desktop-command-palette-input', 'remote');
+      const projectKey = JSON.stringify(['fixture-hub', 'remote-host', 'remote-project']);
+      const project = 'id:desktop-palette-item-remote-project:' + projectKey;
+      const chat = 'id:desktop-palette-item-' + JSON.stringify([projectKey, 'remote-instance', 'ses_remote', 'remote-msg']);
+      await app.waitFor(project);
+      await app.waitFor(chat);
+      await app.press(project);
+      await app.waitFor('id:desktop-new-session-dictation');
+      await app.press('id:desktop-global-search-button');
+      await app.waitFor(chat);
+      await app.press(chat);
+      await app.waitFor('id:speech-remote-msg');
+      await app.press('id:speech-remote-msg');
+      await app.waitFor('id:desktop-composer-dictation');
+      await app.press('id:desktop-composer-dictation');
+      await app.waitUntil(() => app.value('id:desktop-composer-input') === 'Draft from speech');
+    `, { dictation: true, mixedTaskOrder: true });
   }, 60_000);
 
   test('keeps the desktop microphone beside attachments while the send button follows draft readiness', () => {

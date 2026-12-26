@@ -289,6 +289,12 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
     refresh: catalog.refresh, more: catalog.more, worktree: catalog.worktree, checkout: catalog.checkout, draft: catalog.draft, search: catalog.search,
+    searchProjects: (term: string) => { revision(); return catalog.searchProjects(term); },
+    searchCurrent: (row: { key: string; draft: RemoteProjectDraftTarget }) => {
+      revision();
+      const latest = catalog.draft(row.key);
+      return !!latest && sameTarget(latest.remote, row.draft.remote) && latest.project.id === row.draft.project.id && latest.project.path === row.draft.project.path;
+    },
     ready: () => { revision(); return !lane.lane()?.scope || catalog.ready(); },
     open: (key: string, row: Parameters<typeof catalog.open>[1]) => catalog.open(key, row, state(key).rows),
     async reconnect(entry: RemoteProjectEntry) {

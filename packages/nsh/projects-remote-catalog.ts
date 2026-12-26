@@ -7,6 +7,8 @@ import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/
 import type { ProjectSortOrder } from '../ui/src/lib/projectOrder';
 import { nameOf, record, text, type RemoteProjectDraftTarget, type Row } from './model';
 import { createReadSWR } from './read-swr';
+import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
+import { mergeSearchConversations, searchMessagesFrom, type SearchMessage, type SearchSession } from './projects-search-core';
 import { parseSessionOrderSnapshot } from './session-order';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
@@ -202,7 +204,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   const dirsOf = (e: RemoteProjectEntry, t: Target) => dedupePaths([...roots(e), ...roots(e).flatMap(r => worktrees.get(dKey(t, r))?.trees.map(w => w.directory) ?? [])]);
   const activeEntry = (key: string) => { const e = entries.find(i => i.key === key), t = e?.target; return admitted && lane?.current() && e?.online && t && readable(t) ? { entry: e, target: t } : undefined; };
   const clearCatalog = () => { entries = []; observationHub = undefined; layout = null; sortOrder = undefined; acceptActivity(null); buckets.clear(); worktrees.clear(); summaries.clear(); confirmedEmptyDirs.clear(); };
-  const sessionTarget = (e: RemoteProjectEntry, r: RemoteSession): RemoteProjectSessionTarget => ({ ...e.target!, projectId: e.project.id, remoteProjectId: e.project.remoteProjectId, projectDirectory: e.project.path, projectPaths: roots(e), sessionId: r.id, directory: r.directory, title: r.title, updated: r.updated });
+  const sessionTarget = (e: RemoteProjectEntry, r: SearchSession): RemoteProjectSessionTarget => ({ ...e.target!, projectId: e.project.id, remoteProjectId: e.project.remoteProjectId, projectDirectory: e.project.path, projectPaths: roots(e), sessionId: r.id, directory: r.directory, title: r.title, updated: r.updated });
   const revoke = (t: Target) => { const id = iKey(t); blocked.add(tKey(t)); summaries.delete(id); confirmedEmptyDirs.clear(); for (const m of [buckets, worktrees]) for (const k of m.keys()) if (JSON.parse(k)[0] === id) m.delete(k); };
   const usableEntries = () => entries.filter((e): e is RemoteProjectEntry & { target: Target } => !!e.target && e.host?.state !== 'unauthorized' && e.project.remoteState !== 'remote-removed');
 
@@ -581,17 +583,53 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         if (tree) return { ...tree, linked };
       }
     },
-    async search(value: string) {
+    searchProjects(value: string) {
+      const term = value.trim();
+      if (!term || !admitted || !lane?.current()) return [];
+      const candidates = entries.flatMap(({ online, target, project, host, key }) => online && target && !blocked.has(tKey(target))
+        ? [{ key, draft: remoteProjectDraft(project, target, host?.name ?? target.hostId) }] : []);
+      return scoreByFuzzyQuery(candidates, term, ({ draft: d }) => [d.project.name, d.directory, ...(d.project.paths ?? []), d.hostLabel].join(' '),
+        { limit: 7, threshold: 0.4 }).map(row => row.item);
+    },
+    async search(value: string, current = () => true) {
       const cap = lane, term = value.trim(); if (!cap?.current() || !term) return [];
-      await refresh(false); const valid = () => cap === lane && cap.current() && admitted; if (!valid()) return [];
-      const targets = [...new Map(entries.filter(e => e.online && e.target && readable(e.target)).map(e => [tKey(e.target!), e.target!])).values()], results: Array<{ target: RemoteProjectSessionTarget; draft: RemoteProjectDraftTarget }> = [];
+      await refresh(false); const valid = () => cap === lane && cap.current() && admitted && current(); if (!valid()) return [];
+      const targets = [...new Map(entries.filter(e => e.online && e.target && readable(e.target)).map(e => [tKey(e.target!), e.target!])).values()], results: Array<{ key: string; target: RemoteProjectSessionTarget; draft: RemoteProjectDraftTarget; hit?: SearchMessage }> = [];
       await runBatched(targets, valid, async t => {
-        try {
-          const res = await cap.readPage(t, `/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(term)}`); if (!valid() || !readable(t)) return;
-          const { rows } = readRemoteSessionPage(res, '');
-          for (const owner of entries) if (owner.online && owner.target && tKey(owner.target) === tKey(t))
-            for (const row of select(owner, rows)) results.push({ target: sessionTarget(owner, row), draft: remoteProjectDraft(owner.project, t, owner.host?.name ?? t.hostId, row.directory) });
-        } catch (f) { if (valid() && denied(f)) { revoke(t); changed(); } }
+        const owners = () => entries.filter(e => e.online && e.target && tKey(e.target) === tKey(t));
+        const live = () => valid() && readable(t);
+        const query = encodeURIComponent(term), titles = new Map<string, RemoteSession>(), messages: SearchMessage[] = [];
+        const readDomain = async (body: boolean, directory?: string) => {
+          const path = body ? `/api/yuri/content-search?q=${query}&limit=30` : `/api/session?parentID=null&limit=30&order=desc&search=${query}`;
+          try {
+            const raw = await cap.readPage(t, path + (directory ? `&directory=${encodeURIComponent(directory)}` : ''));
+            if (!live()) return;
+            if (body) {
+              const hits = searchMessagesFrom(raw);
+              messages.push(...hits);
+              return hits.length >= 30;
+            }
+            const page = readRemoteSessionPage(raw, '');
+            for (const row of page.rows) titles.set(row.id, row);
+            return !!page.cursor || page.rows.length >= 30;
+          } catch (f) { if (valid() && denied(f)) { revoke(t); changed(); } }
+        };
+        // Only a full host page can hide linked directories behind unrelated results.
+        const [moreTitles, moreMessages] = await Promise.all([readDomain(false), readDomain(true)]);
+        if (!live()) return;
+        if (moreTitles || moreMessages) {
+          const dirs = dedupePaths(owners().flatMap(e => dirsOf(e, t)));
+          await runBatched(dirs, live, dir => Promise.all([moreTitles && readDomain(false, dir), moreMessages && readDomain(true, dir)]));
+        }
+        if (!live()) return;
+        const resolve = buildOwnerResolver(t).resolve, byProject = new Map(owners().map(e => [e.project, e]));
+        for (const { session, hit } of mergeSearchConversations([...titles.values()], messages)) {
+          const project = resolve(session.directory, titles.get(session.id)?.workspaceId);
+          const owner = project && byProject.get(project);
+          if (!owner) continue;
+          results.push({ key: owner.key, target: sessionTarget(owner, session), draft: remoteProjectDraft(owner.project, t, owner.host?.name ?? t.hostId, session.directory),
+            hit: hit && norm(hit.directory) === norm(session.directory) ? hit : undefined });
+        }
       });
       return valid() ? results.filter(({ target }) => readable(target)) : [];
     },

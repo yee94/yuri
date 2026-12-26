@@ -8,12 +8,13 @@ import {
 import { invalidateDirectAsrTickets } from './asr-direct-runner';
 import { record } from './model';
 import { createReadSWR } from './read-swr';
-import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { sameRuntimeScope, type RuntimeScope, type RemoteRuntimeTarget } from './runtime-scope';
 import { retrySpeechSettingsRead, speechSettings, type SpeechSettings } from './speech-core';
 import { captureHostOperation, resolveActiveHostRuntime } from './state';
 
+export type VoiceScope = RuntimeScope & { remoteTarget?: RemoteRuntimeTarget };
 export type VoiceSettings = {
-  scope: RuntimeScope;
+  scope: VoiceScope;
   dictation?: HostSpeechSettings['sttProvider'] | null;
   dictationConfigured?: boolean;
   playback?: SpeechSettings;
@@ -22,8 +23,11 @@ export type VoiceSettings = {
 // Windows bound to different Hosts are alive at once, so confirmed settings and reads are kept per Host.
 const snapshot = signal<readonly VoiceSettings[] | undefined>(undefined), revision = signal(0);
 const reads = new Map<string, ReturnType<typeof createReadSWR>>();
-const scopeKey = (scope: RuntimeScope) => JSON.stringify([scope.hostID, scope.lease]);
-const ensureReadOwner = (scope: RuntimeScope) => {
+const scopeKey = ({ hostID, lease, remoteTarget: t }: VoiceScope) => JSON.stringify([hostID, lease, t?.hubId, t?.hostId, t?.instanceId, t?.scopeGeneration]);
+const matches = (a: VoiceScope, b: VoiceScope) => sameRuntimeScope(a, b) && (a.remoteTarget === b.remoteTarget || scopeKey(a) === scopeKey(b));
+const replaceSnapshot = (next: VoiceSettings) => snapshot.set([next, ...(snapshot() ?? []).filter(({ scope }) =>
+  scope.hostID !== next.scope.hostID || scope.remoteTarget?.hostId !== next.scope.remoteTarget?.hostId)]);
+const ensureReadOwner = (scope: VoiceScope) => {
   const key = scopeKey(scope);
   let owner = reads.get(key);
   if (!owner) reads.set(key, owner = createReadSWR(() => key));
@@ -108,7 +112,7 @@ export function publishNativeVoiceSettings(
   owner.suspend();
   owner.markFresh();
   const data = record(raw);
-  const cached = snapshot()?.find(val => sameRuntimeScope(val.scope, scope));
+  const cached = snapshot()?.find(val => matches(val.scope, scope));
   const next = buildVoiceSettingsSnapshot(scope, data, cached);
   if (!next) return cached;
   if (
@@ -118,7 +122,7 @@ export function publishNativeVoiceSettings(
     cached.playback !== next.playback ||
     cached.playbackConfigured !== next.playbackConfigured
   ) {
-    snapshot.set([next, ...(snapshot() ?? []).filter(val => val.scope.hostID !== scope.hostID)]);
+    replaceSnapshot(next);
   }
   return next;
 }
@@ -129,7 +133,7 @@ export function publishNativeVoiceSettings(
  * `settingsChanged` when settings changed elsewhere or right before dictation).
  */
 export async function refreshNativeVoiceSettings(input: {
-  scope: RuntimeScope | null | undefined;
+  scope: VoiceScope | null | undefined;
   current: () => boolean;
   request: (path: string) => Promise<unknown>;
 }): Promise<VoiceSettings | undefined> {
@@ -141,13 +145,14 @@ export async function refreshNativeVoiceSettings(input: {
 }
 
 /** Read the public settings shared by dictation and read-aloud controls without preparing native audio. */
-export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | undefined) {
+export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | undefined, remote?: () => RemoteRuntimeTarget | undefined) {
   const runtime = resolveActiveHostRuntime();
-  const currentSnapshot = () => { const exp = scope(), all = snapshot(); return exp ? all?.find(val => sameRuntimeScope(exp, val.scope)) : undefined; };
+  const owner = (): VoiceScope | null | undefined => { const base = scope(), target = remote?.(); return base && target ? { ...base, remoteTarget: target } : base; };
+  const currentSnapshot = () => { const exp = owner(), all = snapshot(); return exp ? all?.find(val => matches(exp, val.scope)) : undefined; };
   effect(() => {
-    const expected = scope(), requestedRevision = revision();
+    const expected = owner(), requestedRevision = revision();
     if (!expected) return;
-    const operation = runtime ? runtime.captureHostOperation() : captureHostOperation();
+    const operation = runtime ? runtime.captureHostOperation(expected.remoteTarget) : captureHostOperation(expected.remoteTarget);
     if (!operation.current() || !sameRuntimeScope(operation.scope, expected)) return;
     untracked(() => {
       void read.load(async current => {
@@ -155,47 +160,9 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
         if (!valid()) return false;
         const data = record(await retrySpeechSettingsRead(() => operation.request('/api/voice/settings'), valid));
         if (!valid()) return false;
-        const cached = snapshot()?.find(val => sameRuntimeScope(val.scope, expected));
-        const p = data.sttProvider, dictation = typeof data.dictationEnabled === 'boolean' && isValidSttProvider(p) ? (data.dictationEnabled ? p : null) : undefined;
-        let playback: SpeechSettings | undefined;
-        try { playback = speechSettings({ visible: data.showMessageTTSButtons, provider: data.voiceProvider, mode: data.ttsInputMode, rate: data.speechRate }); }
-        catch { /* Dictation can still use its independently confirmed settings. */ }
-        // A valid HTTP 200 payload with no configured dictation/playback still confirms this lease
-        // was read; returning true lets SWR avoid refetching on every session switch until invalidated.
-        if (dictation === undefined && !playback) return true;
-        const prevPb = cached?.playback;
-        if (playback && prevPb?.visible === playback.visible && prevPb.provider === playback.provider && prevPb.mode === playback.mode && prevPb.rate === playback.rate) playback = prevPb;
-        const pluginProviderMeta = dictation && isPluginSttProvider(dictation)
-          ? parseAsrProviders(data.sttProviders).find(item => item.id === dictation)
-          : undefined;
-        const dictationConfigured =
-          dictation === undefined
-            ? cached?.dictationConfigured
-            : !dictation
-              ? undefined
-              : dictation === 'volcengine'
-                ? (typeof data.configured === 'boolean' ? data.configured : undefined)
-                : dictation === 'openai-compatible'
-                  ? (typeof data.sttServerUrl === 'string' ? data.sttServerUrl.trim().length > 0 : undefined)
-                  : isPluginSttProvider(dictation)
-                    ? (pluginProviderMeta ? pluginProviderMeta.available && pluginProviderMeta.configured : true)
-                    : true;
-        const playbackConfigured = playback
-          ? playback.provider === 'volcengine'
-            ? (typeof data.configured === 'boolean' ? data.configured : undefined)
-            : playback.provider === 'openai-compatible'
-              ? (typeof data.openaiCompatibleUrl === 'string' ? data.openaiCompatibleUrl.trim().length > 0 : undefined)
-              : playback.provider === 'openai'
-                ? (data.openaiApiKeyConfigured === true ? true : undefined)
-                : true
-          : cached?.playbackConfigured;
-        const next: VoiceSettings = {
-          scope: expected,
-          dictation: dictation === undefined ? cached?.dictation : dictation,
-          dictationConfigured,
-          playback: playback ?? prevPb,
-          playbackConfigured,
-        };
+        const cached = snapshot()?.find(val => matches(val.scope, expected));
+        const next = buildVoiceSettingsSnapshot(expected, data, cached);
+        if (!next) return true;
         if (
           !cached ||
           cached.dictation !== next.dictation ||
@@ -203,7 +170,7 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
           cached.playback !== next.playback ||
           cached.playbackConfigured !== next.playbackConfigured
         ) {
-          snapshot.set([next, ...(snapshot() ?? []).filter(val => val.scope.hostID !== expected.hostID)]);
+          replaceSnapshot(next);
         }
         return true;
       }, false, expected).catch(() => {});

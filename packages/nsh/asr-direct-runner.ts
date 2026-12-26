@@ -1,5 +1,5 @@
 import { isPluginSttProvider } from '../ui/src/lib/voice/speechSettings';
-import type { RuntimeScope } from './runtime-scope';
+import type { VoiceScope } from './voice-settings';
 import type { VoiceTestAsrSession } from './settings-voice-test-core';
 
 export type DirectAsrAudioFormat = 'opus-20ms' | 'pcm16-16k';
@@ -146,8 +146,8 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void
   }
 }
 
-function ticketCacheKey(scope: RuntimeScope, providerId: string): string {
-  return `${scope.hostID}|${scope.lease}|${providerId}`;
+function ticketCacheKey(scope: VoiceScope, providerId: string): string {
+  return JSON.stringify([scope.hostID, scope.lease, scope.remoteTarget, providerId]);
 }
 
 async function probeDirectCapabilities(call: DirectAsrBridgeCall): Promise<DirectAsrCapabilities | null> {
@@ -185,7 +185,7 @@ export async function hasDirectAsrRuntime(call: DirectAsrBridgeCall): Promise<bo
 
 async function runtimeJsonRequest(
   call: DirectAsrBridgeCall,
-  expectedHost: RuntimeScope,
+  expectedHost: VoiceScope,
   path: string,
   method: 'GET' | 'POST',
   body?: Record<string, unknown>,
@@ -193,10 +193,11 @@ async function runtimeJsonRequest(
   const payload: Record<string, unknown> = {
     path,
     method,
-    expectedHost,
+    expectedHost: { hostID: expectedHost.hostID, lease: expectedHost.lease },
+    ...(expectedHost.remoteTarget ? { remoteTarget: expectedHost.remoteTarget } : {}),
     ...(body === undefined ? {} : { body }),
   };
-  const raw = await call('runtime.request', payload);
+  const raw = await call(expectedHost.remoteTarget ? 'runtime.remoteRequest' : 'runtime.request', payload);
   if (!isRecord(raw)) return { status: 0, body: null };
   const status = typeof raw.status === 'number' ? raw.status : 0;
   let parsed: unknown = null;
@@ -239,7 +240,7 @@ let ticketEpoch = 0;
 
 async function fetchDirectTicket(
   call: DirectAsrBridgeCall,
-  expectedHost: RuntimeScope,
+  expectedHost: VoiceScope,
   providerId: string,
   forceRefresh: boolean,
 ): Promise<CachedDirectTicket> {
@@ -291,7 +292,7 @@ async function fetchDirectTicket(
 
 async function ensureNativeDriverLoaded(
   call: DirectAsrBridgeCall,
-  expectedHost: RuntimeScope,
+  expectedHost: VoiceScope,
   providerId: string,
   expectedHash: string,
   expectedAudioFormat: DirectAsrAudioFormat,
@@ -383,7 +384,7 @@ export function getDirectAsrStatsForTest() {
  * 0ms Host RTT and 0ms JS compilation.
  */
 export async function prewarmDirectAsr(input: {
-  expectedHost: RuntimeScope | null | undefined;
+  expectedHost: VoiceScope | null | undefined;
   provider: string | null | undefined;
   call: DirectAsrBridgeCall;
 }): Promise<void> {
@@ -408,7 +409,7 @@ export type StartDirectAsrInput = {
   owner: string;
   revision: number;
   provider: VoiceTestAsrSession['provider'];
-  expectedHost: RuntimeScope;
+  expectedHost: VoiceScope;
   call: DirectAsrBridgeCall;
   on: DirectAsrBridgeOn;
   current: () => boolean;

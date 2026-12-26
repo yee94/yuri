@@ -24,6 +24,59 @@ const session = (id: string, directory: string, updated: number, workspaceId?: s
 });
 const page = (data: unknown[], next?: string) => ({ data, cursor: { next } });
 
+test('global search finds linked projects and message-only conversations without crossing hosts or directories', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const requests: string[] = [];
+  catalog.bind({ current: () => true, cacheKey: 'search',
+    readCatalog: async () => payload([host('a'), host('b'), host('c', 'offline')], [
+      { ...project('a', 'solo'), label: 'Needle' }, project('b', 'peer'), project('c', 'offline'),
+    ]),
+    readPage: async (target, path) => {
+      if (path.startsWith('/api/git/')) return [];
+      if (path.includes('search=')) {
+        requests.push(target.hostId);
+        if (target.hostId === 'b') throw new Error('title index unavailable');
+        return page([{ ...session('same', '/repo', 10), title: 'Needle' }]);
+      }
+      if (path.startsWith('/api/yuri/content-search?')) {
+        requests.push(target.hostId);
+        return { hits: ['/repo', '/outside'].map(directory => ({ directory, sessionID: directory === '/repo' ? 'same' : 'outside',
+          title: 'Chat', messageID: `message-${target.hostId}`, snippet: 'Needle', role: 'user', createdAt: 8 })) };
+      }
+      return page([]);
+    },
+  });
+  const results = await catalog.search('Needle');
+  expect(results).toHaveLength(2);
+  for (const id of ['a', 'b']) expect(results).toContainEqual(expect.objectContaining({
+    target: expect.objectContaining({ hostId: id, sessionId: 'same' }), hit: expect.objectContaining({ messageID: `message-${id}` }),
+  }));
+  expect(requests.sort()).toEqual(['a', 'a', 'b', 'b']);
+  expect(catalog.searchProjects('Needle')).toMatchObject([{ draft: { hubProjectId: 'solo', remote: { hostId: 'a' } } }]);
+  expect(catalog.searchProjects('/repo')).toHaveLength(2);
+});
+
+test('fills a crowded host page from linked directories only, without repeating a complete domain', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const searches: string[] = [];
+  catalog.bind({ current: () => true, cacheKey: 'crowded',
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readPage: async (_, path) => {
+      if (path.startsWith('/api/git/')) return [];
+      if (path.includes('search=')) {
+        searches.push(path);
+        return path.includes('directory=%2Frepo') ? page([session('linked', '/repo', 1)]) : page([session('other', '/other', 2)], 'more');
+      }
+      if (path.includes('content-search')) { searches.push(path); return { hits: [] }; }
+      return page([]);
+    },
+  });
+  expect(await catalog.search('crowded')).toMatchObject([{ target: { sessionId: 'linked' } }]);
+  expect(searches).toHaveLength(3);
+  expect(await catalog.search('cancelled', () => false)).toEqual([]);
+  expect(searches).toHaveLength(3);
+});
+
 test('readRemoteSessionPage keeps visible scheduled/trigger sessions and hides background ones', () => {
   const result = readRemoteSessionPage(
     page([

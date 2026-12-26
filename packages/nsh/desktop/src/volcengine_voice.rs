@@ -16,6 +16,33 @@ use crate::os::random_uuid;
 use crate::relay::RelayTunnel;
 use crate::store::SavedConnection;
 
+#[derive(Clone)]
+pub(crate) struct VoiceConnection {
+    pub(crate) hub: SavedConnection,
+    pub(crate) remote: Option<(String, HashMap<String, String>)>,
+}
+
+impl VoiceConnection {
+    pub(crate) fn capture(hub: SavedConnection, args: &Value) -> Result<Self, String> {
+        let remote = args.get("remoteTarget")
+            .map(crate::resources::remote_headers_and_prefix)
+            .transpose()?;
+        if remote.is_some() && !args.get("expectedHost").is_some_and(Value::is_object) {
+            return Err("scope_required".into());
+        }
+        Ok(Self { hub, remote })
+    }
+
+    pub(crate) fn route(&self, path: &str, headers: &mut HashMap<String, String>) -> String {
+        if let Some((prefix, target)) = &self.remote {
+            headers.extend(target.clone());
+            format!("{prefix}{path}")
+        } else {
+            path.to_owned()
+        }
+    }
+}
+
 pub(crate) const VOLCENGINE_TTS_SAMPLE_RATE: u32 = 24_000;
 pub(crate) const VOLCENGINE_TTS_STREAM_AUDIO_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const VOLCENGINE_MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -227,7 +254,7 @@ pub(crate) fn parse_asr_ticket(body: &Value, now_ms: f64) -> Result<VolcengineAs
 }
 
 pub(crate) async fn request_volcengine_session(
-    connection: &SavedConnection,
+    connection: &VoiceConnection,
     tunnel: Option<RelayTunnel>,
     kind: &str,
 ) -> Result<Option<Value>, String> {
@@ -237,10 +264,11 @@ pub(crate) async fn request_volcengine_session(
     headers.insert("content-type".into(), "application/json".into());
     headers.insert("accept".into(), "application/json".into());
 
+    let path = connection.route(SPEECH_TICKET_PATH, &mut headers);
     let (status, content_type, _, bytes) = perform_http_raw(
-        connection,
+        &connection.hub,
         tunnel,
-        SPEECH_TICKET_PATH,
+        &path,
         "POST",
         Some(body_bytes),
         headers,
@@ -280,7 +308,7 @@ pub(crate) async fn request_volcengine_session(
 }
 
 pub(crate) async fn request_tts_ticket(
-    connection: &SavedConnection,
+    connection: &VoiceConnection,
     tunnel: Option<RelayTunnel>,
 ) -> Result<Option<VolcengineTtsTicket>, String> {
     let Some(body) = request_volcengine_session(connection, tunnel, "tts").await? else {
@@ -290,7 +318,7 @@ pub(crate) async fn request_tts_ticket(
 }
 
 pub(crate) async fn request_asr_ticket(
-    connection: &SavedConnection,
+    connection: &VoiceConnection,
     tunnel: Option<RelayTunnel>,
 ) -> Result<Option<VolcengineAsrTicket>, String> {
     let Some(body) = request_volcengine_session(connection, tunnel, "asr").await? else {
@@ -759,6 +787,23 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use std::io::Write;
+
+    #[test]
+    fn remote_voice_routes_settings_tickets_and_audio_to_the_captured_instance() {
+        let hub: SavedConnection = serde_json::from_value(json!({
+            "id": "hub", "label": "Hub", "url": "https://example.invalid", "token": "", "lastUsedAt": 0
+        })).unwrap();
+        let mut args = json!({"remoteTarget": {"hostId": "peer", "instanceId": "instance", "scopeGeneration": "generation"}});
+        assert!(VoiceConnection::capture(hub.clone(), &args).is_err());
+        args["expectedHost"] = json!({"hostID":"hub", "lease":"fixture"});
+        let connection = VoiceConnection::capture(hub, &args).unwrap();
+        for path in ["/api/voice/settings", SPEECH_TICKET_PATH, "/api/stt/transcribe", "/api/tts/speak"] {
+            let mut headers = HashMap::new();
+            assert_eq!(connection.route(path, &mut headers), format!("/api/hosts/peer{path}"));
+            assert_eq!(headers["x-yuri-target-instance"], "instance");
+            assert_eq!(headers["x-yuri-target-scope-generation"], "generation");
+        }
+    }
 
     #[test]
     fn parses_valid_tts_and_asr_tickets_and_rejects_expired_or_malformed() {

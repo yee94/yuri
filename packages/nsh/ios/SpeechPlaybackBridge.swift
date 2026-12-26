@@ -305,7 +305,7 @@ private enum SpeechMediaStatus: String {
     }
 
     private weak var app: NshAppView?
-    private let capture: () throws -> ResourceTransport
+    private let capture: (RuntimeHostScope?, Any?) throws -> ResourceTransport
     private var transport: ResourceTransport?
     private var settings: NativeSpeechSettings?
     private var owner = ""
@@ -358,7 +358,7 @@ private enum SpeechMediaStatus: String {
     private var resumeAfterInterruption = false
     private var activeProvider: NativeTtsStreamProvider?
 
-    init(app: NshAppView, captureVoices: ((RuntimeHostScope) throws -> NativeSpeechVoiceScope)? = nil, capture: @escaping () throws -> ResourceTransport) {
+    init(app: NshAppView, captureVoices: ((RuntimeHostScope) throws -> NativeSpeechVoiceScope)? = nil, capture: @escaping (RuntimeHostScope?, Any?) throws -> ResourceTransport) {
         self.app = app; self.capture = capture
         super.init()
         app.handle("speech.voices") { input async throws -> Any? in
@@ -371,12 +371,14 @@ private enum SpeechMediaStatus: String {
         }
         app.handle("speech.prepare") { [weak self] input async throws -> Any? in
             guard let self, let value = input as? [String: Any],
-                  Set(value.keys).isSubset(of: ["owner", "expectedHost"]),
+                  Set(value.keys).isSubset(of: ["owner", "expectedHost", "remoteTarget"]),
                   let owner = value["owner"] as? String, !owner.isEmpty, owner.utf8.count <= 128 else { throw SpeechFailure.invalid }
             let keepLiveMedia = self.owner == owner && [.loading, .playing, .paused, .buffering].contains(self.mediaStatus)
             if !keepLiveMedia { self.invalidate() }
             let ticket = UUID(); self.preparing = ticket
-            let transport = try self.capture()
+            let expected = try value["expectedHost"].map { try RuntimeHostScope($0) }
+            guard value["remoteTarget"] == nil || expected != nil else { throw SpeechFailure.invalid }
+            let transport = try self.capture(expected, value["remoteTarget"])
             guard let read = transport.speech else { throw SpeechFailure.unavailable }
             let task = Task { try await read("/api/voice/settings", nil) }; self.fetching = task
             let response: SpeechResourceResponse

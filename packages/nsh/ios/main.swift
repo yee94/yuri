@@ -305,15 +305,15 @@ import CryptoKit
                     guard let bridge else { throw CancellationError() }
                     let captured = try bridge.resourceTransport(expectedHost: expected)
                     return NativeSpeechVoiceScope(expectedHost: expected, isCurrent: captured.isCurrent)
-                }, capture: { [weak bridge] in
+                }, capture: { [weak bridge] expected, remote in
                     guard let bridge else { throw CancellationError() }
-                    return try bridge.resourceTransport()
+                    return try bridge.resourceTransport(expectedHost: expected, speechRemote: remote)
                 })
                 self.speech = speech
                 self.systemSpeech = SystemSpeechBridge(app: surface)
-                let recognition = VoiceRecognitionBridge(app: surface, capture: { [weak bridge] expectedHost in
+                let recognition = VoiceRecognitionBridge(app: surface, capture: { [weak bridge] expectedHost, remote in
                     guard let bridge else { throw CancellationError() }
-                    return try bridge.voiceRecognitionTransport(expectedHost: expectedHost)
+                    return try bridge.voiceRecognitionTransport(expectedHost: expectedHost, remote: remote)
                 }, beforeCapture: { [weak speech] in speech?.invalidate() })
                 self.recognition = recognition
                 let asrDirect = AsrDirectBridge(app: surface, beforeCapture: { [weak speech] in speech?.invalidate() })

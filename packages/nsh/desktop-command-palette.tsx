@@ -85,6 +85,7 @@ type PaletteGroup = Exclude<PaletteCategory, 'all'>;
 type SearchDomain = 'sessions' | 'messages' | 'files';
 
 type PaletteItem = {
+  canRun?: () => boolean;
   id: string;
   category: PaletteGroup;
   title: string;
@@ -598,7 +599,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       ? (async () => {
           remotePending.set(true);
           try {
-            const res = await remote.search(query);
+            const res = await remote.search(query, () => rSeq === remoteRev);
             if (desktopState.commandPaletteOpen() && rSeq === remoteRev) {
               remoteHits.set(res);
             }
@@ -1181,17 +1182,22 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     });
 
     if (queryMatchedBackend) {
-      for (const { target, draft } of remoteHits()) {
-        const remoteTime = target.updated && target.updated > 0 ? target.updated : undefined;
+      for (const row of remoteHits()) {
+        if (!remote.searchCurrent(row)) continue;
+        const { target, draft, hit } = row;
+        const remoteTime = Math.max(target.updated ?? 0, hit?.createdAt ?? 0) || undefined;
         sessionItems.push({
-          id: `remote:${target.hostId}:${target.sessionId}`,
+          id: JSON.stringify([row.key, target.instanceId, target.sessionId, hit?.messageID]),
           category: 'sessions',
           title: target.title || t('commandPalette.session.untitled'),
-          detail: `${draft.project.name} · ${draft.hostLabel}`,
+          detail: hit?.snippet || `${draft.project.name} · ${draft.hostLabel}`,
+          snippet: hit?.snippet,
+          speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined,
           subtitle: `${draft.project.name} · ${draft.hostLabel}`,
           updated: remoteTime,
           time: remoteTime,
           icon: 'chat-3',
+          canRun: () => remote.searchCurrent(row),
           run: () =>
             desktopOpenSession({
               kind: 'session',
@@ -1200,7 +1206,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
               directory: target.directory,
               remote: draft.remote,
               remoteProject: draft,
-            }),
+            }, hit ? { messageID: hit.messageID } : undefined),
         });
       }
     }
@@ -1257,6 +1263,15 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       };
     });
 
+    for (const row of remote.searchProjects(rawQuery)) {
+      const { draft } = row;
+      matchedProjects.push({
+        id: `remote-project:${row.key}`, category: 'projects', icon: 'folder', title: draft.project.name,
+        detail: `${draft.hostLabel} · ${draft.directory}`, subtitle: `${draft.hostLabel} · ${draft.directory}`,
+        canRun: () => remote.searchCurrent(row),
+        run: () => desktopOpenNewSession(draft.project, draft.directory, undefined, draft),
+      });
+    }
     const focusDir = focusDirectory();
     const scopedFiles =
       queryMatchedBackend && focusDir
@@ -1530,7 +1545,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   }
 
   function execute(item: PaletteItem | undefined) {
-    if (!item || !desktopState.commandPaletteOpen()) return;
+    if (!item || !desktopState.commandPaletteOpen() || (item.canRun && !item.canRun())) return;
     if (!item.isMore && palette.queryText().trim()) void recentSearches.record(palette.queryText());
     if (!item.keepOpen) {
       desktopState.commandPaletteOpen.set(false);

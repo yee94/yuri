@@ -770,13 +770,13 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return ["status": status, "body": value]
     }
 
-    private func readVoiceSettings(_ connection: SavedConnection) async throws -> SpeechResourceResponse {
-        if let flight = voiceSettingsFlight { return try await flight.task.value }
+    private func readVoiceSettings(_ connection: SavedConnection, target: RemoteTarget? = nil) async throws -> SpeechResourceResponse {
+        if target == nil, let flight = voiceSettingsFlight { return try await flight.task.value }
         let id = UUID(), scope = generation
         let task = Task {
             try Task.checkCancellation()
             try self.checkHost(connection, generation: scope, expected: nil)
-            let request = try self.makeRequest("/api/voice/settings", connection: connection)
+            let request = try self.voiceRequest(target, "/api/voice/settings", connection: connection)
             let limit = 65536
             if self.hostIO != nil {
                 let (status, body) = try await self.json(request, connection: connection)
@@ -796,7 +796,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             let (response, data) = try await Self.boundedBytes(request, session: self.session, limit: limit)
             return SpeechResourceResponse(status: response.statusCode, mime: response.value(forHTTPHeaderField: "Content-Type") ?? "", data: data, pitch: nil, volume: nil)
         }
-        voiceSettingsFlight = (id, task)
+        if target == nil { voiceSettingsFlight = (id, task) }
         speechTasks[id] = task
         defer {
             speechTasks.removeValue(forKey: id)
@@ -1095,7 +1095,13 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }, close: close)
         } catch { close(); throw TerminalTransportWire.failure(error) }
     }
-    func voiceRecognitionTransport(expectedHost: RuntimeHostScope) throws -> VoiceRecognitionTransport {
+    private func voiceRequest(_ target: RemoteTarget?, _ path: String, connection: SavedConnection, method: String = "GET", body: Any? = nil) throws -> URLRequest {
+        if let target { return try remoteWire(target, path: path, method: method, connection: connection, body: body) }
+        return try makeRequest(path, connection: connection, method: method, body: body)
+    }
+
+    func voiceRecognitionTransport(expectedHost: RuntimeHostScope, remote: Any? = nil) throws -> VoiceRecognitionTransport {
+        let target = try remote.map(RemoteTarget.init)
         let admission = try admit(expectedHost, required: true)
         let connection = admission.connection, scope = admission.generation
         guard connection.relay == nil || !connection.token.isEmpty else { throw VoiceRecognitionFailure.unavailable }
@@ -1105,17 +1111,18 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         return VoiceRecognitionTransport(settings: { [weak self] in
             guard let self, current() else { throw CancellationError() }
-            let request = try self.makeRequest("/api/voice/settings", connection: connection)
+            let request = try self.voiceRequest(target, "/api/voice/settings", connection: connection)
             return try await self.recognitionHTTP(request, connection: connection, current: current, limit: VoiceRecognitionWire.settingsLimit)
         }, transcribe: { [weak self] bytes in
             guard let self, current() else { throw CancellationError() }
             guard !bytes.isEmpty, bytes.count <= VoiceRecognitionWire.fileLimit else { throw VoiceRecognitionFailure.limit }
-            var request = try self.makeRequest("/api/stt/transcribe", connection: connection, method: "POST")
+            var request = try self.voiceRequest(target, "/api/stt/transcribe", connection: connection, method: "POST")
             request.setValue("audio/wav", forHTTPHeaderField: "Content-Type"); request.httpBody = bytes
             return try await self.recognitionHTTP(request, connection: connection, current: current, limit: VoiceRecognitionWire.responseLimit)
         }, open: { [weak self] in
             guard let self, current() else { throw CancellationError() }
             let ticket = UUID()
+            guard target == nil else { throw VoiceRecognitionFailure.unavailable }
             let lease = VoiceRecognitionSocketLease(current: current, released: { [weak self] in self?.recognitionResources.removeValue(forKey: ticket) })
             self.recognitionResources[ticket] = { lease.close() }
             return try await lease.open { [self] in
@@ -1149,13 +1156,13 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }
         }, isCurrent: current, openVolcengine: { [weak self] in
             guard let self, current() else { throw CancellationError() }
-            guard let body = try await self.speechTicket(kind: "asr", connection: connection, current: current) else { return nil }
+            guard let body = try await self.speechTicket(kind: "asr", target: target, connection: connection, current: current) else { return nil }
             let ticket = try VolcengineASRTicket(body)
             return (ticket, try await self.openVolcengineSocket(ticket.speech.url, current: current))
         })
     }
-    private func speechTicket(kind: String, connection: SavedConnection, current: @escaping () -> Bool) async throws -> [String: Any]? {
-        var request = try makeRequest(VolcengineSpeechTicket.path, connection: connection, method: "POST", body: ["kind": kind])
+    private func speechTicket(kind: String, target: RemoteTarget?, connection: SavedConnection, current: @escaping () -> Bool) async throws -> [String: Any]? {
+        var request = try voiceRequest(target, VolcengineSpeechTicket.path, connection: connection, method: "POST", body: ["kind": kind])
         request.timeoutInterval = 20
         return try VolcengineSpeechTicket.body(await recognitionHTTP(request, connection: connection, current: current, limit: VoiceRecognitionWire.settingsLimit, speechTicket: true))
     }
@@ -1184,8 +1191,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             throw error
         }
     }
-    private func mediaSpeechTicket(connection: SavedConnection, current: @escaping () -> Bool) async throws -> SpeechDirectTicket {
-        var request = try makeRequest(VolcengineSpeechTicket.path, connection: connection, method: "POST", body: ["kind": "tts"])
+    private func mediaSpeechTicket(target: RemoteTarget?, connection: SavedConnection, current: @escaping () -> Bool) async throws -> SpeechDirectTicket {
+        var request = try voiceRequest(target, VolcengineSpeechTicket.path, connection: connection, method: "POST", body: ["kind": "tts"])
         request.timeoutInterval = 20
         let response: VoiceRecognitionResponse
         do {
@@ -1782,7 +1789,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         })
     }
 
-    func resourceTransport(expectedHost: RuntimeHostScope? = nil) throws -> ResourceTransport {
+    func resourceTransport(expectedHost: RuntimeHostScope? = nil, speechRemote: Any? = nil) throws -> ResourceTransport {
+        let speechTarget = try speechRemote.map(RemoteTarget.init)
         let admission = try admit(expectedHost, required: expectedHost != nil)
         let connection = admission.connection, scope = admission.generation, mediaScope = mediaSessionGeneration
         let current = { [weak self] in
@@ -1831,14 +1839,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         transport.speech = { [weak self] path, text in
             guard let self, current() else { throw CancellationError() }
             if path == "/api/voice/settings", text == nil {
-                let response = try await self.readVoiceSettings(connection)
+                let response = try await self.readVoiceSettings(connection, target: speechTarget)
                 try Task.checkCancellation(); guard current() else { throw CancellationError() }
                 return response
             }
             guard ["/api/tts/speak", "/api/tts/say/speak", "/api/dictation/tts/speak"].contains(path), let text, !text.isEmpty,
                   (path == "/api/tts/speak" ? text.utf16.count <= 10_000 : text.utf8.count <= 4096) else { throw NativeFailure.message("无效的朗读请求") }
             let limit = 16 * 1024 * 1024
-            var request = try self.makeRequest(path, connection: connection, method: "POST", body: ["text": text])
+            var request = try self.voiceRequest(speechTarget, path, connection: connection, method: "POST", body: ["text": text])
             request.setValue("audio/*", forHTTPHeaderField: "Accept")
             let ticket = UUID()
             let task = Task { () throws -> SpeechResourceResponse in
@@ -1867,7 +1875,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         transport.synthesizeVolcengine = { [weak self] text in
             guard let self, current() else { throw CancellationError() }
-            guard let body = try await self.speechTicket(kind: "tts", connection: connection, current: current) else { return nil }
+            guard let body = try await self.speechTicket(kind: "tts", target: speechTarget, connection: connection, current: current) else { return nil }
             let ticket = try VolcengineTTSTicket(body)
             let socket = try await self.openVolcengineSocket(ticket.speech.url, current: current)
             let result = try await VolcengineTTS.synthesize(text, ticket: ticket, socket: socket, current: current)
@@ -1875,7 +1883,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         transport.streamVolcengine = { [weak self] text in
             guard let self, current() else { throw CancellationError() }
-            guard let body = try await self.speechTicket(kind: "tts", connection: connection, current: current) else { return nil }
+            guard let body = try await self.speechTicket(kind: "tts", target: speechTarget, connection: connection, current: current) else { return nil }
             let ticket = try VolcengineTTSTicket(body)
             let socket = try await self.openVolcengineSocket(ticket.speech.url, current: current)
             return SpeechStreamSession(pitch: ticket.pitch, volume: ticket.volume, run: { onAudio, onSubtitle in
@@ -1885,7 +1893,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         transport.isMediaCurrent = mediaCurrent
         transport.fetchTtsTicket = { [weak self] in
             guard let self, mediaCurrent() else { throw CancellationError() }
-            return try await self.mediaSpeechTicket(connection: connection, current: mediaCurrent)
+            return try await self.mediaSpeechTicket(target: speechTarget, connection: connection, current: mediaCurrent)
         }
         transport.openTtsSocket = { [weak self] url in
             guard let self, mediaCurrent() else { throw CancellationError() }

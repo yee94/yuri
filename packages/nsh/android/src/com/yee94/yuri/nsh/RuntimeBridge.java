@@ -371,6 +371,11 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     @Override
     public HostLease capture(HostLease.Scope expected) throws Exception {
+        return captureVoice(expected, null);
+    }
+
+    @Override public HostLease captureVoice(HostLease.Scope expected, Object remote) throws Exception {
+        if (remote != null && expected == null) throw RuntimeHostScopeFailure.stale();
         RuntimeHostScope parsed = null;
         if (expected != null) {
             parsed = new RuntimeHostScope(expected.hostID, expected.lease);
@@ -382,6 +387,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
         HostAdmission admission = admit(parsed, expected != null);
         Lease lease = new Lease(admission.connection, admission.generation, admission.expectedHost);
+        if (remote != null) lease.voiceTarget = lease.confirmRemote(remote);
         leases.add(lease);
         if (!lease.isCurrent()) {
             lease.retire();
@@ -924,6 +930,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         private final ConnectionEditorConnection connection;
         private final int leaseGeneration;
         private final int leaseHostEpoch;
+        private RemoteTarget voiceTarget;
         private final Scope scope;
         private final List<Runnable> cleanups = new ArrayList<>();
         private boolean retired;
@@ -1017,9 +1024,10 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             String verb = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
             if (!verb.matches("[A-Z]+")) throw new RuntimeBridgeFailure("invalid_http_method");
             Object payload = body == null ? null : new LinkedHashMap<String, Object>(body);
-            Request request = makeRequest(path, connection, verb, payload, false);
+            Request request = voiceTarget == null ? makeRequest(path, connection, verb, payload, false)
+                : remoteWire(voiceTarget, path, verb, connection, payload);
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
-            HostLease.JsonResponse response = "/api/voice/settings".equals(path) && "GET".equals(verb) && body == null
+            HostLease.JsonResponse response = voiceTarget == null && "/api/voice/settings".equals(path) && "GET".equals(verb) && body == null
                 ? readVoiceSettings(request, connection, leaseGeneration) : executeJSON(request, connection, null);
             if (!alive()) throw RuntimeHostScopeFailure.stale();
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
@@ -1289,7 +1297,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         private RawResponse postRawForBackgroundSpeech(String path, Map<String, String> headers, byte[] body,
                 int limit, long timeoutMs) throws Exception {
             checkHostForBackgroundSpeech(connection, leaseHostEpoch);
-            Request request = makeRequest(path, connection, "POST", null, false);
+            Request request = voiceTarget == null ? makeRequest(path, connection, "POST", null, false)
+                : remoteWire(voiceTarget, path, "POST", connection, null);
             if (headers != null) {
                 for (Map.Entry<String, String> entry : headers.entrySet()) {
                     if (entry.getKey() == null || entry.getValue() == null) continue;
@@ -1335,7 +1344,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         private RawResponse postRaw(String path, Map<String, String> headers, byte[] body, int limit, long timeoutMs)
                 throws Exception {
             if (!alive()) throw RuntimeHostScopeFailure.stale();
-            Request request = makeRequest(path, connection, "POST", null, false);
+            Request request = voiceTarget == null ? makeRequest(path, connection, "POST", null, false)
+                : remoteWire(voiceTarget, path, "POST", connection, null);
             if (headers != null) {
                 for (Map.Entry<String, String> entry : headers.entrySet()) {
                     if (entry.getKey() == null || entry.getValue() == null) continue;
@@ -1389,6 +1399,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
 
         private Socket openSocketBlocking(String path, SocketListener listener) throws Exception {
+            if (voiceTarget != null) throw new RuntimeBridgeFailure("remote_dictation_ws_unavailable");
             if (!alive()) throw RuntimeHostScopeFailure.stale();
             if (!"/api/terminal/ws".equals(path) && !"/api/dictation/ws".equals(path)
                     && !"/api/remote-desktop/ws".equals(path) && !"/api/global/event/ws".equals(path)) {

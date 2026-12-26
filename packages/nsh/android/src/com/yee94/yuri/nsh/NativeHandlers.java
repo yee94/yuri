@@ -532,6 +532,12 @@ public final class NativeHandlers {
             return provider.capture(expected);
         }
 
+        @Override public HostLease captureVoice(HostLease.Scope expected, Object remote) throws Exception {
+            HostLeaseProvider provider = delegate;
+            if (provider == null) throw new IllegalStateException("runtime_unavailable");
+            return provider.captureVoice(expected, remote);
+        }
+
         private AttachmentRuntime attachments() throws Exception {
             HostLeaseProvider provider = delegate;
             if (!(provider instanceof AttachmentRuntime)) {

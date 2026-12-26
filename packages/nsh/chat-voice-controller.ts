@@ -60,9 +60,9 @@ const attachmentFailureKey = (phase: string, code: string): ChatErrorKey =>
  */
 export function createChatVoiceController(deps: ChatVoiceDeps) {
   const { target, chat, operations } = deps, remote = target.remote, isSession = target.kind === 'session', current = operations.displayCurrent;
-  const voiceSettings = observeNativeVoiceSettings(() => operations.operation()?.scope);
+  const voiceSettings = observeNativeVoiceSettings(() => operations.operation()?.scope, () => remote);
 
-  const speechScopeKey = () => JSON.stringify([app.connection()?.id, target.kind, target.directory, target.id]);
+  const speechScopeKey = () => JSON.stringify([app.connection()?.id, target.kind, target.directory, target.id, remote]);
   const revealPlayingMessage = (id: string) => {
     if (topDisplayedRoute() !== deps.route && !revealChatRoute(deps.route)) wideNavigation.pushDetail({ kind: 'chat', target: deps.target, messageID: id });
     const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id));
@@ -73,8 +73,8 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     }
   };
   const messageSpeech = bindGlobalSpeechSurface({
-    current: () => !remote && current(),
-    scopeKey: speechScopeKey,
+    current: () => current(),
+    remote, scopeKey: speechScopeKey,
     operation: operations.operation,
     settings: () => voiceSettings()?.playback,
     title: () => (isSession ? chat.title?.() || 'Yuri' : target.id || 'Yuri'),
@@ -82,10 +82,10 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     onReveal: revealPlayingMessage,
     onError: deps.showChatError,
   });
-  const autoReadScope = () => JSON.stringify([app.connection()?.id, epoch(), target.kind, target.directory, target.id, chat.historyGeneration()]);
+  const autoReadScope = () => JSON.stringify([app.connection()?.id, epoch(), target.kind, target.directory, target.id, remote, chat.historyGeneration()]);
   const sidePane = inSidePane();
-  const autoRead = createNativeAutoRead({ speech: messageSpeech, onError: deps.showChatError, snapshot: () => ({ scope: autoReadScope(), sessionID: target.id, active: !remote && isSession && !sidePane && current() && chat.active(), resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: deps.recording(), messages: chat.visibleMessages() }) });
-  const autoReadHeader = () => !remote && isSession ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } } : undefined;
+  const autoRead = createNativeAutoRead({ speech: messageSpeech, onError: deps.showChatError, snapshot: () => ({ scope: autoReadScope(), sessionID: target.id, active: isSession && !sidePane && current() && chat.active(), resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: deps.recording(), messages: chat.visibleMessages() }) });
+  const autoReadHeader = () => isSession ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } } : undefined;
 
   const speechFollow = createNativeSpeechFollow({
     speech: messageSpeech, viewport: deps.transcriptRef, bottomInset: deps.composerHeight,
@@ -117,7 +117,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       const currentCapture = () => baseCurrent() && voiceProvider() === provider;
       await autoRead.beginRecognition();
       if (!provider || !currentCapture()) throw new Error('voice_capture_stale');
-      const adapter = await createSettingsVoiceRecognitionAdapter({ expectedHost: lane.scope, call: native, on: (n, cb) => host.on(n, cb), current: currentCapture, invalidated: capture.invalidated, level: capture.level, streaming: true });
+      const adapter = await createSettingsVoiceRecognitionAdapter({ expectedHost: lane.scope, remoteTarget: remote, call: native, on: (n, cb) => host.on(n, cb), current: currentCapture, invalidated: capture.invalidated, level: capture.level, streaming: true });
       let disposal: Promise<void> | undefined;
       const dispose = () => disposal ??= adapter.dispose().catch(async () => adapter.dispose());
       if (!currentCapture()) { await dispose(); throw new Error('voice_capture_stale'); }
@@ -129,7 +129,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
         let refreshed: Awaited<ReturnType<typeof refreshNativeVoiceSettings>>;
         recoveringProvider = true;
         try {
-          refreshed = await refreshNativeVoiceSettings({ scope: lane.scope, current: baseCurrent, request: path => lane.request(path) });
+          refreshed = await refreshNativeVoiceSettings({ scope: remote && lane.scope ? { ...lane.scope, remoteTarget: remote } : lane.scope, current: baseCurrent, request: path => lane.request(path) });
         } finally {
           recoveringProvider = false;
         }

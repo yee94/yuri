@@ -11,6 +11,7 @@ struct VoiceRecognitionRequest {
     let revision: Int
     let provider: String?
     let expectedHost: RuntimeHostScope?
+    let remoteTarget: Any?
     let streaming: Bool
     init(_ input: Any?, start: Bool) throws {
         guard let object = input as? [String: Any],
@@ -19,6 +20,8 @@ struct VoiceRecognitionRequest {
               number.doubleValue.isFinite, number.doubleValue > 0, number.doubleValue <= 9007199254740991, number.doubleValue.rounded() == number.doubleValue else { throw VoiceRecognitionFailure.invalid }
         let provider = object["provider"] as? String
         var keys: Set<String> = start ? ["owner", "revision", "provider", "expectedHost"] : ["owner", "revision"]
+        remoteTarget = object["remoteTarget"]
+        if start && remoteTarget != nil { keys.insert("remoteTarget") }
         streaming = start && object["streaming"] != nil
         if streaming {
             guard let requested = object["streaming"] as? NSNumber, CFGetTypeID(requested) == CFBooleanGetTypeID(), requested.boolValue else { throw VoiceRecognitionFailure.invalid }
@@ -395,6 +398,7 @@ enum VoiceRecognitionPCM {
         }
     }
     private let capture: (RuntimeHostScope) throws -> VoiceRecognitionTransport
+    var captureRemote: ((RuntimeHostScope, Any) throws -> VoiceRecognitionTransport)?
     private let beforeCapture: () -> Void
     private let makeAudio: () -> VoiceRecognitionAudio
     private let foreground: () -> Bool
@@ -411,22 +415,26 @@ enum VoiceRecognitionPCM {
     func start(_ input: Any?) async throws -> [String: Any] {
         try Task.checkCancellation()
         let request = try VoiceRecognitionRequest(input, start: true)
-        return try await start(owner: request.owner, revision: request.revision, provider: request.provider!, expectedHost: request.expectedHost!, streaming: request.streaming)
+        return try await start(owner: request.owner, revision: request.revision, provider: request.provider!, expectedHost: request.expectedHost!, streaming: request.streaming, remote: request.remoteTarget)
     }
-    func start(owner: String, revision: Int, provider: String, expectedHost: RuntimeHostScope, streaming: Bool = false) async throws -> [String: Any] {
+    func start(owner: String, revision: Int, provider: String, expectedHost: RuntimeHostScope, streaming: Bool = false, remote: Any? = nil) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard !owner.isEmpty, owner.utf8.count <= 128, revision > 0, ["local", "openai-compatible", "volcengine"].contains(provider), foreground() else { throw VoiceRecognitionFailure.invalid }
         // A page must cancel its exact prior lease before opening another one.
         guard lease == nil else { throw VoiceRecognitionFailure.unavailable }
         // capture performs native synchronous Host admission. It must precede TTS
         // stop, the recorder factory, settings GET, OS permission and audio start.
-        let transport = try capture(expectedHost)
+        let transport: VoiceRecognitionTransport
+        if let remote {
+            guard let captureRemote else { throw VoiceRecognitionFailure.unavailable }
+            transport = try captureRemote(expectedHost, remote)
+        } else { transport = try capture(expectedHost) }
         try Task.checkCancellation()
         guard transport.isCurrent() else { throw CancellationError() }
         beforeCapture()
         try Task.checkCancellation()
         guard transport.isCurrent() else { throw CancellationError() }
-        let value = Lease(owner: owner, revision: revision, expected: provider, transport: transport, audio: makeAudio(), streaming: streaming)
+        let value = Lease(owner: owner, revision: revision, expected: provider, transport: transport, audio: makeAudio(), streaming: streaming && !(remote != nil && provider == "openai-compatible"))
         lease = value
         value.watchdog = Task { [weak self, weak value] in
             guard let self, let value else { return }

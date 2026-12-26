@@ -3,7 +3,21 @@ import { describe, expect, it, vi } from 'vitest';
 import type { GatewayConfigData } from '../../core/config.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb } from '../../core/sqlite.ts';
-import { createRemoteHostsService } from './service.ts';
+import { createRemoteHostsService, isAllowedRemoteRoute } from './service.ts';
+
+it('allows remote speech execution without granting voice configuration access', () => {
+  for (const path of ['/api/voice/settings', '/api/voice/asr-plugins/plugin%3Aexample/driver']) {
+    expect(isAllowedRemoteRoute(path, 'GET')).toBe(true);
+    expect(isAllowedRemoteRoute(path, 'PUT')).toBe(false);
+    expect(isAllowedRemoteRoute(path, 'POST')).toBe(false);
+  }
+  for (const path of ['/api/voice/session', '/api/tts/speak', '/api/tts/say/speak', '/api/dictation/tts/speak', '/api/stt/transcribe']) {
+    expect(isAllowedRemoteRoute(path, 'POST')).toBe(true);
+    expect(isAllowedRemoteRoute(path, 'GET')).toBe(false);
+  }
+  expect(isAllowedRemoteRoute('/api/voice/asr-plugins/plugin%3Aexample/config', 'GET')).toBe(false);
+  expect(isAllowedRemoteRoute('/api/voice/asr-plugins/reload', 'POST')).toBe(false);
+});
 
 function makeRouter() {
   const router = new GatewayRouter();
@@ -107,6 +121,24 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
     service.register(router);
     return { db, service, router, requests };
   }
+
+  it('forwards search and speech to the pinned instance and rejects retired voice scopes before dispatch', async () => {
+    const { db, service, router, requests } = await createHarness(url => {
+      if (url.pathname === '/api/voice/settings') return Response.json({ dictationEnabled: true });
+      if (url.pathname === '/api/voice/session') return Response.json({ kind: 'tts' });
+      if (url.pathname === '/api/yuri/content-search') return Response.json({ query: url.searchParams.get('q') });
+    });
+    try {
+      const { data } = await call(router, 'POST', '/api/hosts/h1/connect', undefined, AUTH);
+      const headers = { ...AUTH, 'x-yuri-target-instance': data.host.instanceId, 'x-yuri-target-scope-generation': data.host.scopeGeneration };
+      expect(await call(router, 'GET', '/api/hosts/h1/api/yuri/content-search?q=needle', undefined, headers)).toMatchObject({ status: 200, data: { query: 'needle' } });
+      expect(await call(router, 'GET', '/api/hosts/h1/api/voice/settings', undefined, headers)).toMatchObject({ status: 200, data: { dictationEnabled: true } });
+      expect((await call(router, 'POST', '/api/hosts/h1/api/voice/session', { kind: 'tts' }, headers)).status).toBe(200);
+      expect((await call(router, 'POST', '/api/hosts/h1/api/voice/session', { kind: 'tts' }, { ...headers, 'x-yuri-target-scope-generation': 'retired' })).status).toBe(409);
+      expect((await call(router, 'PUT', '/api/hosts/h1/api/voice/settings', {}, headers)).status).toBe(403);
+      expect(requests.filter(r => r.pathname.startsWith('/api/voice/'))).toHaveLength(2);
+    } finally { service.close(); db.close(); }
+  });
 
   it('keeps a live generation on failed summary reads and revalidates index and organization separately', async () => {
     const tag = 'a'.repeat(32);

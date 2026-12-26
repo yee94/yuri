@@ -17,6 +17,7 @@ import {
 import { wideLayout } from './wide-layout';
 
 export type NewSessionVoiceDeps = {
+  remote?: import('./runtime-scope').RemoteRuntimeTarget;
   /** Page and Host-generation fence. */
   current: () => boolean;
   /** Draft surfaces that currently accept dictation. */
@@ -27,7 +28,7 @@ export type NewSessionVoiceDeps = {
 
 /** Dictation for the unsent new-session draft uses the same Host ASR pipeline and gestures as Chat. */
 export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
-  const settings = observeNativeVoiceSettings(() => deps.current() && (platform.os === 'ios' || platform.os === 'android') ? app.runtimeScope() : null);
+  const settings = observeNativeVoiceSettings(() => deps.current() && (platform.os === 'ios' || platform.os === 'android') ? app.runtimeScope() : null, () => deps.remote);
   const provider = () => settings()?.dictation ?? null, [state, setState] = createStore({ holding: false, tapRecording: false, live: false });
   const available = () => deps.current() && provider() !== null && deps.canStart(), canStart = (hold: boolean) => available() && !deps.recording() && (!hold || deps.canHold());
   let speechDraftRevision = 0, speechAttachments: unknown, recoveringProvider = false;
@@ -43,12 +44,12 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     },
     partial: text => { if (state.live()) live.partial(text); },
     async start(capture) {
-      const lane = captureHostOperation();
+      const lane = captureHostOperation(deps.remote);
       let selected = provider();
       const baseCurrent = () => capture.current() && lane.current() && deps.current() && deps.canStart();
       const currentCapture = () => baseCurrent() && provider() === selected;
       if (!selected || !currentCapture()) throw new Error('voice_capture_stale');
-      const adapter = await createSettingsVoiceRecognitionAdapter({ expectedHost: lane.scope, call: native, on: (name, cb) => host.on(name, cb), current: currentCapture, invalidated: capture.invalidated, level: capture.level, streaming: true });
+      const adapter = await createSettingsVoiceRecognitionAdapter({ expectedHost: lane.scope, remoteTarget: deps.remote, call: native, on: (name, cb) => host.on(name, cb), current: currentCapture, invalidated: capture.invalidated, level: capture.level, streaming: true });
       let disposal: Promise<void> | undefined;
       const dispose = () => disposal ??= adapter.dispose().catch(async () => adapter.dispose());
       if (!currentCapture()) { await dispose(); throw new Error('voice_capture_stale'); }
@@ -60,7 +61,7 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
         let refreshed: Awaited<ReturnType<typeof refreshNativeVoiceSettings>>;
         recoveringProvider = true;
         try {
-          refreshed = await refreshNativeVoiceSettings({ scope: lane.scope, current: baseCurrent, request: path => lane.request(path) });
+          refreshed = await refreshNativeVoiceSettings({ scope: deps.remote && lane.scope ? { ...lane.scope, remoteTarget: deps.remote } : lane.scope, current: baseCurrent, request: path => lane.request(path) });
         } finally {
           recoveringProvider = false;
         }

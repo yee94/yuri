@@ -150,6 +150,8 @@ export function isAllowedRemoteRoute(pathname: string, method: string): boolean 
   const read = method === 'GET' || method === 'HEAD';
   if (/[\\\r\n]|%2f|%5c|%2e%2e/i.test(pathname) || pathname.split('/').includes('..')) return false;
   if (READ_ONLY.test(pathname)) return read;
+  if (pathname === '/api/voice/settings' || /^\/api\/voice\/asr-plugins\/[^/]+\/driver$/.test(pathname)) return method === 'GET';
+  if (['/api/voice/session', '/api/stt/transcribe', '/api/tts/speak', '/api/tts/say/speak', '/api/dictation/tts/speak'].includes(pathname)) return method === 'POST';
   if (/^\/api\/yuri\/sessions\/[^/]+\/(archive|metadata)$/.test(pathname)) return method === 'PUT';
   if (/^\/api\/yuri\/sessions\/[^/]+\/changes$/.test(pathname)) return read;
   if (/^\/api\/yuri\/content-search/.test(pathname)) return read;
@@ -920,7 +922,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const connection = await connect(hostId, targetInstance);
 
     const generation = ctx.headers.get('x-yuri-target-scope-generation');
-    const fenced = raw === '/api/fs/stat' || raw === '/api/fs/raw';
+    const fenced = raw === '/api/fs/stat' || raw === '/api/fs/raw' || /^\/api\/(voice|stt|tts|dictation)\//.test(raw);
     if (fenced && generation && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);
 
     const headers = new Headers(ctx.headers);

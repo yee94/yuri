@@ -68,6 +68,7 @@ export type DesktopDictationOptions = {
   getText: () => string;
   setText: (next: string) => void;
   scope?: () => RuntimeScope | null | undefined;
+  remote?: () => import('./runtime-scope').RemoteRuntimeTarget | undefined;
   disabled?: () => boolean;
   /** Returns true when the composer input currently has a non-collapsed text selection. */
   hasSelection?: () => boolean;
@@ -368,7 +369,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   const supportsAutoSend = typeof options.onSubmit === 'function';
 
   const scopeAccessor = options.scope ?? (() => app.runtimeScope());
-  const voiceSettings = observeNativeVoiceSettings(scopeAccessor);
+  const voiceSettings = observeNativeVoiceSettings(scopeAccessor, options.remote);
 
   /**
    * Configured ASR provider from authoritative `/api/voice/settings` (`dictationEnabled`).
@@ -759,6 +760,8 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     activeCapture = cap;
 
     const scope = untracked(scopeAccessor) ?? untracked(voiceSettings)?.scope ?? null;
+    const remoteTarget = options.remote?.();
+    const expectedHost = scope && { hostID: scope.hostID, lease: scope.lease };
     const supported = untracked(asrProvidersSignal);
     const provider: AsrProvider | undefined =
       configured ?? (supported.length > 0 ? supported[0] : undefined);
@@ -787,7 +790,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
           owner: cap.owner,
           revision: cap.revision,
           provider: targetProvider,
-          expectedHost: scope,
+          expectedHost: remoteTarget ? { ...scope, remoteTarget } : scope,
           call: native,
           on: (event, cb) => host.on(event, cb),
           current: () => alive() && activeCapture === cap,
@@ -837,7 +840,8 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         revision: cap.revision,
         provider: targetProvider || undefined,
         ...(untracked(asrStreamingSignal) ? { streaming: true } : {}),
-        ...(scope ? { expectedHost: scope } : {}),
+        ...(expectedHost ? { expectedHost } : {}),
+        ...(remoteTarget ? { remoteTarget } : {}),
       }));
       if (!alive() || activeCapture !== cap) {
         cancelNativeCapture(cap);
@@ -873,11 +877,11 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
           recoveringProvider = true;
           try {
             refreshed = await refreshNativeVoiceSettings({
-              scope,
+              scope: remoteTarget ? { ...scope, remoteTarget } : scope,
               current: () => alive() && activeCapture === cap,
               request: async (path) => {
                 const raw = asRecord(
-                  await native('runtime.request', { path, method: 'GET', expectedHost: scope }),
+                  await native(remoteTarget ? 'runtime.remoteRequest' : 'runtime.request', { path, method: 'GET', expectedHost, ...(remoteTarget ? { remoteTarget } : {}) }),
                 );
                 const statusCode = typeof raw?.status === 'number' ? raw.status : 0;
                 if (statusCode < 200 || statusCode >= 300) {
@@ -1151,13 +1155,17 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
 
   // Cancel active capture if Voice settings disable dictation or switch provider mid-session.
   let previousProvider: AsrProvider | null | undefined;
+  let previousTarget: string | undefined;
   effect(() => {
     const next = configuredProvider();
-    if (previousProvider !== undefined && next !== previousProvider) {
+    const target = JSON.stringify(options.remote?.());
+    const switched = previousTarget !== target;
+    if (switched || (previousProvider !== undefined && next !== previousProvider)) {
       untracked(() => {
-        if (untracked(active) && !(recoveringProvider && next !== null)) cancel();
+        if (untracked(active) && (switched || !(recoveringProvider && next !== null))) cancel();
       });
     }
+    previousTarget = target;
     previousProvider = next;
   });
 

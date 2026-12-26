@@ -1197,6 +1197,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const draftQuotes = () => desktopConversationQuotes('draft', quoteWindowId);
   const hasComposerContent = computed(() => !!newSessionDraft.text().trim() || !!newSessionDraft.attachments().length || !!draftQuotes().length);
   const dictation = createDesktopDictation({
+    remote: () => remoteDraft()?.remote,
     getText: () => newSessionDraft.text(),
     setText: next => newSessionDraft.setText(next),
     scope: () => lane.lane()?.scope,

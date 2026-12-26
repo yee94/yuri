@@ -45,13 +45,15 @@ public final class VoiceRecognitionCore {
         final int revision;
         final String provider;
         final HostLease.Scope expectedHost;
+        final Object remoteTarget;
         final boolean streaming;
 
-        private Request(String owner, int revision, String provider, HostLease.Scope expectedHost, boolean streaming) {
+        private Request(String owner, int revision, String provider, HostLease.Scope expectedHost, Object remoteTarget, boolean streaming) {
             this.owner = owner;
             this.revision = revision;
             this.provider = provider;
             this.expectedHost = expectedHost;
+            this.remoteTarget = remoteTarget;
             this.streaming = streaming;
         }
 
@@ -62,6 +64,11 @@ public final class VoiceRecognitionCore {
             boolean streaming = start && Boolean.TRUE.equals(object.get("streaming"));
             Set<String> expected = streaming ? Set.of("owner", "revision", "provider", "expectedHost", "streaming")
                     : start ? Set.of("owner", "revision", "provider", "expectedHost") : Set.of("owner", "revision");
+            if (start && object.containsKey("remoteTarget")) {
+                if (!(object.get("remoteTarget") instanceof Map)) throw VoiceRecognitionFailure.of("invalid");
+                expected = new java.util.HashSet<>(expected);
+                expected.add("remoteTarget");
+            }
             if (!object.keySet().equals(expected)) throw VoiceRecognitionFailure.of("invalid");
             Object owner = object.get("owner");
             if (!(owner instanceof String) || ((String) owner).isEmpty() || TerminalCatalogStore.utf8((String) owner) > 128) {
@@ -71,7 +78,7 @@ public final class VoiceRecognitionCore {
             if (revision == null || revision <= 0) throw VoiceRecognitionFailure.of("invalid");
             if (start && (!(provider instanceof String) || !PROVIDERS.contains(provider))) throw VoiceRecognitionFailure.of("invalid");
             HostLease.Scope scope = start ? scopeOf(object.get("expectedHost")) : null;
-            return new Request((String) owner, revision.intValue(), (String) provider, scope, streaming);
+            return new Request((String) owner, revision.intValue(), (String) provider, scope, object.get("remoteTarget"), streaming);
         }
 
         private static HostLease.Scope scopeOf(Object value) throws VoiceRecognitionFailure {
@@ -508,10 +515,10 @@ public final class VoiceRecognitionCore {
 
     public Map<String, Object> start(Object input) throws VoiceRecognitionFailure {
         Request request = Request.parse(input, true);
-        return start(request.owner, request.revision, request.provider, request.expectedHost, request.streaming);
+        return start(request.owner, request.revision, request.provider, request.expectedHost, request.remoteTarget, request.streaming);
     }
 
-    private Map<String, Object> start(String owner, int revision, String provider, HostLease.Scope expectedHost, boolean streaming)
+    private Map<String, Object> start(String owner, int revision, String provider, HostLease.Scope expectedHost, Object remoteTarget, boolean streaming)
             throws VoiceRecognitionFailure {
         if (owner.isEmpty() || TerminalCatalogStore.utf8(owner) > 128 || revision <= 0
                 || !PROVIDERS.contains(provider) || !foreground) {
@@ -523,7 +530,7 @@ public final class VoiceRecognitionCore {
         }
         HostLease captured;
         try {
-            captured = leases.capture(expectedHost);
+            captured = leases.captureVoice(expectedHost, remoteTarget);
         } catch (Exception error) {
             throw VoiceRecognitionRuntime.failure(error);
         }
@@ -532,7 +539,7 @@ public final class VoiceRecognitionCore {
         // factory, settings GET, OS permission and audio start.
         if (beforeCapture != null) beforeCapture.run();
         if (!captured.isCurrent()) throw VoiceRecognitionFailure.of("cancelled");
-        Lease value = new Lease(owner, revision, provider, VoiceRecognitionTransport.of(captured), audio.create(), streaming);
+        Lease value = new Lease(owner, revision, provider, VoiceRecognitionTransport.of(captured), audio.create(), streaming && !(remoteTarget != null && provider.equals("openai-compatible")));
         synchronized (lock) {
             value.starting = true;
             lease = value;

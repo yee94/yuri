@@ -11,7 +11,7 @@ import { nativeAppearance } from './appearance';
 import { androidFlatSurface, androidFloatingSurface, androidGlass, androidGlassSelectionFill } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
-import { nameOf, type ChatTarget, type Project } from './model';
+import { nameOf, type ChatTarget, type Project, type RemoteProjectDraftTarget } from './model';
 import { app, sessionIndexCheckouts } from './state';
 import { createPageOperations } from './page-operations';
 import { NativeProjectIcon } from './projects-icon';
@@ -112,7 +112,7 @@ export function createProjectsSearchController(focusDirectory: () => string | un
   return { term, sessions, messages, files, pending, errors, hasMoreSessions, loadingMoreSessions: loadingMore, current, search, loadMoreSessions, cancel, dispose };
 }
 
-export interface ProjectsSearchProps { commands: ProjectSearchCommand[]; focusDirectory?: string; projects?: Project[]; onOpenProject?: (project: Project) => void; remoteProjects?: boolean; active?: boolean; onOpenChat: (target: ChatTarget, options?: { messageID?: string }) => void; onOpenFile: (directory: string, path: string) => void; onBack: () => void }
+export interface ProjectsSearchProps { commands: ProjectSearchCommand[]; focusDirectory?: string; projects?: Project[]; onOpenProject?: (project: Project) => void; onOpenRemoteProject?: (draft: RemoteProjectDraftTarget) => void; remoteProjects?: boolean; active?: boolean; onOpenChat: (target: ChatTarget, options?: { messageID?: string }) => void; onOpenFile: (directory: string, path: string) => void; onBack: () => void }
 
 export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const controller = createProjectsSearchController(() => props.focusDirectory), input = signal(''), remote = createRemoteProjectsList(() => props.remoteProjects === true && props.active !== false);
@@ -121,7 +121,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   async function searchRemote(value: string) {
     const rev = ++remoteRev; if (!value.trim() || !remote.current()) return;
     remotePending.set(true);
-    try { const res = await remote.search(value); if (rev === remoteRev) { remoteResults.set(res); remoteTerm = value.trim(); } }
+    try { const res = await remote.search(value, () => rev === remoteRev); if (rev === remoteRev) { remoteResults.set(res); remoteTerm = value.trim(); } }
     finally { if (rev === remoteRev) remotePending.set(false); }
   }
   function search(value: string) { void controller.search(value); void searchRemote(value); }
@@ -189,7 +189,16 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
         const dir = hit?.directory || session.directory, meta = resolveMeta(dir, session), time = Math.max(hit?.createdAt ?? 0, session.updated ?? 0);
         return { group: 'sessions', key: hit ? `message:${session.id}:${hit.messageID}` : `session:${session.id}`, title: hit?.title || session.title || t('commandPalette.session.untitled'), time: time > 0 ? time : undefined, directory: meta.norm || dir, projectId: meta.projectId, branch: meta.branch, project: meta.project, projectLabel: meta.project?.name || nameOf(meta.project?.path || dir), detail: hit?.snippet.replace(/\s+/g, ' '), speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined, select: () => props.onOpenChat({ kind: 'session', id: session.id, title: hit?.title || session.title, directory: dir }, hit ? { messageID: hit.messageID } : undefined) };
       }),
-      ...remoteResults().map(({ target, draft }): SearchRow => ({ group: 'sessions', key: JSON.stringify([target.hubId, target.hostId, target.instanceId, target.directory, target.sessionId]), title: target.title || t('commandPalette.session.untitled'), time: target.updated && target.updated > 0 ? target.updated : undefined, projectLabel: `${draft.project.name} · ${draft.hostLabel}`, select: () => props.onOpenChat({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: draft.remote, remoteProject: draft }) })),
+      ...remoteResults().filter(remote.searchCurrent).map((row): SearchRow => {
+        const { target, draft, hit } = row;
+        return { group: 'sessions', key: JSON.stringify([row.key, target.instanceId, target.sessionId, hit?.messageID]), title: target.title || t('commandPalette.session.untitled'),
+          time: Math.max(target.updated ?? 0, hit?.createdAt ?? 0) || undefined, projectLabel: `${draft.project.name} · ${draft.hostLabel}`, detail: hit?.snippet,
+          speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined,
+          select: () => { if (remote.searchCurrent(row)) props.onOpenChat({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: draft.remote, remoteProject: draft }, hit ? { messageID: hit.messageID } : undefined); } };
+      }),
+      ...(props.onOpenRemoteProject ? remote.searchProjects(input()).map((row): SearchRow => ({ group: 'projects', key: `remote-project:${row.key}`,
+        title: row.draft.project.name, detail: `${row.draft.hostLabel} · ${row.draft.directory}`,
+        select: () => { if (remote.searchCurrent(row)) props.onOpenRemoteProject?.(row.draft); } })) : []),
       ...[...v.commands, ...v.settings].map((cmd): SearchRow => ({ group: cmd.group, key: `command:${cmd.id}`, title: cmd.title, detail: `${cmd.title} ${cmd.keywords ?? ''}`, select: cmd.onSelect })),
       ...v.files.map((f): SearchRow => ({ group: 'files', key: `file:${f.directory}:${f.path}`, title: nameOf(f.path), detail: f.path, directory: f.directory, projectId: focusContext?.projectId ?? undefined, select: () => props.onOpenFile(f.directory, f.path) })),
       ...v.projects.map((p): SearchRow => ({ group: 'projects', key: `project:${p.id}`, title: p.name || nameOf(p.path), detail: p.path, directory: p.path, projectId: p.id, select: () => props.onOpenProject?.(p) })),

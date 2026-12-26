@@ -1699,7 +1699,7 @@ export function DesktopChat(props: DesktopChatProps) {
   let assistantEditorHeight: number | undefined;
 
   const speechScopeKey = () =>
-    JSON.stringify([app.connection()?.id, props.target.kind, props.target.directory, props.target.id]);
+    JSON.stringify([app.connection()?.id, props.target.kind, props.target.directory, props.target.id, ...remoteIdentityParts]);
   const revealPlayingMessage = (id: string) => {
     desktopOpenMainTab('chat');
     if (props.target.kind === 'session') {
@@ -1718,8 +1718,8 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   };
   const speech = bindGlobalSpeechSurface({
-    current: () => !remote && current(),
-    scopeKey: speechScopeKey,
+    current: () => current(),
+    remote: props.target.remote, scopeKey: speechScopeKey,
     operation: lane.lane,
     title: () => (props.target.kind === 'session' ? chat.title().trim() || 'Yuri' : props.target.id || 'Yuri'),
     subtitle: () => 'Yuri',
@@ -1750,7 +1750,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const speechFollow = createNativeSpeechFollow({
     speech,
     viewport: ui.listRef,
-    current: () => !remote && current() && chat.active(),
+    current: () => current() && chat.active(),
     owns: () => true,
     bottomInset: ui.composerHeight,
     reveal: id => {
@@ -1767,7 +1767,7 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     },
   });
-  cleanup(getGlobalSpeech().registerFollowResume(speechScopeKey, speechFollow.resume, () => !remote && viewActive() && chat.active()));
+  cleanup(getGlobalSpeech().registerFollowResume(speechScopeKey, speechFollow.resume, () => viewActive() && chat.active()));
 
   // History focus reveal (global content-search jump to exact messageID across paginated turns).
   const focusScope = () =>
@@ -1854,6 +1854,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   const hasComposerContent = () => !!displayedDraft().trim() || !!displayedAttachments().length || (!composer.isShellMode() && !!displayedQuotes().length);
   const dictation = createDesktopDictation({
+    remote: () => props.target.remote,
     getText: () => displayedDraft(),
     setText: next => setComposerText(next),
     scope: () => lane.lane()?.scope,
@@ -1889,12 +1890,13 @@ export function DesktopChat(props: DesktopChatProps) {
       composerInputRef?.setSelection(len, len);
     },
   });
-  const asrSupported = () => !remote && dictation.enabled();
+  const asrSupported = () => dictation.enabled();
 
   const autoReadScope = () =>
     JSON.stringify([
       app.connection()?.id,
       epoch(),
+      ...remoteIdentityParts,
       props.target.kind,
       props.target.directory,
       props.target.id,
@@ -1905,7 +1907,7 @@ export function DesktopChat(props: DesktopChatProps) {
     snapshot: () => ({
       scope: autoReadScope(),
       sessionID: props.target.id,
-      active: !remote && session && current() && chat.active(),
+      active: session && current() && chat.active(),
       resolved: chat.messagesResolved() && !chat.historyRepairPending(),
       recognizing: dictation.recording(),
       messages: chat.visibleMessages(),
@@ -4870,7 +4872,7 @@ export function DesktopChat(props: DesktopChatProps) {
                               desktop
                               history={rowHistory}
                               message={item}
-                              speech={remote || props.miniChat ? undefined : speech}
+                              speech={props.miniChat ? undefined : speech}
                               tps={presentation()?.tps}
                               duration={presentation()?.duration}
                               timestamp={footer ? formatAssistantFooterTimestamp(item().time) : undefined}
@@ -4967,9 +4969,9 @@ export function DesktopChat(props: DesktopChatProps) {
                                             onRetrySend={retryFailedSend}
                                             containerWidth={ui.columnWidth}
                                             sessions={remote ? undefined : () => app.sessions()}
-                                            speech={remote || props.miniChat ? undefined : speech}
-                                            speechFollow={remote || props.miniChat ? undefined : speechFollow}
-                                            autoRead={remote || props.miniChat ? undefined : autoRead}
+                                            speech={props.miniChat ? undefined : speech}
+                                            speechFollow={props.miniChat ? undefined : speechFollow}
+                                            autoRead={props.miniChat ? undefined : autoRead}
                                             autoReadScope={autoReadScope()}
                                             contactBot={assistantSurface() ? resolvedContactBot() : undefined}
                                             live={working()}
