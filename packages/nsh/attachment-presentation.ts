@@ -2,7 +2,7 @@ import { isLikelyFileReferencePath, parseFileReference } from '../ui/src/compone
 import { isMediaSource } from '../ui/src/components/chat/video';
 import { contactDescriptorFrom, localAttachmentURI } from './attachments';
 import { record, text, type Attachment, type ChatTarget, type Row } from './model';
-import { resourceAbsolute, resourceKind, resourcePath, resourceWithin } from './resources-model';
+import { resourceAbsolute, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import type { RemoteRuntimeTarget } from './runtime';
 
 export type NativeMediaSource = { kind: 'inlineMedia'; name: string; mime: string; data: string } | { kind: 'publicMedia'; name: string; mime: string; url: string } | { kind: 'remoteMedia'; name: string; path: string; directory: string; target: RemoteRuntimeTarget };
@@ -13,12 +13,13 @@ const rasterMime = /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif)$/i, ras
 const mediaMime = /^(?:video|audio)\/[a-z\d][a-z\d.+-]*$/i, b64Re = /^[A-Za-z0-9+/]+={0,2}$/;
 const decodePath = (p: string) => { try { return decodeURIComponent(p); } catch { return p; } }, stripQuery = (s: string) => decodePath(s.split(/[?#]/, 1)[0]!);
 const isAudioVideo = (path: string, mime: string) => { const k = resourceKind(path, mime); return k === 'audio' || k === 'video'; };
+const isImagePath = (path: string) => { const kind = resourceKind(path); return kind === 'image' || kind === 'svg'; };
 const hostUrlPath = (pathname: string) => resourcePath(decodePath(pathname).replace(/^\/(?=[a-z]:\/)/i, ''));
 const hostFsPath = (pathname: string, query: URLSearchParams, mime: string): string | undefined => {
   if (pathname.startsWith(`${servePrefix}/`)) return hostUrlPath(pathname.slice(servePrefix.length));
   if (pathname !== '/api/fs/raw') return;
   const [path, ...dups] = query.getAll('path');
-  if (path && resourceAbsolute(path) && !dups.length && isMediaSource(path, mime)) return resourcePath(path);
+  if (path && resourceAbsolute(path) && !dups.length && (isMediaSource(path, mime) || isImagePath(path))) return resourcePath(path);
 };
 const mediaName = (name: string, mime: string) => {
   const base = name.split(/[/\\]/).pop()?.trim() ?? '';
@@ -35,7 +36,12 @@ function remoteMedia(source: string, mime: string, target: ChatTarget & { remote
   if (routed.username || routed.password || (http && (!origin || routed.origin !== new URL(origin).origin))) return UNAVAILABLE;
   const localPath = routed.pathname.startsWith(`${prefix}/api/fs/`) ? routed.pathname.slice(prefix.length) : routed.pathname, directory = resourcePath(target.directory);
   const path = hostFsPath(localPath, routed.searchParams, mime) ?? (http || /^\/api\//i.test(source) ? undefined : (() => { const l = nativeAttachmentSource({ url: source }, { ...target, remote: undefined }, '', origin); return l.kind === 'file' ? l.path : undefined; })());
-  return path && resourceWithin(path, directory) && isAudioVideo(path, mime) ? { kind: 'remoteMedia', name: mediaName(path, mime), path, directory, target: target.remote } : UNAVAILABLE;
+  if (!path || path.startsWith('/') !== directory.startsWith('/')) return UNAVAILABLE;
+  const image = isImagePath(path);
+  if (!image && !isAudioVideo(path, mime)) return UNAVAILABLE;
+  // Generated images can live beside the project. The remote Host authorizes the exact file.
+  const root = resourceWithin(path, directory) ? directory : image ? resourceParent(path) : null;
+  return root ? { kind: 'remoteMedia', name: mediaName(path, mime), path, directory: root, target: target.remote } : UNAVAILABLE;
 }
 
 /** Display admission does not convert an opaque contact ID into a filesystem path. */

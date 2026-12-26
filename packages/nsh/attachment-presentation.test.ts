@@ -54,14 +54,23 @@ it('resolves Markdown links to Host files, source lines, and native image previe
   }
   expect(nativeMarkdownLink('file:///work/notes.md', remote, 'host')).toBeNull();
 });
-it('admits only embedded raster media for remote attachments and Markdown images', () => {
+it('resolves remote image paths against the session and preserves the target for previews', () => {
+  for (const url of ['file:///work/photo.png', '/work/photo.png', 'photo.png', '/api/fs/serve/work/photo.png',
+    'https://host.example/api/fs/serve/work/photo.png', '/api/hosts/remote/api/fs/raw?path=%2Fwork%2Fphoto.png']) {
+    expect(nativeAttachmentSource({ url }, remote, 'host', 'https://host.example'), url).toEqual({
+      kind: 'remoteMedia', name: 'photo.png', path: '/work/photo.png', directory: '/work', target: remote.remote,
+    });
+  }
+  expect(nativeAttachmentSource({ url: '../sibling/verification/a%20b.jpg', mime: 'image/*' }, remote, 'host')).toEqual({
+    kind: 'remoteMedia', name: 'a b.jpg', path: '/sibling/verification/a b.jpg', directory: '/sibling/verification', target: remote.remote,
+  });
   for (const url of [
-    'file:///work/photo.png', '/work/photo.png', 'photo.png', '../photo.png',
-    '/api/fs/serve/work/photo.png', 'https://host.example/api/fs/serve/work/photo.png',
+    '../private.txt', 'file://other/work/photo.png', '/api/hosts/other/api/fs/serve/work/photo.png',
+    '/api/fs/raw?path=%2Fwork%2Fphoto.png&path=%2Fwork%2Fother.png',
     'https://host.example/photo.png', 'http://localhost/photo.png', '//host.example/photo.png',
     'https://other.example/photo.png', 'resource:local-lease', 'data:image/svg+xml;base64,PHN2Zz4=',
   ]) {
-    expect(nativeAttachmentSource({ url }, remote, 'host', 'https://host.example'), url).toEqual({ kind: 'unavailable' });
+    expect(nativeAttachmentSource({ url, mime: 'image/*' }, remote, 'host', 'https://host.example'), url).toEqual({ kind: 'unavailable' });
   }
   const pixel = 'data:image/png;base64,aW1hZ2U=';
   expect(nativeAttachmentSource({ source: { uri: pixel } }, remote, 'host')).toEqual({ kind: 'direct', src: pixel });

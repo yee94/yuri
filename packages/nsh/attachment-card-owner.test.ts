@@ -56,6 +56,7 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
     './native-image-preview': { NativeContentImage: 'ContentImage' }, './native-media-save': { createNativeMediaSaver: () => async () => 'saved' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
     './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './desktop-image-cache': desktopImageCache, './runtime': { native }, './runtime-scope': scopes,
     './state': { app: { runtimeScope: () => scope, connection: () => ({ url: 'https://host.example' }) } },
+    './wide-layout': { paneSize: () => ({ width: options?.windowWidth ?? 390 }) },
     './model': { id: (() => { let id = 0; return () => `read-${++id}`; })() }, './i18n': { t: (key: string) => key },
   };
   const output = ts.transpileModule(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'attachment-card.tsx'), 'utf8'), {
@@ -122,8 +123,40 @@ it('retired source cannot adopt a late lease; the replacement owns its image and
   f.dispose(); await flush();
 });
 
-it('a remote card with local authority available has zero native reads and cannot open the local file', async () => {
+it.each([true, false])('reads sibling-directory Markdown images on the remote instance only (desktop=%s)', async desktop => {
+  const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: 'one' };
+  const f = fixture(remote, { desktop });
+  f.replace('../other-project/verification/preview.jpg');
+  f.sync(); await flush();
+  expect(f.image().props.showLoadingPlaceholder).toBe(true);
+  expect(f.native.mock.calls).toContainEqual(['resources.read', expect.objectContaining({
+    expectedHost: { hostID: 'fixture-host', lease: 'fixture-authority' },
+    source: { kind: 'remoteFile', name: 'preview.jpg', path: '/other-project/verification/preview.jpg', directory: '/other-project/verification', target: remote },
+  })]);
+  expect(f.native.mock.calls.some(([name, input]) => name === 'resources.read' && 'path' in input)).toBe(false);
+  f.reads[0]({ kind: 'image', lease: 'remote-image', thumbnail: 'remote-thumbnail', width: 446, height: 964 }); await flush();
+  expect(f.image().props.src).toBe('remote-thumbnail');
+  expect(f.image().props.galleryEligible).toBe(true);
+  f.dispose(); await flush();
+  expect(f.native.mock.calls).toContainEqual(['resources.release', { lease: 'remote-image' }]);
+});
+
+it('retries failed remote reads with the same remote authority', async () => {
+  const target = { hubId: 'hub', hostId: 'peer', instanceId: 'instance' };
+  const f = fixture(target, { desktop: true }); f.sync(); await flush();
+  f.reads[0]({ kind: 'binary', lease: 'failed' }); await flush();
+  expect(f.image().props.showLoadingPlaceholder).toBe(false);
+  (f.button('attachment-preview-retry')!.props.onPress as () => void)(); await flush();
+  expect(f.native.mock.calls.filter(([name]) => name === 'resources.read').map(([, input]) => input.source)).toEqual(
+    Array(2).fill({ kind: 'remoteFile', path: '/work/a.png', name: 'a.png', directory: '/work', target }));
+  f.reads[1]({ kind: 'image', lease: 'valid', thumbnail: 'retried' }); await flush();
+  expect(f.image().props.src).toBe('retried');
+  f.dispose(); await flush();
+});
+
+it('a remote card cannot open a local file or fetch an unrelated network URL', async () => {
   const f = fixture({ hubId: 'hub', hostId: 'remote', instanceId: 'instance' });
+  f.replace('https://other.example/private.png');
   f.sync(); await flush();
   expect(f.image()).toBeUndefined();
   const file = f.button('attachment-file-open')!;
@@ -145,11 +178,25 @@ it('a local read cannot deliver a thumbnail after the same path becomes remote',
   expect(f.reads).toHaveLength(1);
   f.switchToRemote();
   f.reads[0]({ kind: 'image', lease: 'local-file', thumbnail: 'local-thumbnail', width: 10, height: 20 }); await flush();
-  expect(f.image()).toBeUndefined();
+  expect(f.image().props.src).toBe('');
   expect(f.native.mock.calls).toContainEqual(['resources.release', { lease: 'local-file' }]);
   f.sync(); await flush();
   expect(f.reads).toHaveLength(1);
   f.dispose(); await flush();
+});
+
+it('keeps cached thumbnails separate across remote instances, generations and the Hub', async () => {
+  const peer = { hubId: 'hub', hostId: 'peer', instanceId: 'first', scopeGeneration: '1' };
+  const first = fixture(peer, { desktop: true }); first.sync(); await flush();
+  first.reads[0]({ kind: 'image', lease: 'peer-image', thumbnail: 'peer-thumbnail', size: 24 }); await flush();
+  first.dispose(); await flush();
+  for (const target of [peer, { ...peer, instanceId: 'second' }, { ...peer, scopeGeneration: '2' }, undefined]) {
+    const next = fixture(target, { desktop: true, preserveDesktopCache: true }); next.sync(); await flush();
+    expect(next.image().props.src).toBe(target === peer ? 'peer-thumbnail' : '');
+    expect(next.reads).toHaveLength(target === peer ? 0 : 1);
+    next.reads[0]?.({ kind: 'image', lease: 'other', thumbnail: 'other-thumbnail', size: 24 }); await flush();
+    next.dispose(); await flush();
+  }
 });
 
 it('on desktop, renders raster and svg images directly from thumbnail without mobile-only native components and uses quiet image error copy', async () => {

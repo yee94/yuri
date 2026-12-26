@@ -56,6 +56,45 @@ function run(steps: string[], options: { rejectInput?: boolean; expectedInput?: 
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
 
+test('PC drag selects through the final movement before releasing the left button', () => {
+  const temporary = mkdtempSync(path.join(directory, '.pc-'));
+  try {
+    const fixture = path.join(temporary, 'host.js');
+    const driver = path.join(temporary, 'pc.test.ts');
+    writeFileSync(fixture, `export function createHost(player) {
+      const pointer = [];
+      return { call(name, args) {
+        if (name === 'remoteDesktop.open') {
+          setTimeout(() => player.hostEvent('remoteDesktop.event', { owner: args.owner, type: 'state', phase: 'live' }), 10);
+        } else if (name === 'remoteDesktop.input' && args.input.type === 'pointer') {
+          pointer.push(args.input.action + Math.round(args.input.x * 1000));
+          if (args.input.action === 'up') player.hostEvent('fixture.pointer', pointer.join(','));
+        }
+        return true;
+      } };
+    }`);
+    writeFileSync(driver, `import { expect, open, test } from 'nsh/test';
+      for (const platform of ['macos', 'windows']) test(platform, async () => {
+        const app = await open('../App.tsx', { platform, width: 1000, height: 700 });
+        await app.waitFor('id:desktop-remote-desktop-controls-live');
+        const stage = 'id:desktop-remote-desktop-stage';
+        await app.drag(stage, { x: 100, y: 0 });
+        const down = { type: 'down', target: stage };
+        await app.touch([{ id: 1, actions: [down, { type: 'move', position: {x: 420, y: 300} },
+          { type: 'move', position: {x: 420, y: 0} }, { type: 'cancel' }] }]);
+        await app.touch([{ id: 2, actions: [down, { type: 'up' }] }]);
+        const trace = () => app.texts().find(t => t.startsWith('trace='));
+        await app.waitUntil(() => trace()?.endsWith('up500'));
+        expect(trace()).toBe('trace=down500,move510,move520,move530,move540,move550,move560,move570,move580,move590,move600,up600,down500,move420,up420,down500,up500');
+      });`);
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver, '--web-host', fixture], {
+      cwd: directory, encoding: 'utf8', timeout: 60_000,
+    });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+}, 75_000);
+
 test('live metadata never reconfigures the encoder and each quality change is sent once', () => {
   run([
     'await app.press("id:remote-desktop-quality");',

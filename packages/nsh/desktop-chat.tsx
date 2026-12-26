@@ -3619,7 +3619,7 @@ export function DesktopChat(props: DesktopChatProps) {
       if (sessionGallery.openLink(href, 'image')) return;
     } else if (link.kind === 'publicMedia' || link.kind === 'inlineMedia' || link.kind === 'remoteMedia') {
       const kind = resourceKind(link.name, link.kind === 'remoteMedia' ? '' : link.mime);
-      if ((kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind)) return;
+      if ((kind === 'image' || kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind)) return;
       if (link.kind === 'publicMedia') void openUrl(link.url).catch(() => {});
       return;
     } else if (link.kind === 'file') {

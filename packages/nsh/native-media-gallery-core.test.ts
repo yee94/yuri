@@ -64,6 +64,16 @@ describe('extractMarkdownMediaFromText', () => {
 });
 
 describe('collectSessionMediaEntries', () => {
+  it('keeps the original remote authority for both images in a Markdown table', () => {
+    const remote = { hubId: 'hub', hostId: 'remote', instanceId: 'peer', scopeGeneration: 'first' };
+    const reply = makeMessage('message', 'assistant', [{ id: 'part', type: 'text',
+      text: '| A | B |\n|---|---|\n| ![First](../sibling/verification/a.jpg) | ![Second](../sibling/verification/b.jpg) |' }]);
+    const items = collectSessionMediaEntries([makeRow([reply])], { ...target, remote }, 'hub', 'https://host.example');
+    expect(items.map(i => i.source)).toEqual(['a.jpg', 'b.jpg'].map(name => ({
+      kind: 'remoteMedia', name, directory: '/workspace/sibling/verification', path: `/workspace/sibling/verification/${name}`, target: remote,
+    })));
+  });
+
   it('collects images, videos, and audio across multiple messages in chronological order', () => {
     const fileImg1 = { id: 'p_img1', type: 'file', filename: 'a.png', mime: 'image/png', url: '/workspace/repo/a.png' };
     const fileVid1 = { id: 'p_vid1', type: 'file', filename: 'clip.mp4', mime: 'video/mp4', url: 'https://cdn.example/clip.mp4' };

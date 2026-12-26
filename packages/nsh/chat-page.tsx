@@ -586,7 +586,7 @@ export function Chat(props: ChatPageProps) {
       void run(async () => openChatLinkedFile(link.path, props.target.directory, link.line), { current: linkCurrent });
     } else if (link?.kind === 'inlineMedia' || link?.kind === 'publicMedia' || link?.kind === 'remoteMedia') {
       const kind = resourceKind(link.name, link.kind === 'remoteMedia' ? '' : link.mime);
-      if ((kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind)) return;
+      if ((kind === 'image' || kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind)) return;
       openChatResource({ directory: props.target.directory, media: link });
     } else if (link?.kind === 'image') {
       if (sessionGallery.openLink(href, 'image')) return;

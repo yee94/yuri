@@ -18,7 +18,7 @@ const message = (slim: boolean) => messageFrom({ id: 'media-user', type: 'user',
 ] })!;
 const remoteTarget = { kind: 'session' as const, id: 's', title: '', directory: '/work', remote: { hubId: 'hub', hostId: 'peer', instanceId: 'remote-instance' } };
 const remoteUser = messageFrom({ id: 'remote-user', type: 'user', content: [
-  { id: 'text', type: 'text', text: '[skill:review] [Remote path](file:///work/private.txt)\n\n![remote-markdown-file](file:///work/my%20image.png)\n\n<img src="file:///work/private.png">' },
+  { id: 'text', type: 'text', text: '[skill:review] [Remote path](file:///work/private.txt)\n\n![remote-markdown-file](../sibling/verification/preview.jpg)\n\n<img src="file:///work/private.png">' },
   { id: 'file', type: 'file', filename: 'remote-attachment.png', mime: 'image/png', url: '/api/fs/serve/work/my%20image.png' },
   { id: 'embedded', type: 'file', filename: 'remote-embedded.png', mime: 'image/png', url: pixel },
   { id: 'card', type: 'card', cardType: 'session', sessionID: 'child', title: 'Remote card' },
@@ -88,6 +88,15 @@ function Fixture() {
   host.available = () => true;
   host.call = async function <T>(name: string, data?: unknown, options?: { timeout?: number }): Promise<T> {
     if (remote() && (name.startsWith('resources.') || name.startsWith('runtime.'))) {
+      const request = data as { path?: string; lease?: string; expectedHost?: typeof linkScope; source?: { kind: string; path: string; directory: string; target: typeof remoteTarget.remote } };
+      const src = request.source;
+      if (name === 'resources.read' && !request.path && request.expectedHost?.lease === linkScope.lease && src?.kind === 'remoteFile'
+          && src.target?.hubId === 'hub' && src.target.hostId === 'peer' && src.target.instanceId === 'remote-instance'
+          && ((src.directory === '/work' && src.path === '/work/my image.png') || (src.directory === '/sibling/verification' && src.path === '/sibling/verification/preview.jpg'))) {
+        fileReads.set(fileReads() + 1);
+        return { kind: 'image', lease: `fixture-remote:${fileReads()}`, thumbnail: pixel, width: 120, height: 80 } as T;
+      }
+      if ((name === 'resources.close' || name === 'resources.release') && request.lease?.startsWith('fixture-remote:')) return true as T;
       remoteCalls.set(remoteCalls() + 1);
       throw new Error('Unexpected local bridge call from remote media');
     }
@@ -179,7 +188,7 @@ function Fixture() {
       <Text class="text-foreground">{`file-reads:${fileReads()}`}</Text>
       <NativeTranscriptBody row={contactRow} target={bot} current={active} renderCard={() => null} />
     </If>}>
-      <Text>{`remote-calls:${remoteCalls()}`}</Text><Text>{`opened:${opened()}`}</Text>
+      <Text>{`remote-calls:${remoteCalls()}`}</Text><Text>{`opened:${opened()}`}</Text><Text>{`remote-reads:${fileReads()}`}</Text>
       <Button testID="media-remote-tool" onPress={() => tool.set(true)}><Text>Remote tool</Text></Button>
       <NativeTranscriptBody row={remoteRow()} target={remoteTarget} current={active} activityChoice
         renderCard={() => <Text>Local card mounted</Text>} onOpenLink={() => opened.set('link')} onOpenSkill={() => opened.set('skill')}

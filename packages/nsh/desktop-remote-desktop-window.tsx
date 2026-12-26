@@ -17,7 +17,7 @@ import {
   type KeyEvent,
   type Modifiers,
   type MouseEvent,
-  type PressEvent,
+  type GestureResponderEvent,
   type ViewRef,
   type ViewStyle,
   type WheelEvent,
@@ -173,7 +173,7 @@ export function closeDesktopRemoteDesktopWindow(hostId: string): void {
   openWindows.set(untracked(openWindows).filter(item => item.windowId !== windowId));
 }
 
-function DesktopRemoteDesktopWindowBody(props: {
+export function DesktopRemoteDesktopWindowBody(props: {
   entry: DesktopRemoteDesktopEntry;
   focused: () => boolean;
 }) {
@@ -202,6 +202,7 @@ function DesktopRemoteDesktopWindowBody(props: {
   });
 
   let stageRef: ViewRef | null = null;
+  let primary: { id: number; x: number; y: number } | undefined;
   let viewport: DesktopViewport = { width: 1280, height: 800, remoteWidth: 1920, remoteHeight: 1080 };
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
   let clipboardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -311,8 +312,9 @@ function DesktopRemoteDesktopWindowBody(props: {
     untracked(() => {
       if (isFocused && isLive) {
         stageRef?.focus();
-      } else if (!isFocused && isLive) {
-        void session.send({ type: 'release' });
+      } else {
+        primary = undefined;
+        if (isLive) void session.send({ type: 'release' });
       }
     });
   });
@@ -327,7 +329,7 @@ function DesktopRemoteDesktopWindowBody(props: {
     desktopPoint(position, viewport, INITIAL_DESKTOP_TRANSFORM);
 
   const handleMouseMove = (e: MouseEvent) => {
-    if (!live()) return;
+    if (primary || e.pressedButton === 'left' || !live()) return;
     const pt = normalizedPoint(e.position);
     if (!pt) return;
     void session.send({
@@ -339,28 +341,22 @@ function DesktopRemoteDesktopWindowBody(props: {
     });
   };
 
-  const handlePressDown = (e: PressEvent) => {
-    stageRef?.focus();
+  // NSH cancels a press as soon as a drag starts. The original pointer's
+  // touch stream continues through the actual mouse release, even off-stage.
+  const handlePrimary = (action: 'down' | 'move' | 'up', e: GestureResponderEvent) => {
+    if (action === 'down' ? primary !== undefined : primary?.id !== e.identifier) return;
     if (!live()) return;
-    const pt = normalizedPoint(e.position);
+    const pt = normalizedPoint({ x: e.locationX, y: e.locationY }) ?? (action === 'up' ? primary : undefined);
     if (!pt) return;
+    if (action === 'down') primary = { id: e.identifier, x: pt.x, y: pt.y };
+    else if (action === 'up') primary = undefined;
+    else if (primary) {
+      primary.x = pt.x;
+      primary.y = pt.y;
+    }
     void session.send({
       type: 'pointer',
-      action: 'down',
-      x: pt.x,
-      y: pt.y,
-      button: 0,
-      modifiers: encodeModifiers(e.modifiers, swapModifiers()),
-    });
-  };
-
-  const handlePressUp = (e: PressEvent) => {
-    if (!live()) return;
-    const pt = normalizedPoint(e.position);
-    if (!pt) return;
-    void session.send({
-      type: 'pointer',
-      action: 'up',
+      action,
       x: pt.x,
       y: pt.y,
       button: 0,
@@ -642,8 +638,11 @@ function DesktopRemoteDesktopWindowBody(props: {
           if (changed) scheduleResize(width, height, untracked(ui.quality));
         }}
         onMouseMove={handleMouseMove}
-        onPressDown={handlePressDown}
-        onPressUp={handlePressUp}
+        onPressDown={() => stageRef?.focus()}
+        onTouchStart={e => handlePrimary('down', e)}
+        onTouchMove={e => handlePrimary('move', e)}
+        onTouchEnd={e => handlePrimary('up', e)}
+        onTouchCancel={e => handlePrimary('up', e)}
         onMouseUp={handleMouseUp}
         onAuxClick={handleAuxClick}
         onContextMenu={handleContextMenu}
@@ -651,6 +650,7 @@ function DesktopRemoteDesktopWindowBody(props: {
         onKeyDown={e => handleKeyTransition('down', e)}
         onKeyUp={e => handleKeyTransition('up', e)}
         onBlur={() => {
+          primary = undefined;
           if (live()) void session.send({ type: 'release' });
         }}
       >
