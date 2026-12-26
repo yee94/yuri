@@ -24,7 +24,7 @@ export type { ProjectSearchCommand } from './projects-search-core';
 type Domain = 'sessions' | 'messages' | 'files';
 const categories = ['all', 'sessions', 'files', 'projects', 'commands', 'settings'] as const;
 type SearchCategory = typeof categories[number];
-type SearchRow = { key: string; group: SearchGroup; title: string; detail?: string; time?: number; directory?: string; projectId?: string; branch?: string; project?: Project; projectLabel?: string; speaker?: string; select: () => void };
+type SearchRow = { key: string; group: SearchGroup; title: string; detail?: string; time?: number; directory?: string; projectId?: string; branch?: string; project?: Project & { remote?: RemoteProjectDraftTarget['remote'] }; projectLabel?: string; speaker?: string; select: () => void };
 const quiet = 'min-h-11 px-3 py-2 rounded-xl items-center justify-center';
 const NativeProjectsSearch = nativeComponent<{ active: boolean; dark: boolean; hint: string; label: string }, { change: { value: string }; submit: object }>('yuri.projects.search', { props: ['active', 'dark', 'hint', 'label'], events: ['change', 'submit'] });
 const searchPattern = (q: string) => { const terms = q.trim().split(/\s+/).filter(Boolean).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null; };
@@ -192,7 +192,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
       ...remoteResults().filter(remote.searchCurrent).map((row): SearchRow => {
         const { target, draft, hit } = row;
         return { group: 'sessions', key: JSON.stringify([row.key, target.instanceId, target.sessionId, hit?.messageID]), title: target.title || t('commandPalette.session.untitled'),
-          time: Math.max(target.updated ?? 0, hit?.createdAt ?? 0) || undefined, projectLabel: `${draft.project.name} · ${draft.hostLabel}`, detail: hit?.snippet,
+          time: Math.max(target.updated ?? 0, hit?.createdAt ?? 0) || undefined, project: { ...draft.project, remote: draft.remote }, projectLabel: `${draft.project.name} · ${draft.hostLabel}`, detail: hit?.snippet,
           speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined,
           select: () => { if (remote.searchCurrent(row)) props.onOpenChat({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: draft.remote, remoteProject: draft }, hit ? { messageID: hit.messageID } : undefined); } };
       }),

@@ -1,10 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGuiPluginFetch, validateGuiPluginWireRequest, type GuiPluginWireRequest } from './gui-plugin-transport';
+import { createGuiPluginFetch, remoteGuiFileRequest, validateGuiPluginWireRequest, type GuiPluginWireRequest } from './gui-plugin-transport';
 import { createGuiPluginChannel } from './gui-plugin-channel';
 import { captureGuiPluginExports } from './gui-plugin-exports';
 
 const scope = { hostID: 'synthetic', lease: 'original' };
 describe('captured GUI HTTP/channel boundary', () => {
+  it('pins remote file requests to the preview directory without changing plugin revisions or RPC bodies', () => {
+    const headers = { 'x-opencode-directory': '/wrong', 'x-yuri-gui-revision': 'a'.repeat(64) };
+    const file = remoteGuiFileRequest({ method: 'GET', route: '/api/fs/read?path=a.eficy&directory=wrong&directory=other', headers }, '/repo+a');
+    expect(file.route).toBe('/api/fs/read?path=a.eficy&directory=%2Frepo%2Ba');
+    expect(file.headers).toEqual({ ...headers, 'x-opencode-directory': '/repo+a' });
+    const rpc = { method: 'POST', route: '/api/rpc/plugin/render', headers, body: '{}' };
+    expect(remoteGuiFileRequest(rpc, '/repo+a')).toEqual({ ...rpc, headers: file.headers });
+    expect(() => remoteGuiFileRequest(rpc, '')).toThrow();
+  });
   it('releases bodyless response streams instead of consuming a native reader slot indefinitely', async () => {
     const cancel = vi.fn();
     const request = createGuiPluginFetch({ scope, origin: 'https://synthetic.invalid', signal: new AbortController().signal,

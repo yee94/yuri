@@ -55,7 +55,7 @@ const WRITABLE_SETTINGS: ReadonlySet<string> = new Set(`
   summaryCustomBaseURL summaryCustomModelID summaryLength summaryModelID summaryModelMode summaryProviderID
   summarySessionTitlePrompt summaryThreshold terminalFontSize themeId themeVariant timeFormatPreference toolCallExpansion
   typographySizes uiFont uiLanguage usageAutoRefresh usageCollapsedFamilies usageDisplayMode usageDropdownProviders
-  usageExpandedFamilies usageModelGroups usageProviderOrder usageRefreshIntervalMs usageSelectedModels usageShowPredValues
+  usageExpandedFamilies usageModelGroups usageProviderOrder usageRefreshIntervalMs usageSelectedModels usageShowPredValues usageLowQuotaPercent
   useSystemTheme userMessageRenderingMode weekStartPreference zenModel
 `.trim().split(/\s+/));
 

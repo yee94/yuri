@@ -418,6 +418,10 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     return (transport.fetch ?? fetchImpl)(target, { ...init, headers, signal, redirect: 'manual' }).finally(() => clearTimeout(timer));
   };
 
+  const projectAppearance = (project: Body) => Object.fromEntries(
+    ['icon', 'iconImage', 'iconBackground', 'color'].filter(key => Object.hasOwn(project, key)).map(key => [key, project[key]]),
+  );
+
   const ensureHostEventStream = (hostId: string, connection: Connection) => {
     if (closed || !deps.publishEvent) return;
     const hasProjects = Boolean(db.prepare('SELECT 1 FROM remote_project WHERE host_id = ? LIMIT 1').get(hostId));
@@ -449,10 +453,39 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       stream.retryTimer.unref?.();
     };
 
+    let refreshing = false, pending = false;
+    const refreshAppearance = async () => {
+      if (refreshing) { pending = true; return; }
+      refreshing = true;
+      try {
+        const res = await dispatch(hostId, connection, '/api/projects', { signal: abort.signal }, REQUEST_TIMEOUT_MS, true);
+        const snapshot: unknown = res.ok ? await res.json() : null;
+        if (!stillActive() || pending || !isRecord(snapshot) || !Array.isArray(snapshot.projects)) return;
+        const byId = new Map(snapshot.projects.filter(isRecord).map(project => [project.id, project]));
+        let changed = false;
+        for (const saved of projects(hostId)) {
+          const project = byId.get(saved.remoteProjectId);
+          if (!project || !text(project.path)) continue;
+          const appearance = projectAppearance(project);
+          if (JSON.stringify(appearance) === JSON.stringify(projectAppearance(saved))) continue;
+          const metadata = { ...('label' in saved ? { label: saved.label } : {}), ...appearance };
+          db.prepare('UPDATE remote_project SET metadata = ? WHERE host_id = ? AND id = ? AND remote_project_id = ?')
+            .run(JSON.stringify(metadata), hostId, saved.id, saved.remoteProjectId);
+          changed = true;
+        }
+        if (changed) notify();
+      } catch { /* Keep the last confirmed artwork through a transient disconnect. */ }
+      finally {
+        refreshing = false;
+        if (pending && stillActive()) { pending = false; void refreshAppearance(); }
+      }
+    };
+
     const forwardRemoteEvent = (parsed: Record<string, unknown>) => {
       const inner = isRecord(parsed.payload) ? parsed.payload : parsed;
       const outerType = typeof inner.type === 'string' ? inner.type : '';
       if (!outerType || HOST_EVENT_STREAM_SKIP_TYPES.has(outerType)) return;
+      if (outerType === 'yuri:project-order-changed' || outerType === 'yuri:projects-changed') void refreshAppearance();
       const outerDir = typeof parsed.directory === 'string' && parsed.directory !== 'global' ? parsed.directory : '';
       if (outerType === 'yuri:session-work' && isRecord(inner.properties)) {
         const work = inner.properties;
@@ -500,6 +533,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
           return;
         }
         const reader = res.body.getReader();
+        void refreshAppearance();
         const decoder = new TextDecoder();
         let buffer = '';
         while (stillActive()) {
@@ -679,7 +713,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const prior = projects(hostId).find((entry) => (paths ? entry.remoteProjectId === remoteId : !entry.paths && entry.path === remotePath));
     const identity = paths ? [hubId, hostId, 'workspace', remoteId] : [hubId, hostId, remotePath];
     const id = prior?.id ?? `remote-${crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24)}`;
-    const metadata = Object.fromEntries(['label', 'icon', 'iconImage', 'iconBackground', 'color'].filter((key) => Object.hasOwn(remote, key)).map((key) => [key, remote[key]]));
+    const metadata = { ...(Object.hasOwn(remote, 'label') ? { label: remote.label } : {}), ...projectAppearance(remote) };
     db.prepare(`INSERT INTO remote_project (id, host_id, path, remote_project_id, metadata, state, added_at, paths)
       VALUES (?, ?, ?, ?, ?, 'ok', ?, ?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,
       remote_project_id=excluded.remote_project_id, metadata=excluded.metadata, state='ok', paths=excluded.paths`)
@@ -922,7 +956,9 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const connection = await connect(hostId, targetInstance);
 
     const generation = ctx.headers.get('x-yuri-target-scope-generation');
-    const fenced = raw === '/api/fs/stat' || raw === '/api/fs/raw' || /^\/api\/(voice|stt|tts|dictation)\//.test(raw);
+    const fenced = /^\/api\/fs\/(stat|raw|read|list|find)$/.test(raw) || /^\/api\/plugin(?:\/gui)?$/.test(raw) ||
+      /^\/api\/projects\/[^/]+\/icon(?:\/discover)?$/.test(raw) || /^\/api\/(rpc|voice|stt|tts|dictation)\//.test(raw) ||
+      raw.startsWith('/api/fs/serve/') || raw.startsWith('/api/preview/proxy/');
     if (fenced && generation && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);
 
     const headers = new Headers(ctx.headers);
@@ -1199,6 +1235,35 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       } finally {
         lease.release();
       }
+    }), tier);
+    router.patch('/api/hosts/:hostId/projects/:projectId', route(async (ctx) => {
+      authorize(ctx);
+      const hostId = ctx.params.hostId!;
+      const linked = projects(hostId).find(p => p.id === ctx.params.projectId);
+      if (!linked) throw unavailable('project_not_found', 404);
+      const input = await body(ctx);
+      const keys = Object.keys(input);
+      if (!keys.length || keys.some(key => !['label', 'icon', 'iconImage', 'color', 'iconBackground', 'paths'].includes(key))) {
+        throw unavailable('validation_error', 400);
+      }
+      const instance = ctx.headers.get('x-yuri-target-instance');
+      const generation = ctx.headers.get('x-yuri-target-scope-generation');
+      if (!instance || instance !== linked.instanceId || !generation) throw unavailable('stale_host', 409);
+      const live = await connect(hostId, instance);
+      if (live.scopeGeneration !== generation) throw unavailable('stale_host', 409);
+      // Icon upload/discovery/removal already happened on the peer. Confirm its current receipt without replaying a stale write.
+      const receipt = keys.length === 1 && keys[0] === 'iconImage';
+      const response = await dispatch(hostId, live, receipt ? '/api/projects' : `/api/projects/${encodeURIComponent(linked.remoteProjectId)}`,
+        receipt ? { signal: ctx.request.signal } : { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal: ctx.request.signal },
+        OPERATION_TIMEOUT_MS);
+      if (!response.ok) throw unavailable('remote_request_failed', response.status);
+      const result: unknown = await response.json();
+      if (!isRecord(result)) throw unavailable('remote_response_invalid', 502);
+      const project = receipt && Array.isArray(result.projects)
+        ? result.projects.find((p: unknown) => isRecord(p) && p.id === linked.remoteProjectId) : result.project;
+      if (!isRecord(project) || project.id !== linked.remoteProjectId) throw unavailable('remote_response_invalid', 502);
+      if (connections.get(hostId) !== live || findSavedProject(hostId, project)?.id !== linked.id) throw unavailable('stale_host', 409);
+      return json({ project: saveProject(hostId, project) });
     }), tier);
     router.delete('/api/hosts/:hostId/projects/:projectId', route((ctx) => {
       authorize(ctx);

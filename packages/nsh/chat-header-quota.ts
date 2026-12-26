@@ -66,6 +66,7 @@ function normalizeQuotaPreferences(payload: unknown, full: boolean) {
     usageSelectedModels: models,
     usageDropdownProviders: strList(v.usageDropdownProviders),
     usageProviderOrder: full ? order ?? [] : order,
+    usageLowQuotaPercent: finite(v.usageLowQuotaPercent) ?? undefined,
     magpieHiddenProviders: full ? hidden ?? [] : hidden,
     usageAutoRefresh: typeof v.usageAutoRefresh === 'boolean' ? v.usageAutoRefresh : undefined,
     usageRefreshIntervalMs: finite(v.usageRefreshIntervalMs) ?? undefined,

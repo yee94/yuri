@@ -160,6 +160,7 @@ import { DesktopFileNonPreviewable, DesktopFilePreviewError, DesktopGitCleanEmpt
 import { desktopLeftControlsClearance } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
+  desktopGuiScope,
   type DesktopGuiPluginPhase,
 } from './desktop-gui-plugins';
 import {
@@ -963,7 +964,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     desktopState,
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
-  const lane = createScopeLane({ requireLifecycleActive: false, remote: props.tab.remote });
+  // Renew the lane in place so reconnecting cannot discard an unsaved editor buffer.
+  const lane = createScopeLane({ requireLifecycleActive: false, get remote() { return props.tab.remote; } });
   const previewKind = computed(() => classifyDesktopFilePreviewKind(props.tab.path));
   const isMediaImage = computed(() => previewKind() === 'image');
   const isKnownSystemOpen = computed(() => previewKind() === 'system-open');
@@ -1043,10 +1045,13 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   }
   cleanup(clearImagePreview);
 
-  const whitelistHost = computed(() => lane.lane()?.scope?.hostID ?? null);
+  const whitelistHost = computed(() => {
+    const scope = lane.lane()?.scope;
+    return scope ? desktopGuiScope(scope, props.tab.remote).hostID : null;
+  });
   effect(() => {
     const hid = whitelistHost();
-    if (hid) void primeGuiFileWhitelist(hid);
+    if (hid && !props.tab.remote) void primeGuiFileWhitelist(hid);
   });
   const isWhitelistedGuiFile = computed(() => {
     const hid = whitelistHost();
@@ -1087,7 +1092,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     lane,
     key: () =>
       props.tab.path && previewKind() === 'inspect' && !showingGuiPreview()
-        ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path]
+        ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path, props.tab.remote?.scopeGeneration ?? '']
         : null,
     keepPreviousData: false,
     staleTime: 0,
@@ -1103,7 +1108,10 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   let lastSyncedBaseline: string | undefined;
   let contentRevision = 0;
   let lastFileResetKey = '';
-  const initialSessionId = untracked(() => desktopState.activeChat()?.id);
+  const initialSessionId = untracked(() => {
+    const chat = desktopState.activeChat();
+    return desktopRemoteTargetKey(chat?.remote) === desktopRemoteTargetKey(props.tab.remote) ? chat?.id : undefined;
+  });
   effect(() => {
     const path = props.tab.path;
     const directory = props.tab.directory ?? '';
@@ -2026,6 +2034,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           }}
         >
           <DesktopGuiPluginSurface
+            remote={props.tab.remote}
             intent={{
               kind: 'file',
               path: props.tab.path,
@@ -2036,7 +2045,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               setSt('pluginPhase', next);
               if (next === 'unmatched') {
                 const hid = untracked(whitelistHost);
-                if (hid && props.tab.path) removeGuiFileFromWhitelist(hid, props.tab.path);
+                if (hid && !props.tab.remote && props.tab.path) removeGuiFileFromWhitelist(hid, props.tab.path);
               }
             }}
             onViewSource={() => {
@@ -4674,7 +4683,7 @@ export function DesktopWorkbench() {
                   of={retainedTabEntries()}
                   key={tab => {
                     const remoteGen =
-                      tab.kind === 'file' || tab.kind === 'diff'
+                      tab.kind === 'diff'
                         ? (tab.remote?.scopeGeneration ?? '')
                         : tab.kind === 'chat'
                           ? (tab.target.remote?.scopeGeneration ?? '')

@@ -11,7 +11,6 @@ mod dev_proxy;
 #[cfg(all(test, not(windows)))]
 #[path = "../windows-input/gui_network.rs"]
 mod windows_gui_network;
-mod dock_menu;
 mod github_star;
 mod gui_plugin_server;
 mod local_server;
@@ -145,6 +144,7 @@ fn main() -> ExitCode {
     params.insert("desktop".into(), JsonValue::Bool(true));
     #[cfg(windows)]
     params.insert("guiSocks".into(), JsonValue::Bool(true));
+    params.insert("remoteGui".into(), JsonValue::Bool(true));
     #[cfg(target_os = "windows")]
     params.insert(
         "inWindowOverlays".into(),
@@ -258,7 +258,6 @@ fn main() -> ExitCode {
         });
     }
     modifiers::install(&host);
-    dock_menu::install(&host);
     app_icon::install();
     text_field_alignment::install();
     popup_panel_frame::install();

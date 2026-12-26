@@ -288,12 +288,7 @@ function runInFocusedDesktopWindow(work: () => void) {
 }
 
 const openNewWindowFromMenu = () => {
-  const canReuseMain =
-    listDesktopWindowIds().length === 0 &&
-    !untracked(primaryDesktopWindowOpen) &&
-    isDesktopAvailable &&
-    Boolean(Window.get('main'));
-  openNewDesktopWindow(canReuseMain ? { windowId: 'main' } : {});
+  openNewDesktopWindow();
 };
 
 const openNewSessionFromMenu = () => runInFocusedDesktopWindow(() => {
@@ -337,15 +332,6 @@ const openNewMiniChatFromMenu = () => runInFocusedDesktopWindow(() => {
     { renderZoomViewport: DesktopZoomViewport },
   );
 });
-
-const dockMenuActions: Record<string, () => void> = {
-  'new-window': openNewWindowFromMenu,
-  'new-session': () => {
-    focusAnyOpenDesktopWindow();
-    openNewSessionFromMenu();
-  },
-  'new-mini-chat': openNewMiniChatFromMenu,
-};
 
 function buildDesktopMenus(
   deferCommand: (cmd: Parameters<typeof emitDesktopShortcutCommand>[0]) => void,
@@ -875,6 +861,21 @@ function YuriDesktopShell(props: {
 
   // Configure hidden custom titlebar on native desktop window (48px matching Electron)
   const hostWin = isDesktopAvailable ? currentWindow() : null;
+  const requestWorkspaceClose = () => {
+    if (!props.isPrimaryWindow) {
+      getDesktopWindowRef(props.windowId)?.close();
+      return;
+    }
+    // WindowRef.close() bypasses closeOnPress and destroys the implicit root.
+    // Keep it alive for windows opened later, including from a remote workspace.
+    cancelDesktopQuitShortcut(props.windowId);
+    closeDesktopMainWindow(props.windowId);
+    if (platform.os !== 'macos' && listOpenDesktopWindowIds().length === 0) {
+      Application.quit();
+      return;
+    }
+    hostWin?.hide();
+  };
   if (hostWin) {
     const win = hostWin;
     registerDesktopWindowRef(props.windowId, win);
@@ -883,17 +884,7 @@ function YuriDesktopShell(props: {
     // while keeping implicit.node anchored at ROOT_ID (preventing focus loss in secondary windows
     // and enabling instant macOS Dock reopen). On Windows/Linux, quit once the last window closes.
     if (props.isPrimaryWindow) {
-      cleanup(
-        win.on('closePress', () => {
-          cancelDesktopQuitShortcut(props.windowId);
-          closeDesktopMainWindow(props.windowId);
-          if (platform.os !== 'macos' && listOpenDesktopWindowIds().length === 0) {
-            Application.quit();
-            return;
-          }
-          win.hide();
-        }),
-      );
+      cleanup(win.on('closePress', requestWorkspaceClose));
       cleanup(win.on('close', () => closeDesktopMainWindow(props.windowId)));
     }
     cleanup(() => {
@@ -1547,7 +1538,7 @@ function YuriDesktopShell(props: {
           }
           if (desktopCloseActiveContextPanelTab()) return;
         }
-        getDesktopWindowRef(props.windowId)?.close();
+        requestWorkspaceClose();
       },
       { when: 'always', overFocused: true },
     );
@@ -2891,10 +2882,10 @@ export function YuriDesktopApp() {
   );
 
   if (isDesktopAvailable) {
+    const mac = platform.os === 'macos';
     effect(() => {
       // Re-sync native application menu whenever language or custom shortcut overrides change.
       language();
-      const mac = platform.os === 'macos';
       runInFocusedDesktopWindow(() => Menu.setApplicationMenu([
         ...(mac
           ? [
@@ -2931,20 +2922,22 @@ export function YuriDesktopApp() {
         ...buildDesktopMenus(deferMenuCommand),
       ]));
       if (mac) {
-        void native('desktop.dockMenu.set', {
-          items: [
-            { id: 'new-window', label: t('desktop.dockMenu.newWindow') },
-            {},
-            { id: 'new-session', label: t('sessions.sidebar.header.actions.newSession') },
-            { id: 'new-mini-chat', label: t('settings.yuri.keyboardShortcuts.action.new_mini_chat.label') },
-          ],
-        }).catch(() => {});
+        Menu.setDockMenu([
+          { label: t('desktop.dockMenu.newWindow'), onSelect: openNewWindowFromMenu },
+          { type: 'separator' },
+          {
+            label: t('sessions.sidebar.header.actions.newSession'),
+            onSelect: () => {
+              focusAnyOpenDesktopWindow();
+              openNewSessionFromMenu();
+            },
+          },
+          { label: t('settings.yuri.keyboardShortcuts.action.new_mini_chat.label'), onSelect: openNewMiniChatFromMenu },
+        ]);
       }
     });
 
-    cleanup(
-      host.on('desktop.dockMenu', payload => dockMenuActions[String(record(payload).id)]?.()),
-    );
+    if (mac) cleanup(() => Menu.setDockMenu(null));
 
     let quitInProgress = false;
     const performDesktopQuit = async () => {

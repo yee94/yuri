@@ -27,6 +27,7 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
+  desktopScopedTabId,
   useDesktopWindowActions,
 } from './desktop-state';
 import {
@@ -460,6 +461,7 @@ export function DesktopFilesTreePane(props: { directory: string; remote?: Remote
     let closedExact = false;
     for (const tab of tabs) {
       if (tab.kind !== 'file') continue;
+      if (desktopScopedTabId('', tab.remote) !== desktopScopedTabId('', props.remote)) continue;
       const tabPath = normalizeDirPath(tab.path);
       if (tabPath === norm || tabPath.startsWith(`${norm}/`)) {
         if (tabPath === norm) closedExact = true;
@@ -586,7 +588,7 @@ export function DesktopFilesTreePane(props: { directory: string; remote?: Remote
   }
 
   async function revealEntry(targetPath: string) {
-    if (isDesktopLocalMachineConnection(app.connection(), desktopState.activeChat()?.remote)) {
+    if (isDesktopLocalMachineConnection(app.connection(), props.remote)) {
       try {
         await native('desktop.revealInFolder', { path: targetPath });
         return;
@@ -862,7 +864,7 @@ export function DesktopFilesTreePane(props: { directory: string; remote?: Remote
         >
           {itemAccessor => {
             const item = () => itemAccessor();
-            const activeFile = () => activeTabs.has(`file:${item().path}`);
+            const activeFile = () => activeTabs.has(desktopScopedTabId(`file:${item().path}`, props.remote));
             return (
               <Button
                 style={{
@@ -920,7 +922,7 @@ export function DesktopFilesTreePane(props: { directory: string; remote?: Remote
             };
             const activeFile = () => {
               const entry = item().entry;
-              return !entry.isDirectory && activeTabs.has(`file:${entry.path}`);
+              return !entry.isDirectory && activeTabs.has(desktopScopedTabId(`file:${entry.path}`, props.remote));
             };
             return (
               <SessionListAnimatedRow

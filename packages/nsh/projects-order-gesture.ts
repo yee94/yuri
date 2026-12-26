@@ -1,4 +1,4 @@
-export type ProjectsOrderGeometry = Map<string, { measure(): Promise<{ pagePosition: { y: number }; bounds: { size: { height: number } } } | null> }>;
+export type ProjectsOrderGeometry = Map<string, { measure(): Promise<{ pagePosition: { y: number; x?: number }; bounds: { size: { height: number; width?: number } } } | null> }>;
 export type ProjectsOrderGesturePhase = 'start' | 'claim' | 'grant' | 'move' | 'activate' | 'release' | 'terminate' | 'cancel' | 'measured' | 'unmeasured' | 'drop' | 'stale';
 type Touch = { identifier: number; pageX: number; pageY: number; touches: readonly { identifier: number }[] };
 
@@ -6,9 +6,9 @@ type Touch = { identifier: number; pageX: number; pageY: number; touches: readon
 export function createProjectsOrderGesture(options: {
   id: string; ids(): string[]; geometry: ProjectsOrderGeometry; current(): boolean; generation(): number;
   offset(value: number): void; horizontal?(value: number): void; claim(): (() => void) | null;
-  commit(over: string): void; started?(): void; audit?(phase: ProjectsOrderGesturePhase): void;
+  commit(over: string): void; started?(): void; audit?(phase: ProjectsOrderGesturePhase): void; grid?: boolean;
 }) {
-  type Gesture = { serial: number; generation: number; ids: string[]; finger: number; x: number; y: number; granted: boolean; activated: boolean; release(): void; measured: Promise<Array<{ id: string; center: number }> | null> };
+  type Gesture = { serial: number; generation: number; ids: string[]; finger: number; x: number; y: number; granted: boolean; activated: boolean; release(): void; measured: Promise<Array<{ id: string; center: number; centerX: number }> | null> };
   let serial = 0, disposed = false, gesture: Gesture | undefined, settling: Gesture | undefined;
   const reset = () => { gesture?.release(); gesture = undefined; options.offset(0); options.horizontal?.(0); };
   const cancel = () => { serial++; if (gesture || settling) options.audit?.('cancel'); settling = undefined; reset(); };
@@ -24,7 +24,7 @@ export function createProjectsOrderGesture(options: {
     const measured = Promise.all(ids.map(async id => {
       const f = await options.geometry.get(id)?.measure();
       if (!f || !Number.isFinite(f.pagePosition.y) || !Number.isFinite(f.bounds.size.height) || f.bounds.size.height <= 0) throw new Error('Unmeasured order row');
-      return { id, center: f.pagePosition.y + f.bounds.size.height / 2 };
+      return { id, center: f.pagePosition.y + f.bounds.size.height / 2, centerX: (f.pagePosition.x ?? 0) + (f.bounds.size.width ?? 0) / 2 };
     })).catch(() => null);
     const v: Gesture = gesture = { serial, generation: options.generation(), ids, finger: e.identifier, x: e.pageX, y: e.pageY, granted: false, activated: false, release, measured };
     void measured.then(frames => { if (valid(v)) options.audit?.(frames ? 'measured' : 'unmeasured'); });
@@ -48,7 +48,8 @@ export function createProjectsOrderGesture(options: {
       if (settling === v) settling = undefined;
       if (!frames || !valid(v) || !member(v)) return options.audit?.('stale');
       const origin = frames.find(f => f.id === options.id); if (!origin) return;
-      const center = origin.center + dy, over = frames.reduce((best, f) => Math.abs(f.center - center) < Math.abs(best.center - center) ? f : best, origin);
+      const distance = (f: typeof origin) => options.grid ? Math.hypot(f.centerX - origin.centerX - (e.pageX - v.x), f.center - origin.center - dy) : Math.abs(f.center - origin.center - dy);
+      const over = frames.reduce((best, f) => distance(f) < distance(best) ? f : best, origin);
       if (over.id !== options.id) { options.audit?.('drop'); options.commit(over.id); }
     });
   }

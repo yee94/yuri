@@ -31,6 +31,7 @@ export interface UsageAnalyticsSummary {
 }
 
 export interface UsageAnalyticsPreviousPeriod {
+  hourly?: Array<Pick<UsageAnalyticsSummary, 'costUsd' | 'totalTokens' | 'sessions' | 'turns'>>;
   costUsd: number;
   totalTokens: number;
   sessions: number;

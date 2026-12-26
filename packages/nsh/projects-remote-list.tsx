@@ -920,7 +920,7 @@ function RemoteProjectEdit(props: { list: RemoteList; entry: RemoteProjectEntry;
       const payload = action === 'upload' ? await pickProjectIcon() : undefined; if ((action === 'upload' && !payload) || !current()) return;
       const res = record(await lane.request(action === 'discover' ? `${route}/discover` : route, action === 'upload' ? 'PUT' : action === 'discover' ? 'POST' : 'DELETE', action === 'upload' ? { dataUrl: payload } : action === 'discover' ? { force: false } : undefined));
       const updated = record(res.project); if (updated.id !== project.remoteProjectId) throw new Error('Remote icon update was not confirmed');
-      const image = parseRemoteProject({ ...project, iconImage: updated.iconImage }).iconImage; if (action === 'remove' ? image !== null : !image) throw new Error('Invalid remote icon receipt');
+      const image = parseRemoteProject({ ...project, iconImage: updated.iconImage ?? null }).iconImage; if (action === 'remove' ? image !== null : !image) throw new Error('Invalid remote icon receipt');
       const write = { image: image ?? null }; setSt('iconWrite', write); await publishIcon(write);
     } catch (error) {
       if (!current()) return;

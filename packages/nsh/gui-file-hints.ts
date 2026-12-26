@@ -32,6 +32,22 @@ export const seedGuiFileWhitelist = (host: string, extensions: readonly string[]
 export function guiFileWhitelisted(host: string, name: string): boolean { revision(); const list = whitelists.get(host); return !!list?.size && [...list].some(ext => matchesExt(name, ext)); }
 /** Replace the Host's authoritative whitelist after GUI plugins finish preloading. */
 export const setGuiFileWhitelist = (host: string, extensions: readonly string[]) => commit(host, normalize(extensions));
+// Remote keys contain a live lease and must never reach persistent storage.
+const remoteOwners = new Map<string, number>();
+export function retainRemoteGuiExtensions(key: string) {
+  remoteOwners.set(key, (remoteOwners.get(key) ?? 0) + 1);
+  return () => {
+    const remaining = (remoteOwners.get(key) ?? 1) - 1;
+    if (remaining) remoteOwners.set(key, remaining);
+    else {
+      remoteOwners.delete(key);
+      if (whitelists.delete(key)) revision.set(revision() + 1);
+    }
+  };
+}
+export function setRemoteGuiExtensions(key: string, extensions: readonly string[]) {
+  if (remoteOwners.has(key)) apply(key, normalize(extensions));
+}
 /** Remove an extension that the real GUI registry rejected (e.g. plugin uninstalled). */
 export function removeGuiFileFromWhitelist(host: string, name: string) {
   const list = whitelists.get(host);

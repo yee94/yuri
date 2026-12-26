@@ -114,6 +114,7 @@ import {
   type DraftStarterRef,
 } from './new-session-ui-helpers';
 import { NativeProjectIcon } from './projects-icon';
+import { configuredProjectIcon } from './projects-presentation';
 import { requestWorktree } from './projects-worktree-form';
 import { bindRemoteRequest, native, query, sessionDraftHost, sessionPath } from './runtime';
 import { compactRemoteHostName } from './desktop-sidebar-model';
@@ -3776,7 +3777,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                   onMouseLeave={() => setPickers('projectHovered', false)}
                 >
                   <If
-                    when={!!selectedProject() && !remoteDraft()}
+                    when={!!selectedProject() || !!remoteDraft()}
                     else={() => (
                       <Icon
                         name={remoteDraft() ? 'computer' : 'folder'}
@@ -3790,12 +3791,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     )}
                   >
                     <NativeProjectIcon
-                      project={selectedProject()!}
+                      project={remoteDraft() ? { ...remoteDraft()!.project, remote: remoteDraft()!.remote } : selectedProject()!}
                       active={true}
                       size={14}
                       fallback={
                         <Icon
-                          name="folder"
+                          name={configuredProjectIcon((remoteDraft()?.project ?? selectedProject())?.icon) ?? 'folder'}
                           size={14}
                           color={
                             pickers.projectHovered() || pickers.projectOpen()
@@ -3893,19 +3894,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                             onMouseEnter={() => setPickers('projectActiveIndex', idx())}
                             onPress={() => selectDraftOption(option())}
                           >
-                            <If
-                              when={option().remote}
-                              else={() => (
-                                <NativeProjectIcon
-                                  project={proj()}
-                                  active={isSelected()}
-                                  size={14}
-                                  fallback={<Icon name="folder" size={14} color={p().mutedForeground} />}
-                                />
-                              )}
-                            >
-                              <Icon name="computer" size={14} color={p().mutedForeground} />
-                            </If>
+                            <NativeProjectIcon
+                              project={{ ...proj(), remote: option().remote?.remote }}
+                              active={pickers.projectOpen()}
+                              size={14}
+                              fallback={<Icon name={configuredProjectIcon(proj().icon) ?? 'folder'} size={14} color={p().mutedForeground} />}
+                            />
                             <View style={{ flex: 1, minWidth: 0, flexDirection: 'column', gap: 1 }}>
                               <Text
                                 style={{

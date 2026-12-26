@@ -1,36 +1,34 @@
-import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { UsageDashboard } from './usage-dashboard';
+import { UsageQuotaGrid } from './usage-quota-grid';
+import { lowQuotaPercent } from './settings-usage-core';
+import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { androidGlass, androidGlassFinish, androidGlassSelectionFill, androidHeaderBlur } from './glass-surface';
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
 import { paneSize } from './wide-layout';
-import { nativeTimeFormat } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
-import { createActive, createKeySet, createPullToRefresh, createScopeLane, createStore, createTimeout } from './kit';
+import { createActive, createPullToRefresh, createScopeLane, createStore, createTimeout } from './kit';
 import { UsageBrandTile } from './usage-brand-mark';
 import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
 import { createHostUsageQuotaCache, loadUsageInsightsCache, readCachedUsageAnalytics, readCachedUsageQuota, usageHostCacheKeyFromLane, writeCachedUsageAnalytics, writeCachedUsageQuota } from './usage-insights-cache';
 import { NativeSheet } from './native-sheet';
+import { NativeSelect } from './native-select';
 import { navigationIconActionClass } from './navigation-actions';
 import { createOuterHeaderCollapse, hasNativeOuterHeaderEdge, OuterHeader, OuterHeaderAction } from './outer-header';
 import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 import { mobileTabHeader, mobileTabHeaderMotion } from '../ui/src/mobile/mobileTabHeaderGeometry';
-import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
-import { formatCompactQuotaValueLabel } from '../ui/src/lib/quota/compactValueLabel';
 import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColorInput } from '../ui/src/lib/usage/seriesColors';
 import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
-import type { UsageWindow } from '../ui/src/types/quota';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { SettingsPageActions, SettingsSheetLoading, settingsPageContent } from './settings-controls';
-import { createUsageQuotaHelpers } from './settings-usage-quota';
-import { usageValueLabel } from './settings-usage-core';
 import {
-  clampUsagePercent, createUsageInsightsController, formatInsightsCompact, formatInsightsCompactOrbCurrency,
+  createUsageInsightsController, formatInsightsCompact, formatInsightsCompactOrbCurrency,
   formatInsightsCurrency, formatInsightsDelta, formatInsightsShare, interpolateUsageHeaderScrollY,
-  magpieRefreshKey, resolveHeatmapGridCell, resolveHeatmapWeekDay, resolveMagpieRefreshTarget, resolveScrubSlotIndex,
+  magpieRefreshKey, resolveHeatmapGridCell, resolveHeatmapWeekDay, resolveScrubSlotIndex,
   resolveUsageSegmentFromOffset, summarizeSeriesShares, usageSegmentOffsetX,
-  type MagpieRefreshTarget, type QuotaCard, type UsageInsightsSegment, type UsageLimitsFilter, type UsageSeriesShare,
+  type MagpieRefreshTarget, type UsageInsightsSegment, type UsageLimitsFilter, type UsageSeriesShare,
 } from './usage-insights-core';
 
 const intlLocale = () => (language() === 'system' ? locale() : language()), androidUsage = platform.os === 'android';
@@ -39,11 +37,6 @@ const iosShadow = (boxShadow: string | undefined): ViewStyle => (platform.os ===
 const linear = (pair: readonly [string, string], angle = '180deg') => `linear-gradient(${angle}, ${pair[0]}, ${pair[1]})`;
 const txt = (size: number, color: string, extra?: TextStyle): TextStyle => ({ fontSize: usageFontSize(size), color, ...extra });
 const TABULAR: TextStyle = { fontVariant: ['tabular-nums'] }, ONE_LINE: TextStyle = { numberOfLines: 1 };
-const quotaHelpers = createUsageQuotaHelpers({
-  t, formatTimeForPreference: (ts, pref, opts) => formatTimeForLocale(ts, pref, intlLocale(), opts),
-  formatDateTimeForPreference: (ts, pref, opts) => new Date(ts).toLocaleString(intlLocale(), { ...opts, hour12: opts.hour ? (pref === '12h' ? true : pref === '24h' ? false : undefined) : opts.hour12 }),
-});
-
 /** Dedicated Usage & Limits palette ported 1:1 from docs/mockups/usage-insights.eficy and .yuri-usage.is-ios. */
 const INSIGHTS_LIGHT = {
   bg: '#f2f2f7', card: '#ffffff', cardBd: 'rgba(15, 23, 42, 0.09)', cardUrgentBd: 'rgba(171, 111, 5, 0.44)', cardShadow: '0 10px 30px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7)',
@@ -72,12 +65,6 @@ const cardSurface = (radius: number, urgent = false): ViewStyle => ({
   ...(platform.os === 'android' || isDesktop() ? {} : { borderCurve: 'continuous' as const, boxShadow: u().cardShadow }),
 });
 const seriesGradient = (input: UsageSeriesColorInput): readonly [string, string] => resolveUsageSeriesSwatch(input, isDark()).gradient;
-const resolveWindowPercent = (win: UsageWindow, mode: 'remaining' | 'usage'): number | null => {
-  const rem = clampUsagePercent(win.remainingPercent), used = clampUsagePercent(win.usedPercent);
-  return mode === 'remaining' ? (rem ?? (used !== null ? 100 - used : null)) : (used ?? (rem !== null ? 100 - rem : null));
-};
-const describeModelWindows = (windows: Record<string, UsageWindow> | undefined, mode: 'remaining' | 'usage', leftLabel: string, usedLabel: string) =>
-  Object.entries(windows ?? {}).map(([k, w]) => { const l = quotaHelpers.formatWindowLabel(w.label || k), p = resolveWindowPercent(w, mode); return p === null ? (w.valueLabel ? `${l} ${w.valueLabel}` : null) : `${l} ${mode === 'remaining' ? leftLabel : usedLabel} ${p}%`; }).filter(Boolean).join(' · ');
 function buildHeatmapWeeks(cells: UsageAnalyticsHeatmapCell[]): Array<Array<UsageAnalyticsHeatmapCell | null>> {
   if (!cells.length) return [];
   const slots: Array<UsageAnalyticsHeatmapCell | null> = [...Array<null>(new Date(`${cells[0].date}T00:00:00Z`).getUTCDay()).fill(null), ...cells];
@@ -116,70 +103,6 @@ const EmptyStateCard = (props: { icon: 'database-2' | 'pulse'; title: string; de
     {props.action}
   </View>
 );
-
-function DualTrackNativeMeter(props: { windowEntry: [string, UsageWindow]; mode: 'remaining' | 'usage'; now: number; wide: () => boolean; reveal: () => number }) {
-  const win = () => props.windowEntry[1], pick = <T,>(w: T, n: T) => (props.wide() ? w : n);
-  const animatedPercent = computed(() => { const v = resolveWindowPercent(win(), props.mode); return v === null ? null : Math.round(v * props.reveal()); });
-  const low = computed(() => (clampUsagePercent(win().remainingPercent) ?? 100) <= 20);
-  const pace = computed(() => { props.now; const w = win(); return w.disablePace ? null : quotaHelpers.calculatePace(clampUsagePercent(w.usedPercent), w.resetAt ?? null, w.windowSeconds ?? null, props.windowEntry[0]); });
-  const resetCountdown = computed(() => {
-    props.now; const w = win();
-    if (w.resetAt) { const s = Math.max(0, Math.round((w.resetAt - props.now) / 1000)); return s > 0 ? quotaHelpers.formatRemainingTime(s) : t('usageInsights.limits.resettingSoon'); }
-    return typeof w.resetAfterSeconds === 'number' && w.resetAfterSeconds > 0 ? quotaHelpers.formatRemainingTime(w.resetAfterSeconds) : (w.resetAfterFormatted ?? null);
-  });
-  const resetClock = computed(() => (win().resetAt ? quotaHelpers.formatQuotaResetLabel(win().resetAt, win().resetAtFormatted, nativeTimeFormat() ?? 'auto') : (win().resetAtFormatted ?? '')));
-  const paceInfo = computed<{ text: string; fg: string; bg: string } | null>(() => {
-    const p = pace(), pal = u();
-    if (!p) return null;
-    if (p.status === 'exhausted') return { text: t('usageInsights.pace.exhausted'), fg: pal.crit, bg: pal.critBg };
-    if (p.status === 'too-fast' || p.status === 'slightly-fast') {
-      let text = t(p.status === 'too-fast' ? 'usageInsights.pace.fast' : 'usageInsights.pace.elevated');
-      const rate = p.elapsedSeconds > 0 ? p.usageRatio / p.elapsedSeconds : 0, toExhaust = rate > 0 ? (1 - p.usageRatio) / rate : Infinity;
-      if (props.wide() && toExhaust < p.remainingSeconds) text = `${text} · ${t('usageInsights.pace.exhaustIn', { time: quotaHelpers.formatRemainingTime(Math.round(toExhaust)) })}`;
-      return { text, ...(p.status === 'too-fast' ? { fg: pal.crit, bg: pal.critBg } : { fg: pal.warn, bg: pal.warnBg }) };
-    }
-    return { text: t('usageInsights.pace.onTrack'), fg: pal.good, bg: pal.goodBg };
-  });
-  const timeFill = computed(() => { const p = pace(); return p ? Math.max(0, Math.min(100, Math.round((props.mode === 'remaining' ? 1 - p.elapsedRatio : p.elapsedRatio) * 100 * props.reveal()))) : null; });
-  const modeShort = () => t(props.mode === 'remaining' ? 'usageInsights.limits.leftShort' : 'usageInsights.limits.usedShort');
-
-  return <View class="min-w-0">
-    <View class="flex-row items-center justify-between" style={{ gap: 6 }}>
-      <Text style={txt(pick(12, 11), u().l2, { flexShrink: 1, minWidth: 0, fontWeight: '600', ...ONE_LINE })}>{quotaHelpers.formatWindowLabel(win().label || props.windowEntry[0])}</Text>
-      <If when={paceInfo()}>{(pi) => pillTag(pi().bg, <Text style={txt(pick(10.5, 10), pi().fg, { fontWeight: '600', ...ONE_LINE })}>{pi().text}</Text>, { flexShrink: 0, paddingHorizontal: pick(7, 6), paddingVertical: pick(2, 1.5) })}</If>
-    </View>
-    <If when={animatedPercent() !== null} else={<View class="flex-row items-baseline" style={{ marginTop: 8, gap: 8 }}><Text style={txt(pick(24, 20), u().l1, { flex: 1, minWidth: 0, fontWeight: '700', ...TABULAR })}>{formatCompactQuotaValueLabel(usageValueLabel(win(), props.mode))}</Text></View>}>
-      <View class="flex-row items-baseline" style={{ marginTop: pick(4, 2) }}>
-        <Text style={txt(pick(34, 24), low() ? u().warn : u().l1, { fontWeight: '700', lineHeight: usageFontSize(pick(36, 26)), ...TABULAR })}>{animatedPercent()}</Text>
-        <Text style={txt(pick(16, 13), low() ? u().warn : u().l1, { fontWeight: '600', marginLeft: 2 })}>%</Text>
-        <Text style={txt(pick(12, 11), u().l2, { flexShrink: 1, marginLeft: pick(6, 4), ...ONE_LINE })}>{modeShort()}{win().valueLabel ? ` · ${formatCompactQuotaValueLabel(win().valueLabel!)}` : ''}</Text>
-      </View>
-      <View class="flex-row items-center" style={{ marginTop: pick(10, 6), gap: pick(9, 0) }}>
-        <If when={props.wide()}><Text style={txt(10.5, u().l3, { width: 26 })}>{modeShort()}</Text></If>
-        <View style={{ flex: 1, height: pick(21, 15) }}>
-          <Canvas accessible={false} style={{ width: '100%', height: pick(21, 15) }} draw={(cx, { width, height }) => {
-            const pal = u(), step = 6.5, tickWidth = 3.5, inset = 3, count = Math.max(1, Math.ceil(width / step)), filled = (animatedPercent() ?? 0) * width / 100;
-            const fill = cx.createLinearGradient(0, 0, Math.max(1, width), 0);
-            fill.addColorStop(0, low() ? pal.crit : pal.accent); fill.addColorStop(1, low() ? pal.warn : pal.accent2);
-            for (let tick = 0; tick < count; tick++) {
-              const x = tick * step, w = Math.min(tickWidth, width - x); if (w <= 0) break;
-              cx.fillStyle = pal.fill2; cx.fillRect(x, inset, w, height - inset * 2);
-              if (filled > x) { cx.fillStyle = fill; cx.fillRect(x, inset, Math.min(filled - x, w), height - inset * 2); }
-            }
-            const time = timeFill();
-            if (time !== null) { cx.fillStyle = pal.l1; cx.beginPath(); cx.roundRect(Math.max(0, Math.min(width - 2, time * width / 100 - 1)), 0, 2, height, 1); cx.fill(); }
-          }} />
-        </View>
-      </View>
-    </If>
-    <If when={!!resetClock() || !!resetCountdown()}>
-      <View class="flex-row flex-wrap items-center" style={{ marginTop: pick(8, 5), columnGap: pick(5, 3), rowGap: 1 }}>
-        <If when={!!resetClock()}><Text style={txt(pick(11.5, 10.5), u().l2, TABULAR)}>{resetClock()}</Text></If>
-        <If when={!!resetCountdown()}><Text style={txt(pick(11.5, 10.5), u().l3, TABULAR)}>{resetClock() ? '· ' : ''}{resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown() : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}</Text></If>
-      </View>
-    </If>
-  </View>;
-}
 
 type ChartSeries = UsageSeriesShare & { gradient: readonly [string, string] };
 type CanvasContext = Parameters<Parameters<typeof Canvas>[0]['draw']>[0];
@@ -227,7 +150,7 @@ function SpendBarPlot(props: { buckets: () => UsageAnalyticsBucket[]; series: ()
   return <If when={visibleBuckets().length > 0 && maxVal() > 0} else={<NoticeBox kind="dashed" height={SPEND_PLOT_HEIGHT} text={t('usageInsights.empty.noRangeData')} />}>
     <View>
       <View class="flex-row">
-        <View testID="usage-insights-spend-plot" accessibilityLabel={t('usageInsights.cards.spendAndTokens')} panActivation={visibleBuckets().length > 0 ? { activeOffsetX: 6, failOffsetY: 10 } : undefined} onTouchStart={pan.onTouchStart} {...pan.panHandlers} onLayout={(e) => setPlot('width', e.bounds.size.width)} onPress={pan.onPress} style={{ flex: 1, height: SPEND_PLOT_HEIGHT, position: 'relative' }}>
+        <View testID="usage-insights-breakdown-plot" accessibilityLabel={t('usageInsights.cards.spendAndTokens')} panActivation={visibleBuckets().length > 0 ? { activeOffsetX: 6, failOffsetY: 10 } : undefined} onTouchStart={pan.onTouchStart} {...pan.panHandlers} onLayout={(e) => setPlot('width', e.bounds.size.width)} onPress={pan.onPress} style={{ flex: 1, height: SPEND_PLOT_HEIGHT, position: 'relative' }}>
           <Each of={[0, 0.5, 1] as const} key={f => f}>{(f) => <View accessible={false} style={{ position: 'absolute', left: 0, right: 0, top: Math.min(SPEND_PLOT_HEIGHT - 0.5, SPEND_PLOT_HEIGHT * f()), borderTopWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, pointerEvents: 'none' }} />}</Each>
           <View class="flex-row items-end" style={{ height: SPEND_PLOT_HEIGHT, gap: barGap(), pointerEvents: 'none' }}>
             <Each of={visibleBuckets()} key={b => b.ts}>{(bucket) => {
@@ -347,67 +270,6 @@ function UsageFilterSheet(props: {
   </NativeSheet>;
 }
 
-function QuotaLimitCard(props: {
-  card: () => QuotaCard; expanded: () => boolean; onToggleExpanded: () => void; mode: () => 'remaining' | 'usage'; now: () => number;
-  wide: () => boolean; reveal: () => number; isBusy: (t: MagpieRefreshTarget | null) => boolean; canRun: () => boolean; canSpin: () => boolean; onRefresh: (t: MagpieRefreshTarget) => void;
-}) {
-  const wide = props.wide, card = props.card, pick = <T,>(w: T, n: T) => (wide() ? w : n);
-  const models = computed(() => card().models), accountCount = computed(() => card().rows.filter((r) => r.account).length);
-  const sourceLabel = computed(() => [card().isMagpie ? 'Magpie' : null, accountCount() > 1 ? t('usageInsights.limits.accountCount', { count: accountCount() }) : null].filter(Boolean).join(' · '));
-  const updated = () => formatTimeForLocale(card().result.fetchedAt, nativeTimeFormat() ?? 'auto', intlLocale(), { fallback: '' }), cardTarget = computed(() => resolveMagpieRefreshTarget(card().result));
-  const showAccountRefresh = computed(() => card().isMagpie && accountCount() > 1 && card().rows.some((r) => r.account && Boolean(resolveMagpieRefreshTarget(card().result, r))));
-  const refreshBtn = (testID: () => string, label: () => string, target: () => MagpieRefreshTarget | null, size: number, iconSize: number) => {
-    const busy = computed(() => props.isBusy(target()));
-    return <Button testID={testID()} accessibilityLabel={label()} class="items-center justify-center disabled:opacity-45" style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: u().fill, flexShrink: 0 }} disabled={!props.canRun() || !target() || busy()} onPress={() => { const t = target(); if (t) props.onRefresh(t); }}><View class={busy() && props.canSpin() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'refresh'} size={iconSize} color={u().l2} /></View></Button>;
-  };
-
-  return <View testID={`usage-insights-limit-card-${card().id}`} style={{ ...cardSurface(24, card().hasLowQuota), ...(card().hasLowQuota ? { backgroundImage: u().urgentWash } : {}), width: pick('49%', '100%'), overflow: 'hidden' }}>
-    <View style={{ paddingVertical: pick(18, 16), paddingHorizontal: pick(20, 16), gap: pick(18, 12) }}>
-      <View class="flex-row" style={{ alignItems: pick('flex-start', 'center'), gap: pick(12, 10) }}>
-        <UsageBrandTile providerID={card().id} size={38} dark={isDark()} ink={u().l1} border={u().cardBd} />
-        <View class="flex-1 min-w-0">
-          <Text style={txt(pick(15, 14), u().l1, { fontWeight: '700', ...ONE_LINE })}>{card().result.providerName}</Text>
-          <View class="flex-row flex-wrap items-center" style={{ marginTop: pick(4, 2), columnGap: 6, rowGap: 3 }}>
-            <If when={!!sourceLabel()}><Text style={txt(pick(11.5, 11), u().l2)}>{sourceLabel()}</Text></If>
-            <If when={card().result.fetchedAt > 0 && !!updated()}><View class="flex-row items-center" style={{ gap: 4 }}><Icon name="time" size={11} color={u().l3} /><Text style={txt(11, u().l3)}>{t('usageInsights.status.updatedAt', { time: updated() })}</Text></View></If>
-            <If when={models().length > 0}><Button class="flex-row items-center" style={{ height: pick(20, 18), paddingHorizontal: pick(7, 6), borderRadius: 6, backgroundColor: u().fill, gap: 2 }} accessibilityState={{ expanded: props.expanded() }} onPress={props.onToggleExpanded}><Text style={txt(pick(11, 10.5), u().accentText, { fontWeight: '600' })}>{props.expanded() ? t('usageInsights.limits.collapse') : t('usageInsights.limits.viewModels', { count: models().length })}</Text><Icon name={props.expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={12} color={u().accentText} /></Button></If>
-          </View>
-        </View>
-        <If when={Boolean(cardTarget()) && !showAccountRefresh()}>{refreshBtn(() => `usage-insights-limit-refresh-${card().id}`, () => t('usageInsights.actions.refreshProvider', { provider: card().result.providerName }), cardTarget, 30, 15)}</If>
-      </View>
-      <If when={card().rows.length === 0}><NoticeBox kind={!card().result.ok ? 'error' : 'dashed'} text={!card().result.ok ? (card().result.error || t('usageInsights.limits.fetchFailed')) : t('usageInsights.limits.noActiveWindow')} /></If>
-      <If when={card().rows.length > 0}>
-        <View style={{ gap: pick(18, 12) }}>
-          <Each of={card().rows} key={(row, i) => `${row.id}:${i}`}>{(row, index) => {
-            const name = () => row().name || row().user || row().id, user = () => (row().user && row().user !== name() ? row().user : ''), acctTarget = computed(() => (showAccountRefresh() ? resolveMagpieRefreshTarget(card().result, row()) : null));
-            return <View style={{ gap: 12, ...(index() > 0 ? { borderTopWidth: 1, borderTopColor: u().sep, paddingTop: pick(16, 12) } : {}) }}>
-              <If when={row().account}>
-                <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-                  <View class="flex-1 min-w-0 flex-row flex-wrap items-center" style={{ columnGap: 8, rowGap: 4 }}>
-                    <Text style={txt(13, u().l1, { fontWeight: '600' })}>{name()}</Text>
-                    <If when={!!user()}><Text style={txt(11.5, u().l2)}>{user()}</Text></If>
-                    <If when={!!row().plan && row().plan !== name()}>{pillTag(u().fill2, <Text style={txt(10, u().l2, { fontWeight: '600' })}>{row().plan}</Text>, { height: 17, paddingHorizontal: 7, justifyContent: 'center' })}</If>
-                    <If when={row().stale}><Text style={txt(11.5, u().l2)}>{t('settings.usage.magpie.cached')}</Text></If>
-                  </View>
-                  <If when={!!acctTarget()}>{refreshBtn(() => `usage-insights-limit-refresh-${card().id}-${row().id}`, () => t('usageInsights.actions.refreshAccount', { account: name() }), acctTarget, 26, 13)}</If>
-                </View>
-              </If>
-              <If when={!!row().error}><NoticeBox kind="error" text={t('usageInsights.limits.fetchFailed')} /></If>
-              <If when={row().windows.length > 0}><View class="flex-row flex-wrap justify-between" style={{ rowGap: pick(18, 12) }}><Each of={row().windows} key={entry => entry[0]}>{(entry) => <View style={{ width: row().windows.length === 1 ? '100%' : '47.5%' }}><DualTrackNativeMeter windowEntry={entry()} mode={props.mode()} now={props.now()} wide={wide} reveal={props.reveal} /></View>}</Each></View></If>
-              <If when={row().windows.length === 0 && !row().error}><NoticeBox kind="dashed" text={t('usageInsights.limits.noActiveWindow')} /></If>
-            </View>;
-          }}</Each>
-        </View>
-      </If>
-    </View>
-    <If when={models().length > 0 && props.expanded()}>
-      <View style={{ borderTopWidth: 0.5, borderTopColor: u().sep, backgroundColor: u().fill, paddingTop: pick(10, 8), paddingHorizontal: pick(20, 14), paddingBottom: pick(12, 10), gap: pick(7, 6) }}>
-        <Each of={models().slice(0, 8)} key={m => m[0]}>{(model) => <View class="flex-row flex-wrap items-center justify-between" style={{ gap: 10 }}><Text style={txt(12, u().l1, { fontWeight: '600' })}>{model()[0]}</Text><Text style={txt(11.5, u().l2, TABULAR)}>{describeModelWindows(model()[1].windows, props.mode(), t('usageInsights.limits.leftShort'), t('usageInsights.limits.usedShort'))}</Text></View>}</Each>
-      </View>
-    </If>
-  </View>;
-}
-
 const SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'], LIMIT_MODES = ['remaining', 'usage'] as const, RANGES = ['today', '7d', '30d', '90d'] as const, BREAKDOWN_KEYS = ['provider', 'model', 'project'] as const;
 const RANGE_KEYS = { today: 'usageInsights.range.today', '7d': 'usageInsights.range.7d', '30d': 'usageInsights.range.30d', '90d': 'usageInsights.range.90d' } as const;
 const GROUP_KEYS = { total: 'usageInsights.groupBy.total', provider: 'usageInsights.groupBy.provider', model: 'usageInsights.groupBy.model', project: 'usageInsights.groupBy.project' } as const;
@@ -424,12 +286,12 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     directory: props.directory, identityKey: hostKey ?? undefined, defaultCurrency: untracked(usageDisplayCurrency), initialRange: 'today',
     cache: { readAnalytics: (k) => readCachedUsageAnalytics(hostKey, k), writeAnalytics: (k, d) => writeCachedUsageAnalytics(hostKey, k, d), readQuota: () => readCachedUsageQuota(hostKey), writeQuota: (q) => writeCachedUsageQuota(hostKey, q), quota: quotaCache },
   });
-  const s = owner.store, expandedProviders = createKeySet<string>();
+  const s = owner.store;
   void loadUsageInsightsCache(hostKey).then(() => owner.seedFromCache());
   effect(() => { const next = usageDisplayCurrency(); untracked(() => owner.setCurrency(next)); });
 
   const initialWindowWidth = typeof windowSize === 'function' ? paneSize().width : 0, initialSeg = owner.state().segment;
-  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, pagerSettleSeq: 0, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false });
+  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, pagerSettleSeq: 0, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, breakdownOpen: false, tokenDetailsOpen: false, filtersOpen: false });
   const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth)), revealTimer = createTimeout();
   let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth), programmaticTarget: UsageInsightsSegment | null = null;
 
@@ -456,7 +318,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const headerMotion = computed(() => mobileTabHeaderMotion(headerCollapse.progress(), reduceMotion())), quotaRefreshing = computed(() => s.usage().refreshing), refreshDisabled = () => !lane.current() || quotaRefreshing();
   const lowQuotaCount = computed(() => s.quotaCards().filter((c) => c.hasLowQuota).length), magpieCount = computed(() => s.quotaCards().filter((c) => c.isMagpie).length);
   const visibleQuotaCards = computed(() => (s.limitsFilter() === 'low' ? s.quotaCards().filter((c) => c.hasLowQuota) : s.limitsFilter() === 'magpie' ? s.quotaCards().filter((c) => c.isMagpie) : s.quotaCards()));
-  const limitFilters = computed((): Array<{ id: UsageLimitsFilter; label: string; count: number }> => [{ id: 'all', label: t('usageInsights.limits.filterAll'), count: s.quotaCards().length }, { id: 'low', label: t('usageInsights.limits.filterLow'), count: lowQuotaCount() }, ...(magpieCount() > 0 ? [{ id: 'magpie' as const, label: 'Magpie', count: magpieCount() }] : [])]);
+  const limitFilters = computed((): Array<{ id: UsageLimitsFilter; label: string; count: number }> => [{ id: 'all', label: t('usageInsights.limits.filterAll'), count: s.quotaCards().length }, { id: 'low', label: t('usageInsights.limits.filterLow', { percent: lowQuotaPercent(s.usage().settings?.usageLowQuotaPercent) }), count: lowQuotaCount() }, ...(magpieCount() > 0 ? [{ id: 'magpie' as const, label: 'Magpie', count: magpieCount() }] : [])]);
 
   const hasIos26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const segTopPadding = () => (isRootTab() ? Math.max(0, outerHeaderContentTop(props.topInset) - outerHeaderHeight(props.topInset)) : Math.max(8, settingsPageContent().paddingTop));
@@ -531,6 +393,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           <Each of={SEGMENTS} key={seg => seg}>{(seg) => {
             const active = computed(() => s.segment() === seg()), highlighted = computed(() => ui.visualSegment() === seg()), fallback = computed(() => segThumbWidth() <= 0 && active());
             return <Button testID={visible() ? `usage-insights-tab-${seg()}` : undefined} class="flex-1 flex-row items-center justify-center" style={{ height: 32, borderRadius: 16, gap: 5, backgroundColor: fallback() ? u().segThumb : 'transparent', borderWidth: fallback() ? 0.5 : 0, borderColor: fallback() ? u().segThumbBd : 'transparent', ...iosShadow(fallback() ? u().segThumbShadow : undefined) }} accessibilityState={{ selected: active() }} onPress={() => selectSegment(seg())}>
+              <Icon name={seg()==='overview'?'bar-chart-2':'dashboard-3'} size={16} color={highlighted()?u().l1:u().l2}/>
               <Text style={txt(14, highlighted() ? u().l1 : u().l2, { fontWeight: highlighted() ? '600' : '500' })}>{t(seg() === 'overview' ? 'usageInsights.tabs.overview' : 'usageInsights.tabs.limits')}</Text>
               <If when={seg() === 'limits' && s.hasUnreadLowQuota()}><View testID={visible() ? 'usage-insights-unread-quota' : undefined} accessible={false} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: u().warn }} /></If>
             </Button>;
@@ -538,9 +401,10 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </View>
     </View>;
   };
+  const dragging = signal(false);
   const tabPane = (tab: UsageInsightsSegment, testID: string, gap: () => number, onScrollY: (y: number) => void, children: JSX.Element) => (
     <View style={{ width: ui.pagerWidth() > 0 ? ui.pagerWidth() : undefined, flex: ui.pagerWidth() > 0 ? undefined : 1, height: '100%' }}>
-      <Scroll testID={testID} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
+      <Scroll scrollable={!dragging()} testID={testID} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
         {androidUsage ? segmentBar(tab) : null}
         <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', gap: gap(), ...entranceStyle() }}>{children}</View>
       </Scroll>
@@ -559,7 +423,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       {segmentBar()}
     </View></If>
 
-    <Scroll testID="usage-insights-pager" ref={(node) => { pagerScroll = node; }} horizontal pagingEnabled bounces={isRootTab()} scrollbar={false} scrollsToTop={false} contentOffset={{ x: usageSegmentOffsetX(initialSeg, initialWindowWidth), y: 0 }} scrollValue={pagerScrollX} scrollEventThrottle={16} class="flex-1" style={{ marginTop: -topChromeHeight() }}
+    <Scroll scrollable={!dragging()} testID="usage-insights-pager" ref={(node) => { pagerScroll = node; }} horizontal pagingEnabled bounces={isRootTab()} scrollbar={false} scrollsToTop={false} contentOffset={{ x: usageSegmentOffsetX(initialSeg, initialWindowWidth), y: 0 }} scrollValue={pagerScrollX} scrollEventThrottle={16} class="flex-1" style={{ marginTop: -topChromeHeight() }}
       onLayout={(e) => { if (e.bounds.size.height > 0) setUi('pagerHeight', e.bounds.size.height); const w = e.bounds.size.width; if (w <= 0 || w === ui.pagerWidth()) return; setUi('pagerWidth', w); const x = usageSegmentOffsetX(s.segment(), w); pagerScroll?.scrollTo({ x, animated: false }); snapPager(x); }}
       onScrollDragStart={() => { programmaticTarget = null; }}
       onScroll={(e) => { lastPagerX = e.offset.x; syncHeaderCollapse(lastPagerX); if (programmaticTarget === null && ui.pagerWidth() > 0) setUi('visualSegment', resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth())); }}
@@ -581,14 +445,51 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           <If when={s.analytics()?.meta.emptyReason === 'no_opencode_db'}><EmptyStateCard icon="database-2" title={t('usageInsights.empty.noDbTitle')} description={t('usageInsights.empty.noDbDescription')} radius={28} /></If>
 
           <If when={!!s.analytics() && s.analytics()!.meta.emptyReason !== 'no_opencode_db'}>
-            <View testID="usage-insights-hero" style={{ ...cardSurface(28), backgroundImage: u().heroWash, paddingTop: 18, paddingHorizontal: 18, paddingBottom: 14, gap: 14 }}>
-              <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
-                <Text style={txt(13.5, u().l2, { flexShrink: 1, fontWeight: '600', ...ONE_LINE })}>{selectedBucket() ? selectedBucket()!.label : t('usageInsights.cards.spendAndTokens')}</Text>
-                <PillGroup items={RANGES} value={() => s.range() as (typeof RANGES)[number]} label={rangeLabel} testID={(r) => `usage-insights-range-${r}`} onChange={(r) => { owner.setRange(r); triggerEntrance(); }} />
-              </View>
+            <View class="flex-row items-center justify-between gap-2">
+              <Scroll horizontal scrollbar={false} bounces={false} style={{flexShrink:1}}><PillGroup items={RANGES} compact height={27} px={8} value={() => s.range() as (typeof RANGES)[number]} label={rangeLabel} testID={r=>`usage-insights-range-${r}`} onChange={r=>{owner.setRange(r);triggerEntrance();}} /></Scroll>
+              <NativeSelect testID="usage-insights-select-currency" accessibilityLabel={t('usageInsights.filters.currency')}
+                value={s.currency()} items={[{ value: 'CNY', title: 'CNY ¥' }, { value: 'USD', title: 'USD $' }]}
+                onChange={({ value }) => { if (value === 'CNY' || value === 'USD') setUsageDisplayCurrency(value); }}
+                trigger={<View class="flex-row items-center gap-1 rounded-xl bg-muted px-3 py-2">
+                  <Text class="text-xs text-foreground">{s.currency() === 'CNY' ? 'CNY ¥' : 'USD $'}</Text>
+                  <Icon name="arrow-down-s" size={14}/>
+                </View>}/>
+            </View>
+            <View class="flex-row gap-2">
+              <Each of={['provider','project'] as const} key={k=>k}>{k=>{
+                const provider = k() === 'provider';
+                const selected = provider ? s.provider : s.project;
+                const all = () => t(provider ? 'usageInsights.filters.allProviders' : 'usageInsights.filters.allProjects');
+                const items = computed(() => {
+                  const options = s.analytics()?.availableFilters;
+                  const choices = provider ? options?.providers.map(p => ({ value: p.id, title: p.label }))
+                    : options?.projects.map(p => ({ value: p.dir, title: p.label }));
+                  return [{ value: '', title: all() }, ...(choices ?? [])];
+                });
+                const brand = (id: string, size: number) => <UsageBrandTile providerID={id} size={size} dark={isDark()} ink={u().l1} border={u().cardBd}/>;
+                return <NativeSelect class="flex-1 min-w-0" testID={`usage-insights-select-${k()}`}
+                  accessibilityLabel={t(provider ? 'usageInsights.filters.provider' : 'usageInsights.filters.project')}
+                  value={selected() ?? ''} items={items()} onChange={({value}) => (provider ? owner.setProvider : owner.setProject)(value || null)}
+                  trigger={<View class="flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2">
+                    <If when={provider ? selected() : null}>{id => brand(id(), 20)}</If>
+                    <Text class="flex-1 text-xs text-foreground" style={ONE_LINE}>{activeFilters().find(x=>x.key===k())?.label ?? all()}</Text>
+                    <Icon name="arrow-down-s" size={14}/>
+                  </View>}
+                  renderItem={item => <View class="flex-1 flex-row items-center gap-2">
+                    <If when={provider ? item.value : null} else={<Icon name={item.value ? 'folder-3' : 'stack'} size={18}/>}>{id => brand(id(), 24)}</If>
+                    <Text class="flex-1 text-foreground">{item.title}</Text>
+                    <If when={item.value === (selected() ?? '')}><Icon name="check" size={18}/></If>
+                  </View>}/>;
+              }}</Each>
+            </View>
+            <UsageDashboard owner={owner} data={()=>s.analytics()!} width={ui.pagerWidth()-28}/>
+            <Button class="flex-row items-center gap-2 self-start py-1" accessibilityState={{expanded:ui.breakdownOpen()}} onPress={()=>setUi('breakdownOpen',!ui.breakdownOpen())}><Text class="text-sm text-muted-foreground">{t('usageInsights.cards.breakdown')}</Text><Icon name={ui.breakdownOpen()?'arrow-up-s':'arrow-down-s'} size={15}/></Button>
+            <If when={ui.breakdownOpen()}>
+            <View style={{ ...cardSurface(22), padding: 16, gap: 14 }}>
+              <Text class="text-sm text-muted-foreground">{selectedBucket()?.label??t('usageInsights.cards.spendAndTokens')}</Text>
               <View style={{ gap: 7 }}>
                 <View class="flex-row items-end justify-between" style={{ gap: 8 }}>
-                  <Text testID="usage-insights-hero-spend" style={{ flex: 1, minWidth: 0, fontSize: usageFontSize(wide() ? 46 : 40), fontWeight: '700', letterSpacing: androidUsage ? 0 : -1.2, lineHeight: usageFontSize(wide() ? 50 : 44), color: u().l1, fontVariant: ['tabular-nums'] }}>{formatCost(tokenStats().costUsd)}</Text>
+                  <Text testID="usage-insights-breakdown-spend" style={{ flex: 1, minWidth: 0, fontSize: usageFontSize(wide() ? 46 : 40), fontWeight: '700', letterSpacing: androidUsage ? 0 : -1.2, lineHeight: usageFontSize(wide() ? 50 : 44), color: u().l1, fontVariant: ['tabular-nums'] }}>{formatCost(tokenStats().costUsd)}</Text>
                   <If when={!!selectedBucket()}><Button style={{ paddingBottom: 7, flexShrink: 0 }} onPress={() => setUi('selectedBucketTs', null)}><Text style={txt(12.5, u().accentText, { fontWeight: '600' })}>{t('usageInsights.actions.showTotal')}</Text></Button></If>
                 </View>
                 <View class="flex-row flex-wrap items-center" style={{ gap: 8 }}>
@@ -620,10 +521,6 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               </If>
             </View>
 
-            <View testID="usage-insights-heatmap" style={{ ...cardSurface(28), backgroundImage: u().heatWash, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 14 }}>
-              <YearHeatmap cells={() => s.analytics()?.heatmap ?? []} activeDays={() => s.analytics()?.summary.activeDays ?? 0} streak={() => s.analytics()?.summary.currentStreakDays ?? 0} formatCost={formatCost} />
-            </View>
-
             <View testID="usage-insights-breakdown" style={{ ...cardSurface(28), paddingTop: 16, paddingHorizontal: 16, paddingBottom: 6, gap: 6 }}>
               <View class="flex-row items-center justify-between" style={{ gap: 8, marginBottom: 2 }}>
                 <Text style={txt(16, u().l1, { flexShrink: 1, fontWeight: '700', ...ONE_LINE })}>{t('usageInsights.cards.breakdown')}</Text>
@@ -645,6 +542,10 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                 </View>
               </If>
             </View>
+            </If>
+            <View testID="usage-insights-heatmap" style={{ ...cardSurface(22), padding: 16 }}>
+              <YearHeatmap cells={() => s.analytics()?.heatmap ?? []} activeDays={() => s.analytics()?.summary.activeDays ?? 0} streak={() => s.analytics()?.summary.currentStreakDays ?? 0} formatCost={formatCost} />
+            </View>
           </If>
         </>)}
 
@@ -652,10 +553,6 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           <View class="flex-row items-center justify-between" style={{ gap: 8 }}>
             <Scroll horizontal bounces={false} scrollbar={false} scrollsToTop={false} style={{ flexShrink: 1 }}>
               <View class="flex-row items-center" style={{ gap: 6 }}>
-                <If when={wide()}>
-                  {pillTag(u().fill, <><Icon name="dashboard-3" size={13} color={u().l2} /><Text style={txt(12, u().l2)}>{t('usageInsights.limits.connectedCount', { count: s.quotaCards().length })}</Text></>, { height: 28, paddingHorizontal: 10, gap: 6 })}
-                  <If when={lowQuotaCount() > 0}>{pillTag(u().warnBg, <><View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().warn }} /><Text style={txt(12, u().warn)}>{t('usageInsights.limits.lowBanner', { count: lowQuotaCount() })}</Text></>, { height: 28, paddingHorizontal: 10, gap: 6 })}</If>
-                </If>
                 <PillGroup items={limitFilters().map((f) => f.id)} value={s.limitsFilter} label={(id) => limitFilters().find((f) => f.id === id)?.label ?? id} onChange={(id) => owner.setLimitsFilter(id)} compact height={wide() ? 24 : 26} px={wide() ? 9 : 8} trackBg="fill" badge={(id) => (!wide() ? { count: limitFilters().find((f) => f.id === id)?.count ?? 0, warn: id === 'low' } : null)} />
               </View>
             </Scroll>
@@ -669,10 +566,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           <If when={s.quotaCards().length > 0 && visibleQuotaCards().length === 0}><View class="items-center justify-center" style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 40, paddingHorizontal: 24 }}><Text style={txt(12, u().l2)}>{t('usageInsights.limits.filterEmpty')}</Text></View></If>
 
           {/* Quota cards follow the saved header usage order. */}
-          <View class="flex-row flex-wrap justify-between items-start" style={{ rowGap: wide() ? 12 : 10 }}>
-            <Each of={visibleQuotaCards()} key={c => c.id}>{(card) => <QuotaLimitCard card={card} expanded={() => expandedProviders.has(card().id)} onToggleExpanded={() => expandedProviders.toggle(card().id)} mode={s.limitsDisplayMode} now={() => s.usage().now} wide={wide} reveal={ui.entranceProgress} isBusy={isMagpieBusy} canRun={lane.current} canSpin={() => pageActive() && s.segment() === 'limits' && !reduceMotion()} onRefresh={(target) => { void refreshMagpieItem(target); }} />}</Each>
-          </View>
-          <View class="flex-row items-start" style={{ paddingVertical: 2, paddingHorizontal: 4, gap: 8 }}><View style={{ marginTop: 2 }}><Icon name="information" size={13} color={u().l3} /></View><Text style={txt(wide() ? 11.5 : 11, u().l3, { flex: 1, lineHeight: usageFontSize(17) })}>{t('usageInsights.limits.footnoteMarker')}</Text></View>
+          <UsageQuotaGrid dragging={dragging} owner={owner} cards={visibleQuotaCards} width={ui.pagerWidth()-28} active={pageActive() && s.segment()==='limits' && lane.current()} refresh={target=>{void refreshMagpieItem(target);}}/>
         </>)}
       </View>
     </Scroll>

@@ -6,7 +6,7 @@ import doubao from './assets/model-icons/doubao.svg';
 import anthropic from './assets/provider-logos/anthropic.svg';
 import deepseek from './assets/provider-logos/deepseek.svg';
 import copilot from './assets/provider-logos/github-copilot.svg';
-import google from './assets/provider-logos/google.svg';
+import google from './assets/model-icons/gemini.png';
 import magpie from './assets/provider-logos/magpie.svg';
 import openai from './assets/provider-logos/openai.svg';
 import openrouter from './assets/provider-logos/openrouter.svg';

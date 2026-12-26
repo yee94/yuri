@@ -245,6 +245,8 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
   if (kind === 'btw') return null;
 
   if (kind === 'file') {
+    const remote = sanitizeRemoteTarget(r.remote);
+    if (r.remote != null && !remote) return null;
     const path = typeof r.path === 'string' && r.path.trim() ? r.path : '';
     if (!path) return null;
     const directory = typeof r.directory === 'string' ? r.directory : '';
@@ -266,6 +268,7 @@ function sanitizePersistedContextTab(raw: unknown): DesktopContextTab | null {
       title,
       directory,
       path,
+      remote,
       targetLine,
       targetColumn,
     });
@@ -2098,7 +2101,15 @@ function sameDesktopContextTab(a: DesktopContextTab, b: DesktopContextTab): bool
   return false;
 }
 
+export function desktopScopedTabId(id: string, remote?: RemoteRuntimeTarget): string {
+  if (!remote) return id;
+  const prefix = `remote:${JSON.stringify([remote.hubId, remote.hostId, remote.instanceId])}:`;
+  return id.startsWith(prefix) ? id : prefix + id;
+}
+
 export function desktopOpenContextTab(tab: DesktopContextTab) {
+  const remote = tab.kind === 'chat' ? tab.target.remote : tab.kind === 'file' || tab.kind === 'diff' ? tab.remote : undefined;
+  if (remote) tab = { ...tab, id: desktopScopedTabId(tab.id, remote) };
   const prev = setDesktopState.peek();
   const existing = prev.contextTabs;
   const index = existing.findIndex(item => item.id === tab.id);

@@ -27,6 +27,7 @@ import {
   type RemoteTaskSourceInput,
 } from './desktop-sidebar-model';
 import { desktopPalette } from './desktop-theme';
+import { resolveProjectAccentColor } from './settings-projects-core';
 import { showNativeConfirm } from './confirm-dialog';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -509,23 +510,21 @@ export function buildRemoteSessionChatTarget(
   };
 }
 
+function refreshedRemoteTarget(remote: RemoteRuntimeTarget | undefined, meta: RemoteCatalogMeta | null | undefined) {
+  if (!remote || !meta?.supported || !meta.hubId || meta.hubId !== remote.hubId) return null;
+  const host = meta.hosts.find(item => item.id === remote.hostId);
+  if (!host || host.state !== 'connected' || host.available === false || host.instanceId !== remote.instanceId) return null;
+  const scopeGeneration = host.scopeGeneration?.trim();
+  return scopeGeneration && scopeGeneration !== remote.scopeGeneration ? { ...remote, scopeGeneration } : null;
+}
+
 export function reconcileActiveRemoteChatScope(
   activeChat: ChatTarget | null,
   meta: RemoteCatalogMeta | null | undefined,
 ): ChatTarget | null {
   if (!activeChat || activeChat.kind !== 'session' || !activeChat.remote) return null;
-  if (!meta?.supported || !meta.hubId || meta.hubId !== activeChat.remote.hubId) return null;
-  const host = meta.hosts.find(item => item.id === activeChat.remote!.hostId);
-  if (!host || host.state !== 'connected' || host.available === false) return null;
-  if (!host.instanceId || host.instanceId !== activeChat.remote.instanceId) return null;
-  const nextScope = typeof host.scopeGeneration === 'string' ? host.scopeGeneration.trim() : '';
-  if (!nextScope || nextScope === activeChat.remote.scopeGeneration) return null;
-  const nextRemote: RemoteRuntimeTarget = {
-    hubId: activeChat.remote.hubId,
-    hostId: activeChat.remote.hostId,
-    instanceId: activeChat.remote.instanceId,
-    scopeGeneration: nextScope,
-  };
+  const nextRemote = refreshedRemoteTarget(activeChat.remote, meta);
+  if (!nextRemote) return null;
   return {
     ...activeChat,
     remote: nextRemote,
@@ -561,15 +560,7 @@ export function remoteProjectIconColor(key: string | null | undefined): string {
   const p = desktopPalette();
   if (!key) return p.mutedForeground;
   const colors = nativeWebThemeForVariant(nativeAppearance.current(), (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()))?.colors;
-  if (colors) {
-    if (key === 'keyword' || key === 'string' || key === 'number' || key === 'type' || key === 'comment') {
-      return colors.syntax.base[key];
-    }
-    if (key === 'constant') return colors.syntax.tokens?.constant ?? p.mutedForeground;
-    if (key === 'error' || key === 'success') return colors.status[key];
-    if (key === 'primary') return colors.primary.base;
-  }
-  return key === 'error' ? p.error : key === 'success' ? p.success : key === 'primary' ? p.primary : p.mutedForeground;
+  return resolveProjectAccentColor(key, colors, p);
 }
 
 export type RemoteSidebarStatusProjection = Readonly<{
@@ -818,6 +809,24 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         desktopState.activeChat.set(next);
       }
     });
+  });
+
+  effect(() => {
+    const meta = catalogMeta();
+    if (!meta?.supported) return;
+    const tabs = desktopState.contextTabs();
+    const next = tabs.map(tab => {
+      if (tab.kind === 'chat') {
+        const target = reconcileActiveRemoteChatScope(tab.target, meta);
+        return target ? { ...tab, target } : tab;
+      }
+      if (tab.kind !== 'file' && tab.kind !== 'diff') return tab;
+      const remote = refreshedRemoteTarget(tab.remote, meta);
+      if (!remote) return tab;
+      if (tab.kind === 'diff' && tab.turnSource) return { ...tab, remote, turnSource: { ...tab.turnSource, remote } };
+      return { ...tab, remote };
+    });
+    if (next.some((tab, i) => tab !== tabs[i])) desktopState.contextTabs.set(next);
   });
 
   cleanup(() => {
@@ -1530,20 +1539,20 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     enqueuePersist();
   }
 
-  function renderProjectBadge(entry: RemoteProjectEntry, size = 14) {
-    const iconImage = entry.project.iconImage;
-    const remote = entry.target;
-    const iconMark =
-      iconImage && remote ? { id: entry.project.remoteProjectId, iconImage, remote } : undefined;
-    const fallbackIcon =
-      configuredProjectIcon(entry.project.icon ?? undefined) ??
-      (getWorkspacePaths(entry.project).length > 1 ? 'folders' : 'folder-open');
+  function renderProjectBadge(entry: () => RemoteProjectEntry, size = 14) {
+    const iconMark = computed(() => {
+      const { project, target } = entry();
+      return project.iconImage && target ? { id: project.remoteProjectId, iconImage: project.iconImage, remote: target } : undefined;
+    });
+    const fallbackIcon = () =>
+      configuredProjectIcon(entry().project.icon ?? undefined) ??
+      (getWorkspacePaths(entry().project).length > 1 ? 'folders' : 'folder-open');
     return (
       <NativeProjectIcon
-        project={iconMark}
-        active={alive()}
+        project={iconMark()}
+        active={alive() && entry().online}
         size={size}
-        fallback={<Icon name={fallbackIcon} size={size} color={remoteProjectIconColor(entry.project.color)} />}
+        fallback={<Icon name={fallbackIcon()} size={size} color={remoteProjectIconColor(entry().project.color)} />}
       />
     );
   }

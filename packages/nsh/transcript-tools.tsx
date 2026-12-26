@@ -133,20 +133,20 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const descriptionIsPath = () => !skillName() && nativeToolDescriptionIsPath(details());
   const totals = computed(() => nativeToolLineDiffTotals(props.tool, details().name));
   const directFile = () => {
-    if (props.target.remote || !props.onOpenFile || props.target.kind !== 'session') return undefined;
+    if (!props.onOpenFile || props.target.kind !== 'session') return undefined;
     const d = details();
     if (DIRECT_FILE_TOOLS.has(d.name)) return d.path && !d.path.endsWith('/') ? d.path : undefined;
     const p = d.name === 'skill' ? (d.path || text(record(record(props.tool.state).metadata ?? props.tool.metadata).dir).trim()) : '';
     return !p || p === '<built-in>' ? undefined : /\/skill\.md$/i.test(p) ? p : `${p.replace(/\/+$/, '')}/SKILL.md`;
   };
   const readImagePath = computed(() => details().name === 'read' && details().status === 'completed' ? nativeReadImagePath(details().path, props.target.directory) : undefined), diffTool = () => DIFF_FILE_TOOLS.has(details().name);
-  const navigation = () => details().name === 'skill' || !!readImagePath() && !expanded() && !!app.runtimeScope() || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || (diffTool() && (!!details().files[0] || details().name === 'apply_patch' && !!props.onOpenDiff)));
+  const navigation = () => details().name === 'skill' || !!readImagePath() && !expanded() && !!app.runtimeScope() || ((details().task && !!props.onOpenChat) || !!directFile() || (diffTool() && (!!details().files[0] || details().name === 'apply_patch' && !!props.onOpenDiff)));
   effect(() => { if (!current()) setUi({ skillOpen: false, shellOpen: false, codeOpen: false, searchOpen: false }); });
   createInterval(() => now.set(Date.now()), () => (shell() || codeExec()) && active() && details().start !== undefined && details().end === undefined ? 250 : false, { active: current });
   const durationText = () => nativeToolDuration(details().start, details().end, active() ? now() : undefined);
   const title = () => details().agent ? details().agent!.charAt(0).toUpperCase() + details().agent!.slice(1) : (details().task && !details().sessionID && !['completed', 'error'].includes(details().status) ? t('chat.assistantStatus.delegatingTask') : toolDisplayName(details().name));
-  const navigate = (work: () => void) => { if (!props.target.remote && current()) try { work(); } catch { if (current()) props.onError?.('common.unavailable'); } };
-  const openChild = () => { const id = details().sessionID; if (!id) return; const known = sessionWork().identities.get(id); navigate(() => props.onOpenChat?.({ kind: 'session', id, title: known?.title || details().title || details().description || id, directory: known?.directory || props.target.directory })); };
+  const navigate = (work: () => void) => { if (current()) try { work(); } catch { if (current()) props.onError?.('common.unavailable'); } };
+  const openChild = () => { const id = details().sessionID; if (!id) return; const known = props.target.remote ? undefined : sessionWork().identities.get(id); navigate(() => props.onOpenChat?.({ kind: 'session', id, title: known?.title || details().title || details().description || id, directory: known?.directory || props.target.directory })); };
   effect(() => { if (ui.pendingOpen() && details().sessionID && current()) { setUi('pendingOpen', false); openChild(); } });
   const readCurrent = (scope: RuntimeScope, id: Row['id'], path: string) => current() && isToolForeground() && props.tool.id === id && readImagePath() === path && sameRuntimeScope(scope, app.runtimeScope());
   async function openReadImage(path: string) {
@@ -158,7 +158,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       if (!readCurrent(scope, tool.id, path)) return;
       const src = full && nativeReadImageResult(full, props.target);
       if (src) setUi('readPreview', { src, path, scope, toolID: tool.id });
-      else if (!props.target.remote && props.onOpenReadImageFile) navigate(() => props.onOpenReadImageFile?.(path, props.target.directory));
+      else if (props.onOpenReadImageFile) navigate(() => props.onOpenReadImageFile?.(path, props.target.directory));
       else if (directFile()) navigate(() => props.onOpenFile?.(path, props.target, details().line));
       else setExpanded(!expanded());
     } finally { openingReadImage = false; }
@@ -169,7 +169,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       const id = toolID(), scope = app.runtimeScope(), target = props.target;
       await triggerToolMaterialize();
       if (!current() || !isToolForeground() || toolID() !== id || !sameRuntimeScope(scope, app.runtimeScope()) ||
-          props.target.id !== target.id || props.target.directory !== target.directory) return;
+          props.target.id !== target.id || props.target.directory !== target.directory || props.target.remote !== target.remote) return;
     }
     const d = details(), first = d.files[0];
     const multiple = !!first && d.files.some(f => f.path !== first.path);
@@ -185,11 +185,11 @@ export function NativeToolRow(props: NativeToolRowProps) {
       if (d.slim) void triggerToolMaterialize();
       return;
     }
-    if (!props.target.remote && d.task && props.onOpenChat) return d.sessionID ? openChild() : setUi('pendingOpen', true);
+    if (d.task && props.onOpenChat) return d.sessionID ? openChild() : setUi('pendingOpen', true);
     const imagePath = readImagePath(), path = directFile();
     if (imagePath && app.runtimeScope()) { void openReadImage(imagePath); return; }
     if (path) return navigate(() => props.onOpenFile?.(path, props.target, d.line));
-    if (!props.target.remote && diffTool()) return void openToolChanges();
+    if (diffTool()) return void openToolChanges();
     if (shell()) { setUi({ shellMounted: true, shellOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
     if (codeExec()) { setUi({ codeMounted: true, codeOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
     if (fileSearch()) { setUi({ searchMounted: true, searchOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
@@ -223,8 +223,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
           <Each of={details().files} key={file => file.path}>{file => <View class="gap-1">
             <View class="flex-row items-center gap-2"><NativeFileTypeIcon path={file().path} size={14} /><Text class="flex-1 min-w-0 text-sm" style={{ color: token('foreground') }}>{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text></View>
             <View class="flex-row flex-wrap gap-2">
-              <If when={!props.target.remote && !!props.onOpenFile}><Button class={fileActionClass} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target, details().line))}><Text class={desktop ? 'text-xs' : ''} style={{ color: token('foreground') }}>{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
-              <If when={!props.target.remote && !!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={fileActionClass} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file().path, props.target, details().files))}><Text class={desktop ? 'text-xs' : ''} style={{ color: token('foreground') }}>{t('chat.toolPart.openFileDiff')}</Text></Button></If>
+              <If when={!!props.onOpenFile}><Button class={fileActionClass} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target, details().line))}><Text class={desktop ? 'text-xs' : ''} style={{ color: token('foreground') }}>{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
+              <If when={!!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={fileActionClass} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file().path, props.target, details().files))}><Text class={desktop ? 'text-xs' : ''} style={{ color: token('foreground') }}>{t('chat.toolPart.openFileDiff')}</Text></Button></If>
             </View>
           </View>}</Each>
           <Scroll style={{ maxHeight: maxScroll(.4) }} contentClass="ml-2 pl-3 border-l py-1 gap-2" contentStyle={nativeToolRailStyle()}>
@@ -243,7 +243,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
     <If when={ui.readPreview()}>{preview => { const v = preview(), activeRead = () => readCurrent(v.scope, v.toolID, v.path); return <NativeImagePreview open items={[{ src: v.src, label: v.path.split('/').at(-1) }]} active={activeRead()} current={activeRead} onOpenChange={() => {}} onClosed={() => setUi('readPreview', null)} />; }}</If>
     <If when={ui.shellMounted() && !!parsedShell()}><NativeShellOutputInspector open={ui.shellOpen()} mounted={ui.shellMounted()} title={nativeToolDescription(details(), props.target.directory) || title()} command={details().command || details().streamingInput} parsed={parsedShell()!} duration={durationText() || undefined} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} current={current} onOpenChange={o => setUi('shellOpen', o)} onClosed={() => setUi('shellMounted', false)} /></If>
     <If when={ui.codeMounted() && !!parsedCode()}><NativeShellOutputInspector kind="code" codeLanguage={details().codeLanguage || 'javascript'} open={ui.codeOpen()} mounted={ui.codeMounted()} title={(details().description && details().description.toLowerCase() !== 'execute' ? details().description : '') || title()} command={details().code || details().streamingInput} parsed={parsedCode()!} duration={durationText() || undefined} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} current={current} onOpenChange={o => setUi('codeOpen', o)} onClosed={() => setUi('codeMounted', false)} /></If>
-    <If when={ui.searchMounted() && !!parsedSearch()}><NativeSearchOutputInspector open={ui.searchOpen()} mounted={ui.searchMounted()} toolName={details().name} title={title()} parsed={parsedSearch()!} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} canOpenFile={!props.target.remote && !!props.onOpenFile && props.target.kind === 'session'} current={current} onOpenFile={(p, l) => navigate(() => props.onOpenFile?.(p, props.target, l))} onOpenChange={o => setUi('searchOpen', o)} onClosed={() => setUi('searchMounted', false)} /></If>
+    <If when={ui.searchMounted() && !!parsedSearch()}><NativeSearchOutputInspector open={ui.searchOpen()} mounted={ui.searchMounted()} toolName={details().name} title={title()} parsed={parsedSearch()!} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} canOpenFile={!!props.onOpenFile && props.target.kind === 'session'} current={current} onOpenFile={(p, l) => navigate(() => props.onOpenFile?.(p, props.target, l))} onOpenChange={o => setUi('searchOpen', o)} onClosed={() => setUi('searchMounted', false)} /></If>
     <If when={ui.skillMounted()}><NativeSheet testID="tool-skill-sheet" open={ui.skillOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents popupClass={desktop ? undefined : 'bg-background rounded-t-3xl'} onOpenChange={e => setUi('skillOpen', e.open)} onClose={() => setUi('skillMounted', false)}>
       <View
         class={desktop ? 'flex-row items-center gap-2 px-4 py-3' : 'min-h-14 flex-row items-center gap-2 px-4'}

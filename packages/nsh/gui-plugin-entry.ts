@@ -5,7 +5,7 @@ import { createGuiPluginStorage } from './gui-plugin-storage';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { readGuiPluginDocumentIntent, type GuiPreviewActionItemWire, type GuiPreviewActionWire, type GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { createGuiPluginDevice } from './gui-plugin-browser/device';
-import { installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls';
+import { desktopGuiPeerPrefix, installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls';
 import { installWorkStatusSwr, type WorkStatusSwrHit } from './gui-plugin-work-status-swr';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 
@@ -38,7 +38,8 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
   const isCurrent = (e: RuntimeScope) => current && e.hostID === scope.hostID && e.lease === scope.lease;
   const channel = createGuiPluginChannel({ scope, port: input.port, isCurrent }), device = createGuiPluginDevice({ scope, window: input.window, port: input.port, isCurrent: () => current, prompt: input.storagePrompt, asyncToastMirror: isDesktopPort });
   const file = 'path' in intent ? intent : undefined, path = file?.path ?? (intent.directory === undefined ? undefined : intent.directory.replace(/\/$/, '') + '/');
-  const resources = installGuiPluginResourceURLs({ window: input.window, directory: intent.directory, path, networkReady, directNetwork: record(network) && network.mode === 'direct' });
+  const peerPrefix = isDesktopPort ? desktopGuiPeerPrefix(input.window) : '';
+  const resources = installGuiPluginResourceURLs({ window: input.window, directory: intent.directory, path, networkReady, peerPrefix, directNetwork: !!peerPrefix && !new URLSearchParams(input.window.location.search).has('yuriSocks') || record(network) && network.mode === 'direct' });
   const workStatusSwr = isDesktopPort && intent.kind === 'work-status'
     ? installWorkStatusSwr({
         window: input.window,
@@ -527,7 +528,7 @@ export function nshWebViewStoragePrompt(window: Window): (prompt: string, reques
       const XHR = Reflect.get(window, 'XMLHttpRequest') as (new () => XMLHttpRequest) | undefined;
       if (typeof XHR !== 'function') return null;
       const xhr = new XHR();
-      xhr.open('POST', '/__gui/storage', false);
+      xhr.open('POST', desktopGuiPeerPrefix(window) + '/__gui/storage', false);
       xhr.setRequestHeader('Content-Type', 'application/json');
       xhr.send(JSON.stringify({ prompt: name, request: input }));
       return xhr.status === 200 ? xhr.responseText : null;

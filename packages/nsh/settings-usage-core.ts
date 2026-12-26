@@ -1,7 +1,7 @@
 import { isEmpty, shake, unique } from 'radashi';
 import { strictRecord } from './model';
 import type { ProviderResult, QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
-import { QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
+import { QUOTA_PROVIDERS, quotaProviders } from '../ui/src/lib/quota/providers';
 import { getAllModelFamilies, getDisplayModelName, getDefaultModels, groupModelsByFamilyWithGetter, sortModelFamilies } from '../ui/src/lib/quota/model-families';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
@@ -65,6 +65,7 @@ export function usageResultFrom(value: unknown, expectedID?: string): ProviderRe
   };
   if (result.usage !== null) {
     const u = object(result.usage);
+    if (u.accountLabel != null && typeof u.accountLabel !== 'string') throw new Error('Invalid quota account label');
     if (u.windows !== undefined) checkWindows(u.windows);
     if (u.accounts !== undefined) {
       if (!Array.isArray(u.accounts)) throw new Error('Invalid quota accounts');
@@ -89,15 +90,31 @@ export type UsageState = {
   draft: Record<string, unknown> | null; recovery: boolean; now: number; selectedProviderId: QuotaProviderId | null;
   magpieSources: Array<{ id: string; identified: boolean; error: boolean; resultCount: number }>;
 };
-export type UsagePreferencePatch = { usageAutoRefresh?: boolean; usageRefreshIntervalMs?: number; usageDisplayMode?: 'usage' | 'remaining'; usageShowPredValues?: boolean; magpieUsageUrl?: string };
-type UsageIntent = { model: string; provider: QuotaProviderId; enabled: boolean } | { header: QuotaProviderId; enabled: boolean } | { defaults: QuotaProviderId; models: string[] } | { preference: UsagePreferencePatch };
+export type UsagePreferencePatch = { usageLowQuotaPercent?: number; usageAutoRefresh?: boolean; usageRefreshIntervalMs?: number; usageDisplayMode?: 'usage' | 'remaining'; usageShowPredValues?: boolean; magpieUsageUrl?: string };
+export const lowQuotaPercent = (v: unknown) => v === 10 || v === 30 ? v : 20;
+type UsageIntent = { order: { from: string; to: string } | null } | { model: string; provider: QuotaProviderId; enabled: boolean } | { header: QuotaProviderId; enabled: boolean } | { defaults: QuotaProviderId; models: string[] } | { preference: UsagePreferencePatch };
 type UsageDependencies = { send: SettingsRequest; current: () => boolean; changed?: (value: UsageState) => void; directory?: string; providers?: readonly QuotaProviderId[]; selectedProviderId?: string | null; defaultsEnabled?: boolean; displayClock?: boolean; onSelectedProvider?: (provider: QuotaProviderId) => void; initialResults?: ProviderResult[]; quotaCache?: HostUsageQuotaCache | null; now?: () => number };
 
 const stringList = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined;
+export function orderedUsageProviders(settings: UsageSettings | null, results: ProviderResult[]) {
+  return quotaProviders(results, stringList(settings?.usageProviderOrder));
+}
+
+/** Rebase a drop on the latest Host order, retaining temporarily unavailable services. */
+function moveUsageProvider(settings: UsageSettings, results: ProviderResult[], from: string, to: string) {
+  const ids = orderedUsageProviders(settings, results).map(p => p.id);
+  if (from === to || !ids.some(id => id === from) || !ids.some(id => id === to)) return null;
+  const next = unique([...(stringList(settings.usageProviderOrder) ?? []), ...ids]);
+  const index = next.indexOf(to);
+  next.splice(next.indexOf(from), 1);
+  next.splice(index, 0, from);
+  return { usageProviderOrder: next };
+}
 function extractQuotaPreferences(settings: UsageSettings | null): UsageQuotaPreferences | null {
   if (!settings) return null;
   const prefs: UsageQuotaPreferences = shake({
     usageProviderOrder: stringList(settings.usageProviderOrder),
+    usageLowQuotaPercent: lowQuotaPercent(settings.usageLowQuotaPercent),
     usageDropdownProviders: stringList(settings.usageDropdownProviders),
     magpieHiddenProviders: stringList(settings.magpieHiddenProviders),
     usageSelectedModels: settings.usageSelectedModels || undefined,
@@ -162,6 +179,10 @@ export function createSettingsUsage(deps: UsageDependencies) {
     }, Math.max(0, deadline - now));
   }
   const matches = (settings: UsageSettings, desired: UsageIntent) => {
+    if ('order' in desired) {
+      const requested = stringList(state.draft?.usageProviderOrder), confirmed = stringList(settings.usageProviderOrder) ?? [];
+      return !!requested && requested.length === confirmed.length && requested.every((id, i) => id === confirmed[i]);
+    }
     if ('header' in desired) return usageHeaderProviders(settings, state.results).includes(desired.header) === desired.enabled;
     if ('preference' in desired) return Object.entries(desired.preference).every(([k, v]) => settings[k] === v);
     const provider = 'model' in desired ? desired.provider : desired.defaults;
@@ -258,7 +279,13 @@ export function createSettingsUsage(deps: UsageDependencies) {
     });
   }
 
-  const patchFor = (settings: UsageSettings, desired: UsageIntent): Record<string, unknown> | null => 'defaults' in desired ? defaultUsageSelectedModels(settings.usageSelectedModels ?? {}, desired.defaults, getDefaultModels(desired.defaults, desired.models)) : 'preference' in desired ? desired.preference : 'header' in desired ? usageHeaderPatch(settings, state.results, desired.header, desired.enabled) : usageModelPatch({ ...settings, usageSelectedModels: { ...settings.usageSelectedModels, [desired.provider]: settings.usageSelectedModels?.[desired.provider] ?? usageModelSelection(settings, state.results.find(r => r.providerId === desired.provider)!) } }, desired.provider, desired.model, desired.enabled);
+  const patchFor = (settings: UsageSettings, desired: UsageIntent): Record<string, unknown> | null => {
+    if ('order' in desired) return desired.order ? moveUsageProvider(settings, state.results, desired.order.from, desired.order.to) : { usageProviderOrder: [] };
+    if ('defaults' in desired) return defaultUsageSelectedModels(settings.usageSelectedModels ?? {}, desired.defaults, getDefaultModels(desired.defaults, desired.models));
+    if ('preference' in desired) return desired.preference;
+    if ('header' in desired) return usageHeaderPatch(settings, state.results, desired.header, desired.enabled);
+    return usageModelPatch({ ...settings, usageSelectedModels: { ...settings.usageSelectedModels, [desired.provider]: settings.usageSelectedModels?.[desired.provider] ?? usageModelSelection(settings, state.results.find(r => r.providerId === desired.provider)!) } }, desired.provider, desired.model, desired.enabled);
+  };
 
   async function commit(desired: UsageIntent, token: number) {
     if (!state.settings || !current(token)) return;
@@ -347,7 +374,10 @@ export function createSettingsUsage(deps: UsageDependencies) {
     selectProvider(provider: QuotaProviderId) { if (!QUOTA_PROVIDERS.some(i => i.id === provider) && !state.results.some(r => r.providerId === provider)) return; publish({ selectedProviderId: provider }); deps.onSelectedProvider?.(provider); },
     selectModel(provider: QuotaProviderId, model: string, enabled: boolean) { const r = state.results.find(x => x.providerId === provider); return !r || !Object.prototype.hasOwnProperty.call(r.usage?.models ?? {}, model) ? Promise.resolve() : write({ provider, model, enabled }); },
     selectHeader: (header: QuotaProviderId, enabled: boolean) => state.results.some(r => r.providerId === header) ? write({ header, enabled }) : Promise.resolve(),
+    moveProvider: (from: string, to: string) => from === to ? Promise.resolve() : write({ order: { from, to } }),
+    resetOrder: () => write({ order: null }),
     setPreference(patch: UsagePreferencePatch) {
+      if (patch.usageLowQuotaPercent !== undefined && Object.keys(patch).length === 1 && lowQuotaPercent(patch.usageLowQuotaPercent) === patch.usageLowQuotaPercent) return write({ preference: patch });
       if (!Object.keys(patch).length || Object.entries(patch).some(([k, v]) => !['usageAutoRefresh', 'usageRefreshIntervalMs', 'usageDisplayMode', 'usageShowPredValues', 'magpieUsageUrl'].includes(k) || ['usageAutoRefresh', 'usageShowPredValues'].includes(k) && typeof v !== 'boolean' || k === 'usageRefreshIntervalMs' && !isNum(v) || k === 'usageDisplayMode' && v !== 'usage' && v !== 'remaining' || k === 'magpieUsageUrl' && typeof v !== 'string')) return Promise.resolve();
       const normalized = { ...patch, ...(patch.usageRefreshIntervalMs !== undefined ? { usageRefreshIntervalMs: usageRefreshInterval(patch) } : {}), ...(patch.magpieUsageUrl !== undefined ? { magpieUsageUrl: patch.magpieUsageUrl.trim() } : {}) };
       if (normalized.magpieUsageUrl) { try { const u = new URL(normalized.magpieUsageUrl); if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error(); } catch { publish({ draft: normalized, preferenceFailed: true }); return Promise.resolve(); } }

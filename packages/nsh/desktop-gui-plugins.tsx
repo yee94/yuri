@@ -29,20 +29,21 @@ import {
   type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
 import { notifyGuiPluginsChanged, observeGuiPluginLiveRefresh } from './gui-live-refresh';
-import { primeGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
+import { primeGuiFileWhitelist, retainRemoteGuiExtensions, setGuiFileWhitelist, setRemoteGuiExtensions } from './gui-file-hints';
 import { setProviderIcons } from './provider-icon-catalog';
 import { setChromeDecorationsCatalog } from './chrome-decorations-catalog';
-import { type GuiPluginWireRequest } from './gui-plugin-transport';
+import { remoteGuiFileRequest, type GuiPluginWireRequest } from './gui-plugin-transport';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { record } from './model';
-import { native } from './runtime';
+import { native, type RemoteRuntimeTarget } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { app } from './state';
 import { createActive, createScopeLane, createStore, createTimeout } from './kit';
 import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
 import { runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
 import { DesktopFilePreviewError, DesktopGuiPreviewLoading } from './desktop-illustrations';
+import { classifyDesktopFilePreviewKind } from './desktop-file-preview';
 import {
   createDesktopGuiSwrCache,
   createDesktopGuiWireCache,
@@ -290,14 +291,20 @@ function releaseGuiNetwork(owner: string | undefined) {
   if (owner) void native('plugins.gui.network', { release: owner }).catch(() => {});
 }
 
-async function acquireGuiNetwork(scope: RuntimeScope) {
-  const result = record(await native('plugins.gui.network', { expectedHost: scope }));
+async function acquireGuiNetwork(scope: RuntimeScope, remote?: RemoteRuntimeTarget) {
+  const result = record(await native('plugins.gui.network', { expectedHost: scope, ...(remote ? { remote } : {}) }));
+  if (remote && result.remote !== true) {
+    if (typeof result.owner === 'string') releaseGuiNetwork(result.owner);
+    throw new Error('gui_network_unavailable');
+  }
   if (result.direct === true) return { suffix: '', owner: undefined };
   const { owner, port } = result;
+  const peer = remote && typeof owner === 'string' ? `&yuriPeer=${encodeURIComponent(owner)}` : '';
+  if (remote && typeof owner === 'string' && host.params?.guiSocks !== true) return { suffix: peer, owner };
   if (typeof owner !== 'string' || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('gui_network_unavailable');
   }
-  return { suffix: `&yuriSocks=${port}`, owner };
+  return { suffix: `&yuriSocks=${port}${peer}`, owner };
 }
 
 async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
@@ -342,6 +349,7 @@ const desktopGuiWorkStatusHeightCache = createDesktopGuiWorkStatusHeightCache();
 async function sendGuiWireRequestRaw(
   wire: GuiPluginWireRequest,
   scope: RuntimeScope,
+  remoteTarget?: RemoteRuntimeTarget,
 ): Promise<DesktopGuiWireResponse> {
   const raw = record(
     await native('runtime.request', {
@@ -350,6 +358,7 @@ async function sendGuiWireRequestRaw(
       headers: wire.headers,
       ...(wire.body !== undefined ? { bodyText: wire.body } : {}),
       expectedHost: scope,
+      ...(remoteTarget ? { remoteTarget } : {}),
       raw: true,
     }),
   );
@@ -363,6 +372,20 @@ async function sendGuiWireRequestRaw(
   return { status, mime, base64, headers };
 }
 
+export function desktopGuiScope(scope: RuntimeScope, remote?: RemoteRuntimeTarget): RuntimeScope {
+  if (!remote) return scope;
+  return {
+    hostID: JSON.stringify(['remote-gui', scope.hostID, scope.lease, remote.hubId, remote.hostId, remote.instanceId, remote.scopeGeneration]),
+    lease: scope.lease,
+  };
+}
+
+function sendRemoteGuiRequest(wire: GuiPluginWireRequest, scope: RuntimeScope, remote: RemoteRuntimeTarget, directory: string) {
+  if (host.params?.remoteGui !== true || !remote.scopeGeneration) throw new Error('gui_network_unavailable');
+  return desktopGuiWireCache.request(wire, desktopGuiScope(scope, remote), request =>
+    sendGuiWireRequestRaw(remoteGuiFileRequest(request, directory), scope, remote));
+}
+
 function sendGuiWireRequest(
   wire: GuiPluginWireRequest,
   scope: RuntimeScope,
@@ -374,6 +397,8 @@ async function handleDesktopGuiDevice(
   method: string,
   input: Record<string, unknown>,
   surfaceId?: string,
+  remote?: RemoteRuntimeTarget,
+  previewDirectory?: string,
 ): Promise<unknown> {
   if (method === 'copy') {
     const textVal = typeof input.text === 'string' ? input.text : '';
@@ -431,9 +456,9 @@ async function handleDesktopGuiDevice(
     const directory =
       typeof input.directory === 'string'
         ? input.directory
-        : desktopCurrentDirectory(app.projects());
+        : previewDirectory ?? desktopCurrentDirectory(app.projects());
     if (sessionId) {
-      const existing = app.sessions().find(s => s.id === sessionId);
+      const existing = remote ? undefined : app.sessions().find(s => s.id === sessionId);
       if (existing) {
         desktopOpenSession(existing);
         return true;
@@ -444,6 +469,7 @@ async function handleDesktopGuiDevice(
         title: typeof input.title === 'string' ? input.title : sessionId,
         directory,
         updated: Date.now(),
+        ...(remote ? { remote } : {}),
       });
       return true;
     }
@@ -454,7 +480,7 @@ async function handleDesktopGuiDevice(
     const directory =
       typeof input.directory === 'string'
         ? input.directory
-        : desktopCurrentDirectory(app.projects());
+        : previewDirectory ?? desktopCurrentDirectory(app.projects());
     if (filePath) {
       desktopOpenContextTab({
         id: `file:${filePath}`,
@@ -462,6 +488,7 @@ async function handleDesktopGuiDevice(
         title: filePath.split('/').pop() || filePath,
         directory,
         path: filePath,
+        ...(remote ? { remote } : {}),
       });
       return true;
     }
@@ -598,6 +625,7 @@ function DesktopGuiPreviewActionGlyph(props: { action: () => GuiPreviewActionWir
  */
 export function DesktopGuiPluginSurface(props: {
   intent: DesktopGuiPluginSurfaceIntent;
+  remote?: RemoteRuntimeTarget;
   onPhaseChange?: (phase: DesktopGuiPluginPhase) => void;
   onViewSource?: () => void;
   reloadTrigger?: () => number;
@@ -685,7 +713,7 @@ export function DesktopGuiPluginSurface(props: {
     scope: readScope,
     active: alive,
     onRefresh: scope => {
-      desktopGuiWireCache.invalidateFreshness(scope);
+      desktopGuiWireCache.invalidateFreshness(desktopGuiScope(scope, props.remote));
       dispatchPluginRefresh();
     },
   });
@@ -749,9 +777,11 @@ export function DesktopGuiPluginSurface(props: {
     const entryUrl = info?.ready && info.entryUrl ? info.entryUrl : '';
     const rev = st.localReload() + (props.reloadTrigger ? props.reloadTrigger() : 0);
     const bridgeIntent = normalizeSurfaceIntent(props.intent);
+    const remote = bridgeIntent.kind === 'file' ? props.remote : undefined;
+    const bridgeScope = scope && desktopGuiScope(scope, remote);
     const nextKey =
-      scope && entryUrl
-        ? serializeDesktopGuiSurfaceBridgeKey(scope, bridgeIntent, rev, entryUrl)
+      bridgeScope && entryUrl
+        ? serializeDesktopGuiSurfaceBridgeKey(bridgeScope, bridgeIntent, rev, entryUrl)
         : '';
     if (nextKey === activeBridgeKey) return;
     activeBridgeKey = nextKey;
@@ -759,12 +789,12 @@ export function DesktopGuiPluginSurface(props: {
       currentHandler?.dispose();
       currentHandler = undefined;
       const nextGen = ++loadGeneration;
-      if (host.params?.guiSocks === true) {
+      if (host.params?.guiSocks === true || remote) {
         setSt('activeUrl', '');
         releaseGuiNetwork(networkOwner);
         networkOwner = undefined;
       }
-      if (!scope || !entryUrl) {
+      if (!scope || !bridgeScope || !entryUrl) {
         if (untracked(st.activeUrl)) setSt('activeUrl', '');
         return;
       }
@@ -777,7 +807,7 @@ export function DesktopGuiPluginSurface(props: {
       lastWorkStatusAppearance = undefined;
       pendingPluginRefresh = false;
       currentHandler = createDesktopGuiPluginBridgeHandler({
-        scope,
+        scope: bridgeScope,
         owner: surfaceId,
         intent: bridgeIntent,
         isCurrent: () => alive() && sameRuntimeScope(scope, readScope()),
@@ -795,7 +825,9 @@ export function DesktopGuiPluginSurface(props: {
           lastWorkStatus = JSON.stringify(input);
           return input;
         }),
-        sendRequest: sendGuiWireRequest,
+        sendRequest: remote && bridgeIntent.kind === 'file'
+          ? wire => sendRemoteGuiRequest(wire, scope, remote, bridgeIntent.directory)
+          : sendGuiWireRequest,
         onState: next => {
           if (alive() && handlerBootstrapped) setPhase(next);
         },
@@ -830,11 +862,11 @@ export function DesktopGuiPluginSurface(props: {
             desktopOpenPluginPage(input.pageKey);
             return Promise.resolve(true);
           }
-          return handleDesktopGuiDevice(method, input, surfaceId);
+          return handleDesktopGuiDevice(method, input, surfaceId, remote, bridgeIntent.directory);
         })),
       });
-      if (host.params?.guiSocks !== true) setSt('activeUrl', nextUrl);
-      else void acquireGuiNetwork(scope).then(network => {
+      if (host.params?.guiSocks !== true && !remote) setSt('activeUrl', nextUrl);
+      else void acquireGuiNetwork(scope, remote).then(network => {
         if (!alive() || nextGen !== loadGeneration || !sameRuntimeScope(scope, readScope())) {
           releaseGuiNetwork(network.owner);
           return;
@@ -1134,7 +1166,7 @@ export function DesktopGuiPluginSurface(props: {
             retryLabel={t('contextPanel.preview.actions.retry')}
             onRetry={() => {
               const scope = untracked(readScope);
-              if (scope) desktopGuiWireCache.invalidateFreshness(scope);
+              if (scope) desktopGuiWireCache.invalidateFreshness(desktopGuiScope(scope, props.remote));
               if (!untracked(st.serverInfo)?.ready) {
                 setPhase('loading');
                 void ensureDesktopGuiServerInfo().then(resolved => {
@@ -1204,7 +1236,8 @@ type CatalogProbeTicket = {
   directory?: string;
 };
 
-function DesktopGuiPluginCatalogProbeHost() {
+function DesktopGuiPluginCatalogProbeHost(props: { remote?: RemoteRuntimeTarget; directory?: string }) {
+  const remote = props.remote;
   const { desktopCurrentDirectory } = useDesktopWindowActions();
   const { setState } = useDesktopWindowState();
   const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null; refreshTick: number }>({
@@ -1231,7 +1264,7 @@ function DesktopGuiPluginCatalogProbeHost() {
   };
 
   const failProbe = () => {
-    setState('guiPluginsLoading', false);
+    if (!remote) setState('guiPluginsLoading', false);
     stopProbe();
   };
 
@@ -1241,7 +1274,7 @@ function DesktopGuiPluginCatalogProbeHost() {
     scope: () => lane.lane()?.scope ?? null,
     active: alive,
     onRefresh: scope => {
-      desktopGuiWireCache.invalidateFreshness(scope);
+      desktopGuiWireCache.invalidateFreshness(desktopGuiScope(scope, remote));
       setProbe('refreshTick', v => v + 1);
     },
   });
@@ -1253,6 +1286,11 @@ function DesktopGuiPluginCatalogProbeHost() {
 
     if (!activeLane || !activeLane.scope) {
       untracked(() => {
+        if (remote) {
+          activeBaseKey = activeDiscoveryKey = '';
+          stopProbe();
+          return;
+        }
         const prevHostId = activeBaseKey.split(':', 1)[0];
         if (prevHostId) {
           desktopGuiWireCache.purgeHost(prevHostId);
@@ -1267,7 +1305,11 @@ function DesktopGuiPluginCatalogProbeHost() {
       return;
     }
 
-    const scope = activeLane.scope;
+    const hub = activeLane.scope;
+    const scope = desktopGuiScope(hub, remote);
+    const sendRequest = remote
+      ? (wire: GuiPluginWireRequest) => sendRemoteGuiRequest(wire, hub, remote, props.directory ?? '')
+      : sendGuiWireRequest;
     const baseKey = `${scope.hostID}:${scope.lease}:${activeLane.generation}:${loc}`;
     const key = `${baseKey}#${refreshTick}`;
     if (key === activeDiscoveryKey) return;
@@ -1277,15 +1319,15 @@ function DesktopGuiPluginCatalogProbeHost() {
 
     untracked(() => {
       stopProbe();
-      void primeGuiFileWhitelist(scope.hostID);
-      if (!isHotRefresh) {
+      if (!remote) void primeGuiFileWhitelist(scope.hostID);
+      if (!remote && !isHotRefresh) {
         setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
       }
 
       const isCurrent = () => alive() && activeLane.current() && activeDiscoveryKey === key;
       void (async () => {
         try {
-          const wireRes = await sendGuiWireRequest({ method: 'GET', route: '/api/plugin', headers: {} }, scope);
+          const wireRes = await sendRequest({ method: 'GET', route: '/api/plugin', headers: {} }, scope);
           if (!isCurrent()) return;
           if (wireRes.status !== 200) {
             failProbe();
@@ -1297,6 +1339,10 @@ function DesktopGuiPluginCatalogProbeHost() {
             item => item.features.gui && item.state.status === 'active',
           );
           if (activeGui.length === 0) {
+            if (remote) {
+              setRemoteGuiExtensions(scope.hostID, []);
+              return;
+            }
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
             setGuiFileWhitelist(scope.hostID, []);
             setProviderIcons(scope, app.runtimeScope);
@@ -1311,23 +1357,23 @@ function DesktopGuiPluginCatalogProbeHost() {
             });
             return;
           }
-          setState('guiPluginsEnabledCount', activeGui.length);
+          if (!remote) setState('guiPluginsEnabledCount', activeGui.length);
 
           const info = await ensureDesktopGuiServerInfo();
           if (!isCurrent()) return;
           if (!info.ready || !info.entryUrl || !info.origin) {
-            setState('guiPluginsLoading', false);
+            failProbe();
             return;
           }
 
           const ticketId = `desktop_catalog_${++surfaceCounter}`;
-          const network = host.params?.guiSocks === true ? await acquireGuiNetwork(scope) : undefined;
+          const network = remote || host.params?.guiSocks === true ? await acquireGuiNetwork(hub, remote) : undefined;
           if (!isCurrent()) {
             releaseGuiNetwork(network?.owner);
             return;
           }
           probeNetworkOwner = network?.owner;
-          const directory = desktopCurrentDirectory(app.projects()) || undefined;
+          const directory = props.directory || desktopCurrentDirectory(app.projects()) || undefined;
           let catalogSettled = false;
           probeHandler = createDesktopGuiPluginBridgeHandler({
             scope,
@@ -1336,10 +1382,15 @@ function DesktopGuiPluginCatalogProbeHost() {
             isCurrent,
             getThemeContext: () => desktopGuiThemeContext(loc),
             getLabels: desktopGuiLabels,
-            sendRequest: sendGuiWireRequest,
+            sendRequest,
             onCatalog: catalog => {
               if (!isCurrent()) return;
               catalogSettled = true;
+              if (remote) {
+                setRemoteGuiExtensions(scope.hostID, catalog.fileExtensions ?? []);
+                probeTimer.schedule(stopProbe, 1500);
+                return;
+              }
               setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
               setProviderIcons(scope, app.runtimeScope, catalog.providerIcons);
               setChromeDecorationsCatalog(
@@ -1432,7 +1483,19 @@ function DesktopGuiPluginCatalogProbeHost() {
  * the Rust loopback server and never mounts any `<WebView>`.
  */
 export function DesktopGuiPluginCatalogProbe() {
-  const { setState } = useDesktopWindowState();
+  const { setState, state } = useDesktopWindowState();
+  const remoteCatalogs = computed(() => {
+    const hub = app.runtimeScope();
+    if (!hub || host.params?.remoteGui !== true) return [];
+    const targets = new Map<string, { key: string; remote: RemoteRuntimeTarget; directory: string }>();
+    for (const tab of state.contextTabs()) {
+      if (tab.kind !== 'file' || !tab.remote?.scopeGeneration || !tab.directory) continue;
+      if (classifyDesktopFilePreviewKind(tab.path) !== 'inspect' || /\.(md|markdown)$/i.test(tab.path)) continue;
+      const key = desktopGuiScope(hub, tab.remote).hostID;
+      if (!targets.has(key)) targets.set(key, { key, remote: tab.remote, directory: tab.directory });
+    }
+    return [...targets.values()];
+  });
   const connKey = computed(() => {
     const conn = app.connection();
     return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
@@ -1446,7 +1509,14 @@ export function DesktopGuiPluginCatalogProbe() {
 
   return (
     <Each of={connKey() ? [connKey()] : []} key={k => k}>
-      {() => <DesktopGuiPluginCatalogProbeHost />}
+      {() => <>
+        <DesktopGuiPluginCatalogProbeHost />
+        <Each of={remoteCatalogs()} key={item => item.key}>{item => {
+          const target = untracked(item);
+          cleanup(retainRemoteGuiExtensions(target.key));
+          return <DesktopGuiPluginCatalogProbeHost remote={target.remote} directory={target.directory} />;
+        }}</Each>
+      </>}
     </Each>
   );
 }

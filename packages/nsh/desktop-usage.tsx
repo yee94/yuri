@@ -1,3 +1,6 @@
+import { UsageDashboard } from './usage-dashboard';
+import { UsageQuotaGrid } from './usage-quota-grid';
+import { lowQuotaPercent } from './settings-usage-core';
 import {
   Canvas,
   cleanup,
@@ -20,10 +23,7 @@ import {
   type ViewStyle,
 } from 'nsh';
 import { Button, Popover, Tab, Tabs } from 'nsh/base';
-import { formatCompactQuotaValueLabel } from '../ui/src/lib/quota/compactValueLabel';
-import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColorInput } from '../ui/src/lib/usage/seriesColors';
-import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
 import type {
   UsageAnalyticsBucket,
   UsageAnalyticsCurrency,
@@ -32,11 +32,9 @@ import type {
   UsageAnalyticsRange,
   UsageAnalyticsSeriesItem,
 } from '../ui/src/types/usageAnalytics';
-import { nativeTimeFormat } from './appearance';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_SOLID_ACTIVE_STYLE,
-  desktopConfigureDisclosureLayout,
   DesktopSpinner,
   DesktopSpringRefreshIcon,
 } from './desktop-motion';
@@ -45,7 +43,6 @@ import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   desktopGlassCardStyle,
   desktopGlassHoverFill,
-  desktopGlassInsetFill,
   desktopGlassPillStyle,
   DESKTOP_GLASS_POPOVER_FADE_CLASS,
   DESKTOP_GLASS_POPOVER_TRANSITION,
@@ -58,9 +55,7 @@ import {
 import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
-import { createActive, createKeySet, createScopeLane, createStore, createTimeout } from './kit';
-import { usageValueLabel } from './settings-usage-core';
-import { createUsageQuotaHelpers } from './settings-usage-quota';
+import { createActive, createScopeLane, createStore, createTimeout } from './kit';
 import { app } from './state';
 import { UsageBrandTile } from './usage-brand-mark';
 import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurrency } from './usage-currency';
@@ -74,43 +69,17 @@ import {
   writeCachedUsageQuota,
 } from './usage-insights-cache';
 import {
-  clampUsagePercent,
   createUsageInsightsController,
   formatInsightsCompact,
   formatInsightsCurrency,
   formatInsightsDelta,
   formatInsightsShare,
-  magpieRefreshKey,
-  partitionQuotaWindowRows,
-  rankQuotaProviders,
   resolveHeatmapGridCell,
-  resolveMagpieRefreshTarget,
   summarizeSeriesShares,
   type MagpieRefreshTarget,
-  type NshRankedProviderCard,
-  type NshRankedWindow,
   type UsageInsightsSegment,
   type UsageLimitsFilter,
 } from './usage-insights-core';
-
-type DesktopRankedWindow = NshRankedWindow;
-type DesktopRankedProviderCard = NshRankedProviderCard;
-type QuotaAccount = NonNullable<NonNullable<ProviderResult['usage']>['accounts']>[number];
-
-/** Rank configured quota providers by least remaining % first (urgency-first). */
-export function rankDesktopQuotaProviders(results: readonly ProviderResult[]): DesktopRankedProviderCard[] {
-  return rankQuotaProviders(results).map(card => {
-    if (card.accounts.length <= 1 || card.primaryWindows.length <= 1) return card;
-    const byLabel = new Map<string, DesktopRankedWindow>();
-    for (const item of card.primaryWindows) {
-      const prev = byLabel.get(item.label);
-      if (!prev || (item.remainingPercent !== null && (prev.remainingPercent === null || item.remainingPercent < prev.remainingPercent))) {
-        byLabel.set(item.label, item);
-      }
-    }
-    return { ...card, primaryWindows: [...byLabel.values()] };
-  });
-}
 
 /**
  * Apple macOS 26 Liquid Glass Usage & Limits palette harmonizing NSH Mobile
@@ -282,36 +251,7 @@ const seriesColor = (input: UsageSeriesColorInput): string => resolveUsageSeries
 
 const seriesGradient = (input: UsageSeriesColorInput): readonly [string, string] => resolveUsageSeriesSwatch(input, isDark()).gradient;
 
-const toRankedWindow = (key: string, win: UsageWindow): DesktopRankedWindow => ({
-  key,
-  label: win.label || key,
-  window: win,
-  remainingPercent: clampUsagePercent(win.remainingPercent),
-  usedPercent: clampUsagePercent(win.usedPercent),
-});
-
-const collectWindows = (windows: Record<string, UsageWindow> | undefined): DesktopRankedWindow[] =>
-  Object.entries(windows ?? {}).map(([key, win]) => toRankedWindow(key, win));
-
-const shownPercentOf = (entry: DesktopRankedWindow, mode: 'remaining' | 'usage'): number | null => {
-  const { remainingPercent, usedPercent } = entry;
-  return mode === 'remaining'
-    ? remainingPercent ?? (usedPercent !== null ? 100 - usedPercent : null)
-    : usedPercent ?? (remainingPercent !== null ? 100 - remainingPercent : null);
-};
-
 const intlLocale = () => (language() === 'system' ? locale() : language());
-const quotaHelpers = createUsageQuotaHelpers({
-  t,
-  formatTimeForPreference: (timestamp, preference, options) =>
-    formatTimeForLocale(timestamp, preference, intlLocale(), options),
-  formatDateTimeForPreference: (timestamp, preference, options) =>
-    new Date(timestamp).toLocaleString(intlLocale(), {
-      ...options,
-      hour12: options.hour ? (preference === '12h' ? true : preference === '24h' ? false : undefined) : options.hour12,
-    }),
-});
-
 function buildHeatmapWeeks(cells: readonly UsageAnalyticsHeatmapCell[]): Array<Array<UsageAnalyticsHeatmapCell | null>> {
   if (cells.length === 0) return [];
   const leading = new Date(`${cells[0]!.date}T00:00:00Z`).getUTCDay();
@@ -332,24 +272,6 @@ function readSeriesValue(bucket: UsageAnalyticsBucket, key: string, metric: 'cos
 
 function readBucketValue(bucket: UsageAnalyticsBucket, metric: 'cost' | 'sessions'): number {
   return metric === 'cost' ? bucket.totalCostUsd : bucket.sessions;
-}
-
-function describeModelWindows(
-  windows: Record<string, UsageWindow> | undefined,
-  mode: 'remaining' | 'usage',
-  leftLabel: string,
-  usedLabel: string,
-): string {
-  return Object.entries(windows ?? {})
-    .map(([key, win]) => {
-      const entry = toRankedWindow(key, win);
-      const label = quotaHelpers.formatWindowLabel(entry.label);
-      const pct = shownPercentOf(entry, mode);
-      if (pct === null) return win.valueLabel ? `${label} ${win.valueLabel}` : null;
-      return `${label} ${mode === 'remaining' ? leftLabel : usedLabel} ${pct}%`;
-    })
-    .filter(Boolean)
-    .join(' · ');
 }
 
 interface SegmentOption<T extends string> {
@@ -402,6 +324,7 @@ function AppleMacSegmentedControl<T extends string>(props: {
               }}
               onPress={() => props.onChange(opt().value)}
             >
+              <Icon name={opt().value === 'overview' ? 'bar-chart-2' : 'dashboard-3'} size={16} color={active()?u().l1:u().l2}/>
               <Text
                 style={txt(12.5, active() ? u().l1 : u().l2, {
                   fontWeight: active() ? '600' : '500',
@@ -577,6 +500,7 @@ function AppleFilterSelect(props: {
                   hoverStyle={{ backgroundColor: selected() ? u().accentBg : desktopGlassHoverFill() }}
                   onPress={() => { props.onSelect(item().value); setPop('open', false); }}
                 >
+                  <If when={props.testID==='desktop-usage-filter-provider' && !!item().value}><UsageBrandTile providerID={item().value} size={22} dark={isDark()} ink={u().l1} border={u().cardBd}/></If>
                   <Text style={txt(12.5, selected() ? u().accentText : u().l1, { flex: 1, fontWeight: selected() ? '600' : '400', ...ELLIPSIS })}>
                     {item().label}
                   </Text>
@@ -1174,100 +1098,6 @@ function AppleMeasureCard(props: {
   );
 }
 
-interface RankRow {
-  key: string;
-  title: string;
-  subtitle: string;
-  costText: string;
-  metaText: string;
-  share: number;
-  barGradient: readonly [string, string];
-  providerId?: string;
-  selected: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}
-
-/** Apple Liquid Glass Leaderboard Card (`us-list-card`) with gradient share bars. */
-function AppleLeaderboardCard(props: {
-  testID: string;
-  title: string;
-  countLabel: () => string;
-  entries: () => readonly RankRow[];
-}) {
-  return (
-    <View testID={props.testID} style={appleCard({ flex: 1, minWidth: 0, paddingTop: 18, paddingBottom: 16, paddingHorizontal: 20 })}>
-      <View style={{ ...ROW_BETWEEN, gap: 10, marginBottom: 12 }}>
-        <Text style={txt(15, u().l1, { fontWeight: '700' })}>{props.title}</Text>
-        <View style={{ borderRadius: 999, backgroundColor: u().fill, paddingHorizontal: 8.5, paddingVertical: 2.5 }}>
-          <Text style={txt(11, u().l2, TABULAR)}>{props.countLabel()}</Text>
-        </View>
-      </View>
-
-      <If
-        when={props.entries().length > 0}
-        else={
-          <View style={{ paddingVertical: 28, alignItems: 'center' }}>
-            <Text style={txt(12, u().l3)}>{t('usageInsights.empty.noRangeData')}</Text>
-          </View>
-        }
-      >
-        <View style={{ gap: 6 }}>
-          <Each of={props.entries()} key={row => row.key}>
-            {row => {
-              const sharePct = computed((): `${number}%` => `${Math.max(3, Math.round(row().share * 100))}%`);
-              return (
-                <Button
-                  disabled={row().disabled}
-                  style={{
-                    width: '100%',
-                    borderRadius: 12,
-                    paddingHorizontal: 10,
-                    paddingVertical: 8.5,
-                    backgroundColor: row().selected ? u().accentBg : 'transparent',
-                    borderWidth: row().selected ? 1 : 0,
-                    borderColor: row().selected ? u().accentRing : 'transparent',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={row().disabled || row().selected ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-                  onPress={() => row().onPress()}
-                >
-                  <View style={{ ...ROW_BETWEEN, gap: 10 }}>
-                    <View style={{ ...ROW, gap: 9, flex: 1, minWidth: 0 }}>
-                      <If
-                        when={Boolean(row().providerId)}
-                        else={
-                          <View style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: u().fill2, ...CENTER, flexShrink: 0 }}>
-                            <Icon name="folder" size={13} color={u().l2} />
-                          </View>
-                        }
-                      >
-                        <UsageBrandTile providerID={row().providerId!} size={26} dark={isDark()} ink={u().l1} border={u().cardBd} />
-                      </If>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={txt(13, u().l1, { fontWeight: '600', ...ELLIPSIS })}>{row().title}</Text>
-                        <Text style={txt(11, u().l2, { ...TABULAR, ...ELLIPSIS })}>{row().subtitle}</Text>
-                      </View>
-                    </View>
-                    <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-                      <Text style={txt(13, u().l1, { fontWeight: '600', ...TABULAR })}>{row().costText}</Text>
-                      <Text style={txt(11, u().l2, TABULAR)}>{row().metaText}</Text>
-                    </View>
-                  </View>
-
-                  <View style={{ height: 4.5, borderRadius: 99, backgroundColor: u().fill2, marginTop: 7, overflow: 'hidden' }}>
-                    <View style={{ height: '100%', width: sharePct(), borderRadius: 99, backgroundImage: linear(row().barGradient, '90deg') }} />
-                  </View>
-                </Button>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
-    </View>
-  );
-}
-
 /**
  * Full 53-week Apple Blue Activity Heatmap (`us-heatmap-card`), aligned with Web 1:1.
  * Includes Sunday–Saturday alignment, month labels, crisp dark hover tooltip, and 5-level scale.
@@ -1493,583 +1323,6 @@ function AppleActivityHeatmap(props: {
   );
 }
 
-/**
- * Single quota window tile styled with Apple macOS 26 Liquid Glass frosted depth
- * and NSH Mobile's unified Canvas tick-meter + vertical time-progress needle.
- */
-function AppleQuotaWindow(props: {
-  entry: DesktopRankedWindow;
-  mode: () => 'remaining' | 'usage';
-  now: () => number;
-  reveal: () => number;
-  singleTile?: boolean;
-}) {
-  const win = () => props.entry.window;
-  const shownPercent = computed(() => shownPercentOf(props.entry, props.mode()));
-  const animatedPercent = computed(() => {
-    const pct = shownPercent();
-    return pct === null ? null : Math.round(pct * props.reveal());
-  });
-  const isLow = computed(() => props.entry.remainingPercent !== null && props.entry.remainingPercent <= 20);
-  const label = () => quotaHelpers.formatWindowLabel(props.entry.label);
-
-  const pace = computed(() => {
-    props.now();
-    const w = win();
-    return w.disablePace
-      ? null
-      : quotaHelpers.calculatePace(props.entry.usedPercent, w.resetAt ?? null, w.windowSeconds ?? null, props.entry.key);
-  });
-
-  const paceBadge = computed<{ text: string; fg: string; bg: string } | null>(() => {
-    const v = pace();
-    if (!v) return null;
-    const pal = u();
-    if (v.status === 'exhausted') return { text: t('usageInsights.pace.exhausted'), fg: pal.crit, bg: pal.critBg };
-    if (v.status === 'too-fast' || v.status === 'slightly-fast') {
-      const isCrit = v.status === 'too-fast';
-      let labelText = t(isCrit ? 'usageInsights.pace.fast' : 'usageInsights.pace.elevated');
-      const ratePerSecond = v.elapsedSeconds > 0 ? v.usageRatio / v.elapsedSeconds : 0;
-      const secondsToExhaust = ratePerSecond > 0 ? (1 - v.usageRatio) / ratePerSecond : Infinity;
-      if (secondsToExhaust < v.remainingSeconds) {
-        labelText = `${labelText} · ${t('usageInsights.pace.exhaustIn', { time: quotaHelpers.formatRemainingTime(Math.round(secondsToExhaust)) })}`;
-      }
-      return { text: labelText, fg: isCrit ? pal.crit : pal.warn, bg: isCrit ? pal.critBg : pal.warnBg };
-    }
-    return { text: t('usageInsights.pace.onTrack'), fg: pal.good, bg: pal.goodBg };
-  });
-
-  const resetCountdown = computed(() => {
-    const w = win();
-    if (w.resetAt) {
-      const secs = Math.max(0, Math.round((w.resetAt - props.now()) / 1000));
-      return secs > 0 ? quotaHelpers.formatRemainingTime(secs) : t('usageInsights.limits.resettingSoon');
-    }
-    if (typeof w.resetAfterSeconds === 'number' && w.resetAfterSeconds > 0) {
-      return quotaHelpers.formatRemainingTime(w.resetAfterSeconds);
-    }
-    return w.resetAfterFormatted ?? null;
-  });
-
-  const resetClock = computed(() => {
-    const w = win();
-    return w.resetAt
-      ? quotaHelpers.formatQuotaResetLabel(w.resetAt, w.resetAtFormatted, nativeTimeFormat() ?? 'auto')
-      : w.resetAtFormatted ?? null;
-  });
-
-  const timeFill = computed(() => {
-    const v = pace();
-    if (!v) return null;
-    const ratio = props.mode() === 'remaining' ? 1 - v.elapsedRatio : v.elapsedRatio;
-    return Math.max(0, Math.min(100, Math.round(ratio * 100 * props.reveal())));
-  });
-
-  const modeShort = () => (props.mode() === 'remaining' ? t('usageInsights.limits.leftShort') : t('usageInsights.limits.usedShort'));
-  const balanceOnlyHorizontal = () => Boolean(props.singleTile) && shownPercent() === null;
-
-  return (
-    <View
-      style={{
-        flex: 1,
-        minWidth: 0,
-        borderRadius: 15,
-        ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
-        borderWidth: 0.5,
-        borderColor: isLow() ? u().tileLowBd : u().tileBd,
-        backgroundColor: isLow() ? u().tileLowBg : u().tileBg,
-        paddingHorizontal: 14,
-        paddingVertical: balanceOnlyHorizontal() ? 13 : 12,
-        justifyContent: 'space-between',
-        gap: 8,
-      }}
-    >
-      <If
-        when={!balanceOnlyHorizontal()}
-        else={
-          <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 12 }}>
-            <View style={{ gap: 2, minWidth: 0 }}>
-              <Text style={txt(12, u().l2, { fontWeight: '600', ...ELLIPSIS })}>{label()}</Text>
-              <If when={Boolean(resetClock() || resetCountdown())}>
-                <View style={{ ...ROW_WRAP, gap: 4 }}>
-                  <If when={Boolean(resetClock())}>
-                    <Text style={txt(11, u().l3, TABULAR)}>{resetClock() ?? ''}</Text>
-                  </If>
-                  <If when={Boolean(resetCountdown())}>
-                    <Text style={txt(11, u().l3, TABULAR)}>
-                      {`${resetClock() ? '· ' : ''}${resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown()! : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}`}
-                    </Text>
-                  </If>
-                </View>
-              </If>
-            </View>
-            <Text style={txt(24, u().l1, { fontWeight: '700', letterSpacing: -0.4, ...TABULAR, ...ELLIPSIS })}>
-              {formatCompactQuotaValueLabel(usageValueLabel(win(), props.mode()))}
-            </Text>
-          </View>
-        }
-      >
-        <View style={{ gap: 6 }}>
-          {/* Window Label + Pace Pill */}
-          <View style={{ ...ROW_BETWEEN, gap: 8 }}>
-            <Text style={txt(12, u().l2, { fontWeight: '600', flex: 1, minWidth: 0, ...ELLIPSIS })}>{label()}</Text>
-            <If when={paceBadge()}>
-              {badge => (
-                <View style={{ borderRadius: 999, backgroundColor: badge().bg, paddingHorizontal: 7, paddingVertical: 2, flexShrink: 0 }}>
-                  <Text style={txt(10.5, badge().fg, { fontWeight: '600', ...TABULAR, ...ELLIPSIS })}>{badge().text}</Text>
-                </View>
-              )}
-            </If>
-          </View>
-
-          {/* Hero Number or Balance */}
-          <If
-            when={animatedPercent() !== null}
-            else={
-              <View style={{ paddingTop: 4 }}>
-                <Text style={txt(24, u().l1, { fontWeight: '700', letterSpacing: -0.4, ...TABULAR, ...ELLIPSIS })}>
-                  {formatCompactQuotaValueLabel(usageValueLabel(win(), props.mode()))}
-                </Text>
-              </View>
-            }
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-              <Text style={txt(30, isLow() ? u().warn : u().l1, { fontWeight: '700', lineHeight: 33, letterSpacing: -0.6, ...TABULAR })}>
-                {String(animatedPercent() ?? 0)}
-              </Text>
-              <Text style={txt(15, isLow() ? u().warn : u().l1, { fontWeight: '600', marginLeft: 2, ...TABULAR })}>%</Text>
-              <Text style={txt(11.5, u().l2, { marginLeft: 5, flexShrink: 1, ...TABULAR, ...ELLIPSIS })}>
-                {`${modeShort()}${win().valueLabel ? ` · ${formatCompactQuotaValueLabel(win().valueLabel!)}` : ''}`}
-              </Text>
-            </View>
-
-            {/* Unified Canvas Tick Meter + Crisp Vertical Time Needle (aligned with NSH Mobile) */}
-            <View
-              role="progressbar"
-              accessibilityLabel={label()}
-              accessibilityValue={{ min: 0, max: 100, now: animatedPercent() ?? 0 }}
-              tooltip={timeFill() !== null ? t('usageInsights.limits.elapsedCycleHint') : undefined}
-              style={{ width: '100%', height: 20, marginTop: 2 }}
-            >
-              <Canvas
-                accessible={false}
-                style={{ width: '100%', height: 20 }}
-                draw={(cx, { width, height }) => {
-                  const pal = u();
-                  const step = 6.5;
-                  const tickWidth = 3.5;
-                  const inset = 3;
-                  const barH = Math.max(2, height - inset * 2);
-                  const count = Math.max(1, Math.ceil(width / step));
-                  const filled = ((animatedPercent() ?? 0) * width) / 100;
-                  const fill = cx.createLinearGradient(0, 0, Math.max(1, width), 0);
-                  fill.addColorStop(0, isLow() ? pal.crit : pal.accent);
-                  fill.addColorStop(1, isLow() ? pal.warn : pal.accent2);
-                  for (let tick = 0; tick < count; tick++) {
-                    const x = tick * step;
-                    const w = Math.min(tickWidth, width - x);
-                    if (w <= 0) break;
-                    cx.fillStyle = pal.fill2;
-                    cx.beginPath();
-                    cx.roundRect(x, inset, w, barH, 1.3);
-                    cx.fill();
-                    if (filled > x) {
-                      const fw = Math.min(filled - x, w);
-                      cx.fillStyle = fill;
-                      cx.beginPath();
-                      cx.roundRect(x, inset, fw, barH, 1.3);
-                      cx.fill();
-                    }
-                  }
-                  const time = timeFill();
-                  if (time !== null) {
-                    cx.fillStyle = pal.l1;
-                    cx.beginPath();
-                    cx.roundRect(Math.max(0, Math.min(width - 2, (time * width) / 100 - 1)), 0, 2, height, 1);
-                    cx.fill();
-                  }
-                }}
-              />
-            </View>
-          </If>
-        </View>
-
-        {/* Reset Clock + Countdown */}
-        <If when={Boolean(resetClock() || resetCountdown())}>
-          <View style={{ ...ROW_WRAP, gap: 4 }}>
-            <If when={Boolean(resetClock())}>
-              <Text style={txt(11, u().l2, TABULAR)}>{resetClock() ?? ''}</Text>
-            </If>
-            <If when={Boolean(resetCountdown())}>
-              <Text style={txt(11, u().l3, TABULAR)}>
-                {`${resetClock() ? '· ' : ''}${resetCountdown() === t('usageInsights.limits.resettingSoon') ? resetCountdown()! : t('usageInsights.limits.resetsIn', { time: resetCountdown()! })}`}
-              </Text>
-            </If>
-          </View>
-        </If>
-      </If>
-    </View>
-  );
-}
-
-function QuotaWindowGrid(props: {
-  windows: () => DesktopRankedWindow[];
-  mode: () => 'remaining' | 'usage';
-  now: () => number;
-  reveal: () => number;
-  contentWidth: () => number;
-}) {
-  const rows = computed(() => partitionQuotaWindowRows(props.windows(), props.contentWidth()));
-  const singleTile = computed(() => props.windows().length === 1);
-
-  return (
-    <View style={{ gap: 10 }}>
-      <Each of={rows()} key={r => r.map(w => w.key).join('|')}>
-        {row => (
-          <View style={{ flexDirection: 'row', alignItems: 'stretch', gap: 10 }}>
-            <Each of={row()} key={w => w.key}>
-              {entry => (
-                <AppleQuotaWindow
-                  entry={entry()}
-                  mode={props.mode}
-                  now={props.now}
-                  reveal={props.reveal}
-                  singleTile={singleTile()}
-                />
-              )}
-            </Each>
-          </View>
-        )}
-      </Each>
-    </View>
-  );
-}
-
-/**
- * Full-width Apple macOS 26 Liquid Glass Quota Provider Card.
- * Single-column stacked layout prevents ragged heights between multi-account
- * providers and compact single-balance providers while keeping window tiles balanced.
- */
-function AppleQuotaCard(props: {
-  card: () => DesktopRankedProviderCard;
-  expanded: () => boolean;
-  onToggleExpanded: () => void;
-  mode: () => 'remaining' | 'usage';
-  now: () => number;
-  reveal: () => number;
-  contentWidth: () => number;
-  refreshingItems: () => Record<string, boolean>;
-  onRefreshMagpie: (target: MagpieRefreshTarget) => void;
-}) {
-  const canExpand = computed(() => props.card().modelCount > 0);
-  const modelEntries = computed(() => Object.entries(props.card().result.usage?.models ?? {}).slice(0, 12));
-  const modelRows = computed(() => {
-    const entries = modelEntries();
-    const cols = props.contentWidth() >= 760 ? 2 : 1;
-    const out: Array<typeof entries> = [];
-    for (let i = 0; i < entries.length; i += cols) out.push(entries.slice(i, i + cols));
-    return out;
-  });
-  const accountsWithWindows = computed(() =>
-    props.card().accounts.map(account => ({ account, windows: collectWindows(account.windows) })),
-  );
-  const updatedText = computed(() => {
-    const ts = props.card().result.fetchedAt;
-    return ts ? formatTimeForLocale(ts, nativeTimeFormat() ?? 'auto', intlLocale(), { fallback: '' }) : '';
-  });
-
-  const isTargetRefreshing = (target: MagpieRefreshTarget | null): boolean => {
-    if (!target) return false;
-    const map = props.refreshingItems();
-    if (map[magpieRefreshKey(target)]) return true;
-    const cardKey = magpieRefreshKey({ sourceId: target.sourceId, provider: target.provider, user: '' });
-    if (map[cardKey]) return true;
-    if (!target.user) {
-      const prefix = `${target.sourceId}\0${target.provider}\0`;
-      return Object.keys(map).some(k => k.startsWith(prefix) && map[k]);
-    }
-    return false;
-  };
-
-  const cardRefreshTarget = computed(() => resolveMagpieRefreshTarget(props.card().result));
-  const hasRefreshableAccounts = computed(
-    () => props.card().isMagpie && props.card().accounts.length > 1 && props.card().accounts.some(acc => Boolean(resolveMagpieRefreshTarget(props.card().result, acc))),
-  );
-  const showCardRefresh = computed(() => Boolean(cardRefreshTarget()) && !hasRefreshableAccounts());
-
-  const leftLabel = () => t('usageInsights.limits.leftShort');
-  const usedLabel = () => t('usageInsights.limits.usedShort');
-
-  return (
-    <View
-      testID={`desktop-usage-limit-card-${props.card().result.providerId}`}
-      style={appleCard({ width: '100%' }, props.card().hasLowQuota, 22)}
-    >
-      <CardWash wash={() => (props.card().hasLowQuota ? u().urgentWash : null)} />
-
-      <View style={{ paddingHorizontal: 20, paddingVertical: 18, gap: 14 }}>
-        {/* Provider Identity Row */}
-        <View style={{ ...ROW_BETWEEN, gap: 12 }}>
-          <View style={{ ...ROW, gap: 12, flex: 1, minWidth: 0 }}>
-            <UsageBrandTile
-              providerID={props.card().result.providerId.replace(/^magpie:/, '')}
-              size={40}
-              dark={isDark()}
-              ink={u().l1}
-              border={u().cardBd}
-            />
-            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <View style={{ ...ROW_WRAP, gap: 6 }}>
-                <Text style={txt(15.5, u().l1, { fontWeight: '700', letterSpacing: -0.2, ...ELLIPSIS })}>
-                  {props.card().result.providerName}
-                </Text>
-                <If when={props.card().isMagpie}>
-                  <View style={{ height: 19, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().accentBg, ...CENTER }}>
-                    <Text style={txt(10.5, u().accentText, { fontWeight: '600' })}>Magpie</Text>
-                  </View>
-                </If>
-                <If when={props.card().accounts.length > 1}>
-                  <View style={{ height: 19, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().fill, ...CENTER }}>
-                    <Text style={txt(10.5, u().l2, { fontWeight: '500', ...TABULAR })}>
-                      {t('usageInsights.limits.accountCount', { count: props.card().accounts.length })}
-                    </Text>
-                  </View>
-                </If>
-              </View>
-              <If when={Boolean(updatedText())}>
-                <View style={{ ...ROW, gap: 4 }}>
-                  <Icon name="time" size={11} color={u().l3} />
-                  <Text style={txt(11, u().l3, TABULAR)}>{t('usageInsights.status.updatedAt', { time: updatedText() })}</Text>
-                </View>
-              </If>
-            </View>
-          </View>
-
-          <View style={{ ...ROW, gap: 8, flexShrink: 0 }}>
-            <If when={canExpand()}>
-              <Button
-                testID={`desktop-usage-limit-expand-${props.card().result.providerId}`}
-                style={{
-                  height: 28,
-                  paddingHorizontal: 10,
-                  borderRadius: 999,
-                  borderWidth: 0.5,
-                  borderColor: u().tileBd,
-                  backgroundColor: u().fill,
-                  ...ROW,
-                  gap: 3,
-                  ...DESKTOP_BTN_TRANSITION,
-                }}
-                hoverStyle={{ backgroundColor: u().fill2 }}
-                onPress={props.onToggleExpanded}
-              >
-                <Text style={txt(11.5, u().accentText, { fontWeight: '600' })}>
-                  {props.expanded()
-                    ? t('usageInsights.limits.collapse')
-                    : t('usageInsights.limits.viewModels', { count: props.card().modelCount })}
-                </Text>
-                <Icon name={props.expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={13} color={u().accentText} />
-              </Button>
-            </If>
-
-            <If when={showCardRefresh() && cardRefreshTarget() !== null}>
-              {() => {
-                const target = cardRefreshTarget()!;
-                const busy = computed(() => isTargetRefreshing(target));
-                return (
-                  <Button
-                    testID={`desktop-usage-limit-refresh-${props.card().result.providerId}`}
-                    disabled={busy()}
-                    tooltip={t('usageInsights.actions.refreshProvider', { provider: props.card().result.providerName })}
-                    accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: props.card().result.providerName })}
-                    style={{
-                      width: 30,
-                      height: 30,
-                      borderRadius: 999,
-                      borderWidth: 0.5,
-                      borderColor: u().tileBd,
-                      backgroundColor: u().fill,
-                      opacity: busy() ? 0.45 : 1,
-                      ...CENTER,
-                      ...DESKTOP_BTN_TRANSITION,
-                    }}
-                    hoverStyle={busy() ? undefined : { backgroundColor: u().fill2 }}
-                    onPress={() => props.onRefreshMagpie(target)}
-                  >
-                    <If when={busy()} else={<Icon name="refresh" size={14} color={u().l2} />}>
-                      <DesktopSpinner name="refresh" size={14} color={u().l2} />
-                    </If>
-                  </Button>
-                );
-              }}
-            </If>
-          </View>
-        </View>
-
-        {/* Accounts or Primary Windows */}
-        <If
-          when={accountsWithWindows().length > 0}
-          else={
-            <If
-              when={!props.card().result.ok && props.card().primaryWindows.length === 0}
-              else={
-                <If
-                  when={props.card().primaryWindows.length === 0}
-                  else={
-                    <QuotaWindowGrid
-                      windows={() => props.card().primaryWindows}
-                      mode={props.mode}
-                      now={props.now}
-                      reveal={props.reveal}
-                      contentWidth={props.contentWidth}
-                    />
-                  }
-                >
-                  <View style={{ paddingVertical: 14, paddingHorizontal: 14, borderRadius: 13, borderWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, alignItems: 'center' }}>
-                    <Text style={txt(12, u().l3)}>{t('usageInsights.limits.noActiveWindow')}</Text>
-                  </View>
-                </If>
-              }
-            >
-              <View style={{ paddingVertical: 10, paddingHorizontal: 13, borderRadius: 12, backgroundColor: u().critBg }}>
-                <Text style={txt(12, u().crit)}>{props.card().result.error || t('usageInsights.limits.fetchFailed')}</Text>
-              </View>
-            </If>
-          }
-        >
-          <View style={{ gap: 14 }}>
-            <Each of={accountsWithWindows()} key={(item, idx) => `${item.account.id}:${idx}`}>
-              {(item, idx) => {
-                const acc = (): QuotaAccount => item().account;
-                const name = () => acc().name || acc().user || acc().id;
-                const user = () => (acc().user && acc().user !== name() ? acc().user : null);
-                const accTarget = computed(() => (hasRefreshableAccounts() ? resolveMagpieRefreshTarget(props.card().result, acc()) : null));
-                const accBusy = computed(() => isTargetRefreshing(accTarget()));
-                return (
-                  <View
-                    style={{
-                      gap: 10,
-                      ...(idx() > 0 ? { borderTopWidth: 0.5, borderTopColor: u().sep, paddingTop: 14 } : {}),
-                    }}
-                  >
-                    <View style={{ ...ROW_BETWEEN, gap: 10 }}>
-                      <View style={{ ...ROW_WRAP, gap: 7, flex: 1, minWidth: 0 }}>
-                        <Text style={txt(13, u().l1, { fontWeight: '600', ...ELLIPSIS })}>{name()}</Text>
-                        <If when={Boolean(user())}>
-                          <Text style={txt(11.5, u().l2, ELLIPSIS)}>{user() ?? ''}</Text>
-                        </If>
-                        <If when={Boolean(acc().plan && acc().plan !== name())}>
-                          <View style={{ height: 18, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().fill2, ...CENTER }}>
-                            <Text style={txt(10, u().l2, { fontWeight: '600' })}>{acc().plan ?? ''}</Text>
-                          </View>
-                        </If>
-                        <If when={Boolean(acc().stale)}>
-                          <View style={{ height: 18, paddingHorizontal: 7.5, borderRadius: 999, backgroundColor: u().fill, ...CENTER }}>
-                            <Text style={txt(10.5, u().l2)}>{t('settings.usage.magpie.cached')}</Text>
-                          </View>
-                        </If>
-                      </View>
-                      <If when={accTarget() !== null}>
-                        <Button
-                          testID={`desktop-usage-limit-refresh-${props.card().result.providerId}-${acc().id}`}
-                          disabled={accBusy()}
-                          tooltip={t('usageInsights.actions.refreshAccount', { account: name() })}
-                          accessibilityLabel={t('usageInsights.actions.refreshAccount', { account: name() })}
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 999,
-                            borderWidth: 0.5,
-                            borderColor: u().tileBd,
-                            backgroundColor: u().fill,
-                            opacity: accBusy() ? 0.45 : 1,
-                            flexShrink: 0,
-                            ...CENTER,
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={accBusy() ? undefined : { backgroundColor: u().fill2 }}
-                          onPress={() => { const t0 = accTarget(); if (t0) props.onRefreshMagpie(t0); }}
-                        >
-                          <If when={accBusy()} else={<Icon name="refresh" size={12.5} color={u().l2} />}>
-                            <DesktopSpinner name="refresh" size={12.5} color={u().l2} />
-                          </If>
-                        </Button>
-                      </If>
-                    </View>
-
-                    <If when={Boolean(acc().error)}>
-                      <View style={{ paddingVertical: 10, paddingHorizontal: 13, borderRadius: 12, backgroundColor: u().critBg }}>
-                        <Text style={txt(12, u().crit)}>{t('usageInsights.limits.fetchFailed')}</Text>
-                      </View>
-                    </If>
-                    <If
-                      when={item().windows.length > 0}
-                      else={
-                        <If when={!acc().error}>
-                          <View style={{ paddingVertical: 14, paddingHorizontal: 14, borderRadius: 13, borderWidth: 0.5, borderStyle: 'dashed', borderColor: u().sep, alignItems: 'center' }}>
-                            <Text style={txt(12, u().l3)}>{t('usageInsights.limits.noActiveWindow')}</Text>
-                          </View>
-                        </If>
-                      }
-                    >
-                      <QuotaWindowGrid
-                        windows={() => item().windows}
-                        mode={props.mode}
-                        now={props.now}
-                        reveal={props.reveal}
-                        contentWidth={props.contentWidth}
-                      />
-                    </If>
-                  </View>
-                );
-              }}
-            </Each>
-          </View>
-        </If>
-      </View>
-
-      {/* Expandable Per-Model Quotas Drawer */}
-      <If when={canExpand() && props.expanded()}>
-        <View style={{ borderTopWidth: 0.5, borderTopColor: u().sep, backgroundColor: desktopGlassInsetFill(), paddingHorizontal: 20, paddingVertical: 14, gap: 8 }}>
-          <Each of={modelRows()} key={r => r.map(pair => pair[0]).join('|')}>
-            {pairRow => (
-              <View style={{ flexDirection: props.contentWidth() >= 760 ? 'row' : 'column', gap: 12 }}>
-                <Each of={pairRow()} key={pair => pair[0]}>
-                  {pair => (
-                    <View
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        ...ROW_BETWEEN,
-                        gap: 10,
-                        paddingHorizontal: 12,
-                        paddingVertical: 8,
-                        borderRadius: 11,
-                        backgroundColor: u().tileBg,
-                        borderWidth: 0.5,
-                        borderColor: u().tileBd,
-                      }}
-                    >
-                      <Text style={txt(12, u().l1, { fontWeight: '600', flexShrink: 1, ...ELLIPSIS })}>{pair()[0]}</Text>
-                      <Text style={txt(11.5, u().l2, { flexShrink: 0, ...TABULAR })}>
-                        {describeModelWindows(pair()[1].windows, props.mode(), leftLabel(), usedLabel())}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
-    </View>
-  );
-}
-
-/**
- * Apple macOS 26 Liquid Glass Desktop Usage & Limits view (`用量统计` + `套餐额度`),
- * combining NSH Mobile's luminous single-column hierarchy with macOS floating glass chrome.
- */
 export function DesktopUsageView() {
   const { desktopCurrentDirectory, desktopOpenSettings, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
@@ -2115,7 +1368,8 @@ export function DesktopUsageView() {
     hoveredKey: null as string | null,
     activeIndex: null as number | null,
   });
-  const expandedProviders = createKeySet<string>();
+  const breakdownOpen = signal(false);
+  const dragging = signal(false);
   const revealTimer = createTimeout();
   const toastTimer = createTimeout();
   let scroll!: ScrollRef;
@@ -2197,10 +1451,10 @@ export function DesktopUsageView() {
   });
   cleanup(() => { unsubLane(); owner.dispose(); });
 
-  const rankedCards = computed(() => rankDesktopQuotaProviders(s.usage().results));
+  const rankedCards = s.quotaCards;
   const lowQuotaCount = computed(() => rankedCards().filter(card => card.hasLowQuota).length);
   const magpieCount = computed(() => rankedCards().filter(card => card.isMagpie).length);
-  const visibleQuotaCards = computed<DesktopRankedProviderCard[]>(() =>
+  const visibleQuotaCards = computed(() =>
     s.limitsFilter() === 'low'
       ? rankedCards().filter(c => c.hasLowQuota)
       : s.limitsFilter() === 'magpie'
@@ -2215,13 +1469,12 @@ export function DesktopUsageView() {
   const contentWidth = computed(() => Math.max(480, (windowSize().width || 1280) - (desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0)));
   const limitsCardWidth = computed(() => Math.min(1080, Math.max(420, contentWidth() - 52)));
   const isHorizontalMeasure = computed(() => contentWidth() >= 760);
-  const isTwoColSplit = computed(() => contentWidth() >= 820);
 
   const isRefreshing = computed(() => ui.manualRefreshing() || s.analyticsRefreshing() || s.analyticsLoading() || s.usage().refreshing);
 
   const tabOptions = computed((): readonly SegmentOption<UsageInsightsSegment>[] => [
     { value: 'overview', label: t('usageInsights.tabs.overview'), testID: 'desktop-usage-tab-overview' },
-    { value: 'limits', label: t('usageInsights.tabs.limits'), dot: lowQuotaCount() > 0, testID: 'desktop-usage-tab-limits' },
+    { value: 'limits', label: t('usageInsights.tabs.limits'), dot: s.hasUnreadLowQuota(), testID: 'desktop-usage-tab-limits' },
   ]);
   const rangeOptions = computed((): readonly SegmentOption<UsageAnalyticsRange>[] => [
     { value: '24h', label: t('usageInsights.range.24h'), testID: 'desktop-usage-range-24h' },
@@ -2244,7 +1497,7 @@ export function DesktopUsageView() {
     },
     {
       value: 'low',
-      label: t('usageInsights.limits.filterLow'),
+      label: t('usageInsights.limits.filterLow', { percent: lowQuotaPercent(s.usage().settings?.usageLowQuotaPercent) }),
       badge: { count: lowQuotaCount(), warn: true },
       testID: 'desktop-usage-limits-filter-low',
     },
@@ -2325,49 +1578,6 @@ export function DesktopUsageView() {
     ];
   });
 
-  const modelRows = computed<readonly RankRow[]>(() =>
-    (s.analytics()?.models ?? []).slice(0, 8).map((row) => {
-      const selected = s.model() === row.id;
-      const cacheDenom = row.inputTokens + row.cacheReadTokens;
-      const cacheHit = cacheDenom > 0 ? Math.round((row.cacheReadTokens / cacheDenom) * 100) : 0;
-      return {
-        key: `${row.providerId}:${row.id}`,
-        title: row.label,
-        subtitle: `${row.providerLabel} · ${formatInt(row.turns)} ${t('usageInsights.units.turns')} · ${t('usageInsights.tokens.cacheHit')} ${cacheHit}%`,
-        costText: formatCost(row.costUsd),
-        metaText: `${formatInsightsCompact(row.totalTokens)} · ${formatInsightsShare(row.share)}`,
-        share: row.share,
-        barGradient: seriesGradient({ key: row.id, label: row.label, providerId: row.providerId, dimension: 'model' }),
-        providerId: row.providerId,
-        selected,
-        onPress: () => { owner.setModel(selected ? null : row.id); triggerReveal(); },
-      };
-    }),
-  );
-
-  const projectRows = computed<readonly RankRow[]>(() =>
-    (s.analytics()?.projects ?? []).slice(0, 8).map((row) => {
-      const selected = Boolean(row.dir) && s.project() === row.dir;
-      return {
-        key: row.dir || '__unknown__',
-        title: row.label || t('usageInsights.leaderboards.unknownProject'),
-        subtitle: `${formatInt(row.sessions)} ${t('usageInsights.units.sessions')} · ${formatInt(row.turns)} ${t('usageInsights.units.turns')}`,
-        costText: formatCost(row.costUsd),
-        metaText: `${formatInsightsCompact(row.totalTokens)} · ${formatInsightsShare(row.share)}`,
-        share: row.share,
-        barGradient: seriesGradient({ key: row.dir || '__unknown__', label: row.label, dimension: 'project' }),
-        selected,
-        disabled: !row.dir,
-        onPress: () => { if (!row.dir) return; owner.setProject(selected ? null : row.dir); triggerReveal(); },
-      };
-    }),
-  );
-
-  const toggleExpanded = (providerId: string) => {
-    desktopConfigureDisclosureLayout(200);
-    expandedProviders.toggle(providerId);
-  };
-
   const describeCostBucket = (bucket: UsageAnalyticsBucket) =>
     `${formatCost(bucket.totalCostUsd)} · ${t('usageInsights.units.tokens')} ${formatInsightsCompact(bucket.totalTokens)}`;
   const describeSessionBucket = (bucket: UsageAnalyticsBucket) =>
@@ -2375,20 +1585,6 @@ export function DesktopUsageView() {
 
   return (
     <View testID="desktop-usage-view" style={{ flex: 1, position: 'relative', flexDirection: 'column', backgroundColor: p().background, overflow: 'hidden' }}>
-      {/* Soft macOS 26 Liquid Glass Ambient Backdrop */}
-      <View
-        accessible={false}
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 360,
-          backgroundImage: u().pageAmbient,
-          pointerEvents: 'none',
-        }}
-      />
-
       {/* Floating Apple macOS 26 Liquid Glass Header */}
       <View
         desktop={{ windowDrag: true }}
@@ -2405,7 +1601,7 @@ export function DesktopUsageView() {
       >
         <View desktop={{ windowDrag: false }} style={{ minWidth: 0 }}>
           <Text style={txt(24, u().l1, { fontWeight: '700', letterSpacing: -0.48, lineHeight: 28, ...ELLIPSIS })}>
-            {s.segment() === 'limits' ? t('usageInsights.tabs.limits') : t('usageInsights.tabs.overview')}
+            {t('usageInsights.title')}
           </Text>
         </View>
 
@@ -2497,6 +1693,7 @@ export function DesktopUsageView() {
 
       {/* Main Scroll Body */}
       <Scroll
+        scrollable={!dragging()}
         ref={r => { scroll = r; }}
         testID="desktop-usage-scroll"
         style={{ flex: 1 }}
@@ -2583,16 +1780,6 @@ export function DesktopUsageView() {
                   </If>
                 </View>
 
-                <View style={{ ...ROW, gap: 7 }}>
-                  <Text style={txt(12, u().l2)}>{t('usageInsights.filters.groupBy')}</Text>
-                  <AppleInlineSeg<UsageAnalyticsGroupBy>
-                    options={groupByOptions}
-                    value={s.groupBy}
-                    onChange={g => { setUi({ soloKey: null, hoveredKey: null }); owner.setGroupBy(g); triggerReveal(); }}
-                    track="fill2"
-                    ariaLabel={t('usageInsights.filters.groupBy')}
-                  />
-                </View>
               </View>
 
               {/* Active Model Filter Banner */}
@@ -2642,10 +1829,16 @@ export function DesktopUsageView() {
               {/* Main Analytics Stack */}
               <If when={Boolean(s.analytics()) && s.analytics()!.meta.emptyReason !== 'no_opencode_db'}>
                 <View style={{ gap: 14 }}>
-                  {/* Measure Card 1: Spend & Tokens */}
+                  <UsageDashboard owner={owner} data={() => s.analytics()!} width={limitsCardWidth()} />
+                  <Button class="flex-row items-center gap-2 self-start py-2" accessibilityState={{expanded:breakdownOpen()}} onPress={()=>breakdownOpen.set(!breakdownOpen())}>
+                    <Text class="text-sm text-muted-foreground">{t('usageInsights.cards.breakdown')}</Text><Icon name={breakdownOpen()?'arrow-up-s':'arrow-down-s'} size={15}/>
+                  </Button>
+                  <If when={breakdownOpen()}>
+                    <View class="gap-3">
+                      <AppleInlineSeg<UsageAnalyticsGroupBy> options={groupByOptions} value={s.groupBy} onChange={g => { setUi({ soloKey:null, hoveredKey:null }); owner.setGroupBy(g); triggerReveal(); }} track="fill2" ariaLabel={t('usageInsights.filters.groupBy')} />
                   <AppleMeasureCard
                     cardTestID="desktop-usage-hero-spend-card"
-                    valueTestID="desktop-usage-hero-spend"
+                    valueTestID="desktop-usage-breakdown-spend"
                     eyebrow={t('usageInsights.cards.spendAndTokens')}
                     wash={() => u().heroWash}
                     ribbon={spendRibbon}
@@ -2715,23 +1908,8 @@ export function DesktopUsageView() {
                       />
                     }
                   />
-
-                  {/* 2-Column Leaderboards: Models & Projects */}
-                  <View style={{ flexDirection: isTwoColSplit() ? 'row' : 'column', alignItems: 'stretch', gap: 14 }}>
-                    <AppleLeaderboardCard
-                      testID="desktop-usage-models-card"
-                      title={t('usageInsights.leaderboards.models')}
-                      countLabel={() => t('usageInsights.leaderboards.modelCount', { count: s.analytics()!.models.length })}
-                      entries={modelRows}
-                    />
-                    <AppleLeaderboardCard
-                      testID="desktop-usage-projects-card"
-                      title={t('usageInsights.leaderboards.projects')}
-                      countLabel={() => t('usageInsights.leaderboards.projectCount', { count: s.analytics()!.projects.length })}
-                      entries={projectRows}
-                    />
-                  </View>
-
+                    </View>
+                  </If>
                   {/* Full 53-Week Activity Heatmap */}
                   <AppleActivityHeatmap
                     cells={() => s.analytics()?.heatmap ?? []}
@@ -2753,40 +1931,6 @@ export function DesktopUsageView() {
               {/* Controls Strip directly on canvas */}
               <View style={{ ...ROW_BETWEEN, flexWrap: 'wrap', gap: 10 }}>
                 <View style={{ ...ROW_WRAP, gap: 7 }}>
-                  <View
-                    style={{
-                      ...ROW,
-                      gap: 6,
-                      height: 30,
-                      paddingHorizontal: 11,
-                      borderRadius: 999,
-                      borderWidth: 0.5,
-                      borderColor: u().tileBd,
-                      backgroundColor: u().fill,
-                    }}
-                  >
-                    <Icon name="dashboard-3" size={13} color={u().l2} />
-                    <Text style={txt(12, u().l2, TABULAR)}>{t('usageInsights.limits.connectedCount', { count: rankedCards().length })}</Text>
-                  </View>
-
-                  <If when={lowQuotaCount() > 0}>
-                    <View
-                      style={{
-                        ...ROW,
-                        gap: 6,
-                        height: 30,
-                        paddingHorizontal: 11,
-                        borderRadius: 999,
-                        backgroundColor: u().warnBg,
-                      }}
-                    >
-                      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: u().warn }} />
-                      <Text style={txt(12, u().warn, { fontWeight: '600', ...TABULAR })}>
-                        {t('usageInsights.limits.lowBanner', { count: lowQuotaCount() })}
-                      </Text>
-                    </View>
-                  </If>
-
                   <AppleInlineSeg<UsageLimitsFilter>
                     options={limitsFilterOptions}
                     value={s.limitsFilter}
@@ -2862,31 +2006,7 @@ export function DesktopUsageView() {
                 </View>
               </If>
 
-              {/* Single-Column Full-Width Liquid Glass Quota Cards Stack */}
-              <If when={visibleQuotaCards().length > 0}>
-                <View style={{ gap: 14 }}>
-                  <Each of={visibleQuotaCards()} key={card => card.result.providerId}>
-                    {card => (
-                      <AppleQuotaCard
-                        card={card}
-                        expanded={() => expandedProviders.has(card().result.providerId)}
-                        onToggleExpanded={() => toggleExpanded(card().result.providerId)}
-                        mode={s.limitsDisplayMode}
-                        now={() => s.usage().now}
-                        reveal={ui.reveal}
-                        contentWidth={limitsCardWidth}
-                        refreshingItems={() => s.usage().refreshingItems}
-                        onRefreshMagpie={target => { void handleRefreshMagpieItem(target); }}
-                      />
-                    )}
-                  </Each>
-
-                  <View style={{ ...ROW, gap: 6, paddingTop: 2, paddingHorizontal: 4 }}>
-                    <Icon name="information" size={13} color={u().l3} />
-                    <Text style={txt(11.5, u().l3, { flex: 1 })}>{t('usageInsights.limits.footnoteMarker')}</Text>
-                  </View>
-                </View>
-              </If>
+              <UsageQuotaGrid dragging={dragging} owner={owner} cards={visibleQuotaCards} width={limitsCardWidth()} active={pageActive() && lane.current()} refresh={target=>{ void handleRefreshMagpieItem(target); }}/>
             </View>
           </If>
         </View>

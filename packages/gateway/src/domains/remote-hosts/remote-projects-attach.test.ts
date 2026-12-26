@@ -122,6 +122,36 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
     return { db, service, router, requests };
   }
 
+  it('refreshes linked project artwork on remote events, retaining it through failed reads and respecting removal', async () => {
+    let events!: ReadableStreamDefaultController<Uint8Array>;
+    const id = 'path_L3JlbW90ZS9yZXBv';
+    const project = { id, path: '/remote/repo', label: 'Repo' };
+    const image = { mime: 'image/png', updatedAt: 42, source: 'custom' };
+    let appearance: Record<string, unknown> | null = {};
+    const { service, db, requests } = await createHarness(url => {
+      if (url.pathname === '/api/yuri/events') return new Response(new ReadableStream<Uint8Array>({ start(c) { events = c; } }));
+      if (url.pathname === '/api/projects') return appearance ? Response.json({ projects: [{ ...project, ...appearance }] }) : new Response(null, { status: 503 });
+    }, () => {});
+    const tip = () => events.enqueue(new TextEncoder().encode('data: {"type":"yuri:project-order-changed"}\n\n'));
+    try {
+      const linked = await service.registerProject('h1', { remoteProjectId: id });
+      await vi.waitFor(() => expect(events).toBeDefined());
+      appearance = { iconImage: image, color: 'primary', icon: 'rocket', iconBackground: '#123456' };
+      tip();
+      await vi.waitFor(async () => expect((await service.list()).projects[0]).toMatchObject({ ...appearance, id: linked.project.id }));
+      const reads = () => requests.filter(r => r.pathname === '/api/projects').length;
+      const before = reads();
+      appearance = null;
+      tip();
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+      expect((await service.list()).projects[0]).toMatchObject({ iconImage: image });
+      appearance = {};
+      tip();
+      await vi.waitFor(async () => expect((await service.list()).projects[0]).not.toHaveProperty('iconImage'));
+      expect((await service.list()).projects[0]).toMatchObject({ id: linked.project.id, label: 'Repo', remoteProjectId: id });
+    } finally { events?.close(); service.close(); db.close(); }
+  });
+
   it('forwards search and speech to the pinned instance and rejects retired voice scopes before dispatch', async () => {
     const { db, service, router, requests } = await createHarness(url => {
       if (url.pathname === '/api/voice/settings') return Response.json({ dictationEnabled: true });
@@ -136,6 +166,10 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
       expect((await call(router, 'POST', '/api/hosts/h1/api/voice/session', { kind: 'tts' }, headers)).status).toBe(200);
       expect((await call(router, 'POST', '/api/hosts/h1/api/voice/session', { kind: 'tts' }, { ...headers, 'x-yuri-target-scope-generation': 'retired' })).status).toBe(409);
       expect((await call(router, 'PUT', '/api/hosts/h1/api/voice/settings', {}, headers)).status).toBe(403);
+      for (const path of ['plugin', 'plugin/gui', 'fs/read', 'fs/list', 'fs/find', 'rpc/preview/read']) {
+        const method = path.startsWith('rpc/') ? 'POST' : 'GET';
+        expect((await call(router, method, `/api/hosts/h1/api/${path}`, undefined, { ...headers, 'x-yuri-target-scope-generation': 'retired' })).status).toBe(409);
+      }
       expect(requests.filter(r => r.pathname.startsWith('/api/voice/'))).toHaveLength(2);
     } finally { service.close(); db.close(); }
   });

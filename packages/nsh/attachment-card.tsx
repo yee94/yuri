@@ -60,7 +60,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const alive = createActive(undefined, false);
   const scopeValid = () => alive() && sameRuntimeScope(scope, app.runtimeScope());
   const active = createActive(() => props.current() && scopeValid(), !desktop);
-  const canOpen = () => active() && !!props.onOpen && (props.target.remote ? ['remoteMedia', 'inlineMedia'].includes(source().kind) : source().kind !== 'local');
+  const canOpen = () => active() && !!props.onOpen && (props.target.remote ? ['file', 'remoteMedia', 'inlineMedia'].includes(source().kind) : source().kind !== 'local');
 
   let revision = 0, requestID: string | undefined, held: string | undefined, readKey: ReturnType<typeof sourceKey> | undefined, wasVisible = false, wasScopeValid = false, needsRevalidate = initialCache ? !initialCache.fresh : false;
   const cancelPending = () => { revision++; if (requestID) void native('resources.cancel', { requestId: requestID }).catch(() => {}); requestID = undefined; setState('loading', false); };

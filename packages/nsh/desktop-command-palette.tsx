@@ -2,6 +2,8 @@ import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { Icon } from './Icon';
+import { NativeProjectIcon } from './projects-icon';
+import { configuredProjectIcon } from './projects-presentation';
 import { t } from './i18n';
 import { createActive, createScopeLane, createStore } from './kit';
 import { native, bindRemoteRequest } from './runtime';
@@ -97,6 +99,7 @@ type PaletteItem = {
   subtitle?: string;
   shortcut?: string;
   icon: Parameters<typeof Icon>[0]['name'];
+  projectMark?: Parameters<typeof NativeProjectIcon>[0]['project'];
   isMore?: boolean;
   keepOpen?: boolean;
   run: () => void;
@@ -1122,7 +1125,8 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
           category: 'projects',
           title: proj.name,
           subtitle: proj.path,
-          icon: 'folder',
+          icon: configuredProjectIcon(proj.icon) ?? 'folder',
+          projectMark: proj,
           run: () => desktopOpenNewSession(proj, proj.path),
         });
       }
@@ -1258,7 +1262,8 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         time: activity,
         directory: proj.path,
         projectId: proj.id,
-        icon: 'folder',
+        icon: configuredProjectIcon(proj.icon) ?? 'folder',
+        projectMark: proj,
         run: () => desktopOpenNewSession(proj, proj.path),
       };
     });
@@ -1266,7 +1271,8 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     for (const row of remote.searchProjects(rawQuery)) {
       const { draft } = row;
       matchedProjects.push({
-        id: `remote-project:${row.key}`, category: 'projects', icon: 'folder', title: draft.project.name,
+        id: `remote-project:${row.key}`, category: 'projects', icon: configuredProjectIcon(draft.project.icon) ?? 'folder', title: draft.project.name,
+        projectMark: { ...draft.project, remote: draft.remote },
         detail: `${draft.hostLabel} · ${draft.directory}`, subtitle: `${draft.hostLabel} · ${draft.directory}`,
         canRun: () => remote.searchCurrent(row),
         run: () => desktopOpenNewSession(draft.project, draft.directory, undefined, draft),
@@ -1927,7 +1933,9 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
                       }}
                       onPress={() => execute(item())}
                     >
-                      <Icon name={item().icon} size={14} color={p().mutedForeground} />
+                      <If when={item().projectMark?.iconImage} else={<Icon name={item().icon} size={14} color={p().mutedForeground} />}>
+                        <NativeProjectIcon project={item().projectMark} active size={14} fallback={<Icon name={item().icon} size={14} color={p().mutedForeground} />} />
+                      </If>
                       <View
                         style={{
                           flex: 1,

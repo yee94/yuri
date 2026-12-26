@@ -39,13 +39,11 @@ import {
   interpolateUsageHeaderScrollY,
   magpieRefreshKey,
   orderQuotaCards,
-  partitionQuotaWindowRows,
   publishUsageHeroSummary,
   readCachedUsageHeroSummary,
   resolveHeatmapGridCell,
   resolveHeatmapWeekDay,
   resolveMagpieRefreshTarget,
-  resolveQuotaWindowColumns,
   resolveScrubSlotIndex,
   resolveUsageDisplayCurrency,
   resolveUsageOrbTone,
@@ -55,7 +53,9 @@ import {
   usageSegmentOffsetX,
   type UsageQuotaSnapshot,
 } from './usage-insights-core';
-import { usageResult, usageWindow } from './settings-usage-fixture-data';
+import { usageFixtureResult, usageResult, usageWindow } from './settings-usage-fixture-data';
+import { metrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
+import { createProjectsOrderGesture } from './projects-order-gesture';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -129,6 +129,62 @@ function makeAnalytics(costUsd = 14.25): UsageAnalyticsResponse {
 }
 
 describe('NSH usage-insights core & Settings entry', () => {
+  it('prioritizes the current account and separates alias and plan', () => {
+    const result = usageFixtureResult();
+    expect(quotaAccountSubtitle(result, 0)).toEqual({ identity: 'fixture-user', extra: 'First account · Pro' });
+    expect(quotaAccountSubtitle(result, 1)).toEqual({ identity: 'Second account', extra: '' });
+    result.usage!.accounts![0]!.name = 'fixture-user';
+    expect(quotaAccountSubtitle(result, 0)).toEqual({ identity: 'fixture-user', extra: 'Pro' });
+    expect(quotaAccountSubtitle(usageResult({ usage: { windows: {}, accountLabel: 'demo@example.com' } }), 0).identity).toBe('demo@example.com');
+    expect(quotaAccountSubtitle(usageResult({ usage: null }), 0).identity).toBe('');
+  });
+  it('ranks by the selected metric without mutating the Host data and accepts older hourly responses', () => {
+    const data = makeAnalytics();
+    const a = { costUsd: 1, totalTokens: 2, turns: 8, sessions: 1 };
+    const b = { costUsd: 2, totalTokens: 1, turns: 3, sessions: 2 };
+    const rows = [a, b];
+    expect(metrics.map(metric => sortedUsage(rows, metric)[0])).toEqual([b, a, b, a]);
+    expect(rows[0]).toBe(a);
+    const ts = data.buckets[0]!.ts;
+    data.heatmap = [{ ...a, ts: ts - 86400000, date: '2026-05-09', level: 1 }, { ...b, ts, date: '2026-05-10', level: 2 }];
+    expect(previousValues(data, 'turns')).toEqual([8]);
+    data.meta.bucketGranularity = 'hour';
+    expect(previousValues(data, 'turns')).toEqual([]);
+    data.previousPeriod!.hourly = [b, a];
+    expect(previousValues(data, 'turns')).toEqual([3]);
+  });
+
+  it('keeps pools and unlimited accounts separate and distinguishes alert settings from meter colors', () => {
+    expect([20, 21, 50, 51].map(quotaTone)).toEqual(['critical', 'warning', 'warning', 'safe']);
+    const weekly = usageWindow({ pool: 'A', usedPercent: 75, windowSeconds: 604800 });
+    expect(quotaRemaining(weekly)).toBe(25);
+    const burst = usageWindow({ pool: 'A', remainingPercent: 25, windowSeconds: 18000 });
+    const unlimited = usageWindow({ pool: 'B', valueLabel: '∞' });
+    const summaries = quotaSummaries([['burst', burst], ['week', weekly], ['free', unlimited]]);
+    expect(summaries.map(row => row.main[0])).toEqual(['week', 'free']);
+    expect(summaries[0]!.secondary?.[0]).toBe('burst');
+    const result = usageResult({ usage: { windows: { weekly } } });
+    expect(orderQuotaCards([result], { usageLowQuotaPercent: 30 })[0]?.hasLowQuota).toBe(true);
+    expect(orderQuotaCards([usageResult({usage: {windows: { unlimited }}})], {})[0]?.hasLowQuota).toBe(false);
+  });
+
+  it('targets a different column on horizontal drop and cancels if membership changes', async () => {
+    const ids = ['first', 'next'];
+    const commit = vi.fn();
+    const { handlers } = createProjectsOrderGesture({ id: 'first', ids: () => ids, grid: true, current: () => true,
+      geometry: new Map(ids.map((id, i) => [id, { measure: async () => ({ pagePosition: { x: i * 200, y: 0 }, bounds: { size: { width: 180, height: 200 } } }) }])),
+      generation: () => 0, offset: () => {}, claim: () => () => {}, commit });
+    const touch = { identifier: 1, pageX: 20, pageY: 10, touches: [{ identifier: 1 }] };
+    for (const stale of [false, true]) {
+      handlers.onTouchStartCapture(touch);
+      handlers.onResponderGrant();
+      handlers.onResponderMove({ ...touch, pageX: 210 });
+      handlers.onResponderRelease({ ...touch, pageX: 210, touches: [] });
+      if (stale) ids.reverse();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(commit.mock.calls).toEqual([['next']]);
+  });
   it('keeps usage visibility under general in SETTINGS_ENTRIES without duplicating usage-insights', () => {
     const source = readFileSync(path.join(root, 'settings-entries.ts'), 'utf8');
     const entriesBlock = source.match(/(?:const ENTRY_SPECS|export const SETTINGS_ENTRIES)[\s\S]*?\];/)?.[0] ?? '';
@@ -750,14 +806,24 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(resolveHeatmapWeekDay(weeks, 0, 4, false)).toBe('2026-01-03');
   });
 
+  it('uses the shared sheet selectors for mobile usage filters and short settings lists', () => {
+    const mobile = readFileSync(path.join(root, 'usage-insights.tsx'), 'utf8');
+    const settings = readFileSync(path.join(root, 'settings-usage.tsx'), 'utf8');
+    expect(mobile).toMatch(/<NativeSelect\s+testID="usage-insights-select-currency"/);
+    expect(mobile).toMatch(/<NativeSelect[^>]*usage-insights-select-\$\{k\(\)\}/);
+    for (const field of ['low-threshold', 'refresh-interval', 'display-mode']) {
+      expect(settings).toContain(`<SettingsSelectRow mobileSheet testID="usage-${field}"`);
+    }
+  });
+
   it('keeps hero spend untruncated and wires drag-to-scrub on NSH spend bar and heatmap charts', () => {
     const source = readFileSync(path.join(root, 'usage-insights.tsx'), 'utf8');
-    const heroSpendBlock = source.match(/testID="usage-insights-hero-spend"[\s\S]*?>/)?.[0] ?? '';
-    expect(heroSpendBlock).toContain('flex: 1');
+    const dashboard = readFileSync(path.join(root,'usage-dashboard.tsx'),'utf8');
+    const heroSpendBlock = dashboard.match(/usage-insights-hero-spend[\s\S]*?<\/Text>/)?.[0] ?? '';
     expect(heroSpendBlock).toContain('minWidth: 0');
     expect(heroSpendBlock).not.toContain('numberOfLines: 1');
-    expect(heroSpendBlock).toContain('letterSpacing: androidUsage ? 0 : -1.2');
-    expect(source).toContain('testID="usage-insights-spend-plot"');
+    expect(heroSpendBlock).toContain('letterSpacing:');
+    expect(dashboard).toContain('testID="usage-insights-spend-plot"');
     expect(source).toContain('...pan.panHandlers');
     expect(source).toContain('...yearPan.panHandlers');
     expect(source).toContain('panActivation={visibleBuckets().length > 0 ? { activeOffsetX: 6, failOffsetY: 10 } : undefined}');
@@ -790,26 +856,11 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(interpolateUsageHeaderScrollY(-20, 80, 200, 400)).toBe(40);
   });
 
-  it('partitions desktop quota window tiles into balanced horizontal rows by width and count', () => {
-    expect(resolveQuotaWindowColumns(0, 1080)).toBe(1);
-    expect(resolveQuotaWindowColumns(1, 1080)).toBe(1);
-    expect(resolveQuotaWindowColumns(2, 1080)).toBe(2);
-    expect(resolveQuotaWindowColumns(2, 480)).toBe(1);
-    expect(resolveQuotaWindowColumns(3, 1080)).toBe(3);
-    expect(resolveQuotaWindowColumns(3, 640)).toBe(2);
-    expect(resolveQuotaWindowColumns(4, 1080)).toBe(4);
-    expect(resolveQuotaWindowColumns(4, 840)).toBe(2);
-    expect(resolveQuotaWindowColumns(5, 1080)).toBe(3);
-    expect(resolveQuotaWindowColumns(6, 1080)).toBe(3);
-    expect(resolveQuotaWindowColumns(8, 1080)).toBe(4);
-
-    expect(partitionQuotaWindowRows(['a', 'b', 'c', 'd'], 1020)).toEqual([['a', 'b', 'c', 'd']]);
-    expect(partitionQuotaWindowRows(['a', 'b', 'c', 'd'], 780)).toEqual([['a', 'b'], ['c', 'd']]);
-    expect(partitionQuotaWindowRows(['a', 'b', 'c', 'd', 'e'], 900)).toEqual([['a', 'b', 'c'], ['d', 'e']]);
-    expect(partitionQuotaWindowRows([], 1020)).toEqual([]);
+  it('fits one, two or three account cards according to available pane width', () => {
+    expect([320, 703, 704, 1059, 1060].map(quotaCardWidth)).toEqual(['100%', '100%', '49%', '49%', '32.5%']);
   });
 
-  it('wires Magpie manual refresh in desktop Services Popover and Liquid Glass single-column Limits in desktop-usage', () => {
+  it('wires Magpie manual refresh in desktop Services Popover and shared account grid', () => {
     const titlebar = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
     expect(titlebar).toContain('write: (path, method, body) => lane.request(path, method, body)');
     expect(titlebar).toContain('refreshMagpieItem');
@@ -821,8 +872,8 @@ describe('NSH usage-insights core & Settings entry', () => {
     const desktopUsage = readFileSync(path.join(root, 'desktop-usage.tsx'), 'utf8');
     expect(desktopUsage).toContain('desktopGlassToolbarCapsuleStyle(999)');
     expect(desktopUsage).toContain('desktopGlassCardStyle(radius)');
-    expect(desktopUsage).toContain('partitionQuotaWindowRows');
-    expect(desktopUsage).toContain('usageInsights.limits.footnoteMarker');
+    expect(desktopUsage).toContain('<UsageQuotaGrid');
+    expect(desktopUsage).toContain('s.quotaCards');
     expect(desktopUsage).toContain('handleRefreshMagpieItem');
     expect(desktopUsage).not.toContain('quotaCardRows');
   });

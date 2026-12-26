@@ -136,6 +136,19 @@ describe('nsh/kit Solid-style primitives', () => {
     expect(bRuns).toBe(1);
   });
 
+  it('renews the file lane on a remote generation change without retiring the display', async () => {
+    const generation = hoisted.rt!.signal('g1');
+    const lane = createScopeLane({ get remote() {
+      return { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: generation() };
+    } });
+    const first = lane.capture();
+    generation.set('g2');
+    expect(first.signal.aborted).toBe(true);
+    await expect(first.request('/api/fs/read')).rejects.toThrow('page_operation_stale');
+    expect(lane.displayCurrent()).toBe(true);
+    expect(lane.capture().remote?.scopeGeneration).toBe('g2');
+  });
+
   it('createScopeLane aborts signal on retire and blocks stale requests', async () => {
     const active = hoisted.rt!.signal(true);
     const scope = createScopeLane({ active });

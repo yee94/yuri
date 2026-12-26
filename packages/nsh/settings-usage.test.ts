@@ -7,10 +7,9 @@ import { usageAccountRows, usageModelPatch, usageValueLabel, usageModelGroups, u
 import { usageWindow, usageResult, usageFixtureResult } from './settings-usage-fixture-data';
 import { usageQuotaBinding } from './settings-usage-quota-source.mjs';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
-import { createSettingsHelpers } from '../web/server/lib/opencode/settings-helpers.js';
+import { sanitizeSettingsUpdate as sanitize } from '../gateway/src/domains/config/service';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const sanitize = createSettingsHelpers({ normalizePathForPersistence: (value: unknown) => value, normalizeDirectoryPath: (value: unknown) => value, sanitizeTypographySizesPartial: () => undefined, normalizeStringArray: (value: unknown) => value, sanitizeModelRefs: () => undefined, sanitizeSkillCatalogs: () => undefined, sanitizeProjects: () => undefined }).sanitizeSettingsUpdate;
 
 function fixture() {
   let settings: Record<string, unknown> = { usageSelectedModels: { google: ['gemini/z-model', 'gemini/a-model'], claude: ['claude-opus'] }, unrelated: 'preserved' };
@@ -34,6 +33,17 @@ function fixture() {
 async function open(value: ReturnType<typeof fixture>) { value.owner.setActive(true); await value.owner.refresh(); }
 
 describe('Native Usage real Web contracts', () => {
+  it('rebases a provider drop on the Host, reconciles a lost ACK and persists the alert preference', async () => {
+    const f = fixture(); await open(f);
+    f.updateSettings({...f.settings(), usageProviderOrder:['codex','unavailable','google']});
+    f.failAck(); await f.owner.moveProvider('google','codex');
+    expect(f.settings().usageProviderOrder.slice(0,3)).toEqual(['google','codex','unavailable']);
+    expect(f.owner.state().draft).toBeNull();
+    f.failAck(false); await f.owner.setPreference({usageLowQuotaPercent:30});
+    expect(f.owner.state().settings?.usageLowQuotaPercent).toBe(30);
+    await f.owner.resetOrder(); expect(f.settings().usageProviderOrder).toEqual([]);
+    f.owner.dispose();
+  });
   it('accounts-only snapshots render every account in Host order, with real IDs and independent windows', () => {
     const result = usageResult({ usage: { windows: {}, accounts: [
       { id: 'z-account', name: 'First', user: 'user-1', plan: 'Pro', kind: 'oauth', from: 'gateway', balance: '$12', readAt: 1700000000000, stale: true, error: 'refresh failed', windows: { credits: usageWindow({ valueLabel: '$12', disablePace: true }) } },

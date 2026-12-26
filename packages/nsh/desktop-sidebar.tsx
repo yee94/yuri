@@ -4656,7 +4656,7 @@ export function DesktopSidebar(props: {
         when={remoteEntry()}
         else={() => <DesktopProjectBadgeIcon project={local} size={badgeProps.size} fallbackSize={badgeProps.fallbackSize} />}
       >
-        {entry => remoteSidebar.renderProjectBadge(entry(), badgeProps.size)}
+        {entry => remoteSidebar.renderProjectBadge(entry, badgeProps.size)}
       </If>
     );
   }
@@ -4680,7 +4680,7 @@ export function DesktopSidebar(props: {
         when={remoteEntry()}
         else={() => <DesktopProjectBadgeIcon project={project} size={badgeProps.size} />}
       >
-        {entry => remoteSidebar.renderProjectBadge(entry(), badgeProps.size)}
+        {entry => remoteSidebar.renderProjectBadge(entry, badgeProps.size)}
       </If>
     );
   }

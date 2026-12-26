@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, Text, token, View } from 'nsh';
+import { cleanup, computed, effect, platform, signal, Text, token, View } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
@@ -54,8 +54,19 @@ export function NativeSearchOutputInspector(props: NativeSearchOutputInspectorPr
 
   const hasOutput = () => props.parsed.rawOutput.trim().length > 0, hasStructured = () => props.parsed.groups.length > 0, isContent = () => props.parsed.kind === 'content';
   const queryCopyText = () => [props.parsed.pattern, props.parsed.scopePath, props.parsed.include].filter(Boolean).join(' ');
-  const requestOpenFile = (path: string, line?: number) => { if (!props.current() || !props.open || !props.canOpenFile || !props.onOpenFile) return; chatPressFeedback(); pendingFile = { path, line }; props.onOpenChange(false); };
-  const handleClosed = () => { const next = pendingFile; pendingFile = null; props.onClosed(); if (alive() && props.current() && next) props.onOpenFile?.(next.path, next.line); };
+  const requestOpenFile = (path: string, line?: number) => {
+    if (!props.current() || !props.open || !props.canOpenFile || !props.onOpenFile) return;
+    chatPressFeedback();
+    if (!platform.desktop) pendingFile = { path, line };
+    props.onOpenChange(false);
+    if (platform.desktop && alive() && props.current()) props.onOpenFile(path, line);
+  };
+  const handleClosed = () => {
+    const next = pendingFile, open = alive() && props.current() ? props.onOpenFile : undefined;
+    pendingFile = null;
+    props.onClosed();
+    if (next) open?.(next.path, next.line);
+  };
   const fileLabel = () => t(props.parsed.fileCount === 1 ? 'chat.toolPart.search.fileCountSingle' : 'chat.toolPart.search.fileCountPlural', { count: props.parsed.fileCount });
   const matchLabel = () => t(props.parsed.matchCount === 1 ? 'chat.toolPart.search.matchCountSingle' : 'chat.toolPart.search.matchCountPlural', { count: props.parsed.matchCount });
 

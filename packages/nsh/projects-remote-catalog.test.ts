@@ -6,6 +6,7 @@ import {
   prewarmRemoteProjectsCatalog,
   readRemoteSessionPage,
   remoteCatalogCacheScope,
+  remoteProjectDraft,
   remoteProjectEntries,
 } from './projects-remote-catalog';
 import { effectiveRemoteOrder, orderScopedSessions, remoteOrderScopeKey } from './session-order';
@@ -88,6 +89,14 @@ test('readRemoteSessionPage keeps visible scheduled/trigger sessions and hides b
     '/repo',
   );
   expect(result.rows.map(r => r.id)).toEqual(['visible-sched', 'visible-trigger']);
+});
+
+test('remote drafts carry the peer project ID and image version through the Hub catalog', () => {
+  const iconImage = { mime: 'image/png', source: 'custom', updatedAt: 29 };
+  const [entry] = remoteProjectEntries(payload([host('a')], [{ ...project('a', 'solo'), iconImage, icon: 'rocket', color: 'primary' }])).entries;
+  const draft = remoteProjectDraft(entry!.project, entry!.target!, 'Peer');
+  expect(draft.project).toMatchObject({ id: 'remote-solo', iconImage: { updatedAt: 29 }, icon: 'rocket', color: 'primary' });
+  expect(draft.remote).toEqual(entry!.target);
 });
 
 test('Hub catalog admits only complete matching identities and retains the authoritative project order', () => {

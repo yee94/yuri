@@ -67,8 +67,9 @@ pub(crate) struct BridgeState {
     diagnostics_events: VecDeque<Value>,
     voice_invalidator: Option<crate::voice::VoiceInvalidator>,
     pub(crate) gui_plugin_server: Option<crate::gui_plugin_server::GuiPluginServerInfo>,
+    pub(crate) gui_peers: HashMap<String, crate::gui_plugin_server::GuiPeer>,
     #[cfg(any(windows, test))]
-    gui_networks: HashMap<(String, String), crate::browser_proxy::GuiSocks>,
+    gui_networks: HashMap<(String, String, Option<crate::browser_proxy::RemoteTarget>), crate::browser_proxy::GuiSocks>,
     browser_proxy: Arc<crate::browser_proxy::BrowserProxyManager>,
     remote_desktop_client: Option<Arc<crate::remote_desktop_client::RemoteDesktopClientManager>>,
     rt: Handle,
@@ -134,6 +135,7 @@ impl BridgeState {
             diagnostics_events: VecDeque::new(),
             voice_invalidator: None,
             gui_plugin_server: None,
+            gui_peers: HashMap::new(),
             #[cfg(any(windows, test))]
             gui_networks: HashMap::new(),
             browser_proxy: Arc::new(crate::browser_proxy::BrowserProxyManager::new()),
@@ -157,9 +159,10 @@ impl BridgeState {
         Ok((conn, tunnel))
     }
 
-    #[cfg(any(windows, test))]
     fn gui_network(&mut self, args: &Value) -> Result<Value, String> {
         if let Some(owner) = args.get("release").and_then(Value::as_str) {
+            self.gui_peers.remove(owner);
+            #[cfg(any(windows, test))]
             self.gui_networks.retain(|_, network| {
                 network.owners.remove(owner);
                 !network.owners.is_empty()
@@ -167,22 +170,42 @@ impl BridgeState {
             return Ok(Value::Null);
         }
         let expected = args.get("expectedHost");
-        let (conn, tunnel) = self.verify_scope_and_tunnel(expected, true)?;
-        if crate::browser_proxy::is_local_machine_connection(&conn, None) {
+        let (conn, _tunnel) = self.verify_scope_and_tunnel(expected, true)?;
+        let remote = crate::browser_proxy::RemoteTarget::from_value(args.get("remote"))?;
+        if remote.as_ref().is_some_and(|target| target.scope_generation.is_none()) {
+            return Err("invalid_remote_target".to_owned());
+        }
+        if crate::browser_proxy::is_local_machine_connection(&conn, remote.as_ref()) {
             return Ok(json!({"direct": true}));
         }
+        let owner = random_uuid();
+        let peer = remote.as_ref().map(|_| crate::gui_plugin_server::GuiPeer {
+            hub: args["expectedHost"].clone(),
+            target: args["remote"].clone(),
+            proxy: Arc::clone(&self.browser_proxy),
+        });
+        #[cfg(any(windows, test))]
+        let port = self.gui_socks_port(conn, _tunnel, remote, args, &owner)?;
+        #[cfg(not(any(windows, test)))]
+        let port = Value::Null;
+        let scoped = peer.is_some();
+        if let Some(peer) = peer { self.gui_peers.insert(owner.clone(), peer); }
+        Ok(json!({"owner": owner, "port": port, "remote": scoped}))
+    }
+
+    #[cfg(any(windows, test))]
+    fn gui_socks_port(&mut self, conn: SavedConnection, tunnel: Option<RelayTunnel>, remote: Option<crate::browser_proxy::RemoteTarget>, args: &Value, owner: &str) -> Result<u16, String> {
         let lease = args["expectedHost"]["lease"].as_str().ok_or("host_scope_stale")?;
-        let key = (conn.id.clone(), lease.to_owned());
+        let key = (conn.id.clone(), lease.to_owned(), remote.clone());
         let network = match self.gui_networks.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                crate::browser_proxy::GuiSocks::bind(&self.rt, conn, tunnel)
+                crate::browser_proxy::GuiSocks::bind(&self.rt, conn, tunnel, remote)
                     .map_err(|_| "gui_network_bind_failed")?,
             ),
         };
-        let owner = random_uuid();
-        network.owners.insert(owner.clone());
-        Ok(json!({"owner": owner, "port": network.port}))
+        network.owners.insert(owner.to_owned());
+        Ok(network.port)
     }
 
     pub(crate) fn selected_scope(&self) -> Option<Value> {
@@ -287,8 +310,9 @@ impl BridgeState {
             }
         }
         self.image_cache.remove_host(host_id);
+        self.gui_peers.retain(|_, peer| peer.hub["hostID"] != host_id);
         #[cfg(any(windows, test))]
-        self.gui_networks.retain(|(id, _), _| id != host_id);
+        self.gui_networks.retain(|(id, _, _), _| id != host_id);
         self.browser_proxy
             .spawn_remove_host(&self.rt, host_id.to_owned());
         if let Some(ref rd_client) = self.remote_desktop_client {
@@ -329,6 +353,7 @@ impl BridgeState {
         }
         self.terminals.clear();
         self.image_cache.clear();
+        self.gui_peers.clear();
         #[cfg(any(windows, test))]
         self.gui_networks.clear();
         self.browser_proxy.spawn_clear_all(&self.rt);
@@ -2737,10 +2762,31 @@ pub fn register(
                     } else {
                         None
                     };
-                    match perform_http_raw(&conn, tunnel, path, &method, body_bytes, extra, 60)
+                    let routed;
+                    let generation = if let Some(target) = args.get("remoteTarget") {
+                        let Ok((prefix, headers)) = remote_headers_and_prefix(target) else {
+                            call.reject("invalid_remote_target");
+                            return;
+                        };
+                        let Some(generation) = target["scopeGeneration"].as_str().filter(|v| !v.trim().is_empty()) else {
+                            call.reject("invalid_remote_target");
+                            return;
+                        };
+                        extra.extend(headers);
+                        routed = format!("{prefix}{path}");
+                        Some(generation)
+                    } else {
+                        routed = path.to_owned();
+                        None
+                    };
+                    match perform_http_raw(&conn, tunnel, &routed, &method, body_bytes, extra, 60)
                         .await
                     {
                         Ok((status, ct, resp_headers, bytes)) => {
+                            if generation.is_some() && resp_headers.get("x-yuri-target-scope-generation").map(String::as_str) != generation {
+                                call.reject("stale_host");
+                                return;
+                            }
                             let mut allowed_headers = serde_json::Map::new();
                             for key in [
                                 "x-yuri-file-exists",
@@ -4387,7 +4433,6 @@ pub fn register(
         host.handle(noop, |call| call.resolve(json!(true)));
     }
 
-    #[cfg(any(windows, test))]
     {
         let st = Arc::clone(&state);
         host.handle("plugins.gui.network", move |call| {

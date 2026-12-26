@@ -701,6 +701,26 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
     expect(win.state.contextPanelOpen()).toBe(false);
   });
 
+  it('keeps same-path previews separate across machines and restores the remote authority', async () => {
+    const win = createDesktopWindowState('main', { initialConnectionId: 'local' });
+    const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: 'g1' };
+    const file = { id: 'file:/repo/a.eficy', kind: 'file' as const, directory: '/repo', title: 'a.eficy', path: '/repo/a.eficy' };
+    runWithDesktopWindowState(win, () => {
+      desktopOpenContextTab(file);
+      desktopOpenContextTab({ ...file, remote });
+      desktopOpenContextTab({ ...file, remote });
+    });
+    expect(win.state.contextTabs()).toHaveLength(2);
+    const active = win.state.activeContextTabId();
+    expect(active).not.toBe(file.id);
+    await flushAllDesktopLayouts();
+    disposeDesktopWindowState('main');
+    const restored = createDesktopWindowState('main', { initialConnectionId: 'local' });
+    await restored.hydrateLayout();
+    expect(restored.state.activeContextTabId()).toBe(active);
+    expect(restored.state.contextTabs()).toMatchObject([file, { ...file, id: active, remote }]);
+  });
+
   it('desktopOpenBrowserTab opens and navigates existing browser tab without closing panel', () => {
     const win = createDesktopWindowState('main', { initialConnectionId: 'relay:box' });
     const remote = { hubId: 'hub-1', hostId: 'remote-1', instanceId: 'inst-1' };

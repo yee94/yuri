@@ -166,7 +166,13 @@ export type OpenDesktopWindowOptions = {
 };
 
 export function openNewDesktopWindow(options: OpenDesktopWindowOptions = {}): string {
-  const windowId = options.windowId?.trim() || allocateDesktopWindowId();
+  // After closePress the implicit NSH window is hidden, not destroyed. New
+  // secondary windows can stay blank until its workspace is mounted again.
+  const windowId = options.windowId?.trim() || (
+    !untracked(primaryWindowOpenSignal) && isDesktopAvailable && Window.get(MAIN_WINDOW_ID)
+      ? MAIN_WINDOW_ID
+      : allocateDesktopWindowId()
+  );
   const { connectionId: targetConnectionId = 'local' } = options;
 
   const winState = createDesktopWindowState(windowId, {
@@ -362,9 +368,7 @@ export function focusAnyOpenDesktopWindow(): string | null {
     untracked(app.connection)?.id ??
     desktopHostPool.activeConnectionIds()[0] ??
     'local';
-  const canReuseMain = !untracked(primaryWindowOpenSignal) && Boolean(Window.get(MAIN_WINDOW_ID));
   return openNewDesktopWindow({
-    ...(canReuseMain ? { windowId: MAIN_WINDOW_ID } : {}),
     connectionId: fallbackConnectionId,
     ...(last?.mainTab ? { mainTab: last.mainTab } : {}),
     ...(last?.activeChat !== undefined ? { activeChat: last.activeChat as ChatTarget | null } : {}),

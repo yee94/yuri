@@ -19,6 +19,16 @@ function run(steps: string[], ios = false) {
   } finally { driver.dispose(); }
 }
 
+test('remote Read and apply_patch navigate to the peer file and the historical diff', () => run([
+  'await app.press("id:tool-expand-remote-read");',
+  'await app.waitFor("text:peer:docs/mockups/yuri-colors.eficy:12");',
+  'await app.press("id:tool-expand-remote-patch");',
+  'await app.waitFor("id:changes-native-diff");',
+  'await app.waitFor("text:NEW_WORD");',
+  'await app.press("id:changes-open-preview");',
+  'await app.waitFor("text:preview:docs/mockups/yuri-colors.eficy:undefined");',
+]), 105_000);
+
 test('slim tool diff renders the exact patch and reuses it on a second press', () => run([
   'await app.waitFor("text:reads:0 previews:0");',
   'await app.press("id:tool-expand-slim-patch");',

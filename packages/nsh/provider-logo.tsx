@@ -9,7 +9,8 @@ import deepseek from './assets/provider-logos/deepseek.svg';
 import evroc from './assets/provider-logos/evroc.svg';
 import copilot from './assets/provider-logos/github-copilot.svg';
 import gocode from './assets/provider-logos/gocode.svg';
-import google from './assets/provider-logos/google.svg';
+import antigravity from './assets/model-icons/antigravity.png';
+import google from './assets/model-icons/gemini.png';
 import kimi from './assets/provider-logos/kimi-for-coding.svg';
 import lmstudio from './assets/provider-logos/lmstudio.svg';
 import magpie from './assets/provider-logos/magpie.svg';
@@ -31,7 +32,7 @@ import zhipu from './assets/provider-logos/zhipuai-coding-plan.svg';
 import { Icon } from './Icon';
 import { customProviderIcon } from './provider-icon-catalog';
 
-const artwork: Record<string, typeof openai> = { anthropic, 'bailian-coding-plan': bailian, cursor, deepseek, evroc, 'github-copilot': copilot, gocode, google, 'kimi-for-coding': kimi, lmstudio, magpie, meta, 'minimax-coding-plan': minimax, 'minimax-cn-coding-plan': minimaxCN, 'nano-gpt': nano, ollama, openai, opencode, openrouter, qoder, trae, 'wafer.ai': wafer, workbuddy, xai, 'zai-coding-plan': zai, 'zhipuai-coding-plan': zhipu };
+const artwork: Record<string, typeof openai> = { antigravity, agy: antigravity, gemini: google, anthropic, 'bailian-coding-plan': bailian, cursor, deepseek, evroc, 'github-copilot': copilot, gocode, google, 'kimi-for-coding': kimi, lmstudio, magpie, meta, 'minimax-coding-plan': minimax, 'minimax-cn-coding-plan': minimaxCN, 'nano-gpt': nano, ollama, openai, opencode, openrouter, qoder, trae, 'wafer.ai': wafer, workbuddy, xai, 'zai-coding-plan': zai, 'zhipuai-coding-plan': zhipu };
 const available = new Set(Object.keys(artwork));
 const maxProviderLogoCache = 128;
 const providerLogoCache = new Map<string, typeof openai | undefined>();
@@ -40,6 +41,7 @@ function resolveCachedProviderLogo(providerID: string): typeof openai | undefine
   if (providerLogoCache.has(providerID)) return providerLogoCache.get(providerID);
   const candidates = getProviderLogoCandidates(providerID, available);
   let matched: typeof openai | undefined;
+  if (candidates.includes('antigravity') || /(?:^|[/:]|%2F)agy(?:-|$)/i.test(providerID)) candidates.unshift('antigravity');
   for (let i = 0; i < candidates.length; i++) {
     const found = artwork[candidates[i]!];
     if (found) { matched = found; break; }
@@ -63,6 +65,6 @@ export function NativeProviderLogo(props: { providerID: string; size?: number; c
   return <If when={source() && failed() !== source()} else={<View testID={`provider-logo-${props.providerID}`} class="items-center justify-center shrink-0" style={{ width: size(), height: size(), flexShrink: 0 }}><Icon name="stack" size={fallbackIconSize()} color={props.color ?? token('foreground')} opacity={props.opacity} /></View>}>
     <Image testID={`provider-logo-${props.providerID}`} src={source()!} fadeDuration={0} accessible={false}
       onError={() => override() ? failedCustom.set(override()) : failed.set(source()!)}
-      style={{ width: size(), height: size(), opacity: props.opacity, flexShrink: 0, objectFit: 'contain', tintColor: override() || source() === wafer ? undefined : (props.color ?? token('foreground')) }} />
+      style={{ width: size(), height: size(), opacity: props.opacity, flexShrink: 0, objectFit: 'contain', tintColor: override() || source() === wafer || source() === google || source() === antigravity ? undefined : (props.color ?? token('foreground')) }} />
   </If>;
 }

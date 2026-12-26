@@ -624,6 +624,21 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(mainWin.boundConnectionId()).toBe('ssh:devbox');
   });
 
+  test('new windows reuse a hidden main before adding another secondary to a remote workspace', () => {
+    openNewDesktopWindow({ windowId: 'main', connectionId: 'local' });
+    const remote = openNewDesktopWindow({ connectionId: 'relay-1' });
+    closeDesktopMainWindow('main');
+    mocks.shownWindowIds.length = 0;
+    expect(openNewDesktopWindow()).toBe('main');
+    expect(mocks.shownWindowIds).toEqual(['main']);
+    expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('local');
+    expect(getDesktopWindowState(remote)?.boundConnectionId()).toBe('relay-1');
+    expect(openNewDesktopWindow()).not.toBe('main');
+    closeDesktopMainWindow('main');
+    expect(openNewDesktopWindow({ connectionId: 'relay-1' })).toBe('main');
+    expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('relay-1');
+  });
+
   test('Dock reopen focuses open or minimized windows and reopens the last closed workspace when no windows remain', () => {
     const placement = { mode: 'normal', bounds: { x: 120, y: 80, width: 1320, height: 840 } };
     openNewDesktopWindow({

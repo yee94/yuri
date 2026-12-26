@@ -15,7 +15,7 @@ impl Drop for GuiSocks {
 }
 
 impl GuiSocks {
-    pub fn bind(rt: &Handle, conn: SavedConnection, tunnel: Option<RelayTunnel>) -> Result<Self> {
+    pub fn bind(rt: &Handle, conn: SavedConnection, tunnel: Option<RelayTunnel>, remote: Option<RemoteTarget>) -> Result<Self> {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -24,7 +24,7 @@ impl GuiSocks {
         let slot = Arc::new(SessionSlot {
             conn,
             tunnel,
-            remote: None,
+            remote,
             active: AsyncMutex::new(None),
         });
         let task = rt.spawn(async move {

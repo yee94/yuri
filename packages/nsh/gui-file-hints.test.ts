@@ -15,6 +15,20 @@ vi.mock('nsh', () => {
 
 const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
 
+test('remote plugin claims are shared by live windows only and never persisted', async () => {
+  const hints = await import('./gui-file-hints');
+  const key = 'remote-preview-test';
+  const first = hints.retainRemoteGuiExtensions(key), second = hints.retainRemoteGuiExtensions(key);
+  hints.setRemoteGuiExtensions(key, ['eficy']);
+  first();
+  expect(hints.guiFileWhitelisted(key, '/repo/colors.eficy')).toBe(true);
+  expect(hints.guiFileWhitelisted('other-peer', '/repo/colors.eficy')).toBe(false);
+  second();
+  hints.setRemoteGuiExtensions(key, ['eficy']);
+  expect(hints.guiFileWhitelisted(key, '/repo/colors.eficy')).toBe(false);
+  expect([...stored.keys()].some(k => k.includes(key))).toBe(false);
+});
+
 test('suffix keeps the compound extension', async () => {
   const { guiFileSuffix } = await import('./gui-file-hints');
   expect(guiFileSuffix('/w/i18n.ts')).toBe('ts');

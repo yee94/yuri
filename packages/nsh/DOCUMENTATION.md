@@ -21,6 +21,8 @@ Windows 桌面端将 `Ctrl+X`（包括映射为 `Mod+X` 的前缀键）优先交
 
 ### Desktop window restoration
 
+主窗口的关闭按钮与 `Mod+W` 在关闭工作区时共用隐藏逻辑。不能直接调用 `WindowRef.close()` 销毁隐式根窗口，否则再开的副窗口可能只有背景。即使仍有远程窗口，新建工作区也优先重新挂载并显示隐藏的 `main`，后续再分配副窗口。快捷键、文件菜单和 macOS `Menu.setDockMenu` 共用这条路径。点击 Dock 图标时仍优先聚焦已有工作区。只有全部关闭后点击图标才恢复最后关闭的工作区。
+
 恢复 SSH 窗口时，主机清单读取失败、响应缺少清单或原生连接表仍保留该连接时，保留窗口的 SSH 绑定和会话，按原目标重连。只有成功读取的主机清单和连接表均不含目标时，才按已删除主机处理。
 
 `appearance-colors.ts` resolves shared component colors from the rendering window. Use its `colorScheme()` and `token()` for desktop and shared surfaces, including SVGs, Markdown styles, and overlay content. `DesktopZoomViewport` marks each root with `group/yuri-window-light` or `group/yuri-window-dark`, clips root overflow (`overflow: 'hidden'`), and resets any stray scroll offset back to `(0, 0)`. The desktop build stages the locked SDK under `target/window-appearance` so descendants resolve semantic classes, adaptive syntax colors and `dark:` variants locally, anchored overlays scale their trigger bounds by enclosing scroll zoom (`host.params.scaledOverlayAnchors`), macOS popup panels immediately sync pointer click-through (`follow()`) on open/reposition, `materialize_leaves()` materializes any enclosing macOS cell leaf (`is_cell_leaf()`) before promoting child leaves to `NSView`s so inline views inside bare text leaves never detach their text layer, and macOS `scroll::reveal_with` skips non-scrollable (`scrollable={false}`) scroll ancestors so focusing inputs never scrolls the zoom viewport root off-origin. AppKit views inherit the root's native appearance. Rebuild the host when changing `desktop/window-appearance`. Only the appearance owner reads the system scheme to implement follow-system mode. Mobile and unowned startup surfaces fall back to NSH.
@@ -284,6 +286,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## Desktop 侧栏四层架构与远程新会话草稿
 
+远程项目的图标使用原机器的项目 ID 和图标版本，读取时携带当前远端目标。侧栏、任务、搜索和新会话选择器复用 `NativeProjectIcon`，机器名称单独显示。Hub 收到项目目录变更后同步图标及颜色，临时失败保留最近一次确认的外观。
+
 桌面侧栏通过 `projects-remote-catalog.ts` 读取远程项目摘要。仅在同一连接代次内，完整的实时摘要才可携带 `summaryTag` 发起条件读取。Host、Hub 和标签匹配且响应明确为 `unchanged: true`、`stale: false` 时复用已解析的摘要。磁盘恢复、切换连接代次或标签不匹配后，下一次读取请求完整摘要。旧版网关和移动端仍支持完整读取。
 
 桌面侧栏和移动项目首页按服务端 `hubProjectLayout.order` 与 `projectOrderActivity` 渲染混排顺序。新版 Gateway 暴露 `projectOrderActivity.serverManaged: true`，由 Hub 服务端独立事件消费者统一监听本地与远端实时会话发送/完成事件并广播 `yuri:project-order-changed`，客户端跳过被动快照扫描上浮以避免竞态与连接闪动（仍保留对旧版 Host 的兜底扫描以及手动调整会话顺序后的显式提交）。远程会话本身仍由目标 Host 保存。手动排序和最近使用模式下项目随活动上浮，名称、添加时间排序保持原规则。手动拖动项目后按服务端新基线判断后续活动，搜索和历史分页不会重放旧活动。旧 Host 缺少 `projectOrderActivity` 时保留原有顺序。
@@ -318,6 +322,9 @@ Windows 本地连接就绪后直接打开工作区，用户仍可从菜单启动
 Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左栏宽度计算可用空间。右侧上下文面板关闭且能容纳普通聊天列（800）和工作状态栏（含滚动条共 210）时，按用户偏好常驻显示，否则从标题栏打开浮层。macOS 保留 1440 的窗口宽度门槛。`desktop-work-status.tsx` 与左下角 `DesktopComposerStatus` 对齐多目录工作区（multiple project）变更汇总口径（复用 `summarizeGitChangedFiles` 与全部绑定目录）；常规会话直接复用 `DesktopComposerStatus` 的实时 `workStatusGit` 源以避免重复 `/api/git/status` 请求与数字漂移，只读子代理等独立场景则按全部工作区目录汇总并保留单目录失败隔离，读取失败时保留上次结果并显示重试入口，确认全部目录均为非仓库后清除分支与变更。Windows 本地 Gateway 需要在启动时的 PATH 中找到 Git。
 
 ## Native design
+
+- 本地和远程会话共用文件读取、搜索定位、批量修改、差异预览和子会话跳转。工作台按 Hub、Host 与实例隔离文件、差异和子会话标签，恢复文件标签时保留远程目标。移动端变更列表沿用会话的工作区和远程请求通道。
+- 桌面远程文件标签按目标实例和授权代际共享插件目录探测。远程扩展名仅在窗口使用期间保留在内存，插件请求与 WebView 网络都由目标 Host 处理。缺少原生 `remoteGui` 支持时保留普通文件预览，不向本机插件发送远程路径。
 
 - 首次引导与主工作区共用当前连接的 `DesktopHostScopeBridge`。完成引导切回工作区时保留启动检查状态，避免在完成记录写入前再次打开引导或重复同步会话索引。
 - 桌面接入引导通过 `/api/integration` 选择可接入的提供商，按提供商隔离认证表单。引导隐藏环境变量，支持密钥的快捷入口允许在加载期间输入，服务确认认证方式后才可保存。加载失败在表单内重试，保留当前输入，切换提供商时清除。本机连接可返回 OpenCode 设置，远程连接不调用本机安装流程。
@@ -804,7 +811,8 @@ Android 与 iOS 的有意差异：
 | 模块 | 职责 |
 | --- | --- |
 | `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层与桌面顶栏速率限制弹层（`DesktopServicesPopover`）共用 `usage-insights-cache.ts` 的单一按 Host 分区 SWR 配额缓存与订阅总线（远程项目会话按 `(connection, remote)` 独立隔离），保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。首屏立即展示共享缓存并在 10 秒内存新鲜期内跳过重复请求，全量或单账号 Magpie 刷新即时合并并广播至用量大面板、设置页与会话弹层；部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
-| `usage-insights-core.ts` / `usage-insights.tsx` / `usage-insights-cache.ts` | 移动端独立「用量与套餐」页面与桌面端 `DesktopUsageView` 共用的控制器及端侧 SWR 缓存。由单一 `createUsageInsightsController` 持有 `GET /api/usage/analytics` 统计与接入共享 `createHostUsageQuotaCache` 的 `createSettingsUsage` 套餐额度（磁盘持久化仅作首屏 seed 不计入 fresh，内存 10 秒 SWR 新鲜期与实时订阅广播跨桌面 Services 弹层、用量大面板、会话信息半浮层与设置页统一收口，授权退役时同步清理内存与磁盘记录），提供「用量统计 | 套餐额度」分段切换、移动端今日（默认）/7d/30d/90d 与桌面端 24h/7d/30d/90d 筛选、USD/CNY 切换、模型与项目排行、18 周热力图，以及按剩余比例升序的双轨套餐进度条与重置倒计时。移动端未筛选的今日页与 Usage 球共享本地零点起的统计，跨日清除旧数据，刷新失败保留同日快照，且遵循 Android 零模糊/零连续圆角约束。 |
+| `usage-insights-core.ts` / `usage-insights.tsx` / `usage-insights-cache.ts` | 移动端独立「用量与套餐」页面与桌面端 `DesktopUsageView` 共用的控制器及端侧 SWR 缓存。由单一 `createUsageInsightsController` 持有 `GET /api/usage/analytics` 统计与接入共享 `createHostUsageQuotaCache` 的 `createSettingsUsage` 套餐额度（磁盘持久化仅作首屏 seed 不计入 fresh，内存 10 秒 SWR 新鲜期与实时订阅广播跨桌面 Services 弹层、用量大面板、会话信息半浮层与设置页统一收口，授权退役时同步清理内存与磁盘记录），提供「统计」和「剩余」分段切换、移动端今日（默认）/7d/30d/90d 与桌面端 24h/7d/30d/90d 筛选、USD/CNY 切换、服务商与项目排行、模型下钻、热力图和多账号额度卡片。移动端未筛选的今日页与 Usage 球共享本地零点起的统计，跨日清除旧数据，刷新失败保留同日快照，且遵循 Android 零模糊/零连续圆角约束。 |
+| `usage-dashboard.tsx` / `usage-dashboard-core.ts` / `usage-quota-grid.tsx` / `usage-order.tsx` | 两端共享统计、趋势与额度视图。日对比读取热力图，小时对比读取可选的 `previousPeriod.hourly`。服务商与模型联合筛选。额度卡副标题优先展示当前账号的 `user`，其次为别名或套餐。直连单账号服务可提供 `usage.accountLabel`。设置列表和额度网格使用同一个拖拽手势，在松手后按服务商 ID 写入 Host 的 `usageProviderOrder` 并回读确认。 |
 | `chat-models-helpers.ts` | `pickerModels` 在桌面聊天仅有 `opencode` 供应商时展示其可见模型。多供应商目录和移动端仍过滤 `opencode` 并保留 `opencode-go`。`liftSelectedProvider`、`rankPickerSearchEntries` 负责排序与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
 | `projects-worktree-branches.ts` / `projects-worktree-form.ts` | 复用共享 `rankBranchesForQuery`，补齐多词、子序列缩写、`currentBranch` 与 `branchRecency` 排序 |
 | `transcript-search.ts` / `transcript-search-document.ts` / `transcript-search-bar.tsx` | 跨桌面端与移动端的对话内搜索与原生文本高亮：`transcript-search-document.ts` 基于原生 `TextView` AST（含段落、列表、表格、引用、行内代码与围栏代码块 `codeBlock.content`）执行大小写不敏感字面量匹配，注入普通黄底 / 当前命中橙底+下划线原生 `Highlight`（命中的行内代码 / 键帽切片一律改写为纯文本叶子，避免 `code` 自带深色背景盖住高亮底色而文字仍是高亮反色，深色模式下看不清）与零尺寸 `Inline::Custom` 精确定位锚点；`transcript-search.ts` 按可见时间顺序检索已加载消息并生成稀疏 `rowKey` 高亮映射（未命中行零开销），驱动桌面端 `DesktopTranscriptFindBar` 与移动端 `TranscriptSearchBar`（`chat-header.tsx` 菜单 `search` 与 `mod+f`/`escape`） |

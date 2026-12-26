@@ -1,0 +1,2710 @@
+import { signal, computed, component, batch } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  RefreshCw,
+  Settings,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  AlertTriangle,
+  Check,
+  Clock,
+  Info,
+  Monitor,
+  Tablet,
+  Smartphone,
+  Sun,
+  Moon,
+  RotateCcw,
+  X,
+  ShieldAlert,
+  LayoutGrid,
+  Layers,
+  Maximize2,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+/* ============================================================================
+ * 1. Domain Types & Anonymous Sample Dataset
+ * ============================================================================ */
+
+type DisplayMode = 'remaining' | 'usage';
+type FilterKind = 'all' | 'low' | 'magpie' | 'direct';
+type SortKind = 'urgency' | 'custom' | 'name';
+type PageSegment = 'overview' | 'limits';
+type ViewportPreset = 'fluid' | 'desktop' | 'tablet' | 'mobile';
+type ThemeMode = 'dark' | 'light';
+type PoolViewMode = 'grouped' | 'expanded';
+
+interface QuotaWindowItem {
+  id: string;
+  label: string;
+  group?: string;
+  usedPercent: number | null;
+  remainingPercent: number | null;
+  valueLabel?: string;
+  subValueLabel?: string;
+  resetClock?: string;
+  resetCountdown?: string;
+  /** 0..1 elapsed fraction of the current cycle for radial time reference */
+  elapsedRatio?: number | null;
+  paceStatus?: 'on-track' | 'elevated' | 'fast' | 'exhausted' | null;
+  paceHint?: string;
+  pooledModels?: Array<{ name: string; usedPercent: number }>;
+}
+
+interface QuotaAccountItem {
+  id: string;
+  email: string;
+  plan: string;
+  stale?: boolean;
+  manualRefreshOnly?: boolean;
+  updatedAt?: string;
+  windows: QuotaWindowItem[];
+}
+
+interface ProviderModelDetail {
+  model: string;
+  summaryUsed: number;
+  windowLabel: string;
+  resetShort: string;
+}
+
+interface ProviderQuota {
+  id: string;
+  name: string;
+  region?: string;
+  brand:
+    | 'antigravity'
+    | 'claude'
+    | 'openai'
+    | 'cursor'
+    | 'gemini'
+    | 'kimi'
+    | 'deepseek'
+    | 'opencode'
+    | 'copilot'
+    | 'zhipu'
+    | 'minimax';
+  isMagpie: boolean;
+  manualRefreshOnly?: boolean;
+  updatedAt: string;
+  ok: boolean;
+  error?: string;
+  kind: 'multi-account' | 'standard' | 'balance' | 'unlimited';
+  accounts?: QuotaAccountItem[];
+  windows?: QuotaWindowItem[];
+  models?: ProviderModelDetail[];
+}
+
+function createInitialProviders(): ProviderQuota[] {
+  return [
+    {
+      id: 'magpie:agy-tui-us',
+      name: 'Antigravity (agy TUI)',
+      region: 'US',
+      brand: 'antigravity',
+      isMagpie: true,
+      manualRefreshOnly: true,
+      updatedAt: '23:51',
+      ok: true,
+      kind: 'multi-account',
+      accounts: [
+        {
+          id: 'acc-alpha',
+          email: 'alex.mercer@example.com',
+          plan: 'Google AI Ultra',
+          manualRefreshOnly: true,
+          updatedAt: '23:51',
+          windows: [
+            {
+              id: 'claude-7d',
+              label: 'Claude & GPT · 7 天',
+              group: 'Claude & GPT',
+              usedPercent: 34,
+              remainingPercent: 66,
+              resetClock: '周五 18:39',
+              resetCountdown: '5d 18h 后重置',
+              elapsedRatio: 0.24,
+              paceStatus: 'on-track',
+              pooledModels: [
+                { name: 'Claude Opus 5.5', usedPercent: 34 },
+                { name: 'Claude Sonnet 5.5', usedPercent: 34 },
+              ],
+            },
+            {
+              id: 'claude-5h',
+              label: 'Claude & GPT · 5 小时',
+              group: 'Claude & GPT',
+              usedPercent: 0,
+              remainingPercent: 100,
+              resetClock: '未激活',
+              resetCountdown: '空闲',
+              elapsedRatio: null,
+              paceStatus: null,
+            },
+            {
+              id: 'gemini-7d',
+              label: 'Gemini · 7 天',
+              group: 'Gemini',
+              usedPercent: 38,
+              remainingPercent: 62,
+              resetClock: '周一 15:15',
+              resetCountdown: '1d 15h 后重置',
+              elapsedRatio: 0.77,
+              paceStatus: 'on-track',
+              pooledModels: [
+                { name: 'Gemini Carbon', usedPercent: 38 },
+                { name: 'Gemini Helium', usedPercent: 38 },
+                { name: 'Gemini Hydrogen', usedPercent: 38 },
+                { name: 'Gemini Neon', usedPercent: 38 },
+              ],
+            },
+            {
+              id: 'gemini-5h',
+              label: 'Gemini · 5 小时',
+              group: 'Gemini',
+              usedPercent: 29,
+              remainingPercent: 71,
+              resetClock: '20:36',
+              resetCountdown: '即将重置',
+              elapsedRatio: 0.91,
+              paceStatus: 'on-track',
+            },
+          ],
+        },
+        {
+          id: 'acc-beta',
+          email: 'mina.chen@example.com',
+          plan: 'Google AI Pro',
+          stale: true,
+          manualRefreshOnly: true,
+          updatedAt: '21:14',
+          windows: [
+            {
+              id: 'gemini-7d',
+              label: 'Gemini · 7 天',
+              group: 'Gemini',
+              usedPercent: 8,
+              remainingPercent: 92,
+              resetClock: '周三 21:05',
+              resetCountdown: '3d 21h 后重置',
+              elapsedRatio: 0.44,
+              paceStatus: 'on-track',
+              pooledModels: [
+                { name: 'Gemini Carbon', usedPercent: 8 },
+                { name: 'Gemini Helium', usedPercent: 8 },
+                { name: 'Gemini Hydrogen', usedPercent: 8 },
+                { name: 'Gemini Neon', usedPercent: 8 },
+              ],
+            },
+            {
+              id: 'claude-7d',
+              label: 'Claude & GPT · 7 天',
+              group: 'Claude & GPT',
+              usedPercent: 12,
+              remainingPercent: 88,
+              resetClock: '周四 10:20',
+              resetCountdown: '4d 10h 后重置',
+              elapsedRatio: 0.36,
+              paceStatus: 'on-track',
+              pooledModels: [
+                { name: 'Claude Opus 5.5', usedPercent: 12 },
+                { name: 'Claude Sonnet 5.5', usedPercent: 12 },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'acc-gamma',
+          email: 'ops.runner@example.com',
+          plan: 'Google AI Pro',
+          manualRefreshOnly: true,
+          updatedAt: '23:50',
+          windows: [
+            {
+              id: 'claude-7d',
+              label: 'Claude & GPT · 7 天',
+              group: 'Claude & GPT',
+              usedPercent: 84,
+              remainingPercent: 16,
+              resetClock: '周二 09:00',
+              resetCountdown: '2d 9h 后重置',
+              elapsedRatio: 0.66,
+              paceStatus: 'fast',
+              paceHint: '偏快 · 预计 11h 耗尽',
+              pooledModels: [
+                { name: 'Claude Opus 5.5', usedPercent: 84 },
+                { name: 'Claude Sonnet 5.5', usedPercent: 84 },
+              ],
+            },
+            {
+              id: 'gemini-7d',
+              label: 'Gemini · 7 天',
+              group: 'Gemini',
+              usedPercent: 52,
+              remainingPercent: 48,
+              resetClock: '周二 09:00',
+              resetCountdown: '2d 9h 后重置',
+              elapsedRatio: 0.66,
+              paceStatus: 'on-track',
+              pooledModels: [
+                { name: 'Gemini Carbon', usedPercent: 52 },
+                { name: 'Gemini Neon', usedPercent: 52 },
+              ],
+            },
+            {
+              id: 'gemini-5h',
+              label: 'Gemini · 5 小时',
+              group: 'Gemini',
+              usedPercent: 41,
+              remainingPercent: 59,
+              resetClock: '02:15',
+              resetCountdown: '2h 18m 后重置',
+              elapsedRatio: 0.54,
+              paceStatus: 'on-track',
+            },
+          ],
+        },
+        {
+          id: 'acc-delta',
+          email: 'dev.studio@example.com',
+          plan: 'Google AI Ultra',
+          manualRefreshOnly: true,
+          updatedAt: '23:51',
+          windows: [
+            {
+              id: 'claude-7d',
+              label: 'Claude & GPT · 7 天',
+              group: 'Claude & GPT',
+              usedPercent: 19,
+              remainingPercent: 81,
+              resetClock: '周六 12:00',
+              resetCountdown: '6d 12h 后重置',
+              elapsedRatio: 0.14,
+              paceStatus: 'on-track',
+              pooledModels: [
+                { name: 'Claude Opus 5.5', usedPercent: 19 },
+                { name: 'Claude Sonnet 5.5', usedPercent: 19 },
+              ],
+            },
+            {
+              id: 'gemini-7d',
+              label: 'Gemini · 7 天',
+              group: 'Gemini',
+              usedPercent: 26,
+              remainingPercent: 74,
+              resetClock: '周六 12:00',
+              resetCountdown: '6d 12h 后重置',
+              elapsedRatio: 0.14,
+              paceStatus: 'elevated',
+              paceHint: '略快',
+              pooledModels: [
+                { name: 'Gemini Carbon', usedPercent: 26 },
+                { name: 'Gemini Helium', usedPercent: 26 },
+                { name: 'Gemini Neon', usedPercent: 26 },
+              ],
+            },
+          ],
+        },
+      ],
+      models: [
+        { model: 'claude-opus-5.5', summaryUsed: 34, windowLabel: '7 天主池', resetShort: '5d 18h' },
+        { model: 'claude-sonnet-5.5', summaryUsed: 34, windowLabel: '7 天主池', resetShort: '5d 18h' },
+        { model: 'gemini-4-neon', summaryUsed: 38, windowLabel: '7 天主池', resetShort: '1d 15h' },
+        { model: 'gemini-4-carbon', summaryUsed: 38, windowLabel: '7 天主池', resetShort: '1d 15h' },
+        { model: 'gemini-4-helium', summaryUsed: 38, windowLabel: '7 天主池', resetShort: '1d 15h' },
+        { model: 'gemini-4-hydrogen', summaryUsed: 38, windowLabel: '7 天主池', resetShort: '1d 15h' },
+      ],
+    },
+    {
+      id: 'magpie:claude-max',
+      name: 'Claude Max',
+      brand: 'claude',
+      isMagpie: true,
+      updatedAt: '23:54',
+      ok: true,
+      kind: 'standard',
+      windows: [
+        {
+          id: '5h',
+          label: '5 小时窗口',
+          usedPercent: 86,
+          remainingPercent: 14,
+          resetClock: '01:40',
+          resetCountdown: '1h 44m 后重置',
+          elapsedRatio: 0.65,
+          paceStatus: 'fast',
+          paceHint: '偏快 · 预计 32m 耗尽',
+        },
+        {
+          id: '7d',
+          label: '7 天周期',
+          usedPercent: 62,
+          remainingPercent: 38,
+          resetClock: '周三 08:00',
+          resetCountdown: '3d 8h 后重置',
+          elapsedRatio: 0.52,
+          paceStatus: 'elevated',
+          paceHint: '略快',
+        },
+      ],
+      models: [
+        { model: 'claude-opus-4-6', summaryUsed: 86, windowLabel: '5h 窗口', resetShort: '1h 44m' },
+        { model: 'claude-sonnet-4-6', summaryUsed: 58, windowLabel: '7d 周期', resetShort: '3d 8h' },
+        { model: 'claude-haiku-4-5', summaryUsed: 18, windowLabel: '7d 周期', resetShort: '3d 8h' },
+      ],
+    },
+    {
+      id: 'direct:cursor',
+      name: 'Cursor Pro',
+      brand: 'cursor',
+      isMagpie: false,
+      updatedAt: '23:53',
+      ok: true,
+      kind: 'standard',
+      windows: [
+        {
+          id: 'monthly-fast',
+          label: '月度快速请求',
+          usedPercent: 82,
+          remainingPercent: 18,
+          valueLabel: '410 / 500 次',
+          resetClock: '1 月 1 日',
+          resetCountdown: '5d 后重置',
+          elapsedRatio: 0.84,
+          paceStatus: 'on-track',
+        },
+        {
+          id: 'usage-spend',
+          label: '按量扩展上限',
+          usedPercent: 24,
+          remainingPercent: 76,
+          valueLabel: '$12 / $50',
+          resetClock: '1 月 1 日',
+          resetCountdown: '5d 后重置',
+          elapsedRatio: 0.84,
+          paceStatus: 'on-track',
+        },
+      ],
+    },
+    {
+      id: 'magpie:codex',
+      name: 'OpenAI Codex',
+      brand: 'openai',
+      isMagpie: true,
+      updatedAt: '23:54',
+      ok: true,
+      kind: 'standard',
+      windows: [
+        {
+          id: '5h',
+          label: '5 小时窗口',
+          usedPercent: 44,
+          remainingPercent: 56,
+          resetClock: '03:10',
+          resetCountdown: '3h 14m 后重置',
+          elapsedRatio: 0.35,
+          paceStatus: 'on-track',
+        },
+        {
+          id: '7d',
+          label: '周度配额',
+          usedPercent: 31,
+          remainingPercent: 69,
+          resetClock: '周四 00:00',
+          resetCountdown: '4d 0h 后重置',
+          elapsedRatio: 0.43,
+          paceStatus: 'on-track',
+        },
+      ],
+      models: [
+        { model: 'gpt-5.4-codex', summaryUsed: 44, windowLabel: '5h 窗口', resetShort: '3h 14m' },
+        { model: 'o4-mini-high', summaryUsed: 22, windowLabel: '周度配额', resetShort: '4d 0h' },
+      ],
+    },
+    {
+      id: 'magpie:gemini-cli',
+      name: 'Gemini CLI',
+      brand: 'gemini',
+      isMagpie: true,
+      updatedAt: '23:54',
+      ok: true,
+      kind: 'multi-account',
+      accounts: [
+        {
+          id: 'g-1',
+          email: 'workspace.primary@example.com',
+          plan: 'Code Assist Pro',
+          updatedAt: '23:54',
+          windows: [
+            {
+              id: 'daily',
+              label: '每日请求配额',
+              usedPercent: 27,
+              remainingPercent: 73,
+              valueLabel: '270 / 1,000',
+              resetClock: '明日 08:00',
+              resetCountdown: '8h 4m 后重置',
+              elapsedRatio: 0.66,
+              paceStatus: 'on-track',
+            },
+          ],
+        },
+        {
+          id: 'g-2',
+          email: 'workspace.ci@example.com',
+          plan: 'Code Assist Standard',
+          updatedAt: '23:54',
+          windows: [
+            {
+              id: 'daily',
+              label: '每日请求配额',
+              usedPercent: 11,
+              remainingPercent: 89,
+              valueLabel: '110 / 1,000',
+              resetClock: '明日 08:00',
+              resetCountdown: '8h 4m 后重置',
+              elapsedRatio: 0.66,
+              paceStatus: 'on-track',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'magpie:deepseek',
+      name: 'DeepSeek API',
+      brand: 'deepseek',
+      isMagpie: true,
+      updatedAt: '23:52',
+      ok: true,
+      kind: 'balance',
+      windows: [
+        {
+          id: 'credits_balance',
+          label: '账户可用余额',
+          usedPercent: null,
+          remainingPercent: null,
+          valueLabel: '¥178.40',
+          subValueLabel: '含赠金 ¥24.00 · 永久有效',
+        },
+      ],
+    },
+    {
+      id: 'magpie:copilot',
+      name: 'GitHub Copilot',
+      brand: 'copilot',
+      isMagpie: true,
+      updatedAt: '23:54',
+      ok: true,
+      kind: 'standard',
+      windows: [
+        {
+          id: 'premium',
+          label: '月度高级请求',
+          usedPercent: 36,
+          remainingPercent: 64,
+          valueLabel: '108 / 300 次',
+          resetClock: '1 月 1 日',
+          resetCountdown: '5d 后重置',
+          elapsedRatio: 0.84,
+          paceStatus: 'on-track',
+        },
+      ],
+    },
+    {
+      id: 'magpie:kimi',
+      name: 'Kimi Code',
+      brand: 'kimi',
+      isMagpie: true,
+      updatedAt: '23:54',
+      ok: true,
+      kind: 'standard',
+      windows: [
+        {
+          id: 'weekly',
+          label: '周度套餐额度',
+          usedPercent: 24,
+          remainingPercent: 76,
+          resetClock: '周一 00:00',
+          resetCountdown: '1d 0h 后重置',
+          elapsedRatio: 0.85,
+          paceStatus: 'on-track',
+        },
+        {
+          id: '5h',
+          label: '5 小时突发池',
+          usedPercent: 15,
+          remainingPercent: 85,
+          resetClock: '04:00',
+          resetCountdown: '4h 4m 后重置',
+          elapsedRatio: 0.19,
+          paceStatus: 'on-track',
+        },
+      ],
+    },
+    {
+      id: 'magpie:opencode-go',
+      name: 'OpenCode Go',
+      brand: 'opencode',
+      isMagpie: true,
+      updatedAt: '23:54',
+      ok: true,
+      kind: 'unlimited',
+      windows: [
+        {
+          id: 'sub',
+          label: '订阅计划',
+          usedPercent: null,
+          remainingPercent: null,
+          valueLabel: '不限额',
+          subValueLabel: 'Pro 订阅有效 · 1 月 18 日续费',
+        },
+      ],
+    },
+    {
+      id: 'magpie:zhipu',
+      name: 'Zhipu GLM',
+      brand: 'zhipu',
+      isMagpie: true,
+      updatedAt: '23:52',
+      ok: true,
+      kind: 'standard',
+      windows: [
+        {
+          id: 'pkg',
+          label: 'Coding 资源包',
+          usedPercent: 48,
+          remainingPercent: 52,
+          valueLabel: '48M / 100M tokens',
+          resetClock: '2 月 15 日',
+          resetCountdown: '50d 后到期',
+          elapsedRatio: 0.45,
+          paceStatus: 'on-track',
+        },
+      ],
+    },
+    {
+      id: 'magpie:minimax',
+      name: 'MiniMax Coding',
+      brand: 'minimax',
+      isMagpie: true,
+      updatedAt: '23:40',
+      ok: false,
+      error: '上游额度接口超时，暂未取得最新读数',
+      kind: 'standard',
+      windows: [],
+    },
+  ];
+}
+
+function getProviderWindows(p: ProviderQuota): QuotaWindowItem[] {
+  return p.accounts && p.accounts.length > 0 ? p.accounts.flatMap((a) => a.windows) : (p.windows ?? []);
+}
+
+function minRemainingOf(p: ProviderQuota): number | null {
+  const nums = getProviderWindows(p)
+    .map((w) => w.remainingPercent)
+    .filter((v): v is number => typeof v === 'number');
+  return nums.length === 0 ? null : Math.min(...nums);
+}
+
+function urgencyCompare(a: ProviderQuota, b: ProviderQuota): number {
+  const aMin = minRemainingOf(a);
+  const bMin = minRemainingOf(b);
+  const aScore = !a.ok ? 25 : aMin === null ? 999 : aMin;
+  const bScore = !b.ok ? 25 : bMin === null ? 999 : bMin;
+  return aScore !== bScore ? aScore - bScore : a.name.localeCompare(b.name);
+}
+
+const initialList = createInitialProviders();
+const defaultOrderIds = [...initialList].sort(urgencyCompare).map((p) => p.id);
+
+/* ============================================================================
+ * 2. Reactive Signals & Derived Selectors
+ * ============================================================================ */
+
+const providers = signal<ProviderQuota[]>(initialList);
+const pageSegment = signal<PageSegment>('limits');
+const displayMode = signal<DisplayMode>('remaining');
+const activeFilter = signal<FilterKind>('all');
+const sortKind = signal<SortKind>('urgency');
+const customOrder = signal<string[]>([...defaultOrderIds]);
+const hasCustomOrder = signal(false);
+const searchQuery = signal('');
+const focusedProviderId = signal<string | null>(null);
+const poolViewMode = signal<PoolViewMode>('grouped');
+const expandedModels = signal<Record<string, boolean>>({});
+const mobileAccountTab = signal<Record<string, string>>({});
+const refreshingMap = signal<Record<string, boolean>>({});
+const globalRefreshing = signal(false);
+const toastState = signal<{ visible: boolean; kind: 'success' | 'error'; text: string }>({
+  visible: false,
+  kind: 'success',
+  text: '',
+});
+const settingsOpen = signal(false);
+const thresholdPct = signal(20);
+const showTimeNeedle = signal(true);
+const themeMode = signal<ThemeMode>('dark');
+const viewportPreset = signal<ViewportPreset>('fluid');
+const designBarOpen = signal(true);
+
+/** Pointer-based drag-to-reorder state inside Settings Drawer (mouse + touch) */
+interface DragState {
+  id: string;
+  originIndex: number;
+  insertIndex: number;
+  startY: number;
+  offsetY: number;
+}
+const dragState = signal<DragState | null>(null);
+let sortListEl: HTMLDivElement | null = null;
+
+let toastTimerId: number | null = null;
+function pushToast(kind: 'success' | 'error', text: string) {
+  if (toastTimerId !== null) window.clearTimeout(toastTimerId);
+  toastState.value = { visible: true, kind, text };
+  toastTimerId = window.setTimeout(() => {
+    toastState.value = { ...toastState.value, visible: false };
+  }, 2600);
+}
+
+function hasLowQuota(p: ProviderQuota, threshold: number): boolean {
+  const minRem = minRemainingOf(p);
+  return minRem !== null && minRem <= threshold;
+}
+
+function shownPercent(w: QuotaWindowItem, mode: DisplayMode): number | null {
+  if (w.remainingPercent === null && w.usedPercent === null) return null;
+  return mode === 'remaining'
+    ? (w.remainingPercent ?? (w.usedPercent !== null ? 100 - w.usedPercent : null))
+    : (w.usedPercent ?? (w.remainingPercent !== null ? 100 - w.remainingPercent : null));
+}
+
+function nowClock(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const rankedProviders = computed(() => {
+  const list = [...providers.value];
+  const sort = sortKind.value;
+  if (sort === 'name') {
+    return list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  if (sort === 'custom') {
+    const idxMap = new Map(customOrder.value.map((id, i) => [id, i]));
+    return list.sort((a, b) => (idxMap.get(a.id) ?? 999) - (idxMap.get(b.id) ?? 999));
+  }
+  return list.sort(urgencyCompare);
+});
+
+/** Always reflects the live order shown in Settings drag list */
+const settingsOrderedProviders = computed(() => {
+  const byId = new Map(providers.value.map((p) => [p.id, p]));
+  const ids = sortKind.value === 'custom'
+    ? customOrder.value
+    : rankedProviders.value.map((p) => p.id);
+  const ordered: ProviderQuota[] = [];
+  for (const id of ids) {
+    const item = byId.get(id);
+    if (item) ordered.push(item);
+  }
+  for (const p of providers.value) {
+    if (!ordered.some((o) => o.id === p.id)) ordered.push(p);
+  }
+  return ordered;
+});
+
+const statsSummary = computed(() => {
+  const list = providers.value;
+  const th = thresholdPct.value;
+  return {
+    total: list.length,
+    low: list.filter((p) => hasLowQuota(p, th)).length,
+    magpie: list.filter((p) => p.isMagpie).length,
+    direct: list.filter((p) => !p.isMagpie).length,
+  };
+});
+
+/** Filters NEVER overwrite customOrder; they strictly filter on top of rankedProviders */
+const visibleProviders = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  const f = activeFilter.value;
+  const th = thresholdPct.value;
+  const focused = focusedProviderId.value;
+
+  return rankedProviders.value.filter((p) => {
+    if (focused && p.id !== focused) return false;
+    if (f === 'low' && !hasLowQuota(p, th)) return false;
+    if (f === 'magpie' && !p.isMagpie) return false;
+    if (f === 'direct' && p.isMagpie) return false;
+    if (!q) return true;
+    const hay = [
+      p.name,
+      p.region ?? '',
+      ...(p.accounts ?? []).flatMap((a) => [a.email, a.plan, ...a.windows.map((w) => w.label)]),
+      ...(p.windows ?? []).map((w) => w.label),
+      ...(p.models ?? []).map((m) => m.model),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  });
+});
+
+/* ============================================================================
+ * 3. Interactive Actions & Drag-to-Reorder Engine (Mouse + Touch + Keyboard)
+ * ============================================================================ */
+
+function commitCustomReorder(fromIndex: number, toIndex: number) {
+  const currentIds = settingsOrderedProviders.value.map((p) => p.id);
+  if (fromIndex < 0 || fromIndex >= currentIds.length) return;
+  const clampedTarget = Math.max(0, Math.min(currentIds.length - 1, toIndex));
+  if (fromIndex === clampedTarget) return;
+
+  const next = [...currentIds];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(clampedTarget, 0, moved!);
+
+  batch(() => {
+    customOrder.value = next;
+    hasCustomOrder.value = true;
+    sortKind.value = 'custom';
+  });
+}
+
+function moveProviderByDelta(index: number, delta: -1 | 1) {
+  const target = index + delta;
+  const total = settingsOrderedProviders.value.length;
+  if (target < 0 || target >= total) return;
+  commitCustomReorder(index, target);
+}
+
+function restoreDefaultOrder() {
+  batch(() => {
+    const freshDefault = [...providers.value].sort(urgencyCompare).map((p) => p.id);
+    customOrder.value = freshDefault;
+    hasCustomOrder.value = false;
+    sortKind.value = 'urgency';
+  });
+  pushToast('success', '已恢复默认排序（按紧急度优先）');
+}
+
+function startPointerDrag(e: any, id: string, index: number) {
+  if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+  e.preventDefault();
+  try {
+    e.currentTarget.setPointerCapture(e.pointerId);
+  } catch {
+    // ignore if synthetic event
+  }
+  dragState.value = {
+    id,
+    originIndex: index,
+    insertIndex: index,
+    startY: e.clientY,
+    offsetY: 0,
+  };
+}
+
+function movePointerDrag(e: any) {
+  const d = dragState.value;
+  if (!d) return;
+  const offsetY = e.clientY - d.startY;
+  let insertIndex = d.originIndex;
+
+  if (sortListEl) {
+    const rows = Array.from(sortListEl.querySelectorAll('[data-sort-row="true"]'));
+    insertIndex = rows.length;
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i]!.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (e.clientY < midY) {
+        insertIndex = i;
+        break;
+      }
+    }
+  }
+  dragState.value = { ...d, offsetY, insertIndex };
+}
+
+function endPointerDrag(e: any) {
+  const d = dragState.value;
+  if (!d) return;
+  try {
+    e.currentTarget.releasePointerCapture(e.pointerId);
+  } catch {
+    // ignore
+  }
+  const { originIndex, insertIndex } = d;
+  dragState.value = null;
+
+  // Convert insertion slot (0..N) to final target index (0..N-1)
+  const finalIndex = insertIndex > originIndex ? insertIndex - 1 : insertIndex;
+  if (finalIndex !== originIndex) {
+    commitCustomReorder(originIndex, finalIndex);
+  }
+}
+
+function cancelPointerDrag() {
+  dragState.value = null;
+}
+
+function handleGlobalRefresh() {
+  if (globalRefreshing.value) return;
+  globalRefreshing.value = true;
+  window.setTimeout(() => {
+    const t = nowClock();
+    providers.value = providers.value.map((p) => (p.manualRefreshOnly ? p : { ...p, updatedAt: t }));
+    globalRefreshing.value = false;
+    pushToast('success', '已刷新常规服务额度（agy TUI 账号保留手动刷新）');
+  }, 600);
+}
+
+function handleManualAccountRefresh(providerId: string, accountId: string, email: string) {
+  const key = `${providerId}:${accountId}`;
+  if (refreshingMap.value[key]) return;
+  refreshingMap.value = { ...refreshingMap.value, [key]: true };
+
+  window.setTimeout(() => {
+    const t = nowClock();
+    providers.value = providers.value.map((p) => {
+      if (p.id !== providerId || !p.accounts) return p;
+      return {
+        ...p,
+        updatedAt: t,
+        accounts: p.accounts.map((acc) => {
+          if (acc.id !== accountId) return acc;
+          return {
+            ...acc,
+            stale: false,
+            updatedAt: t,
+            windows: acc.windows.map((w) => {
+              if (w.usedPercent === null) return w;
+              const nextUsed = Math.min(99, w.usedPercent + (acc.stale ? 3 : 1));
+              return {
+                ...w,
+                usedPercent: nextUsed,
+                remainingPercent: 100 - nextUsed,
+                pooledModels: w.pooledModels?.map((m) => ({ ...m, usedPercent: nextUsed })),
+              };
+            }),
+          };
+        }),
+      };
+    });
+    const next = { ...refreshingMap.value };
+    delete next[key];
+    refreshingMap.value = next;
+    pushToast('success', `已手动刷新 ${email}`);
+  }, 720);
+}
+
+function handleRetryProvider(providerId: string) {
+  const key = `retry:${providerId}`;
+  if (refreshingMap.value[key]) return;
+  refreshingMap.value = { ...refreshingMap.value, [key]: true };
+
+  window.setTimeout(() => {
+    const t = nowClock();
+    providers.value = providers.value.map((p) => {
+      if (p.id !== providerId) return p;
+      return {
+        ...p,
+        ok: true,
+        error: undefined,
+        updatedAt: t,
+        windows: [
+          {
+            id: 'monthly',
+            label: '月度编程额度',
+            usedPercent: 21,
+            remainingPercent: 79,
+            valueLabel: '210 / 1,000 次',
+            resetClock: '1 月 1 日',
+            resetCountdown: '5d 后重置',
+            elapsedRatio: 0.84,
+            paceStatus: 'on-track',
+          },
+        ],
+      };
+    });
+    const next = { ...refreshingMap.value };
+    delete next[key];
+    refreshingMap.value = next;
+    pushToast('success', 'MiniMax Coding 已恢复连接');
+  }, 640);
+}
+
+function resetAllFilters() {
+  batch(() => {
+    activeFilter.value = 'all';
+    searchQuery.value = '';
+    focusedProviderId.value = null;
+  });
+}
+
+function cycleSortKind() {
+  const cur = sortKind.value;
+  if (cur === 'urgency') {
+    if (hasCustomOrder.value) {
+      sortKind.value = 'custom';
+    } else {
+      sortKind.value = 'name';
+    }
+  } else if (cur === 'custom') {
+    sortKind.value = 'name';
+  } else {
+    sortKind.value = 'urgency';
+  }
+}
+
+/* ============================================================================
+ * 4. Clean Vector Brand Marks
+ * ============================================================================ */
+
+function BrandMark({ brand, size = 18 }: { brand: ProviderQuota['brand']; size?: number }) {
+  const c = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true as const };
+  switch (brand) {
+    case 'antigravity':
+      return <svg {...c}><path d="M12 2.5C13.1 7.6 16.4 10.9 21.5 12C16.4 13.1 13.1 16.4 12 21.5C10.9 16.4 7.6 13.1 2.5 12C7.6 10.9 10.9 7.6 12 2.5Z" fill="currentColor" /></svg>;
+    case 'claude':
+      return <svg {...c}><path d="M12 3L14.2 9.2L20.5 7.5L15.8 12L20.5 16.5L14.2 14.8L12 21L9.8 14.8L3.5 16.5L8.2 12L3.5 7.5L9.8 9.2L12 3Z" fill="#E07B53" /></svg>;
+    case 'openai':
+      return <svg {...c}><circle cx="12" cy="12" r="7.5" stroke="currentColor" strokeWidth="1.75" /><path d="M12 4.5V19.5M5.5 8.25L18.5 15.75M18.5 8.25L5.5 15.75" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" opacity="0.7" /></svg>;
+    case 'cursor':
+      return <svg {...c}><path d="M12 3L20 7.6V16.4L12 21L4 16.4V7.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /><path d="M12 3V12L20 7.6M12 12L4 7.6M12 12V21" stroke="currentColor" strokeWidth="1.4" opacity="0.65" /></svg>;
+    case 'gemini':
+      return <svg {...c}><path d="M12 3C13.4 8.2 15.8 10.6 21 12C15.8 13.4 13.4 15.8 12 21C10.6 15.8 8.2 13.4 3 12C8.2 10.6 10.6 8.2 12 3Z" fill="#5AA9FF" /></svg>;
+    case 'deepseek':
+      return <svg {...c}><path d="M4.5 13.5C6 8.2 11.2 5.5 16.5 7C19 7.7 20.4 9.7 20.5 11.8C17.8 11.5 15.6 12.6 14 14.5C12.3 16.5 9.6 17.5 6.8 16.8C5.4 16.4 4.1 15 4.5 13.5Z" fill="#4D8BFF" /></svg>;
+    case 'copilot':
+      return <svg {...c}><rect x="4" y="7" width="16" height="10" rx="5" stroke="currentColor" strokeWidth="1.7" /><circle cx="9.5" cy="12" r="1.5" fill="currentColor" /><circle cx="14.5" cy="12" r="1.5" fill="currentColor" /></svg>;
+    case 'kimi':
+      return <svg {...c}><path d="M6.5 5.5V18.5M17.5 5.5L9.5 12L17.5 18.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+    case 'opencode':
+      return <svg {...c}><rect x="4.5" y="4.5" width="15" height="15" rx="3.5" stroke="currentColor" strokeWidth="1.7" /><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor" /></svg>;
+    case 'zhipu':
+      return <svg {...c}><path d="M5.5 6.5H18.5L5.5 17.5H18.5" stroke="#6C8CFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+    case 'minimax':
+      return <svg {...c}><path d="M4.5 17V7L9.5 13L14.5 7V17M17.5 12H20" stroke="#F45D6C" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  }
+}
+
+/* ============================================================================
+ * 5. Information-Rich Precision Ring Gauge (Center Readout + Radial Cycle Marker)
+ * ============================================================================ */
+
+const QuotaRing = component(
+  ({
+    percent,
+    isLow,
+    isCritical,
+    elapsedRatio,
+    mode,
+    size = 64,
+  }: {
+    percent: number;
+    isLow: boolean;
+    isCritical: boolean;
+    elapsedRatio?: number | null;
+    mode: DisplayMode;
+    size?: number;
+  }) => {
+    const clamped = Math.max(0, Math.min(100, percent));
+    const cx = size / 2;
+    const cy = size / 2;
+    const stroke = size >= 62 ? 4.8 : 4.2;
+    const r = cx - stroke - 3;
+    const circ = 2 * Math.PI * r;
+    const dashOffset = circ * (1 - clamped / 100);
+    const toneColor = isCritical
+      ? 'var(--qn-crit)'
+      : isLow
+        ? 'var(--qn-warn)'
+        : 'var(--qn-accent)';
+
+    // Radial cycle time marker aligned with the same direction as the arc
+    const needleRatio =
+      showTimeNeedle.value && typeof elapsedRatio === 'number' && elapsedRatio > 0 && elapsedRatio < 1
+        ? mode === 'remaining'
+          ? 1 - elapsedRatio
+          : elapsedRatio
+        : null;
+
+    let tickCoords: { x1: number; y1: number; x2: number; y2: number } | null = null;
+    if (needleRatio !== null) {
+      const angleRad = (needleRatio * 360 - 90) * (Math.PI / 180);
+      const innerR = r - stroke / 2 - 2.2;
+      const outerR = r + stroke / 2 + 2.4;
+      tickCoords = {
+        x1: cx + Math.cos(angleRad) * innerR,
+        y1: cy + Math.sin(angleRad) * innerR,
+        x2: cx + Math.cos(angleRad) * outerR,
+        y2: cy + Math.sin(angleRad) * outerR,
+      };
+    }
+
+    const modeShort = mode === 'remaining' ? '剩余' : '已用';
+    const timeHint =
+      typeof elapsedRatio === 'number'
+        ? mode === 'remaining'
+          ? `，周期剩余时间 ${Math.round((1 - elapsedRatio) * 100)}%（白色刻度线）`
+          : `，周期已过时间 ${Math.round(elapsedRatio * 100)}%（白色刻度线）`
+        : '';
+
+    return (
+      <div
+        className={`qn-ring-wrap ${size < 60 ? 'is-sm' : ''}`}
+        style={{ width: size, height: size }}
+        role="progressbar"
+        aria-valuenow={clamped}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`${modeShort} ${clamped}%`}
+        title={`${modeShort} ${clamped}%${timeHint}`}
+      >
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="qn-ring-svg">
+          {/* Base Track */}
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke="var(--qn-ring-track)"
+            strokeWidth={stroke}
+          />
+          {/* Subtle elapsed time reference arc on outer rim when needle is visible */}
+          {needleRatio !== null && (
+            <circle
+              cx={cx}
+              cy={cy}
+              r={r + stroke / 2 + 1.6}
+              fill="none"
+              stroke="var(--qn-ring-ref)"
+              strokeWidth={1.1}
+              strokeDasharray={2 * Math.PI * (r + stroke / 2 + 1.6)}
+              strokeDashoffset={2 * Math.PI * (r + stroke / 2 + 1.6) * (1 - needleRatio)}
+              transform={`rotate(-90 ${cx} ${cy})`}
+            />
+          )}
+          {/* Active Quota Arc */}
+          {clamped > 0 && (
+            <circle
+              cx={cx}
+              cy={cy}
+              r={r}
+              fill="none"
+              stroke={toneColor}
+              strokeWidth={stroke}
+              strokeLinecap="round"
+              strokeDasharray={circ}
+              strokeDashoffset={dashOffset}
+              transform={`rotate(-90 ${cx} ${cy})`}
+              className="qn-ring-arc"
+            />
+          )}
+          {/* Crisp Radial Cycle Time Needle */}
+          {tickCoords && (
+            <line
+              x1={tickCoords.x1}
+              y1={tickCoords.y1}
+              x2={tickCoords.x2}
+              y2={tickCoords.y2}
+              stroke="var(--qn-needle)"
+              strokeWidth={2}
+              strokeLinecap="round"
+              className="qn-ring-needle"
+            />
+          )}
+        </svg>
+
+        <div className="qn-ring-center">
+          <span className={`qn-ring-pct ${isCritical ? 'is-crit' : isLow ? 'is-warn' : ''}`}>
+            {clamped}
+            <span className="qn-ring-unit">%</span>
+          </span>
+          <span className="qn-ring-mode">{modeShort}</span>
+        </div>
+      </div>
+    );
+  }
+);
+
+/** Crisp 22px mini ring for the top Service Horizon Rail */
+function MiniHorizonRing({ percent, tone }: { percent: number; tone: 'accent' | 'good' | 'warn' | 'crit' }) {
+  const size = 22;
+  const r = 8.2;
+  const circ = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, percent));
+  const color =
+    tone === 'crit'
+      ? 'var(--qn-crit)'
+      : tone === 'warn'
+        ? 'var(--qn-warn)'
+        : tone === 'good'
+          ? 'var(--qn-good)'
+          : 'var(--qn-accent)';
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 22 22" className="qn-mini-ring" aria-hidden="true">
+      <circle cx="11" cy="11" r={r} fill="none" stroke="var(--qn-ring-track)" strokeWidth="2.4" />
+      <circle
+        cx="11"
+        cy="11"
+        r={r}
+        fill="none"
+        stroke={color}
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        strokeDasharray={circ}
+        strokeDashoffset={circ * (1 - clamped / 100)}
+        transform="rotate(-90 11 11)"
+      />
+    </svg>
+  );
+}
+
+/* ============================================================================
+ * 6. Ring Telemetry Tiles (Pool-Grouped & Expanded All-Windows)
+ * ============================================================================ */
+
+const PaceTag = ({ status, hint }: { status?: QuotaWindowItem['paceStatus']; hint?: string }) => {
+  if (!status || status === 'on-track') return null;
+  const isCrit = status === 'fast' || status === 'exhausted';
+  return (
+    <span className={`qn-pace ${isCrit ? 'qn-pace-crit' : 'qn-pace-warn'}`}>
+      {hint || (status === 'exhausted' ? '已耗尽' : isCrit ? '消耗偏快' : '略快')}
+    </span>
+  );
+};
+
+const RingWindowTile = component(
+  ({ win, compact = false }: { win: QuotaWindowItem; compact?: boolean }) => {
+    const mode = displayMode.value;
+    const th = thresholdPct.value;
+    const pct = shownPercent(win, mode);
+    const rem = win.remainingPercent;
+    const isCritical = rem !== null && rem <= 8;
+    const isLow = rem !== null && rem <= th;
+
+    if (pct === null) {
+      return (
+        <div className="qn-balance-row">
+          <div className="qn-balance-meta">
+            <span className="qn-win-label">{win.label}</span>
+            {win.subValueLabel && <span className="qn-win-sub">{win.subValueLabel}</span>}
+          </div>
+          <div className="qn-balance-val">{win.valueLabel}</div>
+        </div>
+      );
+    }
+
+    const models = (win.pooledModels ?? []).map((m) => m.name.replace(/^Claude |^Gemini /, ''));
+    const timeRefText =
+      showTimeNeedle.value && typeof win.elapsedRatio === 'number' && win.elapsedRatio > 0
+        ? mode === 'remaining'
+          ? `周期余 ${Math.round((1 - win.elapsedRatio) * 100)}%`
+          : `周期过 ${Math.round(win.elapsedRatio * 100)}%`
+        : null;
+
+    return (
+      <div className={`qn-ring-tile ${compact ? 'is-compact' : ''} ${isLow ? 'is-low' : ''}`}>
+        <QuotaRing
+          percent={pct}
+          isLow={isLow}
+          isCritical={isCritical}
+          elapsedRatio={win.elapsedRatio}
+          mode={mode}
+          size={compact ? 56 : 64}
+        />
+
+        <div className="qn-ring-body">
+          <div className="qn-ring-head">
+            <span className="qn-win-label" title={win.label}>
+              {win.label}
+            </span>
+            <PaceTag status={win.paceStatus} hint={win.paceHint} />
+          </div>
+
+          <div className="qn-ring-meta">
+            {win.valueLabel && <span className="qn-val-strong">{win.valueLabel}</span>}
+            {win.resetClock && <span>{win.resetClock}</span>}
+            {win.resetCountdown && (
+              <>
+                {(win.resetClock || win.valueLabel) && <span className="qn-dot-sep" />}
+                <span className="qn-reset-cd">{win.resetCountdown}</span>
+              </>
+            )}
+            {!win.valueLabel && timeRefText && (
+              <>
+                <span className="qn-dot-sep" />
+                <span className="qn-time-ref">{timeRefText}</span>
+              </>
+            )}
+          </div>
+
+          {models.length > 0 && (
+            <div className="qn-pool-chips" title="共享同一配额池的模型">
+              {models.map((name) => (
+                <span key={name} className="qn-pool-chip">
+                  {name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+
+const ExpandedAccountRingGrid = component(({ account }: { account: QuotaAccountItem }) => {
+  const mode = displayMode.value;
+  const th = thresholdPct.value;
+  const flatItems: Array<{
+    key: string;
+    group: string;
+    title: string;
+    usedPercent: number;
+    remainingPercent: number;
+    resetClock?: string;
+    resetCountdown?: string;
+    elapsedRatio?: number | null;
+  }> = [];
+
+  for (const w of account.windows) {
+    if (w.pooledModels && w.pooledModels.length > 0) {
+      for (const m of w.pooledModels) {
+        flatItems.push({
+          key: `${w.id}-${m.name}`,
+          group: w.group ?? '',
+          title: m.name,
+          usedPercent: m.usedPercent,
+          remainingPercent: 100 - m.usedPercent,
+          resetClock: w.resetClock,
+          resetCountdown: w.resetCountdown,
+          elapsedRatio: w.elapsedRatio,
+        });
+      }
+    } else if (w.usedPercent !== null && w.remainingPercent !== null) {
+      flatItems.push({
+        key: w.id,
+        group: w.group ?? '',
+        title: w.label.replace(/^.+ · /, ''),
+        usedPercent: w.usedPercent,
+        remainingPercent: w.remainingPercent,
+        resetClock: w.resetClock,
+        resetCountdown: w.resetCountdown,
+        elapsedRatio: w.elapsedRatio,
+      });
+    }
+  }
+
+  return (
+    <div className="qn-flat-ring-grid">
+      {flatItems.map((item) => {
+        const pct = mode === 'remaining' ? item.remainingPercent : item.usedPercent;
+        const isLow = item.remainingPercent <= th;
+        const isCrit = item.remainingPercent <= 8;
+        return (
+          <div key={item.key} className={`qn-flat-ring-cell ${isLow ? 'is-low' : ''}`}>
+            <QuotaRing
+              percent={pct}
+              isLow={isLow}
+              isCritical={isCrit}
+              elapsedRatio={item.elapsedRatio}
+              mode={mode}
+              size={52}
+            />
+            <div className="qn-flat-ring-info">
+              <div className="qn-flat-group">{item.group}</div>
+              <div className="qn-flat-name" title={item.title}>
+                {item.title}
+              </div>
+              <div className="qn-flat-foot">{item.resetCountdown || item.resetClock}</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
+/* ============================================================================
+ * 7. Service Horizon Rail (Follows Live Order Including Custom Drag Order)
+ * ============================================================================ */
+
+const ServiceHorizonRail = component(() => {
+  const list = rankedProviders.value;
+  const mode = displayMode.value;
+  const th = thresholdPct.value;
+  const focused = focusedProviderId.value;
+
+  return (
+    <section className="qn-horizon" aria-label="全部服务水位总览">
+      <div className="qn-horizon-grid">
+        {list.map((p) => {
+          const minRem = minRemainingOf(p);
+          const isLow = hasLowQuota(p, th);
+          const isCrit = minRem !== null && minRem <= 8;
+          const isSelected = focused === p.id;
+          const pct = !p.ok
+            ? 100
+            : minRem !== null
+              ? mode === 'remaining'
+                ? minRem
+                : 100 - minRem
+              : 100;
+
+          const primaryVal = !p.ok
+            ? '异常'
+            : minRem !== null
+              ? `${pct}%`
+              : (p.windows?.[0]?.valueLabel ?? '正常');
+
+          const tone = !p.ok || isCrit ? 'crit' : isLow ? 'warn' : minRem === null ? 'good' : 'accent';
+
+          return (
+            <button
+              key={p.id}
+              type="button"
+              className={`qn-h-chip ${isSelected ? 'is-selected' : ''} ${isLow ? 'is-low' : ''} ${!p.ok ? 'is-err' : ''}`}
+              onClick={() => {
+                focusedProviderId.value = isSelected ? null : p.id;
+              }}
+              aria-pressed={isSelected}
+              title={`点击仅查看 ${p.name}`}
+            >
+              <MiniHorizonRing percent={pct} tone={tone} />
+              <div className="qn-h-text">
+                <span className="qn-h-name">{p.name.replace(' (agy TUI)', '')}</span>
+                <span className={`qn-h-val tone-${tone}`}>
+                  {primaryVal}
+                  {minRem !== null && p.ok ? ` ${mode === 'remaining' ? '余' : '用'}` : ''}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+});
+
+/* ============================================================================
+ * 8. Zero-Gap Bento Span Solver & Provider Cards
+ * ============================================================================ */
+
+function computeLayoutSpans(list: ProviderQuota[]): Map<string, 'full' | 'wide' | 'half'> {
+  const result = new Map<string, 'full' | 'wide' | 'half'>();
+  let run: ProviderQuota[] = [];
+
+  const flushRun = () => {
+    if (run.length === 0) return;
+    if (run.length % 2 === 1) {
+      result.set(run[0]!.id, 'wide');
+      for (let i = 1; i < run.length; i++) result.set(run[i]!.id, 'half');
+    } else {
+      for (const item of run) result.set(item.id, 'half');
+    }
+    run = [];
+  };
+
+  for (const p of list) {
+    const isFlagship = p.kind === 'multi-account' && (p.accounts?.length ?? 0) >= 3;
+    if (isFlagship) {
+      flushRun();
+      result.set(p.id, 'full');
+    } else {
+      run.push(p);
+    }
+  }
+  flushRun();
+  return result;
+}
+
+const MultiAccountProviderCard = component(
+  ({ provider, span }: { provider: ProviderQuota; span: 'full' | 'wide' | 'half' }) => {
+    const th = thresholdPct.value;
+    const isLow = hasLowQuota(provider, th);
+    const accounts = provider.accounts ?? [];
+    const isExpanded = Boolean(expandedModels.value[provider.id]);
+    const viewMode = poolViewMode.value;
+    const activeMobileAccId = mobileAccountTab.value[provider.id] ?? accounts[0]?.id ?? '';
+    const isFull = span === 'full' || span === 'wide';
+
+    return (
+      <article
+        className={`qn-card ${isFull ? 'qn-card-span-full' : ''} ${isLow ? 'qn-card-urgent' : ''}`}
+        aria-label={provider.name}
+      >
+        <header className="qn-card-head">
+          <div className="qn-brand-cluster">
+            <div className="qn-brand-tile">
+              <BrandMark brand={provider.brand} size={19} />
+            </div>
+            <div className="qn-brand-text">
+              <div className="qn-brand-title-row">
+                <h2 className="qn-card-title">{provider.name}</h2>
+                {provider.region && <span className="qn-meta-tag">{provider.region}</span>}
+                {provider.isMagpie && <span className="qn-magpie-tag">Magpie</span>}
+                <span className="qn-meta-tag">{accounts.length} 个账号</span>
+              </div>
+              <div className="qn-card-sub">
+                <Clock size={11} />
+                <span>更新于 {provider.updatedAt}</span>
+                {provider.manualRefreshOnly && (
+                  <>
+                    <span className="qn-dot-sep" />
+                    <span>仅支持单账号手动刷新</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="qn-card-actions">
+            {accounts.length >= 2 && (
+              <div className="qn-mini-seg" role="group" aria-label="配额视图密度">
+                <button
+                  type="button"
+                  className={`qn-mini-seg-btn ${viewMode === 'grouped' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    poolViewMode.value = 'grouped';
+                  }}
+                >
+                  <Layers size={12} />
+                  <span>按池聚合</span>
+                </button>
+                <button
+                  type="button"
+                  className={`qn-mini-seg-btn ${viewMode === 'expanded' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    poolViewMode.value = 'expanded';
+                  }}
+                >
+                  <LayoutGrid size={12} />
+                  <span>全部窗口</span>
+                </button>
+              </div>
+            )}
+
+            {provider.models && provider.models.length > 0 && (
+              <button
+                type="button"
+                className="qn-pill-btn"
+                onClick={() => {
+                  expandedModels.value = { ...expandedModels.value, [provider.id]: !isExpanded };
+                }}
+                aria-expanded={isExpanded}
+              >
+                <span>{isExpanded ? '收起模型' : `${provider.models.length} 个模型`}</span>
+                {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {accounts.length > 2 && (
+          <div className="qn-mobile-acc-tabs" role="tablist" aria-label="切换账号">
+            <button
+              type="button"
+              className={`qn-acc-tab ${activeMobileAccId === '__all__' ? 'is-active' : ''}`}
+              onClick={() => {
+                mobileAccountTab.value = { ...mobileAccountTab.value, [provider.id]: '__all__' };
+              }}
+            >
+              全部 ({accounts.length})
+            </button>
+            {accounts.map((acc) => {
+              const accMin = Math.min(
+                ...acc.windows
+                  .map((w) => w.remainingPercent)
+                  .filter((v): v is number => typeof v === 'number')
+              );
+              const accLow = Number.isFinite(accMin) && accMin <= th;
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  className={`qn-acc-tab ${activeMobileAccId === acc.id ? 'is-active' : ''}`}
+                  onClick={() => {
+                    mobileAccountTab.value = { ...mobileAccountTab.value, [provider.id]: acc.id };
+                  }}
+                >
+                  {accLow && <span className="qn-warn-dot" />}
+                  <span>{acc.email.split('@')[0]}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div
+          className={`qn-account-grid ${viewMode === 'expanded' ? 'is-expanded-mode' : ''} ${
+            !isFull ? 'is-single-col' : ''
+          }`}
+        >
+          {accounts.map((acc) => {
+            const refreshKey = `${provider.id}:${acc.id}`;
+            const busy = Boolean(refreshingMap.value[refreshKey]);
+            const accMinRem = Math.min(
+              ...acc.windows
+                .map((w) => w.remainingPercent)
+                .filter((v): v is number => typeof v === 'number')
+            );
+            const accIsLow = Number.isFinite(accMinRem) && accMinRem <= th;
+            const hiddenOnMobile =
+              accounts.length > 2 && activeMobileAccId !== '__all__' && activeMobileAccId !== acc.id;
+
+            return (
+              <section
+                key={acc.id}
+                className={`qn-account-pane ${accIsLow ? 'is-low' : ''} ${hiddenOnMobile ? 'qn-hide-mobile' : ''}`}
+              >
+                <div className="qn-account-head">
+                  <div className="qn-account-id">
+                    <span className="qn-account-email" title={acc.email}>
+                      {acc.email}
+                    </span>
+                    <span className="qn-plan-chip">{acc.plan}</span>
+                    {acc.stale && (
+                      <span className="qn-stale-chip" title="上次缓存读数，点击右侧按钮手动拉取最新数据">
+                        缓存读数
+                      </span>
+                    )}
+                  </div>
+
+                  {acc.manualRefreshOnly && (
+                    <button
+                      type="button"
+                      className={`qn-icon-btn ${busy ? 'is-spinning' : ''}`}
+                      disabled={busy}
+                      onClick={() => handleManualAccountRefresh(provider.id, acc.id, acc.email)}
+                      aria-label={`手动刷新 ${acc.email}`}
+                      title="手动刷新此账号额度"
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                  )}
+                </div>
+
+                {viewMode === 'grouped' ? (
+                  <div className={`qn-ring-grid ${acc.windows.length > 2 ? 'is-two-col' : ''}`}>
+                    {acc.windows.map((win) => (
+                      <RingWindowTile key={win.id} win={win} compact />
+                    ))}
+                  </div>
+                ) : (
+                  <ExpandedAccountRingGrid account={acc} />
+                )}
+              </section>
+            );
+          })}
+        </div>
+
+        {isExpanded && provider.models && (
+          <div className="qn-models-drawer">
+            <div className="qn-models-grid">
+              {provider.models.map((m) => {
+                const mode = displayMode.value;
+                const val = mode === 'remaining' ? 100 - m.summaryUsed : m.summaryUsed;
+                return (
+                  <div key={m.model} className="qn-model-row">
+                    <span className="qn-model-name">{m.model}</span>
+                    <span className="qn-model-stat">
+                      {m.windowLabel} · {mode === 'remaining' ? '剩余' : '已用'} <strong>{val}%</strong> · {m.resetShort}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </article>
+    );
+  }
+);
+
+const StandardProviderCard = component(
+  ({ provider, span }: { provider: ProviderQuota; span: 'full' | 'wide' | 'half' }) => {
+    const th = thresholdPct.value;
+    const isLow = hasLowQuota(provider, th);
+    const isExpanded = Boolean(expandedModels.value[provider.id]);
+    const retrying = Boolean(refreshingMap.value[`retry:${provider.id}`]);
+    const isWide = span === 'wide';
+    const hasMultiWindows = (provider.windows?.length ?? 0) > 1;
+
+    return (
+      <article
+        className={`qn-card ${isWide ? 'qn-card-span-full qn-card-wide' : ''} ${
+          isLow ? 'qn-card-urgent' : ''
+        } ${!provider.ok ? 'qn-card-error' : ''}`}
+        aria-label={provider.name}
+      >
+        <header className="qn-card-head">
+          <div className="qn-brand-cluster">
+            <div className="qn-brand-tile">
+              <BrandMark brand={provider.brand} size={18} />
+            </div>
+            <div className="qn-brand-text">
+              <div className="qn-brand-title-row">
+                <h2 className="qn-card-title">{provider.name}</h2>
+                {provider.isMagpie && <span className="qn-magpie-tag">Magpie</span>}
+              </div>
+              <div className="qn-card-sub">
+                <Clock size={11} />
+                <span>更新于 {provider.updatedAt}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="qn-card-actions">
+            {provider.models && provider.models.length > 0 && (
+              <button
+                type="button"
+                className="qn-pill-btn"
+                onClick={() => {
+                  expandedModels.value = { ...expandedModels.value, [provider.id]: !isExpanded };
+                }}
+                aria-expanded={isExpanded}
+              >
+                <span>{isExpanded ? '收起' : `${provider.models.length} 模型`}</span>
+                {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {!provider.ok ? (
+          <div className="qn-error-box" role="alert">
+            <div className="qn-error-copy">
+              <ShieldAlert size={15} />
+              <span>{provider.error || '拉取额度失败'}</span>
+            </div>
+            <button
+              type="button"
+              className="qn-retry-btn"
+              disabled={retrying}
+              onClick={() => handleRetryProvider(provider.id)}
+            >
+              <RefreshCw size={12} className={retrying ? 'qn-spin' : ''} />
+              <span>{retrying ? '重试中…' : '重试'}</span>
+            </button>
+          </div>
+        ) : (
+          <div className={`qn-ring-grid ${hasMultiWindows ? (isWide ? 'is-two-col' : 'is-pair-adaptive') : ''}`}>
+            {(provider.windows ?? []).map((win) => (
+              <RingWindowTile key={win.id} win={win} />
+            ))}
+          </div>
+        )}
+
+        {isExpanded && provider.models && (
+          <div className="qn-models-drawer">
+            <div className={`qn-models-grid ${isWide ? '' : 'is-single'}`}>
+              {provider.models.map((m) => {
+                const mode = displayMode.value;
+                const val = mode === 'remaining' ? 100 - m.summaryUsed : m.summaryUsed;
+                return (
+                  <div key={m.model} className="qn-model-row">
+                    <span className="qn-model-name">{m.model}</span>
+                    <span className="qn-model-stat">
+                      {m.windowLabel} · {mode === 'remaining' ? '剩余' : '已用'} <strong>{val}%</strong>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </article>
+    );
+  }
+);
+
+/* ============================================================================
+ * 9. Settings Slide-Over Drawer (Display Prefs + Direct Drag-to-Reorder Services)
+ * ============================================================================ */
+
+const SettingsDrawer = component(() => {
+  if (!settingsOpen.value) return null;
+  const ordered = settingsOrderedProviders.value;
+  const d = dragState.value;
+  const mode = displayMode.value;
+  const th = thresholdPct.value;
+  const curSort = sortKind.value;
+
+  return (
+    <div className="qn-drawer-backdrop" onClick={() => { settingsOpen.value = false; }}>
+      <aside
+        className="qn-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="额度显示与服务排序设置"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') settingsOpen.value = false;
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="qn-drawer-head">
+          <div>
+            <h2 className="qn-drawer-title">设置与排序</h2>
+            <p className="qn-drawer-sub">拖动服务即时重排概览与列表，筛选不破坏手动顺序</p>
+          </div>
+          <button
+            type="button"
+            className="qn-icon-btn"
+            onClick={() => {
+              settingsOpen.value = false;
+            }}
+            aria-label="关闭设置"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="qn-drawer-body">
+          {/* Section A: Display Preferences */}
+          <section className="qn-drawer-sec">
+            <div className="qn-sec-title">显示偏好</div>
+
+            <div className="qn-pref-row">
+              <div>
+                <div className="qn-pref-label">偏低预警阈值</div>
+                <div className="qn-pref-desc">剩余低于该比例时高亮提醒</div>
+              </div>
+              <div className="qn-mini-seg">
+                {[15, 20, 30].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`qn-mini-seg-btn ${thresholdPct.value === v ? 'is-active' : ''}`}
+                    onClick={() => {
+                      thresholdPct.value = v;
+                    }}
+                  >
+                    {v}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="qn-pref-row">
+              <div>
+                <div className="qn-pref-label">圆环时间刻度参考</div>
+                <div className="qn-pref-desc">在环上以白线标出当前周期时间进度</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showTimeNeedle.value}
+                className={`qn-switch ${showTimeNeedle.value ? 'is-on' : ''}`}
+                onClick={() => {
+                  showTimeNeedle.value = !showTimeNeedle.value;
+                }}
+              >
+                <span className="qn-switch-thumb" />
+              </button>
+            </div>
+          </section>
+
+          {/* Section B: Direct Drag-to-Reorder Services */}
+          <section className="qn-drawer-sec">
+            <div className="qn-sec-head-row">
+              <div className="qn-sec-title">服务顺序（{ordered.length}）</div>
+              <button
+                type="button"
+                className="qn-reset-link"
+                disabled={!hasCustomOrder.value && curSort === 'urgency'}
+                onClick={restoreDefaultOrder}
+              >
+                <RotateCcw size={11.5} />
+                <span>恢复默认</span>
+              </button>
+            </div>
+
+            <div className="qn-sort-mode-bar" role="tablist" aria-label="排序模式">
+              {(
+                [
+                  { id: 'urgency', label: '按紧急度' },
+                  { id: 'custom', label: '自定义顺序' },
+                  { id: 'name', label: '按名称' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={curSort === opt.id}
+                  className={`qn-sort-mode-btn ${curSort === opt.id ? 'is-active' : ''}`}
+                  onClick={() => {
+                    if (opt.id === 'custom' && !hasCustomOrder.value) {
+                      customOrder.value = rankedProviders.value.map((p) => p.id);
+                    }
+                    sortKind.value = opt.id;
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div
+              className="qn-sort-list"
+              ref={(el) => {
+                sortListEl = el;
+              }}
+              aria-label="可拖拽排序的服务列表"
+            >
+              {ordered.map((p, idx) => {
+                const isDragging = d?.id === p.id;
+                const showDropBefore = d !== null && d.insertIndex === idx && d.originIndex !== idx && d.originIndex !== idx - 1;
+                const showDropAfterLast =
+                  d !== null && idx === ordered.length - 1 && d.insertIndex === ordered.length && d.originIndex !== ordered.length - 1;
+                const minRem = minRemainingOf(p);
+                const isLow = hasLowQuota(p, th);
+                const statText = !p.ok
+                  ? '异常'
+                  : minRem !== null
+                    ? `${mode === 'remaining' ? minRem : 100 - minRem}%`
+                    : (p.windows?.[0]?.valueLabel ?? '正常');
+
+                return (
+                  <div key={p.id} className="qn-sort-slot">
+                    {showDropBefore && <div className="qn-drop-line" aria-hidden="true" />}
+
+                    <div
+                      data-sort-row="true"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          moveProviderByDelta(idx, -1);
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          moveProviderByDelta(idx, 1);
+                        }
+                      }}
+                      className={`qn-sort-item ${isDragging ? 'is-dragging' : ''} ${
+                        d && !isDragging ? 'is-sibling' : ''
+                      }`}
+                      style={isDragging ? { transform: `translateY(${d.offsetY}px)` } : undefined}
+                    >
+                      <button
+                        type="button"
+                        className="qn-drag-handle"
+                        onPointerDown={(e) => startPointerDrag(e, p.id, idx)}
+                        onPointerMove={movePointerDrag}
+                        onPointerUp={endPointerDrag}
+                        onPointerCancel={cancelPointerDrag}
+                        aria-label={`按住拖动 ${p.name}`}
+                        title="按住拖动排序（支持鼠标与触控）"
+                      >
+                        <GripVertical size={14} />
+                      </button>
+
+                      <span className="qn-sort-idx">{idx + 1}</span>
+                      <span className="qn-sort-brand">
+                        <BrandMark brand={p.brand} size={14} />
+                      </span>
+
+                      <div className="qn-sort-meta">
+                        <span className="qn-sort-name">{p.name}</span>
+                        <span className={`qn-sort-stat ${!p.ok ? 'is-crit' : isLow ? 'is-warn' : ''}`}>
+                          {statText}
+                        </span>
+                      </div>
+
+                      <div className="qn-sort-kbd-btns">
+                        <button
+                          type="button"
+                          className="qn-step-btn"
+                          disabled={idx === 0}
+                          onClick={() => moveProviderByDelta(idx, -1)}
+                          aria-label={`上移 ${p.name}`}
+                          title="上移"
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="qn-step-btn"
+                          disabled={idx === ordered.length - 1}
+                          onClick={() => moveProviderByDelta(idx, 1)}
+                          aria-label={`下移 ${p.name}`}
+                          title="下移"
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {showDropAfterLast && <div className="qn-drop-line is-bottom" aria-hidden="true" />}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="qn-sort-hint">
+              提示：按住左侧把手直接拖拽（支持鼠标与触控），也可聚焦行后用键盘 ↑ / ↓ 调整。
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+  );
+});
+
+/* ============================================================================
+ * 10. Main Application Shell
+ * ============================================================================ */
+
+const App = component(() => {
+  const stats = statsSummary.value;
+  const list = visibleProviders.value;
+  const isLight = themeMode.value === 'light';
+  const preset = viewportPreset.value;
+  const focused = focusedProviderId.value;
+  const focusedName = focused ? providers.value.find((p) => p.id === focused)?.name : null;
+  const curSort = sortKind.value;
+
+  const sortLabel =
+    curSort === 'custom' ? '自定义顺序' : curSort === 'name' ? '按名称' : '按紧急度';
+
+  const frameStyle =
+    preset === 'desktop'
+      ? { maxWidth: '1360px' }
+      : preset === 'tablet'
+        ? { maxWidth: '840px' }
+        : preset === 'mobile'
+          ? { maxWidth: '390px' }
+          : { maxWidth: '100%' };
+
+  return (
+    <div className={`qn-root ${isLight ? 'qn-theme-light' : 'qn-theme-dark'}`}>
+      <style>{STYLES}</style>
+
+      {designBarOpen.value && (
+        <div className="qn-preview-bar" role="region" aria-label="设计稿视口与主题预览控制">
+          <div className="qn-preview-left">
+            <span className="qn-preview-dot" />
+            <span className="qn-preview-title">Yuri · 套餐额度（精工圆环 + 拖拽排序）</span>
+          </div>
+          <div className="qn-preview-controls">
+            <div className="qn-preview-seg" role="group" aria-label="视口断点预览">
+              {(
+                [
+                  { id: 'fluid', label: '自适应', icon: Maximize2 },
+                  { id: 'desktop', label: '1360', icon: Monitor },
+                  { id: 'tablet', label: '840', icon: Tablet },
+                  { id: 'mobile', label: '390', icon: Smartphone },
+                ] as const
+              ).map((item) => {
+                const IconComp = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={preset === item.id ? 'is-active' : ''}
+                    onClick={() => {
+                      viewportPreset.value = item.id;
+                    }}
+                  >
+                    <IconComp size={12} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className="qn-preview-btn"
+              onClick={() => {
+                themeMode.value = isLight ? 'dark' : 'light';
+              }}
+              aria-label="切换明暗外观"
+            >
+              {isLight ? <Moon size={12} /> : <Sun size={12} />}
+              <span>{isLight ? '暗色' : '浅色'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="qn-preview-close"
+              onClick={() => {
+                designBarOpen.value = false;
+              }}
+              aria-label="收起预览条"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {toastState.value.visible && (
+        <div className="qn-toast-wrap" role="status" aria-live="polite">
+          <div className={`qn-toast ${toastState.value.kind === 'error' ? 'is-err' : ''}`}>
+            {toastState.value.kind === 'error' ? <AlertTriangle size={14} /> : <Check size={14} />}
+            <span>{toastState.value.text}</span>
+          </div>
+        </div>
+      )}
+
+      <div className={`qn-frame ${preset !== 'fluid' ? 'is-framed' : ''}`} style={frameStyle}>
+        <div className="qn-stage">
+          <div className="qn-ambient" aria-hidden="true" />
+
+          <header className="qn-topbar">
+            <div className="qn-topbar-left">
+              <h1 className="qn-page-title">
+                {pageSegment.value === 'limits' ? '套餐额度' : '用量统计'}
+              </h1>
+              {pageSegment.value === 'limits' && (
+                <div className="qn-title-summary">
+                  <span>{stats.total} 个服务</span>
+                  {stats.low > 0 && (
+                    <button
+                      type="button"
+                      className="qn-inline-alert"
+                      onClick={() => {
+                        activeFilter.value = activeFilter.value === 'low' ? 'all' : 'low';
+                        focusedProviderId.value = null;
+                      }}
+                    >
+                      <span className="qn-warn-dot" />
+                      <span>{stats.low} 项偏低</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="qn-topbar-right">
+              <div className="qn-segment-capsule" role="tablist" aria-label="视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pageSegment.value === 'overview'}
+                  className={`qn-seg-tab ${pageSegment.value === 'overview' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    pageSegment.value = 'overview';
+                  }}
+                >
+                  用量统计
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pageSegment.value === 'limits'}
+                  className={`qn-seg-tab ${pageSegment.value === 'limits' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    pageSegment.value = 'limits';
+                  }}
+                >
+                  <span>套餐额度</span>
+                  {stats.low > 0 && <span className="qn-warn-dot" />}
+                </button>
+              </div>
+
+              <div className="qn-action-capsule">
+                <button
+                  type="button"
+                  className="qn-cap-btn"
+                  onClick={handleGlobalRefresh}
+                  disabled={globalRefreshing.value}
+                  aria-label="刷新常规服务额度"
+                  title="刷新常规服务额度"
+                >
+                  <RefreshCw size={14} className={globalRefreshing.value ? 'qn-spin' : ''} />
+                </button>
+                <button
+                  type="button"
+                  className={`qn-cap-btn ${settingsOpen.value ? 'is-active' : ''}`}
+                  onClick={() => {
+                    settingsOpen.value = !settingsOpen.value;
+                  }}
+                  aria-label="设置与服务排序"
+                  title="设置与服务排序"
+                >
+                  <Settings size={14} />
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {pageSegment.value === 'overview' ? (
+            <main className="qn-main">
+              <div className="qn-placeholder-panel">
+                <div className="qn-placeholder-title">用量统计页沿用现有设计</div>
+                <p className="qn-placeholder-desc">
+                  本设计稿聚焦「套餐额度」的精工圆环重构与服务拖拽排序，点击下方按钮返回。
+                </p>
+                <button
+                  type="button"
+                  className="qn-primary-btn"
+                  onClick={() => {
+                    pageSegment.value = 'limits';
+                  }}
+                >
+                  返回套餐额度
+                </button>
+              </div>
+            </main>
+          ) : (
+            <main className="qn-main">
+              <ServiceHorizonRail />
+
+              <div className="qn-controls-bar">
+                <div className="qn-controls-left">
+                  <div className="qn-filter-seg" role="tablist" aria-label="服务筛选">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter.value === 'all'}
+                      className={`qn-f-btn ${activeFilter.value === 'all' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        activeFilter.value = 'all';
+                        focusedProviderId.value = null;
+                      }}
+                    >
+                      <span>全部</span>
+                      <span className="qn-f-count">{stats.total}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter.value === 'low'}
+                      className={`qn-f-btn ${activeFilter.value === 'low' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        activeFilter.value = 'low';
+                        focusedProviderId.value = null;
+                      }}
+                    >
+                      <span>偏低 ≤{thresholdPct.value}%</span>
+                      {stats.low > 0 && <span className="qn-f-count is-warn">{stats.low}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter.value === 'magpie'}
+                      className={`qn-f-btn ${activeFilter.value === 'magpie' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        activeFilter.value = 'magpie';
+                        focusedProviderId.value = null;
+                      }}
+                    >
+                      <span>Magpie</span>
+                      <span className="qn-f-count">{stats.magpie}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter.value === 'direct'}
+                      className={`qn-f-btn ${activeFilter.value === 'direct' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        activeFilter.value = 'direct';
+                        focusedProviderId.value = null;
+                      }}
+                    >
+                      <span>直连</span>
+                      <span className="qn-f-count">{stats.direct}</span>
+                    </button>
+                  </div>
+
+                  <label className="qn-search-box">
+                    <Search size={13} className="qn-search-icon" />
+                    <input
+                      type="search"
+                      value={searchQuery.value}
+                      onChange={(e) => {
+                        searchQuery.value = e.target.value;
+                      }}
+                      placeholder="筛选服务、账号或模型"
+                      aria-label="筛选服务、账号或模型"
+                    />
+                    {searchQuery.value && (
+                      <button
+                        type="button"
+                        className="qn-search-clear"
+                        onClick={() => {
+                          searchQuery.value = '';
+                        }}
+                        aria-label="清空搜索"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </label>
+
+                  {focusedName && (
+                    <button
+                      type="button"
+                      className="qn-focus-pill"
+                      onClick={() => {
+                        focusedProviderId.value = null;
+                      }}
+                    >
+                      <span>仅看：{focusedName}</span>
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="qn-controls-right">
+                  <div className="qn-sort-group">
+                    <button
+                      type="button"
+                      className={`qn-sort-btn ${curSort === 'custom' ? 'is-custom' : ''}`}
+                      onClick={cycleSortKind}
+                      title="点击切换排序方式（紧急度 / 自定义 / 名称）"
+                    >
+                      <ArrowUpDown size={12} />
+                      <span>{sortLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="qn-sort-edit-btn"
+                      onClick={() => {
+                        settingsOpen.value = true;
+                      }}
+                      title="在设置中拖拽调整服务顺序"
+                      aria-label="调整服务排序"
+                    >
+                      <GripVertical size={12} />
+                      <span>排序</span>
+                    </button>
+                  </div>
+
+                  <div className="qn-mode-seg" role="group" aria-label="额度显示口径">
+                    <button
+                      type="button"
+                      className={`qn-m-btn ${displayMode.value === 'remaining' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        displayMode.value = 'remaining';
+                      }}
+                    >
+                      剩余
+                    </button>
+                    <button
+                      type="button"
+                      className={`qn-m-btn ${displayMode.value === 'usage' ? 'is-active' : ''}`}
+                      onClick={() => {
+                        displayMode.value = 'usage';
+                      }}
+                    >
+                      已用
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {list.length === 0 ? (
+                <div className="qn-empty-panel">
+                  <div className="qn-empty-title">没有匹配的套餐额度</div>
+                  <p className="qn-empty-desc">调整筛选条件或清空关键词即可查看全部已接入服务。</p>
+                  <button type="button" className="qn-pill-btn" onClick={resetAllFilters}>
+                    <RotateCcw size={12} />
+                    <span>重置筛选</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="qn-bento-grid">
+                  {(() => {
+                    const spans = computeLayoutSpans(list);
+                    return list.map((provider) => {
+                      const span = spans.get(provider.id) ?? 'half';
+                      return provider.kind === 'multi-account' ? (
+                        <MultiAccountProviderCard key={provider.id} provider={provider} span={span} />
+                      ) : (
+                        <StandardProviderCard key={provider.id} provider={provider} span={span} />
+                      );
+                    });
+                  })()}
+                </div>
+              )}
+
+              <footer className="qn-footnote">
+                <Info size={13} />
+                <span>
+                  圆环上的白色径向刻度线标示当前周期时间参考；仅 agy TUI 等风控账号保留单账号手动刷新。
+                </span>
+              </footer>
+            </main>
+          )}
+
+          <SettingsDrawer />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/* ============================================================================
+ * 11. Curated Design Tokens & Container-Query Responsive Styles
+ * ============================================================================ */
+
+const STYLES = `
+.qn-root {
+  --qn-canvas: #090b10;
+  --qn-surface-1: rgba(20, 22, 29, 0.80);
+  --qn-surface-2: rgba(255, 255, 255, 0.032);
+  --qn-surface-3: rgba(255, 255, 255, 0.06);
+  --qn-hover: rgba(255, 255, 255, 0.09);
+  --qn-border: rgba(255, 255, 255, 0.08);
+  --qn-border-strong: rgba(255, 255, 255, 0.15);
+  --qn-inset-hi: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --qn-shadow: 0 16px 40px rgba(0, 0, 0, 0.34);
+  --qn-ink-1: #f2f4f8;
+  --qn-ink-2: #9ba3b4;
+  --qn-ink-3: #646d80;
+  --qn-accent: #4da3ff;
+  --qn-accent-2: #7ec4ff;
+  --qn-accent-bg: rgba(77, 163, 255, 0.14);
+  --qn-accent-bd: rgba(77, 163, 255, 0.32);
+  --qn-good: #34d399;
+  --qn-warn: #f5b041;
+  --qn-warn-bg: rgba(245, 176, 65, 0.14);
+  --qn-warn-bd: rgba(245, 176, 65, 0.34);
+  --qn-crit: #f45d6c;
+  --qn-crit-bg: rgba(244, 93, 108, 0.13);
+  --qn-crit-bd: rgba(244, 93, 108, 0.34);
+  --qn-ring-track: rgba(255, 255, 255, 0.095);
+  --qn-ring-ref: rgba(255, 255, 255, 0.22);
+  --qn-needle: #ffffff;
+  --qn-drawer-bg: rgba(18, 20, 27, 0.94);
+
+  min-height: 100vh;
+  background: var(--qn-canvas);
+  color: var(--qn-ink-1);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+}
+
+.qn-root.qn-theme-light {
+  --qn-canvas: #f3f5f8;
+  --qn-surface-1: rgba(255, 255, 255, 0.90);
+  --qn-surface-2: rgba(15, 23, 42, 0.028);
+  --qn-surface-3: rgba(15, 23, 42, 0.055);
+  --qn-hover: rgba(15, 23, 42, 0.085);
+  --qn-border: rgba(15, 23, 42, 0.08);
+  --qn-border-strong: rgba(15, 23, 42, 0.15);
+  --qn-inset-hi: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --qn-shadow: 0 10px 30px rgba(15, 23, 42, 0.055);
+  --qn-ink-1: #11141c;
+  --qn-ink-2: #566074;
+  --qn-ink-3: #8590a6;
+  --qn-accent: #1a73e8;
+  --qn-accent-2: #4b9aff;
+  --qn-accent-bg: rgba(26, 115, 232, 0.10);
+  --qn-accent-bd: rgba(26, 115, 232, 0.28);
+  --qn-good: #129a62;
+  --qn-warn: #b97200;
+  --qn-warn-bg: rgba(245, 176, 65, 0.18);
+  --qn-warn-bd: rgba(185, 114, 0, 0.30);
+  --qn-crit: #d93046;
+  --qn-crit-bg: rgba(217, 48, 70, 0.10);
+  --qn-crit-bd: rgba(217, 48, 70, 0.28);
+  --qn-ring-track: rgba(15, 23, 42, 0.09);
+  --qn-ring-ref: rgba(15, 23, 42, 0.22);
+  --qn-needle: #11141c;
+  --qn-drawer-bg: rgba(255, 255, 255, 0.96);
+}
+
+/* Preview Control Strip */
+.qn-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 16px; border-bottom: 1px solid var(--qn-border); background: var(--qn-surface-2); font-size: 12px; color: var(--qn-ink-2); flex-wrap: wrap; }
+.qn-preview-left, .qn-preview-controls { display: flex; align-items: center; gap: 8px; }
+.qn-preview-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--qn-accent); }
+.qn-preview-title { font-weight: 500; color: var(--qn-ink-1); }
+.qn-preview-seg { display: inline-flex; padding: 2px; border-radius: 999px; background: var(--qn-surface-3); border: 1px solid var(--qn-border); gap: 2px; }
+.qn-preview-seg button, .qn-preview-btn, .qn-preview-close { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 999px; border: none; background: transparent; color: var(--qn-ink-2); font-size: 11.5px; font-weight: 500; cursor: pointer; }
+.qn-preview-seg button.is-active { background: var(--qn-surface-1); color: var(--qn-ink-1); box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+.qn-preview-btn { border: 1px solid var(--qn-border); background: var(--qn-surface-3); }
+.qn-preview-close { width: 24px; padding: 0; justify-content: center; }
+
+/* Frame & Container Query Stage */
+.qn-frame { width: 100%; margin: 0 auto; flex: 1; display: flex; flex-direction: column; transition: max-width 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.qn-frame.is-framed { margin-top: 18px; margin-bottom: 24px; border-radius: 24px; border: 1px solid var(--qn-border-strong); box-shadow: var(--qn-shadow); overflow: hidden; background: var(--qn-canvas); }
+.qn-stage { container-type: inline-size; container-name: stage; position: relative; flex: 1; padding: 24px 28px 40px; overflow-x: clip; }
+.qn-ambient { position: absolute; inset: 0 0 auto 0; height: 300px; pointer-events: none; background: radial-gradient(72% 100% at 18% 0%, rgba(77, 163, 255, 0.11) 0%, transparent 66%), radial-gradient(50% 85% at 86% 0%, rgba(124, 152, 255, 0.06) 0%, transparent 64%); }
+.qn-theme-light .qn-ambient { background: radial-gradient(72% 100% at 18% 0%, rgba(26, 115, 232, 0.08) 0%, transparent 66%); }
+
+/* Top Bar */
+.qn-topbar { position: relative; z-index: 10; max-width: 1320px; margin: 0 auto 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.qn-topbar-left { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.qn-page-title { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; color: var(--qn-ink-1); }
+.qn-title-summary { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--qn-ink-2); font-variant-numeric: tabular-nums; }
+.qn-inline-alert { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--qn-warn-bd); background: var(--qn-warn-bg); color: var(--qn-warn); font-size: 12px; font-weight: 600; cursor: pointer; }
+.qn-warn-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--qn-warn); flex-shrink: 0; }
+.qn-topbar-right { display: flex; align-items: center; gap: 10px; }
+.qn-segment-capsule, .qn-action-capsule { display: inline-flex; align-items: center; height: 36px; padding: 3px; border-radius: 999px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); box-shadow: var(--qn-inset-hi); backdrop-filter: blur(18px); }
+.qn-action-capsule { gap: 2px; }
+.qn-seg-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 15px; border-radius: 999px; border: none; background: transparent; color: var(--qn-ink-2); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.qn-seg-tab.is-active { background: var(--qn-surface-3); color: var(--qn-ink-1); font-weight: 600; box-shadow: inset 0 0 0 1px var(--qn-border); }
+.qn-theme-light .qn-seg-tab.is-active { background: #fff; box-shadow: 0 1px 4px rgba(15,23,42,0.09); }
+.qn-cap-btn { width: 28px; height: 28px; border-radius: 999px; border: none; background: transparent; color: var(--qn-ink-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.qn-cap-btn:hover, .qn-cap-btn.is-active { background: var(--qn-hover); color: var(--qn-ink-1); }
+
+/* Main Content */
+.qn-main { position: relative; z-index: 2; max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+/* Horizon Rail with Mini Rings */
+.qn-horizon { border-radius: 18px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); box-shadow: var(--qn-inset-hi); backdrop-filter: blur(18px); padding: 9px; }
+.qn-horizon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(154px, 1fr)); gap: 6px; }
+.qn-h-chip { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 12px; border: 1px solid transparent; background: var(--qn-surface-2); text-align: left; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
+.qn-h-chip:hover { background: var(--qn-surface-3); border-color: var(--qn-border); }
+.qn-h-chip.is-selected { background: var(--qn-accent-bg); border-color: var(--qn-accent-bd); }
+.qn-h-chip.is-low:not(.is-selected) { border-color: var(--qn-warn-bd); background: linear-gradient(180deg, var(--qn-warn-bg) 0%, var(--qn-surface-2) 100%); }
+.qn-h-chip.is-err:not(.is-selected) { border-color: var(--qn-crit-bd); }
+.qn-mini-ring { flex-shrink: 0; }
+.qn-h-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; flex: 1; }
+.qn-h-name { font-size: 11.5px; font-weight: 550; color: var(--qn-ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qn-h-val { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.qn-h-val.tone-accent { color: var(--qn-ink-2); }
+.qn-h-val.tone-good { color: var(--qn-good); }
+.qn-h-val.tone-warn { color: var(--qn-warn); }
+.qn-h-val.tone-crit { color: var(--qn-crit); }
+
+/* Controls Strip */
+.qn-controls-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.qn-controls-left, .qn-controls-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qn-filter-seg, .qn-mode-seg { display: inline-flex; align-items: center; padding: 3px; border-radius: 999px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); gap: 2px; }
+.qn-f-btn, .qn-m-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 999px; border: none; background: transparent; color: var(--qn-ink-2); font-size: 12px; font-weight: 500; cursor: pointer; }
+.qn-f-btn.is-active, .qn-m-btn.is-active { background: var(--qn-surface-3); color: var(--qn-ink-1); font-weight: 600; box-shadow: inset 0 0 0 1px var(--qn-border); }
+.qn-theme-light .qn-f-btn.is-active, .qn-theme-light .qn-m-btn.is-active { background: #fff; box-shadow: 0 1px 3px rgba(15,23,42,0.08); }
+.qn-f-count { min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; background: var(--qn-surface-3); color: var(--qn-ink-2); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; justify-content: center; }
+.qn-f-count.is-warn { background: var(--qn-warn-bg); color: var(--qn-warn); }
+
+.qn-search-box { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); width: 204px; }
+.qn-search-box:focus-within { border-color: var(--qn-accent-bd); }
+.qn-search-icon { color: var(--qn-ink-3); flex-shrink: 0; }
+.qn-search-box input { width: 100%; border: none; outline: none; background: transparent; color: var(--qn-ink-1); font-size: 12px; }
+.qn-search-box input::placeholder { color: var(--qn-ink-3); }
+.qn-search-clear { border: none; background: transparent; color: var(--qn-ink-3); cursor: pointer; padding: 0; display: inline-flex; }
+.qn-focus-pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--qn-accent-bd); background: var(--qn-accent-bg); color: var(--qn-accent-2); font-size: 12px; font-weight: 600; cursor: pointer; }
+.qn-theme-light .qn-focus-pill { color: var(--qn-accent); }
+
+.qn-sort-group { display: inline-flex; align-items: center; border-radius: 999px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); overflow: hidden; }
+.qn-sort-btn, .qn-sort-edit-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border: none; background: transparent; color: var(--qn-ink-2); font-size: 12px; font-weight: 500; cursor: pointer; }
+.qn-sort-btn:hover, .qn-sort-edit-btn:hover { background: var(--qn-surface-3); color: var(--qn-ink-1); }
+.qn-sort-btn.is-custom { color: var(--qn-accent-2); font-weight: 600; }
+.qn-theme-light .qn-sort-btn.is-custom { color: var(--qn-accent); }
+.qn-sort-edit-btn { border-left: 1px solid var(--qn-border); padding-left: 9px; }
+
+/* Bento Grid */
+.qn-bento-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+.qn-card { position: relative; border-radius: 20px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); box-shadow: var(--qn-inset-hi), var(--qn-shadow); backdrop-filter: blur(20px); padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; }
+.qn-card-span-full { grid-column: 1 / -1; }
+.qn-card-urgent { border-color: var(--qn-warn-bd); }
+.qn-card-urgent::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--qn-warn) 0%, rgba(245, 176, 65, 0) 68%); pointer-events: none; }
+.qn-card-error { border-color: var(--qn-crit-bd); }
+
+.qn-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.qn-brand-cluster { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+.qn-brand-tile { width: 38px; height: 38px; border-radius: 12px; background: var(--qn-surface-3); border: 1px solid var(--qn-border); box-shadow: var(--qn-inset-hi); display: inline-flex; align-items: center; justify-content: center; color: var(--qn-ink-1); flex-shrink: 0; }
+.qn-brand-text { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.qn-brand-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.qn-card-title { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.02em; color: var(--qn-ink-1); }
+.qn-magpie-tag { height: 19px; padding: 0 7px; border-radius: 999px; background: var(--qn-accent-bg); color: var(--qn-accent-2); font-size: 10.5px; font-weight: 600; display: inline-flex; align-items: center; }
+.qn-theme-light .qn-magpie-tag { color: var(--qn-accent); }
+.qn-meta-tag { height: 19px; padding: 0 7px; border-radius: 999px; background: var(--qn-surface-3); color: var(--qn-ink-2); font-size: 10.5px; font-weight: 500; display: inline-flex; align-items: center; font-variant-numeric: tabular-nums; }
+.qn-card-sub { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--qn-ink-3); font-variant-numeric: tabular-nums; }
+.qn-card-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.qn-mini-seg { display: inline-flex; padding: 2px; border-radius: 999px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); gap: 2px; }
+.qn-mini-seg-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 999px; border: none; background: transparent; color: var(--qn-ink-2); font-size: 11.5px; font-weight: 500; cursor: pointer; }
+.qn-mini-seg-btn.is-active { background: var(--qn-surface-3); color: var(--qn-ink-1); font-weight: 600; }
+.qn-pill-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--qn-border); background: var(--qn-surface-2); color: var(--qn-ink-2); font-size: 11.5px; font-weight: 550; cursor: pointer; }
+.qn-pill-btn:hover { background: var(--qn-hover); color: var(--qn-ink-1); }
+
+/* Precision Ring Component */
+.qn-ring-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.qn-ring-svg { display: block; overflow: visible; }
+.qn-ring-arc { transition: stroke-dashoffset 260ms cubic-bezier(0.22, 1, 0.36, 1), stroke 180ms ease; }
+.qn-ring-needle { filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.7)); }
+.qn-ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; pointer-events: none; }
+.qn-ring-pct { font-size: 15px; font-weight: 700; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; color: var(--qn-ink-1); }
+.qn-ring-wrap.is-sm .qn-ring-pct { font-size: 13px; }
+.qn-ring-pct.is-warn { color: var(--qn-warn); }
+.qn-ring-pct.is-crit { color: var(--qn-crit); }
+.qn-ring-unit { font-size: 9.5px; font-weight: 600; margin-left: 0.5px; }
+.qn-ring-mode { margin-top: 2px; font-size: 9px; font-weight: 500; color: var(--qn-ink-3); }
+.qn-ring-wrap.is-sm .qn-ring-mode { font-size: 8.5px; margin-top: 1.5px; }
+
+/* Ring Telemetry Tile Grid */
+.qn-ring-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.qn-ring-grid.is-two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.qn-ring-grid.is-pair-adaptive { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+
+.qn-ring-tile { display: flex; align-items: center; gap: 14px; padding: 11px 14px; border-radius: 14px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); min-width: 0; }
+.qn-ring-tile.is-compact { padding: 10px 11px; gap: 11px; border-radius: 12px; background: var(--qn-surface-1); }
+.qn-ring-tile.is-low { border-color: var(--qn-warn-bd); background: linear-gradient(135deg, rgba(245, 176, 65, 0.08) 0%, var(--qn-surface-2) 60%); }
+.qn-ring-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.qn-ring-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.qn-win-label { font-size: 12.5px; font-weight: 600; color: var(--qn-ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qn-pace { font-size: 10px; font-weight: 600; padding: 1px 6.5px; border-radius: 999px; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.qn-pace-warn { background: var(--qn-warn-bg); color: var(--qn-warn); }
+.qn-pace-crit { background: var(--qn-crit-bg); color: var(--qn-crit); }
+.qn-ring-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--qn-ink-3); font-variant-numeric: tabular-nums; line-height: 1.3; }
+.qn-val-strong { color: var(--qn-ink-1); font-weight: 600; }
+.qn-reset-cd { color: var(--qn-ink-2); }
+.qn-time-ref { color: var(--qn-ink-3); }
+.qn-dot-sep { width: 2.5px; height: 2.5px; border-radius: 999px; background: var(--qn-ink-3); opacity: 0.65; flex-shrink: 0; }
+.qn-pool-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 1px; }
+.qn-pool-chip { font-size: 10px; color: var(--qn-ink-2); padding: 1px 6px; border-radius: 5px; background: var(--qn-surface-3); }
+
+/* Balance / Unlimited Row */
+.qn-balance-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); }
+.qn-balance-meta { display: flex; flex-direction: column; gap: 3px; }
+.qn-win-sub { font-size: 11.5px; color: var(--qn-ink-3); }
+.qn-balance-val { font-size: 24px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; color: var(--qn-ink-1); }
+
+/* Multi-Account 2x2 Matrix */
+.qn-mobile-acc-tabs { display: none; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.qn-acc-tab { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--qn-border); background: var(--qn-surface-2); color: var(--qn-ink-2); font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.qn-acc-tab.is-active { background: var(--qn-surface-3); border-color: var(--qn-border-strong); color: var(--qn-ink-1); font-weight: 600; }
+
+.qn-account-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+.qn-account-grid.is-expanded-mode, .qn-account-grid.is-single-col { grid-template-columns: 1fr; }
+.qn-account-pane { border-radius: 15px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); padding: 14px 15px; display: flex; flex-direction: column; gap: 11px; height: 100%; box-sizing: border-box; }
+.qn-account-pane.is-low { border-color: var(--qn-warn-bd); background: linear-gradient(180deg, rgba(245, 176, 65, 0.06) 0%, var(--qn-surface-2) 56%); }
+.qn-account-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 9px; border-bottom: 1px solid var(--qn-border); }
+.qn-account-id { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
+.qn-account-email { font-size: 13px; font-weight: 600; color: var(--qn-ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qn-plan-chip { height: 19px; padding: 0 7px; border-radius: 6px; background: var(--qn-surface-3); color: var(--qn-ink-2); font-size: 10.5px; font-weight: 550; display: inline-flex; align-items: center; }
+.qn-stale-chip { height: 19px; padding: 0 7px; border-radius: 6px; background: var(--qn-warn-bg); color: var(--qn-warn); font-size: 10.5px; font-weight: 550; display: inline-flex; align-items: center; }
+
+.qn-icon-btn { width: 26px; height: 26px; border-radius: 999px; border: 1px solid var(--qn-border); background: var(--qn-surface-2); color: var(--qn-ink-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
+.qn-icon-btn:hover { background: var(--qn-hover); color: var(--qn-ink-1); }
+.qn-icon-btn.is-spinning svg, .qn-spin { animation: qnSpin 0.85s linear infinite; }
+@keyframes qnSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* Expanded All-Windows Ring Grid */
+.qn-flat-ring-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 8px; }
+.qn-flat-ring-cell { display: flex; align-items: center; gap: 10px; border-radius: 12px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); padding: 9px 11px; min-width: 0; }
+.qn-flat-ring-cell.is-low { border-color: var(--qn-warn-bd); }
+.qn-flat-ring-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qn-flat-group { font-size: 10px; color: var(--qn-ink-3); }
+.qn-flat-name { font-size: 12px; font-weight: 600; color: var(--qn-ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qn-flat-foot { font-size: 10.5px; color: var(--qn-ink-2); font-variant-numeric: tabular-nums; }
+
+/* Models Drawer & Error Box */
+.qn-models-drawer { margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--qn-border); }
+.qn-models-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.qn-models-grid.is-single { grid-template-columns: 1fr; }
+.qn-model-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 11px; border-radius: 10px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); font-size: 11.5px; }
+.qn-model-name { font-weight: 600; color: var(--qn-ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qn-model-stat { color: var(--qn-ink-2); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.qn-model-stat strong { color: var(--qn-ink-1); font-weight: 650; }
+.qn-error-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 13px; background: var(--qn-crit-bg); border: 1px solid var(--qn-crit-bd); }
+.qn-error-copy { display: flex; align-items: center; gap: 8px; color: var(--qn-crit); font-size: 12.5px; font-weight: 500; }
+.qn-retry-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--qn-border-strong); background: var(--qn-surface-1); color: var(--qn-ink-1); font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+
+/* Settings Slide-Over Drawer + Direct Drag-to-Reorder */
+.qn-drawer-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.46); backdrop-filter: blur(4px); display: flex; justify-content: flex-end; }
+.qn-drawer { width: min(390px, 100%); height: 100%; background: var(--qn-drawer-bg); border-left: 1px solid var(--qn-border-strong); box-shadow: -20px 0 60px rgba(0, 0, 0, 0.45); backdrop-filter: blur(28px); display: flex; flex-direction: column; overflow: hidden; }
+.qn-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 14px; border-bottom: 1px solid var(--qn-border); }
+.qn-drawer-title { margin: 0; font-size: 16px; font-weight: 650; color: var(--qn-ink-1); letter-spacing: -0.02em; }
+.qn-drawer-sub { margin: 3px 0 0; font-size: 11.5px; color: var(--qn-ink-3); }
+.qn-drawer-body { flex: 1; overflow-y: auto; padding: 16px 20px 28px; display: flex; flex-direction: column; gap: 20px; }
+.qn-drawer-sec { display: flex; flex-direction: column; gap: 11px; }
+.qn-sec-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.qn-sec-title { font-size: 12px; font-weight: 650; color: var(--qn-ink-2); }
+.qn-pref-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); }
+.qn-pref-label { font-size: 12.5px; font-weight: 550; color: var(--qn-ink-1); }
+.qn-pref-desc { font-size: 11px; color: var(--qn-ink-3); margin-top: 2px; }
+.qn-switch { width: 36px; height: 20px; border-radius: 999px; border: none; background: var(--qn-surface-3); padding: 2px; cursor: pointer; display: inline-flex; align-items: center; flex-shrink: 0; }
+.qn-switch.is-on { background: var(--qn-accent); }
+.qn-switch-thumb { width: 16px; height: 16px; border-radius: 999px; background: #fff; transition: transform 150ms ease; }
+.qn-switch.is-on .qn-switch-thumb { transform: translateX(16px); }
+
+.qn-reset-link { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--qn-accent-2); font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.qn-theme-light .qn-reset-link { color: var(--qn-accent); }
+.qn-reset-link:hover:not(:disabled) { background: var(--qn-accent-bg); }
+.qn-reset-link:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.qn-sort-mode-bar { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; border-radius: 11px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); gap: 2px; }
+.qn-sort-mode-btn { height: 27px; border-radius: 8px; border: none; background: transparent; color: var(--qn-ink-2); font-size: 11.5px; font-weight: 550; cursor: pointer; }
+.qn-sort-mode-btn.is-active { background: var(--qn-surface-3); color: var(--qn-ink-1); font-weight: 600; box-shadow: inset 0 0 0 1px var(--qn-border); }
+.qn-theme-light .qn-sort-mode-btn.is-active { background: #fff; box-shadow: 0 1px 3px rgba(15,23,42,0.08); }
+
+.qn-sort-list { display: flex; flex-direction: column; gap: 5px; user-select: none; }
+.qn-sort-slot { position: relative; }
+.qn-drop-line { height: 2.5px; margin: 2px 4px 5px; border-radius: 999px; background: var(--qn-accent); position: relative; }
+.qn-drop-line.is-bottom { margin: 5px 4px 2px; }
+.qn-drop-line::before, .qn-drop-line::after { content: ''; position: absolute; top: -2.5px; width: 7px; height: 7px; border-radius: 999px; background: var(--qn-accent); }
+.qn-drop-line::before { left: -2px; }
+.qn-drop-line::after { right: -2px; }
+
+.qn-sort-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; background: var(--qn-surface-2); border: 1px solid var(--qn-border); transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease; }
+.qn-sort-item:hover { background: var(--qn-surface-3); }
+.qn-sort-item.is-dragging { position: relative; z-index: 20; background: var(--qn-surface-1); border-color: var(--qn-accent-bd); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42); }
+.qn-sort-item.is-sibling { opacity: 0.72; }
+.qn-drag-handle { width: 24px; height: 26px; border: none; border-radius: 6px; background: transparent; color: var(--qn-ink-3); display: inline-flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; flex-shrink: 0; }
+.qn-drag-handle:hover { color: var(--qn-ink-1); background: var(--qn-hover); }
+.qn-drag-handle:active { cursor: grabbing; }
+.qn-sort-idx { width: 16px; text-align: center; font-size: 11px; font-weight: 600; color: var(--qn-ink-3); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.qn-sort-brand { color: var(--qn-ink-1); display: inline-flex; flex-shrink: 0; }
+.qn-sort-meta { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.qn-sort-name { font-size: 12.5px; font-weight: 550; color: var(--qn-ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qn-sort-stat { font-size: 11px; font-weight: 600; color: var(--qn-ink-3); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.qn-sort-stat.is-warn { color: var(--qn-warn); }
+.qn-sort-stat.is-crit { color: var(--qn-crit); }
+.qn-sort-kbd-btns { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.qn-step-btn { width: 22px; height: 22px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--qn-ink-3); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.qn-step-btn:hover:not(:disabled) { background: var(--qn-hover); color: var(--qn-ink-1); border-color: var(--qn-border); }
+.qn-step-btn:disabled { opacity: 0.25; cursor: not-allowed; }
+.qn-sort-hint { font-size: 11px; color: var(--qn-ink-3); line-height: 1.45; }
+
+/* Empty, Toast & Footnote */
+.qn-empty-panel, .qn-placeholder-panel { border-radius: 20px; background: var(--qn-surface-1); border: 1px solid var(--qn-border); padding: 52px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.qn-empty-title, .qn-placeholder-title { font-size: 15px; font-weight: 600; color: var(--qn-ink-1); }
+.qn-empty-desc, .qn-placeholder-desc { margin: 0; font-size: 12.5px; color: var(--qn-ink-2); max-width: 380px; }
+.qn-primary-btn { margin-top: 4px; height: 34px; padding: 0 16px; border-radius: 999px; border: none; background: var(--qn-ink-1); color: var(--qn-canvas); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.qn-toast-wrap { position: fixed; top: 52px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; z-index: 60; }
+.qn-toast { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border-radius: 999px; background: var(--qn-drawer-bg); border: 1px solid var(--qn-border-strong); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36); color: var(--qn-ink-1); font-size: 12px; font-weight: 550; }
+.qn-toast svg { color: var(--qn-good); }
+.qn-toast.is-err svg { color: var(--qn-crit); }
+.qn-footnote { display: flex; align-items: center; gap: 6px; padding: 4px 4px 0; font-size: 11.5px; color: var(--qn-ink-3); }
+.qn-root button:focus-visible, .qn-root input:focus-visible, .qn-sort-item:focus-visible { outline: 2px solid var(--qn-accent); outline-offset: 2px; }
+
+/* Container-Query Responsive Breakpoints */
+@container stage (max-width: 1060px) {
+  .qn-ring-grid.is-two-col { grid-template-columns: 1fr; }
+}
+@container stage (max-width: 960px) {
+  .qn-stage { padding: 20px 18px 34px; }
+  .qn-account-grid { grid-template-columns: 1fr; }
+  .qn-models-grid { grid-template-columns: 1fr; }
+}
+@container stage (max-width: 740px) {
+  .qn-bento-grid { grid-template-columns: 1fr; }
+  .qn-search-box { width: 100%; order: 3; }
+  .qn-controls-left { width: 100%; }
+  .qn-controls-right { width: 100%; justify-content: space-between; }
+  .qn-horizon-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container stage (max-width: 520px) {
+  .qn-stage { padding: 16px 14px 28px; }
+  .qn-page-title { font-size: 20px; }
+  .qn-card { padding: 14px; border-radius: 17px; }
+  .qn-account-pane { padding: 12px; }
+  .qn-mobile-acc-tabs { display: flex; }
+  .qn-hide-mobile { display: none; }
+  .qn-card-actions { width: 100%; justify-content: space-between; }
+  .qn-ring-tile { padding: 10px 11px; gap: 11px; }
+}
+`;
+
+export default App;

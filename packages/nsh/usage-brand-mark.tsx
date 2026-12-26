@@ -3,7 +3,13 @@ import claude from './assets/model-icons/claude.svg';
 import cursor from './assets/model-icons/cursor.svg';
 import deepseek from './assets/model-icons/deepseek.svg';
 import doubao from './assets/model-icons/doubao.svg';
-import gemini from './assets/model-icons/gemini.svg';
+import gemini from './assets/model-icons/gemini.png';
+import antigravity from './assets/model-icons/antigravity.png';
+import zcode from './assets/model-icons/zcode.png';
+import qoder from './assets/provider-logos/qoder.svg';
+import workbuddy from './assets/provider-logos/workbuddy.svg';
+import magpie from './assets/provider-logos/magpie.svg';
+import opencode from './assets/provider-logos/opencode.svg';
 import glm from './assets/model-icons/glm.svg';
 import gpt from './assets/model-icons/gpt.svg';
 import grok from './assets/model-icons/grok.svg';
@@ -26,7 +32,13 @@ interface BrandMark { src: typeof claude; paint: 'native' | 'ink' | string; surf
 const BRAND_ENTRIES: ReadonlyArray<readonly [readonly string[], BrandMark]> = [
   [['claude', 'anthropic', 'cc'], { src: claude, paint: 'native' }],
   [['codex', 'openai', 'chatgpt'], { src: gpt, paint: 'ink' }],
-  [['gemini', 'google', 'vertex'], { src: gemini, paint: '#3186ff' }],
+  [['gemini', 'google', 'vertex'], { src: gemini, paint: 'native', surface: 'light' }],
+  [['antigravity', 'agy'], { src: antigravity, paint: 'native', surface: 'light' }],
+  [['zcode'], { src: zcode, paint: 'native', surface: 'light' }],
+  [['qoder'], { src: qoder, paint: 'ink' }],
+  [['workbuddy'], { src: workbuddy, paint: 'native', surface: 'light' }],
+  [['magpie'], { src: magpie, paint: 'native', surface: 'light' }],
+  [['opencode'], { src: opencode, paint: 'ink' }],
   [['deepseek'], { src: deepseek, paint: 'native' }],
   [['qwen', 'dashscope', 'alibaba', 'bailian'], { src: qwen, paint: 'native' }],
   [['kimi', 'moonshot', 'moonshotai'], { src: kimi, paint: 'native', surface: 'dark' }],
@@ -46,15 +58,16 @@ const PROVIDER_MARKS: Record<string, BrandMark> = Object.fromEntries(
 
 /** Usage provider IDs are normalized server-side (`claude`, `codex`, `gemini`, …); keywords cover routed IDs. */
 function usageBrandMark(providerID: string): BrandMark | undefined {
-  const normalized = providerID.toLowerCase().trim();
-  return PROVIDER_MARKS[normalized] ?? PROVIDER_MARKS[normalized.split(/[^a-z0-9]+/).find((p) => PROVIDER_MARKS[p]) ?? ''];
+  const normalized = providerID.toLowerCase().trim().replace(/^magpie:[^:]+:/, '').replace(/%(?:25)?2f/g, '/');
+  const leaf = normalized.split('/').pop() ?? normalized;
+  return PROVIDER_MARKS[leaf] ?? PROVIDER_MARKS[leaf.split(/[^a-z0-9]+/).find((p) => PROVIDER_MARKS[p]) ?? ''];
 }
 
 /** Brand artwork in its own colors on a neutral tile, so Claude stays orange and OpenAI stays black/white. */
 export function UsageBrandTile(props: { providerID: string; size: number; dark: boolean; ink: string; border: string }) {
   const mark = () => usageBrandMark(props.providerID);
   const surface = () => mark()?.surface ?? (props.dark ? 'dark' : 'light');
-  const glyph = () => Math.round(props.size * 0.56);
+  const glyph = () => Math.round(props.size * 0.69);
   const tint = () => {
     const paint = mark()?.paint;
     return !paint || paint === 'native' ? undefined : paint === 'ink' ? (surface() === 'dark' ? '#f5f5f7' : '#16181f') : paint;

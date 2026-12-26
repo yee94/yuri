@@ -33,6 +33,11 @@ const num = (value: unknown): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
+// Only project the display identity from the quota response, never the credential entry.
+function accountLabel(payload: Json) {
+  const label = str(payload.email) ?? str(payload.login);
+  return label ? { accountLabel: label } : {};
+}
 const timestamp = (value: unknown): number | null => {
   if (typeof value === 'number') return value && value < 1e12 ? value * 1000 : value || null;
   if (typeof value !== 'string') return null;
@@ -134,7 +139,7 @@ function claude(deps: QuotaDeps) {
       const value = payload[field];
       if (value) windows[label] = usageWindow({ usedPercent: num(value.utilization), resetAt: timestamp(value.resets_at) });
     }
-    return { windows };
+    return { windows, ...accountLabel(payload) };
   });
 }
 
@@ -158,7 +163,7 @@ function codex(deps: QuotaDeps) {
         valueLabel: payload.credits.unlimited ? 'Unlimited' : balance === null ? null : `$${money(balance)}`,
       });
     }
-    return { windows };
+    return { windows, ...accountLabel(payload) };
   });
 }
 
@@ -180,7 +185,7 @@ function copilot(deps: QuotaDeps, id: string, name: string, premiumOnly: boolean
         valueLabel: total !== null && remaining !== null ? `${remaining.toFixed(0)} / ${total.toFixed(0)} left` : null,
       });
     }
-    return { windows: premiumOnly && windows.premium ? { premium: windows.premium } : windows };
+    return { windows: premiumOnly && windows.premium ? { premium: windows.premium } : windows, ...accountLabel(payload) };
   });
 }
 
@@ -592,7 +597,7 @@ function cursor(deps: QuotaDeps): QuotaProvider {
       const balance = num(credits?.balanceCents ?? credits?.totalBalanceCents ?? credits?.amountCents);
       if (balance !== null) windows.credits = usageWindow({ usedPercent: null, valueLabel: cents(balance) });
       const planName = str(plan?.planInfo?.planName);
-      return quotaResult(id, planName ? `${name} ${planName}` : name, { ok: true, configured: true, usage: { windows } });
+      return quotaResult(id, planName ? `${name} ${planName}` : name, { ok: true, configured: true, usage: { windows, ...accountLabel(usage) } });
     },
   };
 }

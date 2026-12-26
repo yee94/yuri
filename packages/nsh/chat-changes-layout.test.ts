@@ -35,6 +35,7 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
   const createActive = (active?: () => boolean) => { const alive = signal(true); cleanups.push(() => alive.set(false)); return () => alive() && (active ? active() : true); };
   const imports: Record<string, unknown> = {
     './kit': { createActive, createStore },
+    './wide-layout': { paneSize: () => ({ width, height: 874 }) },
     nsh: { cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(),
       windowSize: () => ({ width, height: 874 }), safeArea: () => ({ top: 59, bottom: 34, left: 0, right: 0 }), keyboardFrame: () => ({ height: keyboardHeight }),
       lifecycle: () => 'active', platform: { os }, host: { on: () => () => {} }, Keyboard: { dismiss: () => {} }, Clipboard: { writeText: vi.fn(async () => {}) },
@@ -50,7 +51,7 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
     './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './state': { epoch: () => 1 },
     './appearance': { nativeChatTextStyle: () => ({ fontFamily: 'monospace', fontSize: 13 }) },
-    './chat-changes-model': model, './chat-changes-layout': layout,
+    './desktop-git-workspace': {}, './chat-changes-model': model, './chat-changes-layout': layout,
     './chat-changes-owner': {
       workspaceChangesDirectories: (directory: string) => [directory],
       createWorkspaceChangesOwners: (source: { directory: string }) => {
@@ -361,7 +362,7 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       './appearance': { nativeAgentPaletteTokens: () => ({ '--status-warning': '#f59e0b', '--status-info': '#38bdf8' }) },
       './state': { app: { runtimeScope: () => ({ hostID: 'fixture-host', lease: 'l1' }) }, captureHostRequest: () => request },
       './runtime': { bindRemoteRequest: () => request },
-      './chat-changes-model': model,
+      './desktop-git-workspace': {}, './chat-changes-model': model,
       './chat-changes-actions': await import('./chat-changes-actions'),
       './chat-changes-generation': await import('./chat-changes-generation'),
       './desktop-illustrations': { DesktopGitCleanEmpty: 'DesktopGitCleanEmpty' },

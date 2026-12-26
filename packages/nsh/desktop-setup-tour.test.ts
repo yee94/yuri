@@ -228,7 +228,7 @@ function loadTourStageFx() {
     'nsh/base': { Button: noop, Tab: noop, Tabs: noop },
     './assets/model-icons/claude.svg': 'claude.svg',
     './assets/model-icons/deepseek.svg': 'deepseek.svg',
-    './assets/model-icons/gemini.svg': 'gemini.svg',
+    './assets/model-icons/gemini.png': 'gemini.png',
     './assets/model-icons/gpt.svg': 'gpt.svg',
     './assets/model-icons/kimi.svg': 'kimi.svg',
     './assets/model-icons/qwen.svg': 'qwen.svg',

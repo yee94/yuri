@@ -56,7 +56,7 @@ const runBatched = async <T>(items: readonly T[], valid: () => boolean, work: (i
 
 export const remoteProjectDraft = (project: RemoteProject, remote: RemoteRuntimeTarget, hostLabel: string, directory = project.path): RemoteProjectDraftTarget => ({
   remote, directory, hostLabel, hubProjectId: project.id,
-  project: { id: project.remoteProjectId, name: project.label || nameOf(project.path.replace(/\\/g, '/')), path: project.path, ...(project.paths ? { paths: [...project.paths] } : {}), ...(project.icon ? { icon: project.icon } : {}), ...(project.color ? { color: project.color } : {}) },
+  project: { id: project.remoteProjectId, name: project.label || nameOf(project.path.replace(/\\/g, '/')), path: project.path, ...(project.paths ? { paths: [...project.paths] } : {}), ...(project.iconImage ? { iconImage: { updatedAt: project.iconImage.updatedAt } } : {}), ...(project.icon ? { icon: project.icon } : {}), ...(project.color ? { color: project.color } : {}) },
 });
 
 export function remoteProjectEntries(payload: unknown, expectedHubId?: string): { hubId: string; supported: boolean; entries: RemoteProjectEntry[] } {

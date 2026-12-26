@@ -18,7 +18,7 @@ import { hasMacGlass } from './glass-surface';
 import { Button, Tab, Tabs } from 'nsh/base';
 import claudeIcon from './assets/model-icons/claude.svg';
 import deepseekIcon from './assets/model-icons/deepseek.svg';
-import geminiIcon from './assets/model-icons/gemini.svg';
+import geminiIcon from './assets/model-icons/gemini.png';
 import gptIcon from './assets/model-icons/gpt.svg';
 import kimiIcon from './assets/model-icons/kimi.svg';
 import qwenIcon from './assets/model-icons/qwen.svg';

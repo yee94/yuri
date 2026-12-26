@@ -424,6 +424,52 @@ describe('/api/gui-network/ws', () => {
     }
   });
 
+  it('reads remote preview files and reflects icon replacement and removal from a second gateway', async () => {
+    const peer = await bootGateway({ runtime: 'ssh-remote', opencodeMode: 'builtin' });
+    const hub = await bootGateway({ remoteHostsAdapter: {
+      listHosts: () => [{ id: 'peer', name: 'Peer', source: 'direct' }],
+      prepareHost: async () => ({ baseUrl: peer.origin, token: peer.client.token }),
+    } });
+    const dir = await makeTempDir('yuri-preview-');
+    const file = path.join(dir, 'colors.eficy');
+    await fs.writeFile(file, 'export default function Colors() { return null }');
+    const headers = { Authorization: `Bearer ${hub.client.token}`, 'Content-Type': 'application/json' };
+    const root = `${hub.origin}/api/hosts/peer`;
+    const connect = await fetch(`${root}/connect`, { method: 'POST', headers });
+    const { host } = await connect.json() as { host: { instanceId: string; scopeGeneration: string } };
+    const scoped = { ...headers, 'x-yuri-target-instance': host.instanceId, 'x-yuri-target-scope-generation': host.scopeGeneration };
+    const attach = await fetch(`${root}/projects`, { method: 'POST', headers: scoped, body: JSON.stringify({ path: dir }) });
+    expect(attach.status).toBe(200);
+    const { project } = await attach.json() as { project: { id: string; remoteProjectId: string } };
+    const linked = `${root}/projects/${project.id}`;
+    const edit = { method: 'PATCH', body: JSON.stringify({ icon: 'rocket', color: 'primary' }) };
+    expect((await fetch(linked, { ...edit, headers: { ...scoped, 'x-yuri-target-scope-generation': 'retired' } })).status).toBe(409);
+    const edited = await fetch(linked, { ...edit, headers: scoped });
+    expect(await edited.json()).toMatchObject({ project: { id: project.id, icon: 'rocket', color: 'primary' } });
+    const query = new URLSearchParams({ path: file, directory: dir, optional: 'true' });
+    const preview = await fetch(`${root}/api/fs/read?${query}`, { headers: scoped });
+    expect(preview.headers.get('x-yuri-target-scope-generation')).toBe(host.scopeGeneration);
+    expect(preview.headers.get('x-yuri-file-exists')).toBe('true');
+    expect(await preview.text()).toBe(await fs.readFile(file, 'utf8'));
+    const iconPath = `/api/projects/${encodeURIComponent(project.remoteProjectId)}/icon`;
+    const iconHeaders = { ...headers, Authorization: `Bearer ${peer.client.token}` };
+    const catalog = async () => (await (await fetch(`${hub.origin}/api/hosts`, { headers })).json() as { projects: { iconImage?: { updatedAt: number } }[] }).projects[0];
+    for (const color of ['red', 'blue']) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle r="4" fill="${color}"/></svg>`;
+      const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+      const update = await fetch(peer.origin + iconPath, { method: 'PUT', headers: iconHeaders, body: JSON.stringify({ dataUrl }) });
+      expect(update.status).toBe(200);
+      const receipt = await update.json() as { project: { iconImage: { updatedAt: number } } };
+      await vi.waitFor(async () => expect((await catalog())?.iconImage).toEqual(receipt.project.iconImage), { timeout: 4000 });
+      expect(await (await fetch(root + iconPath, { headers: scoped })).text()).toBe(svg);
+    }
+    expect((await fetch(peer.origin + iconPath, { method: 'DELETE', headers: iconHeaders })).status).toBe(200);
+    await vi.waitFor(async () => expect(await catalog()).not.toHaveProperty('iconImage'), { timeout: 4000 });
+    const staleReceipt = await fetch(linked, { method: 'PATCH', headers: scoped, body: JSON.stringify({ iconImage: { updatedAt: 1 } }) });
+    expect(staleReceipt.status).toBe(200);
+    expect((await staleReceipt.json() as { project: unknown }).project).not.toHaveProperty('iconImage');
+  }, 20000);
+
   it('proxies /api/hosts/:hostId/api/gui-network/ws to a remote host with instance/scope fencing', async () => {
     const remote = await bootGateway({ runtime: 'ssh-remote', opencodeMode: 'builtin' });
     const hub = await bootGateway({

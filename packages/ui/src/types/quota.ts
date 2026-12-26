@@ -42,6 +42,8 @@ export interface UsageWindows {
 }
 
 interface ProviderUsage extends UsageWindows {
+  /** Display identity returned with a single account's quota. */
+  accountLabel?: string;
   models?: Record<string, UsageWindows>;
   accounts?: Array<UsageWindows & {
     id: string;

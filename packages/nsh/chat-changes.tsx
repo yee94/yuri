@@ -27,7 +27,7 @@ import { paneSize } from './wide-layout';
 type Owner = ReturnType<typeof createChangesOwner>;
 type WorkspaceOwners = ReturnType<typeof createWorkspaceChangesOwners>;
 type ChangesSheetProps = { source: ChangesSource; open: boolean; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number, directory?: string) => void; owner?: Owner; workspace?: WorkspaceOwners; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
-type ComposerChangesProps = { directory: string; workspaceDirectories?: readonly string[]; active: boolean; expanded?: boolean; onExpandedChange?: (open: boolean) => void; /** Legacy navigation callback is intentionally not used for diff opening. */ onOpenFile?: (path: string, staged: boolean) => void; onOpenPreview?: ChangesSheetProps['onOpenPreview']; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
+type ComposerChangesProps = { remote?: ChangesSource['remote']; directory: string; workspaceDirectories?: readonly string[]; active: boolean; expanded?: boolean; onExpandedChange?: (open: boolean) => void; /** Legacy navigation callback is intentionally not used for diff opening. */ onOpenFile?: (path: string, staged: boolean) => void; onOpenPreview?: ChangesSheetProps['onOpenPreview']; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
 /** Web single-file diff actions are icon-only ghost buttons, not labeled chips. */
 const diffAction = () => navigationIconActionClass('sheet');
 const dataImagePattern = /^data:image\/[a-z0-9.+-]+;base64,/i;
@@ -43,13 +43,13 @@ const ComposerChangeStats = (p: { insertions: number; deletions: number }) => (
 export function NativeComposerChanges(props: ComposerChangesProps) {
   const baseScope = computed(() => {
     const workspaceDirectories = workspaceChangesDirectories(props.directory, props.workspaceDirectories);
-    return { key: JSON.stringify([epoch(), props.directory, workspaceDirectories]), directory: props.directory, workspaceDirectories };
+    return { key: JSON.stringify([epoch(), props.remote, props.directory, workspaceDirectories]), directory: props.directory, workspaceDirectories };
   });
   const discovered = signal<{ key: string; map: ReadonlyMap<string, readonly string[]> }>({ key: '', map: new Map() });
   const scope = computed(() => {
     const base = baseScope(), cur = discovered();
     const workspaceDirectories = cur.key === base.key && cur.map.size > 0 ? expandDiscoveredSubRepositories(base.workspaceDirectories, cur.map) : base.workspaceDirectories;
-    return { directory: base.directory, workspaceDirectories };
+    return { directory: base.directory, workspaceDirectories, remote: props.remote };
   });
   const onSubRepositories = (dir: string, subs: readonly string[]) => {
     if (!subs.length) return;
@@ -61,10 +61,10 @@ export function NativeComposerChanges(props: ComposerChangesProps) {
     const nextMap = new Map(prevMap); nextMap.set(dir, [...subs]);
     discovered.set({ key: base.key, map: nextMap });
   };
-  return <Each of={[scope()]} key={s => JSON.stringify([epoch(), s.directory, s.workspaceDirectories])}>{s => <NativeComposerChangesScope options={props} scope={s()} onSubRepositories={onSubRepositories} />}</Each>;
+  return <Each of={[scope()]} key={s => JSON.stringify([epoch(), s.remote, s.directory, s.workspaceDirectories])}>{s => <NativeComposerChangesScope options={props} scope={s()} onSubRepositories={onSubRepositories} />}</Each>;
 }
 
-function NativeComposerChangesScope(context: { options: ComposerChangesProps; scope: { directory: string; workspaceDirectories: readonly string[] }; onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void }) {
+function NativeComposerChangesScope(context: { options: ComposerChangesProps; scope: { remote?: ChangesSource['remote']; directory: string; workspaceDirectories: readonly string[] }; onSubRepositories?: (directory: string, subRepositories: readonly string[]) => void }) {
   const props = context.options;
   const [ui, setUi] = createStore({ expanded: false, openedDirectory: null as string | null, pendingFile: null as { directory: string; path: string; staged: boolean } | null });
   const expanded = () => props.expanded ?? ui.expanded(), setExpanded = (open: boolean) => { if (props.expanded === undefined) setUi('expanded', open); props.onExpandedChange?.(open); };
@@ -91,7 +91,11 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     return !s || s.isClean ? [] : extractGitChangedFiles(s.files, s.diffStats, directory).map(f => ({ ...f, directory, key: multi ? JSON.stringify([directory, f.relativePath]) : f.relativePath, displayPath: labels ? prefixWorkspaceFilePath(f.relativePath, directory, labels) : f.relativePath }));
   }));
   const fileKeys = computed(() => files().map(f => f.key)), filesByKey = computed(() => new Map(files().map(f => [f.key, f])));
-  const openFile = (directory: string, path: string, staged: boolean) => { if (expanded() && !ui.pendingFile() && current() && owners.get(directory)?.reader.current()) setUi('pendingFile', { directory, path, staged }); };
+  const openFile = (directory: string, path: string, staged: boolean) => {
+    if (!expanded() || ui.pendingFile() || !current() || !owners.get(directory)?.reader.current()) return;
+    setUi('pendingFile', { directory, path, staged });
+    if (platform.desktop) summaryDismissed();
+  };
   const summaryDismissed = () => {
     const file = ui.pendingFile(); if (!file) return;
     const openDiff = expanded() && current(); setExpanded(false); setUi('pendingFile', null);
@@ -120,13 +124,13 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
       <If when={summary().count > 0}><Button testID="composer-changes" class="min-h-7 min-w-0 self-start max-w-full flex-row items-center justify-start gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => { if (!expanded() && !ui.pendingFile() && !ui.openedDirectory() && admitted()) { Keyboard.dismiss(); setExpanded(true); refresh(); } }}><Icon name="file-edit" size={12} /><Text class="shrink-0 text-xs" style={{ color: token('foreground') }}>{fileCount()}</Text><ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} /><Icon name="arrow-right-s" size={12} /></Button></If>
       <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, o]) => o.state().loading)} onPress={() => { for (const [, o] of failed()) if (!o.state().loading) void o.reader.refresh(); }}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('mobile.menu.changes')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
     </View>
-    <If when={ui.openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: ui.openedDirectory()!, workspaceDirectories: directories }} workspace={workspace} open active={props.active} onClose={() => setUi('openedDirectory', null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
+    <If when={ui.openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: ui.openedDirectory()!, workspaceDirectories: directories, remote: context.scope.remote }} workspace={workspace} open active={props.active} onClose={() => setUi('openedDirectory', null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
 }
 
 /** Workspace, staged, historical turn and Host identities own separate lifetimes. */
 export function NativeChangesSheet(props: ChangesSheetProps) {
-  const baseKey = (s: ChangesSource) => JSON.stringify([epoch(), s.kind, s.directory, s.path, s.targetLine, s.kind === 'workspace' ? [s.staged, s.workspaceDirectories] : [s.sessionID, s.messageID, s.revision]]);
+  const baseKey = (s: ChangesSource) => JSON.stringify([epoch(), s.remote, s.kind, s.directory, s.path, s.targetLine, s.kind === 'workspace' ? [s.staged, s.workspaceDirectories] : [s.sessionID, s.messageID, s.revision]]);
   const discovered = signal<{ key: string; map: ReadonlyMap<string, readonly string[]> }>({ key: '', map: new Map() });
   const effectiveSource = computed<ChangesSource>(() => {
     const s = props.source;
@@ -171,8 +175,16 @@ function NativeChangesSheetPage(props: ChangesSheetProps & { onSubRepositories?:
   const owner = () => owners.get(sheet.selected())!, directories = workspace?.directories ?? [initialDirectory], multi = directories.length > 1, labels = multi ? buildWorkspaceRepoLabels(directories) : null;
   const generationContext = (d: string) => !props.generationContext || !props.workspace || d === props.workspace.requestedDirectory ? props.generationContext : { ...props.generationContext, sessionID: undefined };
   const selectDirectory = (d: string) => { if (current() && !sheet.closing() && sheet.selected() !== d) setSheet('selected', d); };
-  const close = (preview?: { path: string; line?: number; directory?: string }) => { if (sheet.closing()) return; pendingPreview = preview; if (!props.workspace) owner().reader.cancel(); setSheet('closing', true); };
+  const close = (preview?: { path: string; line?: number; directory?: string }) => {
+    if (sheet.closing()) return;
+    pendingPreview = preview;
+    if (!props.workspace) owner().reader.cancel();
+    setSheet('closing', true);
+    // Desktop opens a workbench tab without presenting a second system sheet.
+    if (platform.desktop && preview) dismissed();
+  };
   const dismissed = () => {
+    if (!wasOpen) return;
     const preview = pendingPreview, callback = props.onOpenPreview, valid = alive() && epoch() === generation && props.active && lifecycle() === 'active';
     if (props.workspace) owner().reader.back();
     pendingPreview = undefined; wasOpen = false;

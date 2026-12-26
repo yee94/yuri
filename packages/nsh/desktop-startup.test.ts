@@ -403,7 +403,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'ssh-inventory-unavailable', 'remote-delayed-activation', 'instances-settings'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'new-after-close', 'remote-with-local-window', 'ssh-restore-failure', 'ssh-inventory-unavailable', 'remote-delayed-activation', 'instances-settings'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
     const testRoot = path.join(nshRoot, '.nsh', 'test');
     mkdirSync(testRoot, { recursive: true });
     const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
@@ -418,7 +418,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
           : { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
         const scenario = ${JSON.stringify(scenario)};
-        const remoteReady = restoreSSH || ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation', 'instances-settings'].includes(scenario);
+        const remoteReady = restoreSSH || ['remote-ready', 'local-new-window', 'default-new-window', 'new-after-close', 'remote-with-local-window', 'remote-delayed-activation', 'instances-settings'].includes(scenario);
         const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
         const localScope = { hostID: local.id, lease: 'local-lease' };
         const verifySettings = scenario === 'local-new-window';
@@ -545,6 +545,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
                 'yuri.nsh.desktop.windowSession.v1': JSON.stringify(
                   scenario === 'remote-with-local-window'
                     ? [{ windowId: 'main', connectionId: 'remote-box' }, { windowId: 'main-2', connectionId: 'local' }]
+                    : scenario === 'new-after-close' ? [{ windowId: 'main', connectionId: 'local' }, { windowId: 'main-2', connectionId: 'remote-box' }]
                     : scenario === 'ssh-inventory-unavailable' ? [{ windowId: 'main', connectionId: 'local' }, { windowId: 'main-2', connectionId: 'ssh:devbox' }]
                     : scenario === 'ssh-restore-failure' ? [{ windowId: 'main', connectionId: 'ssh:devbox' }] : [],
                 ),
@@ -677,6 +678,25 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.window("main-2").pressClose();
               await app.waitFor("Remote Workspace Repo");
             ` : ''}
+            ${scenario === 'new-after-close' ? `
+              const first = 'id:desktop-app-root >> nth=0';
+              await app.waitFor(first + ' >> text:Local Workspace Repo');
+              await app.waitFor('Remote Workspace Repo');
+              await app.press(first + ' >> id:desktop-sidebar-toggle-button');
+              await app.press(first + ' >> id:desktop-sidebar-toggle-button');
+              await app.keyboard.press('mod+w');
+              await app.waitUntil(() => app.window('main').state()?.visible === false);
+              expect(app.windowIds()).toContain('main');
+              expect(app.window('main-2').state()?.visible).toBe(true);
+              await app.keyboard.press('mod+shift+n');
+              await app.waitUntil(() => app.window('main').state()?.visible === true);
+              await app.waitFor('Local Workspace Repo');
+              await app.waitFor('Remote Workspace Repo');
+              await app.waitUntil(() => app.count('id:desktop-new-session-input') === 2);
+              await app.keyboard.press('mod+shift+n');
+              await app.waitUntil(() => app.count('id:desktop-new-session-input') === 3);
+              expect(app.window('main-3').state()?.visible).toBe(true);
+            ` : ''}
             ${scenario === 'default-new-window' ? `
               const primary = "id:desktop-app-root >> nth=0";
               const secondary = "id:desktop-app-root >> nth=1";
@@ -685,7 +705,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.waitFor(secondary + " >> text:Local Workspace Repo");
               await app.waitFor(primary + " >> text:Remote Workspace Repo");
               await app.window("main-2").pressClose();
-              await app.host.send("desktop.dockMenu", { id: "new-window" });
+              await app.host.send("test.selectDockNewWindow", {});
               await app.waitFor(secondary + " >> text:Local Workspace Repo");
               await app.waitFor(primary + " >> text:Remote Workspace Repo");
             ` : ''}

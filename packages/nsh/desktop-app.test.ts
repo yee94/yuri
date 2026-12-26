@@ -131,6 +131,11 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       return {
         call(name, input) {
           if (${options?.dictation === true}) {
+            if (remoteEnabled && name === 'resources.read' && input.source?.kind === 'projectIcon') {
+              const source = input.source;
+              if (source.projectID !== 'peer-project' || source.updatedAt !== 42 || Object.keys(remoteTarget).some(key => source.remote?.[key] !== remoteTarget[key])) throw new Error('Wrong project icon owner');
+              return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPZkAAAAASUVORK5CYII=';
+            }
             if (remoteEnabled && name === 'speech.prepare') {
               if (!input.expectedHost || Object.keys(remoteTarget).some(key => input.remoteTarget?.[key] !== remoteTarget[key])) throw new Error('Wrong playback host');
               remoteSpeechOwner = input.owner;
@@ -300,7 +305,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = {
               supported: true, hubId: remoteTarget.hubId,
               hosts: [{ id: remoteTarget.hostId, instanceId: remoteTarget.instanceId, scopeGeneration: remoteTarget.scopeGeneration, name: 'Remote Host', source: 'relay', state: 'connected' }],
-              projects: [{ id: 'remote-project', hostId: remoteTarget.hostId, remoteProjectId: 'peer-project', path: '/remote/repo', remoteState: 'ok' }],
+              projects: [{ id: 'remote-project', hostId: remoteTarget.hostId, remoteProjectId: 'peer-project', path: '/remote/repo', remoteState: 'ok', ...(${options?.dictation === true} ? { iconImage: { updatedAt: 42, mime: 'image/png', source: 'custom' } } : {}) }],
             };
           } else if (configSyncDemo && p === '/api/yuri/config-sync/remote/dev-box/inspect') {
             const dir = input.body?.direction === 'pull' ? 'pull' : 'push';
@@ -977,6 +982,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               configured: true,
               fetchedAt: Date.now(),
               usage: {
+                accountLabel: 'demo@example.com',
                 windows: {
                   weekly: { usedPercent: 22, remainingPercent: 78, windowSeconds: 604800, resetAfterSeconds: 259200, resetAt: Date.now() + 259200_000, resetAtFormatted: 'Thu', resetAfterFormatted: '3d' },
                 },
@@ -1286,7 +1292,7 @@ describe('Yuri NSH Desktop PC client', () => {
   }, 65_000);
   test.each([
     ['shortcut', 'await app.keyboard.press("mod+shift+n");'],
-    ['Dock menu', 'await app.host.send("desktop.dockMenu", { id: "new-window" });'],
+    ['Dock menu', 'await app.host.send("test.selectDockNewWindow", {});'],
   ])('keeps workspace content isolated when opening a new window from the %s', (_entry, openWindow) => {
     runDesktopSmoke(`
       const source = "id:desktop-app-root >> nth=0";
@@ -1613,6 +1619,8 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-usage-view");
       await app.waitFor("id:desktop-usage-hero-spend");
       await app.waitFor("$42.25");
+      await app.waitFor("Anthropic");
+      await app.press("id:usage-rank-provider-0");
       await app.waitFor("Claude 4 Sonnet");
 
       // Switch range (30d) and currency (CNY) on Overview tab
@@ -1621,11 +1629,12 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-usage-currency-cny");
       await app.waitFor("¥1,077");
 
-      // Switch to Subscription Limits tab, verify urgency-sorted quota cards, mode toggle, and model expansion
+      // Verify provider cards, display mode, model expansion and low quota filtering.
       await app.press("id:desktop-usage-tab-limits");
       await app.waitFor("id:desktop-usage-limits-panel");
       await app.waitFor("id:desktop-usage-limit-card-claude");
       await app.waitFor("id:desktop-usage-limit-card-codex");
+      await app.waitFor("demo@example.com");
       await app.press("id:desktop-usage-limits-mode-usage");
       await app.press("id:desktop-usage-limit-expand-claude");
       await app.waitFor("claude-opus-4");
@@ -2290,14 +2299,17 @@ describe('Yuri NSH Desktop PC client', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
       await app.waitFor('Desktop smoke session');
+      await app.waitFor('id:desktop-remote-project-remote-project >> id:native-project-image');
       await app.press('id:desktop-global-search-button');
       await app.type('id:desktop-command-palette-input', 'remote');
       const projectKey = JSON.stringify(['fixture-hub', 'remote-host', 'remote-project']);
       const project = 'id:desktop-palette-item-remote-project:' + projectKey;
       const chat = 'id:desktop-palette-item-' + JSON.stringify([projectKey, 'remote-instance', 'ses_remote', 'remote-msg']);
       await app.waitFor(project);
+      await app.waitFor(project + ' >> id:native-project-image');
       await app.waitFor(chat);
       await app.press(project);
+      await app.waitFor('id:desktop-draft-project-chip >> id:native-project-image');
       await app.waitFor('id:desktop-new-session-dictation');
       await app.press('id:desktop-global-search-button');
       await app.waitFor(chat);

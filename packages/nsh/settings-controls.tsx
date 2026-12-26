@@ -881,21 +881,21 @@ export function SettingsCodeEditor(props: {
   );
 }
 
-export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; testID?: string }) {
+export function SettingsSelect(props: { mobileSheet?: boolean; label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; testID?: string }) {
   const open = signal(false);
   const controlStyle = () => (settingsWideSurface() ? WIDE_SETTINGS_DENSITY.control : nativeDensity().settings.control);
   const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: controlStyle().borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
-    settingsMenu class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
+    settingsMenu={!props.mobileSheet} class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...controlStyle(), borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
       <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
       <Icon name={isDesktop() || settingsWideSurface() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />
     </View>} />;
 }
 
-export function SettingsSelectRow(props: { label: string; description?: string; separated?: boolean; testID?: string; selectLabel?: string; value: string; items: SelectItem[]; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; onChange: (value: string) => void; children?: JSX.Element; footer?: JSX.Element }) {
+export function SettingsSelectRow(props: { mobileSheet?: boolean; label: string; description?: string; separated?: boolean; testID?: string; selectLabel?: string; value: string; items: SelectItem[]; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; onChange: (value: string) => void; children?: JSX.Element; footer?: JSX.Element }) {
   return <SettingsRow label={props.label} description={props.description} separated={props.separated} footer={props.footer}>
-    <SettingsSelect testID={props.testID} label={props.selectLabel ?? props.label} value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} onChange={props.onChange} />
+    <SettingsSelect mobileSheet={props.mobileSheet} testID={props.testID} label={props.selectLabel ?? props.label} value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} onChange={props.onChange} />
     {props.children}
   </SettingsRow>;
 }

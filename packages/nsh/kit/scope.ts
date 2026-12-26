@@ -112,7 +112,7 @@ export function createScopeLane(options: ScopeLaneOptions = {}): ScopeLaneContro
     untracked(() => {
       if (!displayed || !visible || (requireLifecycle && !isLifecycleActive()) || !admitted) { retire(); return; }
       const previous = lane();
-      if (previous?.current() && previous.generation === candidate.generation && previous.scope?.hostID === candidate.scope?.hostID && previous.scope?.lease === candidate.scope?.lease) return;
+      if (previous?.current() && previous.remote?.scopeGeneration === options.remote?.scopeGeneration && previous.generation === candidate.generation && previous.scope?.hostID === candidate.scope?.hostID && previous.scope?.lease === candidate.scope?.lease) return;
       retire();
       const abortController = makeAbortController();
       activeAbort = abortController.abort;

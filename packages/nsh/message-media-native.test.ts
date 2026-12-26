@@ -145,9 +145,11 @@ it('renders remote body and task media with a live synthetic Hub scope and zero 
       'await app.press("id:media-remote-tool");',
       'await app.waitFor("id:tool-session-child");',
       'await app.press("id:tool-session-child");',
+      'await app.waitFor("text:opened:child");',
+      'await app.press("id:tool-details-task");',
       'await app.waitFor("text:Remote task output");',
       'await app.waitFor("text:remote-reads:3");',
-      'expect(app.texts()).toContain("opened:");',
+      'expect(app.texts()).toContain("opened:child");',
       'expect(app.texts()).toContain("remote-calls:0");',
     ].join('\n'),
   });

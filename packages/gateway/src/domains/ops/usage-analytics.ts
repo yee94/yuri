@@ -524,10 +524,12 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
       });
   }
 
-  function heatmap(filter: Filter, tz: number) {
+  function heatmap(filter: Filter, tz: number, previousStart?: number) {
     const today = dayStart(now(), tz);
     const start = today - (HEATMAP_DAYS - 1) * DAY_MS;
     const { where, params } = whereClause({ ...filter, startTs: start, endTs: today + DAY_MS });
+    const hourly = previousStart === undefined ? undefined : Array.from({ length: 24 }, () => ({ costUsd: 0, totalTokens: 0, turns: 0, ids: new Set<string>() }));
+    const priorHour = (ts: number) => previousStart === undefined || ts < previousStart || ts >= previousStart + DAY_MS ? undefined : hourly?.[Math.floor((ts - previousStart) / HOUR_MS)];
     const dayKey = (ts: number) => new Date(ts - tz * 60_000).toISOString().slice(0, 10);
     const cells = new Map(
       Array.from({ length: HEATMAP_DAYS }, (_, i) => {
@@ -541,9 +543,12 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
       cell.costUsd += num(row.cost_usd);
       cell.totalTokens += int(row.tokens);
       cell.turns += int(row.turns);
+      const prior = priorHour(num(row.hour_ts));
+      if (prior) { prior.costUsd += num(row.cost_usd); prior.totalTokens += int(row.tokens); prior.turns += int(row.turns); }
     }
     for (const row of db.prepare(`SELECT hour_ts, session_id FROM usage_session_hour ${where}`).iterate<Row>(...params)) {
       cells.get(dayKey(num(row.hour_ts)))?.ids.add(String(row.session_id));
+      priorHour(num(row.hour_ts))?.ids.add(String(row.session_id));
     }
     const sorted = [...cells.values()].map((c) => c.totalTokens).filter((v) => v > 0).sort((a, b) => a - b);
     const quantile = (q: number) => sorted[Math.floor(sorted.length * q)] ?? 0;
@@ -568,7 +573,9 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
       currentStreakDays += 1;
       index -= 1;
     }
-    return { heatmap: list, activeDays, currentStreakDays, longestStreakDays };
+    return { heatmap: list, activeDays, currentStreakDays, longestStreakDays,
+      hourly: hourly?.map(({ ids, costUsd, totalTokens, turns }) => ({ sessions: ids.size, costUsd: round4(costUsd), totalTokens, turns })),
+    };
   }
 
   async function getAnalytics(input: AnalyticsOptions = {}) {
@@ -616,7 +623,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     const providers = leaderboard(['provider_id'], filter, totals, 100).map(({ row, stats }) => ({
       id: String(row.provider_id), label: providerLabel(String(row.provider_id)), ...stats,
     }));
-    const models = leaderboard(['provider_id', 'model_id'], filter, totals, 25).map(({ row, stats }) => ({
+    const models = leaderboard(['provider_id', 'model_id'], filter, totals, dimensions.provider ? -1 : 25).map(({ row, stats }) => ({
       id: String(row.model_id), label: String(row.model_id), providerId: String(row.provider_id),
       providerLabel: providerLabel(String(row.provider_id)), ...stats,
     }));
@@ -637,12 +644,12 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
         .filter(({ row }) => Boolean(row.project_dir))
         .map(({ row }) => ({ dir: String(row.project_dir), label: projectLabel(String(row.project_dir)) })),
     };
-    const { heatmap: cells, ...streaks } = heatmap(dimensions, tz);
+    const { heatmap: cells, hourly, ...streaks } = heatmap(dimensions, tz, granularity === 'hour' ? startTs - DAY_MS : undefined);
     const states = db.prepare('SELECT * FROM source_state').all<Row>();
     const earliestSynced = states.map((s) => num(s.earliest_synced_ts)).filter((v) => v > 0);
     return {
       summary: { ...totals, ...streaks },
-      previousPeriod,
+      previousPeriod: hourly && previousPeriod ? { ...previousPeriod, hourly } : previousPeriod,
       ...buckets(filter, granularity, groupBy, tz),
       providers,
       models,

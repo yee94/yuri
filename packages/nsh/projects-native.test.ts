@@ -759,7 +759,8 @@ test('production project-tree session menu closes before dispatch and preserves 
 function outerTest(steps: string[]) {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(directory, 'outer', (fixture: { directory: string; entry: string; host: string }) => {
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps.join('\n'), encoding: 'utf8', timeout: 45000 });
+    // Model artwork imported by the project picker must stay inside the NSH app root.
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'projects-outer.fixture.tsx', '--web-host', fixture.host], { cwd: directory, input: steps.join('\n'), encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });

@@ -1,6 +1,16 @@
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
 export type GuiPluginWireRequest = Readonly<{ method: string; route: string; headers: Readonly<Record<string, string>>; body?: string }>;
+export function remoteGuiFileRequest(wire: GuiPluginWireRequest, directory: string): GuiPluginWireRequest {
+  if (!directory || /[\r\n\0]/.test(directory)) throw new Error('GUI_PLUGIN_INVALID_REQUEST');
+  let route = wire.route;
+  if (route.startsWith('/api/fs/')) {
+    const url = new URL(route, 'https://scope.invalid');
+    url.searchParams.set('directory', directory);
+    route = url.pathname + url.search;
+  }
+  return { ...wire, route, headers: { ...wire.headers, 'x-opencode-directory': directory } };
+}
 export type GuiPluginWireResponse = Readonly<{ status: number; mime: string; base64: string; headers?: Readonly<Record<string, string>>; stream?: ReadableStream<Uint8Array> }>;
 export type GuiPluginCapturedSender = {
   /** Construct once from native admission; implementation bounds bytes while

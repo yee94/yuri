@@ -670,7 +670,7 @@ export function DesktopChat(props: DesktopChatProps) {
     desktopClearSidebarEnterRename,
     desktopHasOpenModal,
     desktopOpenBrowserTab,
-    desktopOpenContextTab,
+    desktopOpenFileAtLocation,
     desktopOpenFileDiff,
     desktopOpenMainTab,
     desktopOpenNewSession,
@@ -1075,10 +1075,10 @@ export function DesktopChat(props: DesktopChatProps) {
   };
 
   const openReferencedSession = async (sessionID: string, directory?: string) => {
-    if (!sessionID || remote || !current() || !chat.active()) return;
+    if (!sessionID || !current() || !chat.active()) return;
     const activeLane = lane.lane();
     if (!activeLane?.current()) return;
-    const known = untracked(app.sessions).find(item => item.id === sessionID);
+    const known = remote ? undefined : untracked(app.sessions).find(item => item.id === sessionID);
     let resolvedDir = directory?.trim() || known?.directory || '';
     if (!resolvedDir) {
       try {
@@ -1095,12 +1095,12 @@ export function DesktopChat(props: DesktopChatProps) {
       showActionToast(t('common.unavailable'), 'error');
       return;
     }
-    desktopOpenSession({
+    desktopOpenSession(scopedChatTarget({
       kind: 'session',
       id: sessionID,
       title: known?.title || sessionID,
       directory: resolvedDir,
-    });
+    }));
   };
 
   const history = createNativeTranscriptHistory({
@@ -3465,19 +3465,18 @@ export function DesktopChat(props: DesktopChatProps) {
     });
   }
 
-  function openDesktopFile(filePath: string, directory: string) {
+  function openDesktopFile(filePath: string, directory: string, line?: number) {
     const resolved = resolveResourcePath(filePath, directory);
     if (assistantSurface()) {
       openAssistantFilePreview(resolved, directory);
       return;
     }
-    if (props.onOpenFile) {
+    if (props.onOpenFile && line === undefined && !props.target.remote) {
       props.onOpenFile(resolved, directory);
       return;
     }
-    desktopOpenContextTab({
-      id: `file:${resolved}`,
-      kind: 'file',
+    desktopOpenFileAtLocation({
+      line: line === undefined ? undefined : Math.max(0, line - 1),
       title: nameOf(resolved),
       path: resolved,
       directory,
@@ -3625,7 +3624,7 @@ export function DesktopChat(props: DesktopChatProps) {
     } else if (link.kind === 'file') {
       const kind = resourceKind(link.path);
       if (kind === 'image' && sessionGallery.openLink(href, 'image', link.path)) return;
-      openDesktopFile(link.path, props.target.directory);
+      openDesktopFile(link.path, props.target.directory, link.line);
       return;
     }
     if (link.kind === 'external') void openUrl(link.href).catch(() => {});
@@ -5016,7 +5015,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                             onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)}
                                             childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
                                             onOpenChat={target => openSubagentTarget(target)}
-                                            onOpenFile={(filePath, target) => openDesktopFile(filePath, target.directory)}
+                                            onOpenFile={(filePath, target, line) => openDesktopFile(filePath, target.directory, line)}
                                             onOpenReadImageFile={(filePath, directory) => {
                                               if (!sessionGallery.openReadImage(filePath)) openDesktopFile(filePath, directory);
                                             }}
@@ -5054,13 +5053,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                                       directory: props.target.directory,
                                                     })
                                             }
-                                            onOpenSession={
-                                              remote
-                                                ? undefined
-                                                : (sessionId, directory) => {
-                                                    void openReferencedSession(sessionId, directory);
-                                                  }
-                                            }
+                                            onOpenSession={openReferencedSession}
                                           />
                                         );
                                         if (!untracked(assistantSurface)) return body;
@@ -5619,9 +5612,9 @@ export function DesktopChat(props: DesktopChatProps) {
                     }}
                     diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null}
                     onOpenPreview={
-                      remote || props.miniChat
+                      props.miniChat
                         ? undefined
-                        : (path, _line, directory) => openDesktopFile(path, directory ?? props.target.directory)
+                        : (path, line, directory) => openDesktopFile(path, directory ?? props.target.directory, line)
                     }
                     onWorkspaceGitStatus={(next, prev) => {
                       if (next) composerGitStatus.set(next);

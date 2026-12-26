@@ -88,14 +88,25 @@ export function guiPluginResourceURL(value: string, input: ResourceScope): strin
   throw resourceFailure(['ws:', 'wss:'].includes(url.protocol) ? 'GUI_RESOURCE_WEBSOCKET_CORE_GAP' : 'GUI_RESOURCE_EXTERNAL_ORIGIN_CORE_GAP');
 }
 
-export function installGuiPluginResourceURLs(input: Omit<ResourceScope, 'origin'> & { window: Window }) {
+export function desktopGuiPeerPrefix(window: Window): string {
+  const id = new URLSearchParams(window.location?.search ?? '').get('yuriPeer');
+  return id && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? `/__gui/peer/${id}` : '';
+}
+
+export function installGuiPluginResourceURLs(input: Omit<ResourceScope, 'origin'> & { window: Window; peerPrefix?: string }) {
   const origin = input.window.location.protocol + '//' + input.window.location.host;
   const parentGetters = captureFetchGetters(input.window as Window & typeof globalThis);
   const observers: MutationObserver[] = [];
   const releaseFetch: (() => void)[] = [];
   const watched = new WeakSet<Document>();
   const errors: { code: string }[] = [];
-  const resolve = (value: string) => guiPluginResourceURL(value, { ...input, origin });
+  const resolve = (value: string) => {
+    const url = guiPluginResourceURL(value, { ...input, origin });
+    const prefix = input.peerPrefix;
+    if (!prefix || url.startsWith(origin + prefix + '/')) return url;
+    return url.startsWith(origin + '/__gui/') || url.startsWith(origin + '/api/preview/proxy/')
+      ? origin + prefix + url.slice(origin.length) : url;
+  };
   const resolveFor = (value: string, document: Document) => {
     const scoped = document.baseURI.startsWith(origin + '/__gui/') || document.baseURI.startsWith(origin + '/api/preview/proxy/');
     return resolve(scoped ? new URL(value, document.baseURI).href : value);

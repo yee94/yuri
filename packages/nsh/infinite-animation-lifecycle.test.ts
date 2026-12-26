@@ -53,7 +53,7 @@ function compileTsx(filename: string, append = '') {
 
 function createRuntime(modules: Record<string, unknown>) {
   const Fragment = 'Fragment';
-  const If = (props: Record<string, unknown>) => (props.when ? props.children : props.else);
+  const If = (props: Record<string, unknown>) => props.when ? (typeof props.children === 'function' ? props.children(() => props.when) : props.children) : props.else;
   const Each = (props: Record<string, unknown>) => {
     const items = (props.of as unknown[]) ?? [];
     const render = props.children as (item: () => unknown, index: () => number) => unknown;
@@ -93,6 +93,8 @@ function createRuntime(modules: Record<string, unknown>) {
       Each,
       require(id: string) {
         if (id === './appearance-colors') return modules.nsh;
+        if (id === './wide-layout') return { paneSize: () => ({ width: 390, height: 844 }) };
+        if (id === './usage-quota-grid') return run('usage-quota-grid.tsx');
         if (id in modules) return modules[id];
         if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
           const nshMod = modules.nsh as Record<string, unknown> | undefined;
@@ -116,7 +118,7 @@ function createRuntime(modules: Record<string, unknown>) {
             createRuntimeEvent: () => {},
             createPullToRefresh: () => ({ refreshing: () => false, trigger: async () => {}, onScrollDragEnd: () => {} }),
             createToastSignal: (fn: () => unknown) => fn,
-            createScopeLane: () => ({ lane: () => null, current: () => false, displayCurrent: () => true, active: () => false, identityKey: '', capture: () => { throw new Error('stale'); }, onRetire: () => () => {}, onLane: () => () => {} }),
+            createScopeLane: () => ({ lane: () => null, current: () => modules.laneCurrent === true, displayCurrent: () => true, active: () => false, identityKey: '', capture: () => { throw new Error('stale'); }, onRetire: () => () => {}, onLane: () => () => {} }),
             queryClient: { invalidateQueries: () => {}, subscribe: () => () => {} },
           };
         }
@@ -435,7 +437,15 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
     let reduced = false;
     let refreshingItems: Record<string, boolean> = { 'src1\0openai\0': true };
     const { run, collect } = createRuntime({
+      laneCurrent: true,
+      './usage-dashboard': { UsageDashboard: 'UsageDashboard' },
+      './native-select': { NativeSelect: 'NativeSelect' },
+      './usage-dashboard-core': { quotaSummaries: () => [], quotaCardWidth: () => '100%', quotaAccountSubtitle: () => ({ identity: '', extra: '' }) },
+      './usage-order': { createUsageOrder: () => ({ Item: ({children}: {children: (handle: null) => Node}) => children(null) }) },
+      './usage-ring-core': {},
+      '../ui/src/lib/quota/magpieRefresh': { isMagpieTargetRefreshing: () => !!refreshingItems['src1\0openai\0'] },
       nsh: {
+        token: () => '#333',
         Canvas: 'Canvas',
         cleanup: () => {},
         colorScheme: () => 'dark',
@@ -489,10 +499,9 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
         settingsPullToRefresh: () => () => {},
       },
       './settings-usage-quota': { createUsageQuotaHelpers: () => ({ formatWindowLabel: (v: string) => v, formatQuotaResetLabel: () => '' }) },
-      './settings-usage-core': { usageValueLabel: () => '' },
+      './settings-usage-core': { usageValueLabel: () => '', lowQuotaPercent: () => 20 },
       '../ui/src/lib/quota/compactValueLabel': { formatCompactQuotaValueLabel: () => '' },
       './usage-insights-core': {
-        clampUsagePercent: (v: number) => v,
         createUsageInsightsController: () => ({
           state: () => ({
             segment: 'limits',

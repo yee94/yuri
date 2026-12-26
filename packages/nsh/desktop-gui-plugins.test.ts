@@ -300,6 +300,9 @@ describe('Desktop GUI plugin port and bridge', () => {
       }),
     });
 
+    const peer = createFakeWindow({ XMLHttpRequest: FakeXHR, location: { search: '?surface=file&yuriPeer=preview-1' } });
+    nshWebViewStoragePrompt(peer)('yuri.gui.storage.v1', '{}');
+    expect(calls.at(-1)?.url).toBe('/__gui/peer/preview-1/__gui/storage');
     nextStatus = 500;
     expect(desktopStorage('yuri.gui.storage.v1', '{}')).toBeNull();
   });
@@ -802,7 +805,7 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(source).toContain("native<Record<string, unknown>>('desktop.viewExport.capabilities')");
     expect(source).toContain('const payload = surfaceId ? { ...input, surfaceId } : input;');
     expect(source).toContain('`desktop.viewExport.${method}`');
-    expect(source).toContain('handleDesktopGuiDevice(method, input, surfaceId)');
+    expect(source).toContain('handleDesktopGuiDevice(method, input, surfaceId, remote, bridgeIntent.directory)');
     expect(source).toContain("native<boolean>('desktop.viewExport.cancel'");
     expect(source).toContain("host.on('desktop.viewExport.progress'");
     expect(source).toContain('desktopGlassToolbarCapsuleStyle(999)');
@@ -1029,7 +1032,8 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(guiPluginsSource).toContain("setSt('activeUrl', nextUrl);");
     expect(guiPluginsSource).toContain('src={st.activeUrl()}');
     expect(guiPluginsSource).toContain('const initialDirectory = untracked(() => desktopCurrentDirectory(app.projects()) || undefined);');
-    expect(workbenchSource).toContain('const initialSessionId = untracked(() => desktopState.activeChat()?.id);');
+    expect(workbenchSource).toContain('const initialSessionId = untracked(() => {');
+    expect(workbenchSource).toContain('desktopRemoteTargetKey(chat?.remote) === desktopRemoteTargetKey(props.tab.remote)');
     expect(workbenchSource).toContain('if (resetKey === lastFileResetKey) return;');
   });
 

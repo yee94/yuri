@@ -14,6 +14,21 @@ use crate::bridge::{BridgeState, perform_http_raw};
 use crate::os::{open_in_external_app, random_uuid};
 use crate::store::DraftFileStore;
 
+#[derive(Clone)]
+pub(crate) struct GuiPeer {
+    pub hub: Value,
+    pub target: Value,
+    pub proxy: Arc<crate::browser_proxy::BrowserProxyManager>,
+}
+
+impl GuiPeer {
+    fn scope(&self) -> Value {
+        let t = &self.target;
+        let key = json!(["remote-gui", self.hub["hostID"], self.hub["lease"], t["hubId"], t["hostId"], t["instanceId"], t["scopeGeneration"]]);
+        json!({"hostID": key.to_string(), "lease": self.hub["lease"]})
+    }
+}
+
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STATIC_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -443,6 +458,15 @@ async fn handle_connection(
         None => (req.target.as_str(), None),
     };
 
+    let (peer, path_only) = if let Some(rest) = path_only.strip_prefix("/__gui/peer/") {
+        let (owner, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let peer = state.lock().unwrap_or_else(|e| e.into_inner()).gui_peers.get(owner).cloned();
+        let Some(peer) = peer else {
+            return write_response(&mut stream, 403, "text/plain", &[], b"Expired preview").await;
+        };
+        (Some(peer), path)
+    } else { (None, path_only) };
+
     // 1. Storage & sync device prompt lane
     if path_only == "/__gui/storage" {
         if req.method != "POST" {
@@ -458,7 +482,7 @@ async fn handle_connection(
         let body = req.body;
         let st = Arc::clone(&state);
         let lock = Arc::clone(&storage_lock);
-        let result = tokio::task::spawn_blocking(move || handle_storage_prompt(&body, &st, &lock))
+        let result = tokio::task::spawn_blocking(move || handle_storage_prompt(&body, &st, &lock, peer.as_ref()))
             .await
             .unwrap_or_else(|_| Err((500, "internal_error".to_owned())));
         return match result {
@@ -487,7 +511,7 @@ async fn handle_connection(
         } else {
             format!("/api/fs/serve/{rest}")
         };
-        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers)
+        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers, peer.as_ref())
             .await;
     }
 
@@ -514,7 +538,7 @@ async fn handle_connection(
             return write_response(&mut stream, 403, "text/plain; charset=utf-8", &[], b"Forbidden")
                 .await;
         }
-        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers)
+        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers, peer.as_ref())
             .await;
     }
 
@@ -523,7 +547,7 @@ async fn handle_connection(
             Some(q) => format!("{path_only}?{q}"),
             None => path_only.to_owned(),
         };
-        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers)
+        return proxy_to_active_host(&mut stream, &state, &req.method, &upstream_path, &req.headers, peer.as_ref())
             .await;
     }
 
@@ -532,7 +556,14 @@ async fn handle_connection(
             return write_response(&mut stream, 400, "text/plain; charset=utf-8", &[], b"Bad path")
                 .await;
         };
-        return proxy_loopback(&mut stream, &req.method, encoded_origin, tail, query_part).await;
+        let target = peer.as_ref().map(|p| {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.verify_scope_and_tunnel(Some(&p.hub), true).map(|(conn, tunnel)| (conn, tunnel, p))
+        }).transpose();
+        let Ok(target) = target else {
+            return write_response(&mut stream, 403, "text/plain", &[], b"Expired preview").await;
+        };
+        return proxy_loopback(&mut stream, &req.method, encoded_origin, tail, query_part, target).await;
     }
 
     // 3. Static GUI plugin preview assets (/index.html and /assets/*)
@@ -614,6 +645,7 @@ fn handle_storage_prompt(
     raw_body: &[u8],
     state: &Arc<Mutex<BridgeState>>,
     storage_lock: &Arc<Mutex<()>>,
+    peer: Option<&GuiPeer>,
 ) -> Result<Value, (u16, String)> {
     let envelope: Value =
         serde_json::from_slice(raw_body).map_err(|_| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
@@ -628,13 +660,17 @@ fn handle_storage_prompt(
     let payload: Value = serde_json::from_str(request_str)
         .map_err(|_| (400, "GUI_STORAGE_INVALID_INPUT".to_owned()))?;
     let expected = payload.get("expectedHost");
+    if let Some(peer) = peer && expected != Some(&peer.scope()) {
+        return Err((403, "host_scope_stale".to_owned()));
+    }
 
     let (host_id, drafts): (String, DraftFileStore) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
         let (conn, _) = guard
-            .verify_scope_and_tunnel(expected, true)
+            .verify_scope_and_tunnel(peer.map(|p| &p.hub).or(expected), true)
             .map_err(|e| (403, e))?;
-        (conn.id, guard.drafts_clone())
+        let key = peer.map(|p| crate::resources::sha256_hex(p.scope().to_string().as_bytes()));
+        (key.map(|k| format!("peer:{k}")).unwrap_or(conn.id), guard.drafts_clone())
     };
 
     if prompt == "yuri.gui.storage.v1" {
@@ -753,10 +789,14 @@ async fn proxy_to_active_host(
     method: &str,
     upstream_path: &str,
     req_headers: &HashMap<String, String>,
+    peer: Option<&GuiPeer>,
 ) -> std::io::Result<()> {
     let selected = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.selected_and_tunnel()
+        match peer {
+            Some(p) => guard.verify_scope_and_tunnel(Some(&p.hub), true),
+            None => guard.selected_and_tunnel(),
+        }
     };
     let (conn, tunnel) = match selected {
         Ok(pair) => pair,
@@ -780,8 +820,20 @@ async fn proxy_to_active_host(
     }
 
     let http_method = if method == "HEAD" { "GET" } else { method };
+    let routed;
+    let upstream_path = if let Some(peer) = peer {
+        let Ok((prefix, headers)) = crate::resources::remote_headers_and_prefix(&peer.target) else {
+            return write_response(stream, 403, "text/plain", &[], b"Invalid peer").await;
+        };
+        extra.extend(headers);
+        routed = format!("{prefix}{upstream_path}");
+        &routed
+    } else { upstream_path };
     match perform_http_raw(&conn, tunnel, upstream_path, http_method, None, extra, 30).await {
-        Ok((status, ct, _resp_headers, bytes)) => {
+        Ok((status, ct, resp_headers, bytes)) => {
+            if let Some(peer) = peer && resp_headers.get("x-yuri-target-scope-generation").map(String::as_str) != peer.target["scopeGeneration"].as_str() {
+                return write_response(stream, 409, "text/plain", &[], b"Expired preview").await;
+            }
             let mime = if ct.is_empty() {
                 "application/octet-stream"
             } else {
@@ -802,6 +854,7 @@ async fn proxy_loopback(
     encoded_origin: &str,
     tail: &str,
     query_part: Option<&str>,
+    target: Option<(crate::store::SavedConnection, Option<crate::relay::RelayTunnel>, &GuiPeer)>,
 ) -> std::io::Result<()> {
     if method != "GET" && method != "HEAD" {
         return write_response(
@@ -835,6 +888,20 @@ async fn proxy_loopback(
         Some(q) => format!("{}/{tail}?{q}", origin_str.trim_end_matches('/')),
         None => format!("{}/{tail}", origin_str.trim_end_matches('/')),
     };
+    let mut release = None;
+    let full_url = if let Some((conn, tunnel, peer)) = target {
+        let Ok(Some(remote)) = crate::browser_proxy::RemoteTarget::from_value(Some(&peer.target)) else {
+            return write_response(stream, 403, "text/plain", &[], b"Invalid peer").await;
+        };
+        let owner = random_uuid();
+        match peer.proxy.resolve(&Handle::current(), &owner, conn, tunnel, Some(remote), &full_url).await {
+            Ok(resolved) => {
+                release = Some((&peer.proxy, owner));
+                resolved.proxy_url
+            }
+            Err(_) => return write_response(stream, 502, "text/plain", &[], b"Peer unavailable").await,
+        }
+    } else { full_url };
     let res = tokio::task::spawn_blocking(move || {
         use std::io::Read;
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -861,6 +928,7 @@ async fn proxy_loopback(
     })
     .await;
 
+    if let Some((manager, owner)) = release { manager.release(&owner).await; }
     match res {
         Ok(Ok((status, ct, bytes))) => {
             let body = if method == "HEAD" { &[][..] } else { &bytes[..] };

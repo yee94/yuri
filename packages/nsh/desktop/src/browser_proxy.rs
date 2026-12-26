@@ -2216,7 +2216,7 @@ mod tests {
             authorization_id: None,
             transport_id: None,
         };
-        let socks = GuiSocks::bind(&Handle::current(), ssh_conn.clone(), None).unwrap();
+        let socks = GuiSocks::bind(&Handle::current(), ssh_conn.clone(), None, None).unwrap();
         let mut plugin = TcpStream::connect(("127.0.0.1", socks.port)).await.unwrap();
         plugin.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]).await.unwrap();
         plugin.write_all(&upstream_port.to_be_bytes()).await.unwrap();

@@ -93,6 +93,8 @@ beforeAll(() => {
     },
     'nsh/base': { Button: noop, Input: noop },
     './Icon': { Icon: noop },
+    './projects-icon': { NativeProjectIcon: noop },
+    './projects-presentation': { configuredProjectIcon: noop },
     './i18n': { t: (key: string) => key },
     './kit': {
       createActive: () => () => true,
@@ -614,6 +616,8 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       },
       'nsh/base': { Button: 'Button', Input: 'Input' },
       './Icon': { Icon: 'Icon' },
+      './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' },
+      './projects-presentation': { configuredProjectIcon: () => undefined },
       './i18n': { t: (key: string) => key },
       './kit': {
         createActive: () => () => true,

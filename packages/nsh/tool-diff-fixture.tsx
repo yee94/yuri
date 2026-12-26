@@ -11,6 +11,7 @@ function Fixture() {
   language.set('en-US');
   const source = signal<ChangesSource | null>(null), active = signal(true), preview = signal('');
   const target = { kind: 'session' as const, id: 'fixture', title: 'Fixture', directory: '/fixture' };
+  const peer = { ...target, remote: { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: 'g1' } };
   const reads = signal(0), previews = signal(0);
   const slimPatch = () => ({ id: 'slim-patch', name: 'patch', slim: !reads(), state: { status: 'completed', metadata: { files: [
     { file: '.nsh/example.ts', status: 'added', additions: 1, ...(reads() ? { patch: '@@ -0,0 +1 @@\n+EXACT_HISTORY' } : {}) },
@@ -21,6 +22,8 @@ function Fixture() {
   return <View class="flex-1 bg-background p-4 gap-2">
     <Text>TOOL DIFF READY</Text>
     <Text>{`reads:${reads()} previews:${previews()}`}</Text>
+    <NativeToolRow tool={{ id: 'remote-read', name: 'read', state: { status: 'completed', input: { filePath: 'docs/mockups/yuri-colors.eficy', offset: 12 } } }} target={peer} current={active} onOpenFile={(path, owner, line) => preview.set(`${owner.remote?.hostId}:${path}:${line}`)} />
+    <NativeToolRow tool={{ id: 'remote-patch', name: 'apply_patch', state: { status: 'completed', metadata: { files: [{ filePath: 'docs/mockups/yuri-colors.eficy', patch, additions: 107, deletions: 0 }] } } }} target={peer} current={active} onOpenDiff={(path, owner, files) => source.set({ kind: 'turn', remote: owner.remote, directory: owner.directory, sessionID: owner.id, messageID: 'remote-message', path, files })} />
     <NativeToolRow tool={slimPatch()} target={target} current={active} materializeTool={async () => { reads.set(reads() + 1); }} onOpenDiff={(path, target, files) => {
       if (files[0]?.patch.includes('EXACT_HISTORY')) previews.set(previews() + 1);
       openToolChanges(path, target, files);

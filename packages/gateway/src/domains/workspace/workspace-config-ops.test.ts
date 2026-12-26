@@ -11,6 +11,7 @@ import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
 import { isUnreadableGlobalGitConfigError } from './git-service.ts';
 import { formatSettingsResponse } from '../config/service.ts';
+import { createQuotaRegistry } from '../ops/quota-providers.ts';
 import {
   WorkspaceConfigOps,
   WorkspaceConfigOpsLive,
@@ -689,6 +690,13 @@ describe('config', () => {
     });
   });
 
+  it('persists quota order and alert threshold across partial settings writes', async () => {
+    const usageProviderOrder = ['google', 'magpie:host:claude', 'codex'];
+    expect((await call('PUT', '/api/config/settings', { usageProviderOrder })).status).toBe(200);
+    expect((await call('PUT', '/api/config/settings', { usageLowQuotaPercent: 30 })).status).toBe(200);
+    expect((await call('GET', '/api/config/settings')).data).toMatchObject({ usageProviderOrder, usageLowQuotaPercent: 30 });
+  });
+
   it('round-trips recent global searches so every client reads the same list', async () => {
     const written = await call('PUT', '/api/config/settings', { recentSearches: ['relay', '大搜'] });
     expect(written.status).toBe(200);
@@ -1131,6 +1139,16 @@ describe('remote hosts', () => {
 });
 
 describe('quota', () => {
+  it('projects the display email from the quota response without exposing credential fields', async () => {
+    const registry = createQuotaRegistry({ home: root, env: {}, readManaged: () => null, writeManaged: () => {},
+      readCredentials: async () => ({ openai: { access: 'fixture-credential', accountId: 'internal-id' } }),
+      fetchImpl: (async () => Response.json({ email: ' demo@example.com ', account_id: 'internal-id' })) as typeof fetch,
+    });
+    const result = await registry.find(provider => provider.id === 'codex')!.fetchQuota();
+    expect(result.usage).toEqual({ windows: {}, accountLabel: 'demo@example.com' });
+    expect(JSON.stringify(result)).not.toMatch(/fixture-credential|internal-id/);
+  });
+
   it('lists configured providers from the full registry', async () => {
     expect(services.ops.quota.providerIds).toHaveLength(17);
     expect((await call('GET', '/api/quota/providers')).data).toEqual({ providers: ['openrouter'] });
@@ -1153,12 +1171,12 @@ describe('quota', () => {
 });
 
 describe('usage analytics', () => {
-  it('rolls up settled turns once across overlapping syncs', async () => {
+  it('rolls up settled turns once across overlapping syncs and includes all provider models on drill-down', async () => {
     const db = await openSqliteDb(opencodeDb, { wal: false });
     db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)');
     db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)');
     db.prepare('INSERT INTO session VALUES (?, ?)').run('s1', project);
-    const insert = (id: string, created: number, completed = true) =>
+    const insert = (id: string, created: number, completed = true, modelID = 'claude-sonnet-4-5-20250929') =>
       db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
         id,
         's1',
@@ -1166,12 +1184,13 @@ describe('usage analytics', () => {
         JSON.stringify({
           role: 'assistant',
           providerID: 'anthropic',
-          modelID: 'claude-sonnet-4-5-20250929',
+          modelID,
           cost: 0.5,
           tokens: { input: 10, output: 5 },
           time: { created, ...(completed ? { completed: created + 1 } : {}) },
         }),
       );
+    insert('prior', Date.now() - 30 * 3600_000);
     insert('m1', Date.now() - 600_000);
     insert('streaming', Date.now() - 1000, false);
 
@@ -1179,13 +1198,19 @@ describe('usage analytics', () => {
     const first = await read();
     expect(first.status).toBe(200);
     expect(first.headers.get('cache-control')).toBe('no-store');
-    expect(first.data.summary).toMatchObject({ turns: 1, totalTokens: 15, costUsd: 0.5, sessions: 1 });
+    expect(first.data.summary).toMatchObject({ turns: 2, totalTokens: 30, costUsd: 1, sessions: 1 });
     expect(first.data.models[0]).toMatchObject({ id: 'claude-sonnet-4.5', providerId: 'claude' });
 
     insert('m2', Date.now() - 300_000);
+    const hourly = (await call('GET', '/api/usage/analytics?range=24h&refresh=1')).data.previousPeriod.hourly;
+    expect(hourly).toHaveLength(24);
+    expect(hourly.filter((hour: { turns: number }) => hour.turns)).toEqual([{ turns: 1, sessions: 1, totalTokens: 15, costUsd: 0.5 }]);
+    expect((await read()).data.summary.turns).toBe(3);
+    expect((await read()).data.summary.turns).toBe(3);
+    for (let i = 0; i < 26; i++) insert(`other-${i}`, Date.now() - 60_000 + i, true, `example-model-${i}`);
     db.close();
-    expect((await read()).data.summary.turns).toBe(2);
-    expect((await read()).data.summary.turns).toBe(2);
+    expect((await read()).data.models).toHaveLength(25);
+    expect((await call('GET', '/api/usage/analytics?range=7d&refresh=1&provider=claude')).data.models).toHaveLength(27);
   });
 });
 

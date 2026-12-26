@@ -52,7 +52,10 @@ it('resolves Markdown links to Host files, source lines, and native image previe
   for (const href of ['#heading', 'javascript:123', 'file://other/work/notes.md#L2', 'https://host.example/private.png', 'https://example.com/a.png?token=private']) {
     expect(resolve(href), href).toBeNull();
   }
-  expect(nativeMarkdownLink('file:///work/notes.md', remote, 'host')).toBeNull();
+  expect(nativeMarkdownLink('file:///work/notes.md', remote, 'host')).toEqual({ kind: 'file', path: '/work/notes.md' });
+  expect(nativeMarkdownLink('report.eficy#L12', remote, 'host')).toEqual({ kind: 'file', path: '/work/report.eficy', line: 12 });
+  expect(nativeMarkdownLink('/api/hosts/remote/api/fs/raw?path=%2Fwork%2Freport.eficy', remote, 'host')).toEqual({ kind: 'file', path: '/work/report.eficy' });
+  expect(nativeMarkdownLink('/api/hosts/other/api/fs/raw?path=%2Fwork%2Freport.eficy', remote, 'host')).toBeNull();
 });
 it('resolves remote image paths against the session and preserves the target for previews', () => {
   for (const url of ['file:///work/photo.png', '/work/photo.png', 'photo.png', '/api/fs/serve/work/photo.png',
@@ -89,7 +92,7 @@ it('opens public and embedded audio/video and keeps remote paths attached to the
   expect(resolve('/api/hosts/other/api/fs/raw?path=%2Fwork%2Fsong.mp3', remote)).toBeNull();
   expect(resolve('file:///work/../other/song.mp3', remote)).toBeNull();
   expect(resolve('https://cdn.example/clip.mp4', remote)).toBeNull();
-  expect(resolve('/work/README.md', remote)).toBeNull();
+  expect(resolve('/work/README.md', remote)).toEqual({ kind: 'file', path: '/work/README.md' });
 });
 it('bounds native reads and drops a retired queued source before dispatch', async () => {
   let finish!: () => void, current = true;

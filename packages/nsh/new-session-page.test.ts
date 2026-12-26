@@ -135,7 +135,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './composer-attachment-menu': { NativeComposerAttachmentMenu: 'AttachmentMenu' },
     './voice-activity-icon': { NativeVoiceActivityIcon: 'VoiceActivityIcon' },
     './chat-haptics': { chatPressFeedback: () => {} }, './page-operations': {}, './catalog-cache': await import('./catalog-cache'), './catalog-persistence': { stableCatalogScope: () => undefined, catalogHydrationRevision: () => 0, persistCatalogProviders: () => {}, persistCatalogAgents: () => {}, persistCatalogPreferences: () => {}, persistCatalogOpencode: () => {}, persistSessionSelection: () => {} }, './model-variant-memory': {},
-    './projects-icon': { NativeProjectIcon: 'ProjectIcon' }, './sheet-search': { NativeSheetSearch: 'Input' },
+    './projects-presentation': { configuredProjectIcon: () => undefined }, './projects-icon': { NativeProjectIcon: 'ProjectIcon' }, './sheet-search': { NativeSheetSearch: 'Input' },
     './projects-remote-catalog': { remoteProjectDraft: () => null, remoteProjectEntries: () => [] },
     './attachments': await import('./attachments'),
     './error-notice': { NativeToast: 'Toast' },

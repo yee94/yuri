@@ -4,10 +4,11 @@ import { Button, Progress } from 'nsh/base';
 import { language, t } from './i18n';
 import { nativeAppearance, nativeTimeFormat } from './appearance';
 import { Icon } from './Icon';
-import { HeaderProviderLogo } from './chat-header-provider-logo';
+import { UsageBrandTile } from './usage-brand-mark';
+import { createUsageOrder } from './usage-order';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
-import { quotaProviders } from '../ui/src/lib/quota/providers';
+import { orderedUsageProviders, lowQuotaPercent } from './settings-usage-core';
 import { isMagpieTargetRefreshing, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { createStore, SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsInputRow, SettingsRow, SettingsSelectRow, SettingsSheetLoading, SettingsSpinner, SettingsSwitch, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsWideSurface } from './settings-controls';
@@ -84,10 +85,13 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
   const updated = (ts: number | null | undefined) => t('settings.usage.page.header.lastUpdated', { time: ts && Number.isFinite(ts) ? formatTimeForLocale(ts, nativeTimeFormat() ?? 'auto', intlLocale()) : '-' });
   const groups = computed(() => selected() ? usageModelGroups(selected()!) : []), accounts = computed(() => selected() ? usageAccountRows(selected()!) : []);
   const hasWindows = computed(() => accounts().some(r => r.windows.length) || groups().length > 0);
-  const providerSummaries = computed(() => quotaProviders(state().results).map(p => {
-    const r = state().results.find(x => x.providerId === p.id), vals = Object.values(r?.usage?.windows ?? {}).map(w => w.usedPercent).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-    return { ...p, configured: r?.configured === true, tone: helpers.resolveUsageTone(vals.length ? Math.max(...vals) : null) };
-  }));
+  const providerSummaries = computed(() => {
+    const byId = new Map(state().results.map(r => [r.providerId, r]));
+    return orderedUsageProviders(state().writing ? displaySettings() : state().settings, state().results).map(p => ({ ...p, configured: !!byId.get(p.id)?.configured }));
+  });
+  const orderedIds = computed(() => providerSummaries().map(p => p.id));
+  const { Item: OrderRow, dragging } = createUsageOrder(orderedIds, () => !disabled(), (from, to) => { void owner.moveProvider(from, to); });
+  const brand = (id: string) => <UsageBrandTile providerID={id} size={27} dark={colorScheme() === 'dark'} ink={token('foreground')} border={token('border')} />;
   const magpieCount = computed(() => state().magpieSources.reduce((sum, src) => sum + src.resultCount, 0));
   async function saveMagpie() {
     const op = lifetime.operation();
@@ -99,9 +103,9 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
   effect(() => { const visible = pageActive() && (props.dependencies ? props.dependencies.current() : lifetime.current()); untracked(() => owner.setActive(visible)); });
   cleanup(() => owner.dispose());
 
-  return <View class="flex-1"><Scroll testID="usage-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!state().writing) void owner.refresh(); })}>
+  return <View class="flex-1"><Scroll scrollable={!dragging()} testID="usage-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!state().writing) void owner.refresh(); })}>
     <If when={!!props.entity}><View class="flex-row items-center justify-between gap-3"><If when={!!selected()}>
-      <HeaderProviderLogo providerID={selected()!.providerId} />
+      {brand(selected()!.providerId)}
       <View class="flex-1 min-w-0 gap-1"><Text class="text-base text-foreground">{t('settings.usage.page.header.providerUsage', { provider: selected()!.providerName })}</Text><Text class="text-xs text-muted-foreground">{updated(selected()!.fetchedAt)}</Text></View>
       <If when={selected()!.source === 'magpie' && (selected()!.usage?.accounts?.length ?? 0) <= 1 && !!resolveMagpieRefreshTarget(selected()!)}>{(() => {
         const target = () => (selected() ? resolveMagpieRefreshTarget(selected()!) : null);
@@ -110,9 +114,10 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
     </If></View></If>
     <If when={!props.entity}>
       <SettingsGroup testID="usage-preferences" label={t('settings.usage.sidebar.title')}>
+        <SettingsSelectRow mobileSheet testID="usage-low-threshold" label={t('usageInsights.lowAlert')} value={String(lowQuotaPercent(displaySettings().usageLowQuotaPercent))} disabled={disabled()} items={[10,20,30].map(n => ({ value: String(n), title: `${n}%` }))} onChange={v => { void owner.setPreference({ usageLowQuotaPercent: Number(v) }); }}/>
         <SettingsToggleRow testID="usage-auto-refresh" label={t('settings.usage.sidebar.field.autoRefresh')} accessibilityLabel={t('settings.usage.sidebar.actions.toggleAutoRefreshAria')} checked={displaySettings().usageAutoRefresh === true} disabled={disabled()} onChange={e => { void owner.setPreference({ usageAutoRefresh: e }); }} />
-        <SettingsSelectRow testID="usage-refresh-interval" label={t('settings.usage.sidebar.field.refreshInterval')} separated value={String(usageRefreshInterval(displaySettings()))} disabled={disabled() || displaySettings().usageAutoRefresh !== true} items={[{ value: '30000', title: fmtUnit(30, 'second') }, { value: '60000', title: fmtUnit(1, 'minute') }, { value: '300000', title: fmtUnit(5, 'minute') }]} onChange={v => { void owner.setPreference({ usageRefreshIntervalMs: Number(v) }); }} />
-        <SettingsSelectRow testID="usage-display-mode" label={t('settings.usage.sidebar.field.display')} separated value={displaySettings().usageDisplayMode === 'remaining' ? 'remaining' : 'usage'} disabled={disabled()} items={[{ value: 'usage', title: t('settings.usage.sidebar.field.displayModeUsage') }, { value: 'remaining', title: t('settings.usage.sidebar.field.displayModeRemaining') }]} onChange={v => { if (v === 'usage' || v === 'remaining') void owner.setPreference({ usageDisplayMode: v }); }} />
+        <SettingsSelectRow mobileSheet testID="usage-refresh-interval" label={t('settings.usage.sidebar.field.refreshInterval')} separated value={String(usageRefreshInterval(displaySettings()))} disabled={disabled() || displaySettings().usageAutoRefresh !== true} items={[{ value: '30000', title: fmtUnit(30, 'second') }, { value: '60000', title: fmtUnit(1, 'minute') }, { value: '300000', title: fmtUnit(5, 'minute') }]} onChange={v => { void owner.setPreference({ usageRefreshIntervalMs: Number(v) }); }} />
+        <SettingsSelectRow mobileSheet testID="usage-display-mode" label={t('settings.usage.sidebar.field.display')} separated value={displaySettings().usageDisplayMode === 'remaining' ? 'remaining' : 'usage'} disabled={disabled()} items={[{ value: 'usage', title: t('settings.usage.sidebar.field.displayModeUsage') }, { value: 'remaining', title: t('settings.usage.sidebar.field.displayModeRemaining') }]} onChange={v => { if (v === 'usage' || v === 'remaining') void owner.setPreference({ usageDisplayMode: v }); }} />
         <SettingsToggleRow testID="usage-predictions" label={t('settings.usage.sidebar.field.showPredictions')} checked={displaySettings().usageShowPredValues === true} disabled={disabled()} separated onChange={e => { void owner.setPreference({ usageShowPredValues: e }); }} />
       </SettingsGroup>
       <SettingsTarget id="usage.magpie" target={props.target} onReveal={navigation.reveal}><SettingsGroup label="Magpie" actions={<SettingsConfirmButton testID="usage-magpie-save" label={t('settings.usage.magpie.save')} disabled={disabled() || s.magpieDraft() === null || s.magpieDraft() === String(state().settings?.magpieUsageUrl ?? '')} onPress={() => { void saveMagpie(); }} />}>
@@ -120,9 +125,18 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
         <SettingsRow separated layout="stacked"><Button testID="usage-magpie-manual" class={isDesktop() ? 'h-8 px-1.5 rounded-md hover:bg-accent flex-row items-center gap-2' : 'min-h-9 flex-row items-center gap-2'} onPress={() => setS('manualMagpie', !s.manualMagpie())}><Text class="flex-1 text-sm text-foreground">{t('settings.usage.magpie.manual')}</Text><Icon name={s.manualMagpie() ? 'arrow-down-s' : 'arrow-right-s'} size={16} /></Button></SettingsRow>
         <If when={s.manualMagpie()}><SettingsInputRow testID="usage-magpie-url" label={t('settings.usage.magpie.url')} separated layout="stacked" value={s.magpieDraft() ?? String(state().settings?.magpieUsageUrl ?? '')} disabled={disabled()} onChange={v => setS('magpieDraft', v)} /></If>
       </SettingsGroup></SettingsTarget>
-      <SettingsGroup><Each of={providerSummaries()} key={p => p.id}>{(p, i) => <SettingsRow layout="flush" separated={i() > 0}>
-        <Button testID={`usage-provider-${p().id}`} class={isDesktop() || settingsWideSurface() ? `min-h-9 px-3 py-1.5 flex-row items-center gap-2 hover:bg-accent ${(props.selectedEntity ?? state().selectedProviderId) === p().id ? 'bg-accent' : ''}` : `min-h-12 px-3.5 flex-row items-center gap-2 ${state().selectedProviderId === p().id ? 'bg-accent' : ''}`} onPress={() => { owner.selectProvider(p().id); props.onOpen({ page: 'usage', entity: p().id }); }}><View class={p().configured ? 'size-2.5 rounded-full' : 'size-2.5 rounded-full bg-muted-foreground opacity-40'} style={{ backgroundColor: p().configured ? (p().tone === 'critical' ? palette().critical : p().tone === 'warn' ? palette().warning : palette().safe) : undefined }} /><HeaderProviderLogo providerID={p().id} /><Text class="flex-1 min-w-0 text-sm text-foreground">{p().name}</Text><If when={!p().configured}><Text class="shrink-0 text-xs text-muted-foreground">{t('settings.usage.sidebar.status.notSet')}</Text></If></Button>
-      </SettingsRow>}</Each></SettingsGroup>
+      <SettingsGroup label={t('usageInsights.serviceOrder')} actions={<SettingsConfirmButton label={t('usageInsights.filters.reset')} disabled={disabled()} onPress={() => { void owner.resetOrder(); }} />}>
+        <Each of={providerSummaries()} key={p => p.id}>{(p, i) => <OrderRow id={p().id} label={p().name}>{handle =>
+          <SettingsRow layout="flush" separated={i() > 0}><View class="flex-row items-center bg-card">
+            {handle}
+            <Button testID={`usage-provider-${p().id}`} class={`flex-1 min-w-0 px-1 flex-row items-center gap-2 hover:bg-accent ${isDesktop() || settingsWideSurface() ? 'min-h-10' : 'min-h-12'} ${(props.selectedEntity ?? state().selectedProviderId) === p().id ? 'bg-accent' : ''}`} onPress={() => { owner.selectProvider(p().id); props.onOpen({ page: 'usage', entity: p().id }); }}>
+              {brand(p().id)}<Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 2 }}>{p().name}</Text>
+              <If when={!p().configured}><Text class="text-xs text-muted-foreground">{t('settings.usage.sidebar.status.notSet')}</Text></If>
+            </Button>
+            <Each of={[-1, 1]} key={step => step}>{step => <Button class="size-8 items-center justify-center disabled:opacity-30" disabled={disabled() || !orderedIds()[i()+step()]} accessibilityLabel={t(step()<0?'mobile.sessions.moveUpAria':'mobile.sessions.moveDownAria',{label:p().name})} onPress={() => { const to = orderedIds()[i()+step()]; if (to) void owner.moveProvider(p().id, to); }}><Icon name={step()<0?'arrow-up-s':'arrow-down-s'} size={15}/></Button>}</Each>
+          </View></SettingsRow>
+        }</OrderRow>}</Each>
+      </SettingsGroup>
     </If>
     <If when={!!props.entity && !selected() && !state().refreshing}><SettingsField label={t('settings.usage.page.state.noData')} /></If>
     <If when={!!props.entity && !!selected()}>
