@@ -1280,8 +1280,10 @@ function DesktopDeviceConnectionsButton() {
           <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
             <Each of={st.desktops()} key={target => target.id}>
               {target => (
-                <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 6, gap: 10 }}>
-                  <Icon name="device-desktop" size={20} strokeWidth={DESKTOP_FOOTER_ICON_STROKE} color={p().mutedForeground} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8 }}>
+                  <View style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    <Icon name="device-desktop" size={20} strokeWidth={DESKTOP_FOOTER_ICON_STROKE} color={p().mutedForeground} />
+                  </View>
                   <Text style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
                     {target().label}
                   </Text>
@@ -1351,14 +1353,12 @@ function DesktopDeviceConnectionsButton() {
                         color={p().mutedForeground}
                       />
                     </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
-                        {device().label}
-                      </Text>
-                      <Text style={{ marginTop: 2, fontSize: 11, color: p().success, numberOfLines: 1 }}>
-                        {t('desktopHostSwitcher.status.connected')}
-                      </Text>
-                    </View>
+                    <Text style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
+                      {device().label}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: p().success, flexShrink: 0, numberOfLines: 1 }}>
+                      {t('desktopHostSwitcher.status.connected')}
+                    </Text>
                   </View>
                 )}
               </Each>
