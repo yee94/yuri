@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -69,7 +69,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       let qadAutoReplied = false;
       const qadPauseCalls = [];
       let chatStream;
-      let globalStream;
+      let globalStream, remoteStream;
       let smartTitleRequests = 0;
       let manualTitleWrites = 0;
       let sessionTitle = 'Desktop smoke session';
@@ -78,8 +78,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       let remoteTitleReads = 0;
       let serverPinnedSessionIds = pinnedSessions ? ['ses_pin_yuri', 'ses_pin_tools'] : [];
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
-      const mixedTaskOrder = ${options?.mixedTaskOrder === true};
+      const remoteRecovery = ${options?.remoteRecovery === true};
+      const mixedTaskOrder = remoteRecovery || ${options?.mixedTaskOrder === true};
       const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
+      let remoteFinished = false, failNextSummary = false;
       let remoteSpeechOwner, remoteSpoken = false;
       const fixtureNow = Date.now();
       const projectOrderActivity = { since: fixtureNow - 1, byId: {} };
@@ -164,6 +166,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           if (name === 'runtime.stagePastedAttachments') return { staged: [{ uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' }], fallbackPaths: [] };
           if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png', name: input.name, mime: 'image/png' };
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
+          if (remoteRecovery && name === 'runtime.stream' && input.key.startsWith('remote-global:')) {
+            remoteStream = input;
+            player.hostEvent('runtime.event', { ...input, type: 'reconnected' });
+          }
           if (name === 'runtime.stream' && String(input.key).startsWith('chat:')) chatStream = input;
           if (starPrompt && name === 'desktop.githubStar') {
             if (input.expectedHost?.lease !== runtimeScope.lease) throw new Error('Unexpected Host scope');
@@ -262,6 +268,13 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             if (path.startsWith('/api/yuri/content-search?')) return { status: 200, body: { hits: [{ sessionID: 'ses_remote', messageID: 'remote-msg', directory: remoteSession.directory, title: remoteSession.title, snippet: 'Remote needle', role: 'assistant', createdAt: 12 }] } };
             const goal = goalResponse(input);
             if (goal) return goal;
+            if (remoteRecovery && path === '/summaries') {
+              if (failNextSummary) { failNextSummary = false; return { status: 503, body: {} }; }
+              const sessionStatus = { type: remoteFinished ? 'idle' : 'busy', changedAt: fixtureNow };
+              const row = { ...remoteRows[0], title: remoteFinished ? 'Remote completed' : 'Remote running', metadata: { yuri: { sessionStatus } } };
+              return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, pinnedSessionIds: [], unread: { sessions: {} },
+                directories: [{ directory: row.directory, lastSyncedAt: fixtureNow, sessions: [row] }] } };
+            }
             if (mixedTaskOrder && path === '/summaries') return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, projects: [] } };
             if (mixedTaskOrder && path === '/api/yuri/session-index') return { status: 200, body: {
               available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow, hasMore: true,
@@ -308,7 +321,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           if (remoteEnabled && p === '/api/hosts') {
             body = {
               supported: true, hubId: remoteTarget.hubId,
-              hosts: [{ id: remoteTarget.hostId, instanceId: remoteTarget.instanceId, scopeGeneration: remoteTarget.scopeGeneration, name: 'Remote Host', source: 'relay', state: 'connected' }],
+              hosts: [{ id: remoteTarget.hostId, instanceId: remoteTarget.instanceId, scopeGeneration: remoteTarget.scopeGeneration, generation: 'wire', name: 'Remote Host', source: 'relay', state: 'connected' }],
               projects: [{ id: 'remote-project', hostId: remoteTarget.hostId, remoteProjectId: 'peer-project', path: '/remote/repo', remoteState: 'ok', ...(${options?.dictation === true} ? { iconImage: { updatedAt: 42, mime: 'image/png', source: 'custom' } } : {}) }],
             };
           } else if (configSyncDemo && p === '/api/yuri/config-sync/remote/dev-box/inspect') {
@@ -404,6 +417,13 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p.startsWith('/api/yuri/session-index/session/') && p.endsWith('/pin')) {
             const sid = decodeURIComponent(p.slice('/api/yuri/session-index/session/'.length, -'/pin'.length));
             if (input.method === 'POST') {
+              if (remoteRecovery) {
+                remoteFinished = failNextSummary = true;
+                const payload = { type: 'session.execution.succeeded', properties: { sessionID: remoteSession.id } };
+                player.hostEvent('runtime.events', { ...remoteStream, items: [JSON.stringify({ payload: {
+                  type: 'yuri:host-event', properties: { ...remoteTarget, generation: 'wire', directory: remoteSession.directory, payload },
+                } })] });
+              }
               serverPinnedSessionIds = [sid, ...serverPinnedSessionIds.filter(id => id !== sid)];
               body = {};
             } else if (input.method === 'DELETE') {
@@ -458,7 +478,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { run: { ...scheduleRun(id), logs: 'Log for ' + id, trace: [] } };
           } else if (p === '/api/session/active') {
             body = { data: {
-              ...(${options?.missedStart === true} && !serverPinnedSessionIds.length ? {} : { ses_desk_run: { type: 'running' } }),
+              ...(remoteRecovery || (${options?.missedStart === true} && !serverPinnedSessionIds.length) ? {} : { ses_desk_run: { type: 'running' } }),
               ...(pinnedSessions ? { ses_pin_yuri: { type: 'running' } } : {}),
             } };
           } else if (longHistoryCount && p.startsWith('/api/session/ses_desk_run/message')) {
@@ -2825,6 +2845,21 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.host.send('runtime.event', { ...stream, data: frame('session.execution.succeeded') });
       await app.waitFor(indicator, { state: 'gone' });
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('clears the remote task timer and recovers its summary after a failed completion refresh', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-sidebar-view-tasks');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Remote running');
+      const indicator = 'id:desktop-task-running-elapsed';
+      await app.waitFor(indicator);
+      // Trigger a single remote completion while the remote chat stays closed.
+      await app.rightClick('id:desktop-session-row-ses_desk_1');
+      await app.chooseMenuItem('Pin');
+      await app.waitFor('Remote completed', { timeout: 5000 });
+      expect(app.shows(indicator)).toBe(false);
+    `, { platform: 'macos', remoteRecovery: true });
   }, 60_000);
 
   test('recovers a missed first start on the next index notification in Tasks', () => {

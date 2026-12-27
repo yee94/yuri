@@ -342,7 +342,7 @@ export function RemoteProjectCard(props: {
   const state = computed(() => props.list.state(props.entry.key)), pinned = computed(() => new Set(state().summary?.pinnedSessionIds));
   const indexed = computed(() => new Map(state().summary?.directories.flatMap(d => d.sessions).map(s => [s.id, s])));
   const unread = (sid: string) => state().summary?.unread?.sessions[sid], folders = (dir: string) => state().summary?.folders?.foldersMap[dir] ?? [];
-  const running = (sid: string) => state().online && ['busy', 'retry'].includes(text(record(record(record(indexed().get(sid)?.metadata).yuri).sessionStatus).type));
+  const running = (sid: string) => state().online && !state().summary?.stale && ['busy', 'retry'].includes(text(record(record(record(indexed().get(sid)?.metadata).yuri).sessionStatus).type));
   const scopeKey = () => remoteOrderScopeKey(project());
   const rows = computed(() => {
     if (props.taskRow) return [props.taskRow];
@@ -753,7 +753,7 @@ export function RemoteProjectCard(props: {
       <Each of={rows().slice(0, defaultVisible)} key={r => JSON.stringify([r.directory, r.id])}>{row => {
         const summary = () => indexed().get(row().id), hasUnread = () => !!unread(row().id)?.unreadCount;
         const titleGenerating = createSessionTitleGeneratingSignal(() => row().metadata);
-        const startedAt = () => state().online && summary() ? readRemoteTaskRunStartedAt(summary()!) ?? undefined : undefined;
+        const startedAt = () => running(row().id) && summary() ? readRemoteTaskRunStartedAt(summary()!) ?? undefined : undefined;
         const pinnedCheckout = computed(() => {
           state();
           const co = props.list.checkout?.(props.entry.key, row().directory);

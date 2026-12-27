@@ -194,6 +194,13 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   // Compacted disk snapshots must never validate as a complete live projection.
   const summaryTags = new WeakMap<RemoteHostSummaries, { scope: string; tag: string }>();
   const swr = createReadSWR(() => lane?.cacheKey === undefined ? lane : JSON.stringify([lane.cacheKey, !!lane.archived]));
+  const retryDelays = [500, 2_000];
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelRetry = () => {
+    if (retryTimer === undefined) return;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  };
 
   const tKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId, t.scopeGeneration]);
   const iKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId]);
@@ -278,11 +285,72 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     if (force) forceProbeEmptyDirs = true;
     return lane?.current() ? swr.load(ticket => read(lane!, ticket), force) : Promise.resolve();
   };
-  async function read(cap: CatalogLane, ticket: () => boolean) {
+  type SummaryRetry = { targets: Target[]; catalogComplete: boolean };
+  function scheduleRetry(cap: CatalogLane, attempt: number, summariesOnly?: SummaryRetry) {
+    const delay = retryDelays[attempt];
+    if (queuedRefresh || delay === undefined) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (cap === lane && cap.current()) void swr.load(ticket => read(cap, ticket, attempt + 1, summariesOnly));
+    }, delay);
+  }
+
+  async function read(cap: CatalogLane, ticket: () => boolean, attempt = 0, retry?: SummaryRetry) {
     const valid = () => ticket() && cap === lane && cap.current(); if (!valid()) return false;
-    const hadEntries = entries.length > 0;
+    cancelRetry();
     refreshing = true;
+    const failed: Target[] = [];
+    let scopeChanged = false;
+    const readSummaries = (targets: Target[]) => runBatched(targets, valid, async t => {
+      if (retry && !readable(t)) return;
+      try {
+        await fetchSummary(cap, t, valid);
+      } catch (f) {
+        if (!valid() || !readable(t)) return;
+        if (denied(f)) { revoke(t); return; }
+        const previous = summaries.get(iKey(t));
+        if (previous && !previous.stale) summaries.set(iKey(t), { ...previous, stale: true });
+        if (isStaleHostError(f)) scopeChanged = true;
+        else failed.push(t);
+      }
+    });
     try {
+      // An isolated retry still uses the catalog flight, so incoming events queue a full follow-up.
+      let complete: boolean;
+      if (retry) {
+        await readSummaries(retry.targets);
+        complete = retry.catalogComplete;
+      } else {
+        complete = await readCatalog();
+      }
+      if (!valid()) return false;
+      if (scopeChanged) {
+        if (staleRetries < 2) { staleRetries++; queuedRefresh = true; }
+        return false;
+      }
+      if (failed.length) {
+        scheduleRetry(cap, attempt, { targets: failed, catalogComplete: complete });
+        return false;
+      }
+      if (complete && !queuedRefresh) staleRetries = 0;
+      return complete;
+    } catch (f) {
+      if (valid()) {
+        admitted = false; ready = true;
+        if (denied(f)) clearCatalog();
+        else if (entries.length) scheduleRetry(cap, attempt);
+      }
+      return false;
+    } finally {
+      if (valid()) {
+        refreshing = false;
+        changed();
+        if (queuedRefresh) { queuedRefresh = false; swr.invalidate(); void refresh(false); }
+      }
+    }
+
+    async function readCatalog() {
+      const hadEntries = entries.length > 0;
       const rev = layoutRev, [payload, settings] = await Promise.all([cap.readCatalog(), cap.readLayout?.().then(value => ({ value })).catch(() => null)]);
       if (!valid()) return false;
       const res = remoteProjectEntries(payload, hubId);
@@ -335,76 +403,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       if (!hadEntries && entries.length > 0) changed();
       summaries = retainKeys(summaries, new Set(entries.filter(e => e.target && e.host?.state !== 'unauthorized').map(e => iKey(e.target!))));
       await Promise.all([
-        cap.readSummary
-          ? runBatched(hostsToRead, valid, async t => {
-              try {
-                const previous = summaries.get(iKey(t));
-                const receipt = previous && summaryTags.get(previous);
-                const tag = receipt?.scope === tKey(t) ? receipt.tag : undefined;
-                const raw = record(await cap.readSummary!(t, tag ? `/summaries?summaryTag=${tag}` : '/summaries'));
-                if (!valid() || !readable(t) || raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) return;
-                if (raw.unchanged === true) {
-                  if (previous && tag && raw.summaryTag === tag && raw.stale === false) return;
-                  if (previous) summaryTags.delete(previous);
-                  throw new Error('Remote summary receipt mismatch');
-                }
-                const organization = raw.directories === undefined;
-                const needIndex = Boolean(cap.readTaskIndex && !cap.archived && (organization || !Array.isArray(raw.pinnedSessionIds)));
-                const needOrder = Boolean(organization && !cap.archived && raw.order === undefined);
-                const needUnread = Boolean(!cap.archived && cap.readUnread && raw.unread === undefined);
-                // Organization-only Hubs (or legacy Hubs missing live fields) need one per-Host
-                // follow-up for live index/order/unread; aggregated Hubs answer in a single read.
-                const [index, order, unread] = needIndex || needOrder || needUnread
-                  ? await Promise.all([
-                      needIndex
-                        ? cap.readTaskIndex!(t).then(record).catch(f => {
-                            if (denied(f) || isStaleHostError(f)) throw f;
-                            if (organization) throw f;
-                            return undefined;
-                          })
-                        : undefined,
-                      needOrder ? cap.readPage(t, '/api/session-folders/order').then(parseSessionOrderSnapshot).catch(f => {
-                        if (denied(f) || isStaleHostError(f)) throw f;
-                        return undefined;
-                      }) : undefined,
-                      needUnread ? cap.readUnread!(t).then(record).catch(f => {
-                        if (denied(f) || isStaleHostError(f)) throw f;
-                        return undefined;
-                      }) : undefined,
-                    ])
-                  : [undefined, undefined, undefined];
-                let payload = raw;
-                if (index) {
-                  if (index.available !== true || !Array.isArray(index.directories)) throw new Error('Remote session index unavailable');
-                  payload = {
-                    ...raw,
-                    directories: index.directories,
-                    pinnedSessionIds: Array.isArray(index.pinnedSessionIds) ? index.pinnedSessionIds : raw.pinnedSessionIds,
-                  };
-                } else if (organization) {
-                  payload = { ...raw, directories: [] };
-                }
-                if (unread && typeof unread.sessions === 'object' && unread.sessions && !Array.isArray(unread.sessions)) {
-                  payload = { ...payload, unread };
-                }
-                const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
-                if (!s.stale && !organization && !needIndex && !needUnread && typeof raw.summaryTag === 'string' && /^[a-f0-9]{32}$/.test(raw.summaryTag)) {
-                  summaryTags.set(s, { scope: tKey(t), tag: raw.summaryTag });
-                }
-                if (order) s.order = order;
-                if (previous?.order && (!s.order || previous.order.revision > s.order.revision)) s.order = previous.order;
-                if (organization && !index) organizationOnly.add(s);
-                if (valid() && readable(t)) summaries.set(iKey(t), s);
-              }
-              catch (f) {
-                if (valid()) {
-                  if (isStaleHostError(f)) {
-                    if (staleRetries < 2) { staleRetries++; queuedRefresh = true; }
-                  } else if (denied(f)) revoke(t);
-                }
-              }
-            })
-          : Promise.resolve(),
+        cap.readSummary ? readSummaries(hostsToRead) : Promise.resolve(),
         runBatched(rootsToRead, valid, ({ target, directory }) => fetchWorktrees(cap, target, directory)),
       ]);
       if (!valid()) return false;
@@ -445,11 +444,71 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       if (!hadEntries && reads.length > 0 && summaries.size > 0) changed();
       await runBatched(reads, valid, ({ target, directory }) => fetchDirectory(cap, target, directory, false, true));
       if (idleProbes.size && valid()) { idleProbes.forEach(id => probed.add(id)); queuedRefresh = true; }
-      const complete = valid() && (!cap.readLayout || !!sv) && rootsToRead.every(({ target, directory }) => worktrees.get(dKey(target, directory))?.failed === false) && reads.every(({ target, directory }) => buckets.get(pKey(target, directory, cap.archived))?.failed === false);
-      if (complete && !queuedRefresh) staleRetries = 0;
-      return complete;
-    } catch (f) { if (valid()) { admitted = false; ready = true; if (denied(f)) clearCatalog(); } return false; }
-    finally { if (valid()) { refreshing = false; changed(); if (queuedRefresh) { queuedRefresh = false; swr.invalidate(); void refresh(false); } } }
+      return valid() && (!cap.readLayout || !!sv) && rootsToRead.every(({ target, directory }) => worktrees.get(dKey(target, directory))?.failed === false) && reads.every(({ target, directory }) => buckets.get(pKey(target, directory, cap.archived))?.failed === false);
+    }
+  }
+
+  async function fetchSummary(cap: CatalogLane, t: Target, valid: () => boolean) {
+    const previous = summaries.get(iKey(t));
+    const receipt = previous && summaryTags.get(previous);
+    const tag = receipt?.scope === tKey(t) ? receipt.tag : undefined;
+    const raw = record(await cap.readSummary!(t, tag ? `/summaries?summaryTag=${tag}` : '/summaries'));
+    if (!valid() || !readable(t)) return;
+    if (raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) throw new Error('Remote summary scope mismatch');
+    if (raw.stale === true && !cap.archived && entries.some(e => e.online && e.project.hostId === t.hostId)) {
+      throw new Error('Remote summary unavailable');
+    }
+    if (raw.unchanged === true) {
+      if (previous && tag && raw.summaryTag === tag && raw.stale === false) return;
+      throw new Error('Remote summary receipt mismatch');
+    }
+    const organization = raw.directories === undefined;
+    const needIndex = Boolean(cap.readTaskIndex && !cap.archived && (organization || !Array.isArray(raw.pinnedSessionIds)));
+    const needOrder = Boolean(organization && !cap.archived && raw.order === undefined);
+    const needUnread = Boolean(!cap.archived && cap.readUnread && raw.unread === undefined);
+    // Organization-only Hubs (or legacy Hubs missing live fields) need one per-Host
+    // follow-up for live index/order/unread; aggregated Hubs answer in a single read.
+    const [index, order, unread] = needIndex || needOrder || needUnread
+      ? await Promise.all([
+          needIndex ? cap.readTaskIndex!(t).then(record).catch(f => {
+            if (denied(f) || isStaleHostError(f) || organization) throw f;
+            return undefined;
+          }) : undefined,
+          needOrder ? cap.readPage(t, '/api/session-folders/order').then(parseSessionOrderSnapshot).catch(f => {
+            if (denied(f) || isStaleHostError(f)) throw f;
+            return undefined;
+          }) : undefined,
+          needUnread ? cap.readUnread!(t).then(record).catch(f => {
+            if (denied(f) || isStaleHostError(f)) throw f;
+            return undefined;
+          }) : undefined,
+        ])
+      : [undefined, undefined, undefined];
+    let payload = raw;
+    if (index) {
+      if (index.available !== true || !Array.isArray(index.directories)) throw new Error('Remote session index unavailable');
+      payload = {
+        ...raw,
+        directories: index.directories,
+        pinnedSessionIds: Array.isArray(index.pinnedSessionIds) ? index.pinnedSessionIds : raw.pinnedSessionIds,
+      };
+    } else if (organization) {
+      payload = { ...raw, directories: [] };
+    }
+    if (unread && typeof unread.sessions === 'object' && unread.sessions && !Array.isArray(unread.sessions)) {
+      payload = { ...payload, unread };
+    }
+    const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
+    if (!s.stale && !organization && !needIndex && !needUnread && typeof raw.summaryTag === 'string' && /^[a-f0-9]{32}$/.test(raw.summaryTag)) {
+      summaryTags.set(s, { scope: tKey(t), tag: raw.summaryTag });
+    }
+    if (order) s.order = order;
+    if (previous?.order && (!s.order || previous.order.revision > s.order.revision)) s.order = previous.order;
+    if (organization && !index) organizationOnly.add(s);
+    if (valid() && readable(t)) summaries.set(iKey(t), s);
+  }
+  function hasLiveSummaries() {
+    return !lane?.readSummary || entries.every(e => !e.online || !e.target || summaries.get(iKey(e.target))?.stale === false);
   }
   function applyHydration(snapshot: RemoteProjectCatalogSnapshot, live: boolean) {
     if (snapshot.version !== 1 || !snapshot.hubId) return false;
@@ -471,6 +530,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     return true;
   }
   function suspend() {
+    cancelRetry();
     swr.suspend();
     lane = undefined;
     refreshing = queuedRefresh = false;
@@ -479,6 +539,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     pendingActivity.clear();
   }
   function bind(next: CatalogLane | undefined) {
+    cancelRetry();
     const previousScope = lastScope;
     swr.suspend(); lane = next; refreshing = queuedRefresh = false; staleRetries = 0; pending.clear(); pendingActivity.clear();
     if (next?.readTaskIndex) hasTaskIndex = true;
@@ -486,11 +547,9 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     const sameScope = Boolean(next && previousScope === (next.cacheKey ?? next));
     if (next && !sameScope) {
       lastScope = next.cacheKey ?? next; hubId = undefined; admitted = ready = supportsLayout = false; hasTaskIndex = Boolean(next.readTaskIndex); clearCatalog(); blocked.clear(); probed.clear();
-      if (next.seed && applyHydration(next.seed.snapshot, next.seed.live) && next.seed.live && next.seed.fresh) {
-        swr.markFresh();
-        skipRefresh = true;
-      }
-    } else if (sameScope && next?.seed?.live && next.seed.fresh && admitted) {
+      if (next.seed) applyHydration(next.seed.snapshot, next.seed.live);
+    }
+    if (next?.seed?.live && next.seed.fresh && admitted && hasLiveSummaries()) {
       swr.markFresh();
       skipRefresh = true;
     }
@@ -556,7 +615,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     };
   }
   return {
-    bind, suspend, refresh, invalidate: () => { swr.invalidate(); if (refreshing) queuedRefresh = true; }, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
+    bind, suspend, refresh, invalidate: () => { cancelRetry(); swr.invalidate(); if (refreshing) queuedRefresh = true; }, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
     layoutHub: () => admitted && (supportsLayout || Number.isFinite(since)) && lane?.current() ? hubId : undefined, observationHub: () => lane?.current() ? observationHub : undefined,
     promote, activityAt, serverManagedOrder: () => serverManaged,
     acceptLayout(value: unknown, expectedHub: string, activity?: unknown) {
@@ -670,7 +729,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     hydrateSnapshot(snapshot: RemoteProjectCatalogSnapshot, options?: { live?: boolean; fresh?: boolean }): boolean {
       const live = options?.live === true;
       if (!applyHydration(snapshot, live)) return false;
-      if (live && options?.fresh) swr.markFresh();
+      if (live && options?.fresh && hasLiveSummaries()) swr.markFresh();
       changed('catalog');
       return true;
     },

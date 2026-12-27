@@ -381,6 +381,18 @@ describe('desktop-sidebar-remote grouping, task projection, and search filtering
     expect(byHost[0]!.projects.map(p => p.entry.project.id)).toEqual(['proj-ml']);
   });
 
+  it('retains tasks, pins and unread state without timing a stale remote run', () => {
+    const tasks = projectRemoteTaskItems({
+      supported: true, entries, searchQuery: '',
+      stateFor: entry => ({ ...stateFor(entry), summary: { ...summaryA, stale: true } }),
+    });
+    const task = tasks.find(t => t.session.id === 's-busy');
+    expect(task?.running).toBe(false);
+    expect(task?.runStartedAt).toBeUndefined();
+    expect(tasks.find(t => t.session.id === 's-unread')?.unread).toBe(true);
+    expect(tasks.find(t => t.session.id === 's-pinned')?.pinned).toBe(true);
+  });
+
   it('projects remote active sessions for Tasks view sorted by activity with host badge and search filter', () => {
     const tasks = projectRemoteTaskItems({
       supported: true,

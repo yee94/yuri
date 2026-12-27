@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, signal, untracked } from 'nsh';
+import { cleanup, colorScheme, computed, effect, lifecycle, signal, untracked } from 'nsh';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -15,7 +15,7 @@ import type { HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { Point } from 'nsh';
 import { nativeAppearance } from './appearance';
 import { nativeWebThemeForVariant } from './appearance-core';
-import { useDesktopWindowActions } from './desktop-state';
+import { useDesktopWindowActions, useDesktopWindowState } from './desktop-state';
 import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
 import { subscribeDesktopPrimaryModifier } from './desktop-shortcuts';
 import { resolveDesktopSessionHoverModel } from './desktop-session-hover-core';
@@ -315,7 +315,7 @@ function extractSummarySessionFlags(summary: RemoteHostSummaries | undefined, on
   const pinnedSessionIds = new Set<string>(summary?.pinnedSessionIds ?? []);
   const runStartedAtBySessionId = new Map<string, number>();
   if (!summary) return { runningSessionIds, unreadSessionIds, pinnedSessionIds, runStartedAtBySessionId };
-  if (online) {
+  if (online && !summary.stale) {
     for (const dir of summary.directories) {
       for (const session of dir.sessions) {
         const status = record(record(record(session.metadata).yuri).sessionStatus);
@@ -667,6 +667,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     catalog.invalidate();
     if (hostLane.current()) scheduleRefresh.run();
   };
+
+  const desktopWindow = useDesktopWindowState();
+  let wasFocused = false;
+  effect(() => {
+    const focused = desktopWindow.windowFocused() && lifecycle() === 'active';
+    if (focused && !wasFocused && catalog.observationHub()) scheduleRefresh.run();
+    wasFocused = focused;
+  });
 
   createRuntimeEvent(
     {

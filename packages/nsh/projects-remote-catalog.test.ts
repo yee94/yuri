@@ -165,6 +165,112 @@ test('rejects mismatched summary receipts and recovers with full reads from a le
   expect(paths).toEqual(['/summaries', `/summaries?summaryTag=${tag}`, '/summaries', '/summaries']);
 });
 
+test('recovers a missed idle summary without another event or rereading healthy hosts and directories', async () => {
+  vi.useFakeTimers();
+  const catalog = createRemoteProjectCatalog(() => {});
+  const reads: string[] = [];
+  const readPage = vi.fn(async () => []);
+  const readCatalog = vi.fn(async () => payload([host('a'), host('b')], [project('a', 'one'), project('b', 'two')]));
+  let finished = false;
+  try {
+    catalog.bind({ current: () => true, readCatalog, readPage, readTaskIndex: async () => { throw Error('unexpected fallback'); },
+      readSummary: async t => {
+        reads.push(t.hostId);
+        if (t.hostId === 'a' && finished && reads.filter(id => id === 'a').length === 2) throw { status: 503 };
+        const type = t.hostId === 'a' && finished ? 'idle' : 'busy';
+        return { hostId: t.hostId, stale: false, pinnedSessionIds: [], directories: [{ directory: '/repo', lastSyncedAt: 1,
+          sessions: [{ ...session('same', '/repo', 10), metadata: { yuri: { sessionStatus: { type, changedAt: 10 } } } }],
+        }] };
+      },
+    });
+    await catalog.refresh(false);
+    const state = (i: number) => catalog.projectState(catalog.entries()[i]!.key);
+    const expectStatus = (i: number, type: string) => expect(state(i).summary).toMatchObject({
+      stale: false, directories: [{ sessions: [{ metadata: { yuri: { sessionStatus: { type } } } }] }],
+    });
+    expectStatus(0, 'busy');
+    finished = true;
+    catalog.invalidate();
+    await catalog.refresh(false);
+    expect(state(0).taskRows.map(row => row.id)).toEqual(['same']);
+    expect(state(0).summary?.stale).toBe(true);
+    const healthy = state(1).summary;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expectStatus(0, 'idle');
+    expectStatus(1, 'busy');
+    expect(state(1).summary).toBe(healthy);
+    await catalog.refresh(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads).toEqual(['a', 'b', 'a', 'b', 'a']);
+    expect(readCatalog).toHaveBeenCalledTimes(2);
+    expect(readPage).toHaveBeenCalledTimes(4);
+  } finally { catalog.suspend(); vi.useRealTimers(); }
+});
+
+test('a new event supersedes the pending summary retry before the debounced catalog refresh', async () => {
+  vi.useFakeTimers();
+  const catalog = createRemoteProjectCatalog(() => {});
+  const readCatalog = vi.fn(async () => payload([host('a')], [project('a', 'one')]));
+  const readSummary = vi.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValue({ hostId: 'a', stale: false, directories: [] });
+  try {
+    catalog.bind({ current: () => true, readCatalog, readSummary, readPage: async (_t, p) => p.startsWith('/api/git/') ? [] : page([]) });
+    await catalog.refresh(false);
+    await vi.advanceTimersByTimeAsync(450);
+    catalog.invalidate();
+    await vi.advanceTimersByTimeAsync(150);
+    await catalog.refresh(false);
+    expect(readCatalog).toHaveBeenCalledTimes(2);
+    expect(readSummary).toHaveBeenCalledTimes(2);
+  } finally { catalog.suspend(); vi.useRealTimers(); }
+});
+
+test('failed summaries remain refreshable and stop retrying after two attempts or suspension', async () => {
+  vi.useFakeTimers();
+  const catalog = createRemoteProjectCatalog(() => {});
+  const readSummary = vi.fn(async () => { throw { status: 503 }; });
+  const lane = { current: () => true, readCatalog: async () => payload([host('a')], [project('a', 'one')]),
+    readPage: async (_: unknown, path: string) => path.startsWith('/api/git/') ? [] : page([]), readSummary };
+  try {
+    catalog.bind(lane);
+    await catalog.refresh(false);
+    await catalog.refresh(false);
+    expect(readSummary).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readSummary).toHaveBeenCalledTimes(4);
+    await catalog.refresh(false);
+    catalog.suspend();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readSummary).toHaveBeenCalledTimes(5);
+  } finally { catalog.suspend(); vi.useRealTimers(); }
+});
+
+test('a fresh cache timestamp cannot validate a failed summary or let a retired retry overwrite a new lease', async () => {
+  vi.useFakeTimers();
+  const catalog = createRemoteProjectCatalog(() => {});
+  const summary = (id: string) => ({ hostId: 'a', stale: false, pinnedSessionIds: [], directories: [
+    { directory: '/repo', lastSyncedAt: 1, sessions: [session(id, '/repo', 10)] },
+  ] });
+  const lane = { current: () => true, readCatalog: async () => payload([host('a')], [project('a', 'one')]), readPage: async () => [] };
+  let resolve!: (value: unknown) => void;
+  const pending = new Promise<unknown>(done => { resolve = done; });
+  const readSummary = vi.fn().mockResolvedValueOnce(summary('old')).mockRejectedValueOnce({ status: 503 }).mockReturnValueOnce(pending);
+  try {
+    catalog.bind({ ...lane, cacheKey: 'old', readSummary });
+    await catalog.refresh(false);
+    await catalog.refresh();
+    const snapshot = catalog.exportSnapshot()!;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(readSummary).toHaveBeenCalledTimes(3);
+    const recovered = vi.fn(async () => summary('current'));
+    catalog.bind({ ...lane, cacheKey: 'current', seed: { snapshot, live: true, fresh: true }, readSummary: recovered });
+    await catalog.refresh(false);
+    resolve(summary('late'));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(recovered).toHaveBeenCalledOnce();
+    expect(catalog.projectState(catalog.entries()[0]!.key).rows.map(row => row.id)).toEqual(['current']);
+  } finally { catalog.suspend(); vi.useRealTimers(); }
+});
+
 test('returning to the same Hub keeps the loaded rows and skips a fresh catalog read', async () => {
   const catalog = createRemoteProjectCatalog(() => {});
   const readCatalog = vi.fn(async () => payload([host('a')], [project('a', 'solo')]));
