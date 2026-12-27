@@ -1,6 +1,6 @@
 import { assertFixtureRequestScope, createHost as createChatHost } from './host.js';
 
-export function createHost(player) {
+export function createHost(_options, player) {
   const host = createChatHost();
   const directory = '/workspace/project';
   const children = {

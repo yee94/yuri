@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -78,6 +78,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       let remoteTitleReads = 0;
       let serverPinnedSessionIds = pinnedSessions ? ['ses_pin_yuri', 'ses_pin_tools'] : [];
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
+      const remoteChildren = ${options?.remoteWork === true} ? Array.from({ length: 7 }, (_, i) => ({
+        id: 'worker_' + i, parentID: remoteSession.id, title: 'Remote task ' + i, directory: '/remote/checkout',
+      })) : [];
+      let remoteBtwCalls = 0;
       const remoteRecovery = ${options?.remoteRecovery === true};
       const mixedTaskOrder = remoteRecovery || ${options?.mixedTaskOrder === true};
       const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
@@ -260,9 +264,30 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               return { status: 403, body: {} };
             }
             const path = input.path;
+            if (remoteChildren.length) {
+              if (path === '/api/session/active') return { status: 200, body: { data: Object.fromEntries([remoteSession, ...remoteChildren].map(s => [s.id, { type: 'running' }])) } };
+              if (path.startsWith('/api/session?') && path.includes('parentID=')) return { status: 200, body: { data: path.includes('parentID=ses_remote') ? remoteChildren : [] } };
+              const child = remoteChildren.find(s => path.split(/[/?]/)[3] === s.id);
+              if (child && path.includes('/message?') && path.includes('directory=%2Fremote%2Fcheckout')) return { status: 200, body: { complete: true, data: [
+                { id: 'child-answer', type: 'assistant', content: [{ type: 'text', text: 'Reply from the remote checkout' }] },
+              ] } };
+              if (child) return { status: 200, body: { data: child } };
+            }
+            if (remoteRecovery && path === '/api/session/active') return { status: 200, body: { data: remoteFinished ? {} : { ses_remote: { type: 'running' } } } };
+            if (path === '/api/session/ses_remote/generate' && input.method === 'POST') {
+              const prompt = input.body.prompt;
+              if (++remoteBtwCalls === 1 && prompt.endsWith('Is the task still running?')) return { status: 200, body: { data: { text: 'Remote answer' } } };
+              if (remoteBtwCalls === 2 && prompt.includes('Remote answer') && prompt.endsWith('What remains?')) return { status: 200, body: { data: { text: 'Remote follow-up' } } };
+              return { status: 400, body: {} };
+            }
             if (path === '/api/voice/settings') return { status: 200, body: { sttProvider: 'volcengine', dictationEnabled: true, configured: true, voiceProvider: 'volcengine', showMessageTTSButtons: true, ttsInputMode: 'sanitized' } };
             if (path.startsWith('/api/session/ses_remote/message')) return { status: 200, body: { complete: true, data: [
-              { id: 'remote-msg', type: 'assistant', parentID: 'remote-user', finish: 'stop', content: [{ type: 'text', text: 'Remote needle' }] },
+              { id: 'remote-msg', type: 'assistant', parentID: 'remote-user', finish: 'stop', content: [
+                { type: 'text', text: 'Remote needle' },
+                ...remoteChildren.slice(0, 2).map((child, index) => ({ type: 'tool', id: 'task-' + index, name: 'task', state: {
+                  status: index ? 'completed' : 'running', input: { description: child.title, subagent_type: 'general' }, metadata: { sessionId: child.id },
+                } })),
+              ] },
               { id: 'remote-user', type: 'user', text: 'Remote question' },
             ] } };
             if (path.startsWith('/api/yuri/content-search?')) return { status: 200, body: { hits: [{ sessionID: 'ses_remote', messageID: 'remote-msg', directory: remoteSession.directory, title: remoteSession.title, snippet: 'Remote needle', role: 'assistant', createdAt: 12 }] } };
@@ -2289,6 +2314,47 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitUntil(() => app.value("id:desktop-composer-input") === "Run the regression tests");
       expect(app.shows("id:desktop-next-prompt-key")).toBe(false);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test.each(['macos', 'windows'] as const)('remote BTW opens a side chat and keeps follow-ups on the same host during a running turn on %s', platform => {
+    const editor = platform === 'macos' ? 'id:desktop-composer-editor' : 'id:desktop-composer-input';
+    runDesktopSmoke(`
+      await app.setViewport(1180, 680);
+      const row = 'id:desktop-remote-session-remote-project-ses_remote';
+      await app.waitFor(row);
+      await app.press(row);
+      await app.waitFor('${editor}');
+      await app.waitFor('id:desktop-composer-stop');
+      await app.type('${editor}', '/btw Is the task still running?');
+      await app.press('id:desktop-composer-send');
+      await app.waitFor('id:desktop-btw-panel');
+      await app.waitFor('Remote answer');
+      expect(app.texts().filter(t => /Unavailable|不可用/i.test(t))).toEqual([]);
+      expect(app.value('${editor}')).toBe('');
+      await app.type('id:desktop-btw-input', 'What remains?');
+      await app.press('id:desktop-btw-send');
+      await app.waitFor('Remote follow-up');
+      expect(app.shows('id:desktop-composer-stop')).toBe(true);
+    `, { remoteRecovery: true, platform });
+  }, 60_000);
+
+  test('remote background capsule lists six live children, excludes the foreground tool and opens the correct checkout', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1180, 680);
+      const row = 'id:desktop-remote-session-remote-project-ses_remote';
+      await app.waitFor(row);
+      await app.press(row);
+      await app.waitFor('Remote needle');
+      await app.waitFor('id:desktop-composer-stop');
+      await app.waitFor('id:chat-background-work', { timeout: 3000 });
+      await app.waitFor('label:6 background task(s) running');
+      await app.press('id:chat-background-work');
+      await app.waitFor('id:chat-background-work-popover');
+      expect(app.shows('id:background-subagent-worker_0')).toBe(false);
+      for (let i = 1; i <= 6; i++) await app.waitFor('id:background-subagent-worker_' + i);
+      await app.press('id:background-subagent-worker_6');
+      await app.waitFor('Reply from the remote checkout');
+    `, { remoteWork: true, remoteRecovery: true, platform: 'macos' });
   }, 60_000);
 
   test('desktop Goal controls follow the remote project and preserve the draft', () => {

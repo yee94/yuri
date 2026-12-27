@@ -72,6 +72,14 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === '/api/hosts/legacy-host/summaries') return json({ legacy: req.headers['x-yuri-target-instance'] === 'fixture-instance'
     && req.headers['x-yuri-target-scope-generation'] === undefined });
+  if (url.pathname === '/api/hosts/fixture-host/api/session/side/generate') {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const verified = req.method === 'POST' && !url.search && req.headers.authorization === `Bearer ${credential}`
+      && req.headers['x-yuri-target-instance'] === 'fixture-instance' && req.headers['x-yuri-target-scope-generation'] === 'fixture-scope'
+      && JSON.parse(Buffer.concat(chunks).toString()).prompt === 'Question';
+    return verified ? json({ data: { text: 'Remote answer' } }) : json({ error: 'invalid_side_request' }, 409);
+  }
   if (url.pathname === '/api/hosts/fixture-host/api/session') {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -418,6 +426,8 @@ final class ProbeProtocol: URLProtocol {
             let args: [String: Any] = ["expectedHost": scope, "remoteTarget": target, "path": "/api/session?directory=%2Fremote", "method": "POST", "body": ["title": "remote"]]
             let response = try await call("runtime.remoteRequest", args) as? [String: Any]
             try require(response?["status"] as? Int == 200 && (response?["body"] as? [String: Bool])?["verified"] == true, "Remote wire mismatch: \\(label)")
+            let side = try await call("runtime.remoteRequest", args.merging(["path": "/api/session/side/generate", "body": ["prompt": "Question"]]) { _, new in new }) as? [String: Any]
+            try require((side?["body"] as? [String: [String: String]])?["data"]?["text"] == "Remote answer", "Remote BTW mismatch: \\(label)")
             let upload = try await bridge.uploadStagedAttachment(lease, target, Data("remote attachment".utf8), "附件 #.txt", "text/plain")
             try require((upload["uri"] as? String)?.removingPercentEncoding == "file:///fixture/附件 #.txt", "Remote upload did not return its Host URI")
             for field in ["hubId", "instanceId", "scopeGeneration"] {

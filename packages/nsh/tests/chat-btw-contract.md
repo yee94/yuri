@@ -4,7 +4,7 @@
 
 ## main 接口与 NavPage 路由合同
 
-- 在实际 Chat scope 通过独立 `btwOperations = createPageOperations(btwRouteActive)` 创建 `createNativeBtwOwner({ runtime, sessionID, directory }, current)`。`btwRouteActive` 允许栈顶为所属 `chat` 路由或其推入的 `{ kind: 'btw', source: props.route }` 路由，确保推入 BTW 新页后 owner 与在途生成请求继续持有 authority，不因 `chat` 不在栈顶而立刻失活或退休；离开主会话/切到其他二级页/Host lease 替换/断连均会立刻失活并清理。
+- `chat-overlay-coordinator.ts` 为侧聊创建独立的 `createPageOperations(btwRouteActive, target.remote)`，将该操作的 `request` 交给 `createNativeBtwOwner`。主会话或其 BTW 页面在栈顶时，侧聊可继续生成。离开这两个页面、替换 Host 租约或断连时清理。
 - BTW 使用独立原生二级页面 `NativeBtwPage`（`<NavPage testID="chat-btw-page" title={t('chat.btw.title')} headerBackTitle="" hidesBottomBarWhenPushed overlayContent>`），通过 `NavStack` 推入 `kind: 'btw'` 路由，对齐移动 WebView `MobileBtwPage`。页面不包裹 `NativeSheet`，也没有手写标题栏或右上角 `close` 按钮，统一由系统导航栏返回键与侧滑返回关闭；Android 通过 `androidNavigationHeaderTopInset()` 对齐顶部内容留白。
 - `retainedChatRoute()` 在栈顶为 `btw` 路由时返回所属 `chat` 路由（与 `context-usage` 一致），保持主会话状态温存而不重建。
 - 纯 router 将解析出的 `{ question: string }` 交给 `acceptBtwIntent(owner, intent, hasReferences)`。必须在主 send flight、selection flush、queue/history/draft admission 之前调用；queued-only/assistant/shell 的命令范围归 router。
@@ -35,6 +35,6 @@
 
 Web 机制是完整响应非流式：12 条已完成 side turns 拼入 prompt、展示最多 50 条、loading 到最终 Markdown。cancel 结算当前 turn，可原位 retry；close 清历史/side draft。unknown、无 data、无 text、空 text、网络失败都为 failed，可重试。没有 session create/chat.send/session.command/PUT/history 写入或新后端。
 
-NSH 只对 `POST /api/session/:sessionID/generate` 取消 JS 桥和原生传输的固定回复时限。Relay 建连、隧道失联和 Host 切换仍由原有连接及租约机制处理。
+NSH 和 Gateway 对 `POST /api/session/:sessionID/generate` 及其单层 `/api/hosts/:hostId` 代理路径使用相同的生成等待规则，不设固定回复时限。Relay 建连、隧道失联和 Host 切换仍由原有连接及租约机制处理。
 
 现有 `bindRequest`/Swift runtime.request 没有公开 AbortSignal/cancel。close/cancel/retire 只能 local abort：精确 request object 立即失权，迟到成功/失败不发布；**不能宣称取消远端模型费用或物理 HTTP**。同 owner 最多一条有发布权请求；取消后重试时原生旧 HTTP 可能仍运行。

@@ -28,6 +28,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeConversationMessageText, NativeMessageText } from './message-text';
 import type { ChatTarget } from './model';
+import { sameRuntimeScope } from './runtime-scope';
 import { parseLoopbackHttpUrl } from './desktop-browser-url';
 import { useDesktopWindowActions } from './desktop-state';
 import { app } from './state';
@@ -93,7 +94,8 @@ function DesktopBtwTurnRow(props: {
           <NativeConversationMessageText
             markdown={nativeBtwQuestion(turn())}
             selectable
-            links="open"
+            links={props.onOpenLink ? 'report' : 'open'}
+            onLinkPress={e => props.onOpenLink?.(e.url)}
             style={nativeChatTextStyle('user')}
             styles={nativeTranscriptMarkdownStyles('user')}
             codeBlockActions={[{ id: 'copy' }]}
@@ -211,9 +213,8 @@ function DesktopBtwTurnRow(props: {
 export function DesktopBtwTabContent(props: {
   tab: Extract<DesktopContextTab, { kind: 'btw' }>;
   active: () => boolean;
-  onOpenFile?: (path: string, directory: string) => void;
 }) {
-  const { desktopOpenBrowserTab, desktopState } = useDesktopWindowActions();
+  const { desktopOpenBrowserTab, desktopOpenFileAtLocation } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const win = useDesktopWindowState();
   let scrollRef: ScrollRef | undefined;
@@ -222,14 +223,14 @@ export function DesktopBtwTabContent(props: {
 
   const entry = computed<DesktopBtwEntry | null>(() => {
     const runtime = app.runtimeScope();
-    const existing = getDesktopBtwEntry(props.tab.sessionId, win.windowId);
-    if (existing) return existing;
-    if (!runtime) return null;
+    const { sessionId, directory, remote } = props.tab;
+    const existing = getDesktopBtwEntry(sessionId, win.windowId, remote);
+    if (!runtime || !existing) return null;
+    if (sameRuntimeScope(existing.runtime, runtime) && existing.remote?.scopeGeneration === remote?.scopeGeneration && existing.directory === directory) return existing;
     return untracked(() =>
       getOrCreateDesktopBtwEntry({
         windowId: win.windowId,
-        sessionId: props.tab.sessionId,
-        directory: props.tab.directory,
+        sessionId, directory, remote,
         runtime,
       }),
     );
@@ -305,15 +306,15 @@ export function DesktopBtwTabContent(props: {
 
   const handleOpenLink = (href: string) => {
     const scope = untracked(app.runtimeScope);
-    if (!scope) return;
-    const activeRemote = untracked(desktopState.activeChat)?.remote;
+    if (!scope || !props.active() || !untracked(entry)?.owner.isCurrent()) return;
+    const { remote } = props.tab;
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
       desktopOpenBrowserTab(
         props.tab.directory,
         t('contextPanel.mode.browser'),
         loopback.href,
-        activeRemote,
+        remote,
       );
       return;
     }
@@ -322,11 +323,15 @@ export function DesktopBtwTabContent(props: {
       id: props.tab.sessionId,
       title: props.tab.title,
       directory: props.tab.directory,
-      ...(activeRemote ? { remote: activeRemote } : {}),
+      remote,
     };
     const link = nativeMarkdownLink(href, target, scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
-    else if (link?.kind === 'file') props.onOpenFile?.(link.path, props.tab.directory);
+    else if (link?.kind === 'remoteMedia') desktopOpenFileAtLocation({ path: link.path, directory: link.directory, remote: link.target });
+    else if (link?.kind === 'file') desktopOpenFileAtLocation({
+      path: link.path, directory: target.directory, remote,
+      line: link.line === undefined ? undefined : Math.max(0, link.line - 1),
+    });
   };
 
   const emptySendFill = () => (p().dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.10)');

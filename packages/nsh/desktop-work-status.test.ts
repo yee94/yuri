@@ -349,6 +349,8 @@ function renderWorkStatus(options: {
     for (const s of allSubs) s.clear();
     return expand(
       exports.DesktopWorkStatusPanel!({
+        sessionWork: () => ({ executing: new Set(), identities: new Map(), shells: shells() }),
+        onOpenChat: () => {},
         target: {
           kind: 'session',
           id: options.sessionId ?? 'ses_1',

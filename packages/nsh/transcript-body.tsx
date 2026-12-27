@@ -231,7 +231,7 @@ function GroupRow(props: { node: GroupNode; body: BodyProps }) {
     if (!isAgents()) return [];
     const byID = new Map<string, { id: string; seed?: string; busy: boolean }>();
     for (const part of props.node.parts) {
-      const d = nativeToolDetails(part.source), id = d.sessionID || part.key, busy = !['error', 'failed'].includes(d.status) && (d.active || !props.body.target.remote && !!d.sessionID && props.body.childExecuting?.(d.sessionID) === true), known = byID.get(id);
+      const d = nativeToolDetails(part.source), id = d.sessionID || part.key, busy = !['error', 'failed'].includes(d.status) && (d.active || !!d.sessionID && props.body.childExecuting?.(d.sessionID) === true), known = byID.get(id);
       if (known) known.busy ||= busy; else byID.set(id, { id, seed: d.sessionID || d.agent, busy });
     }
     return [...byID.values()];

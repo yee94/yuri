@@ -5,7 +5,7 @@
 import { guard, sleep } from 'radashi';
 import { Effect } from 'effect';
 import type { NativeEngineService } from '../../core/native-engine.ts';
-import { isAllowedWsPath } from '../../core/router.ts';
+import { isAllowedWsPath, isSessionGenerateRequest } from '../../core/router.ts';
 import { hasCrlf } from '../auth/security.ts';
 import { createVideoFlow, isDependentVideoStream } from '../ops/remote-desktop-video.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
@@ -189,6 +189,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
         headers,
         ...(body !== undefined ? { body } : {}),
         ...(isStreamBody ? { duplex: 'half' } : {}),
+        ...(isSessionGenerateRequest(method, request.path) ? { timeout: false } : {}),
         signal: stream.abort.signal,
         redirect: 'manual',
       } as RequestInit);

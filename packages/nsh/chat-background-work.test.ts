@@ -666,7 +666,8 @@ describe('chat-background-work PC design', () => {
     expect(chatSource).toContain('desktopOpenSubagentTab(scoped);');
 
     const workStatusSource = readFileSync(path.join(root, 'desktop-work-status.tsx'), 'utf8');
-    expect(workStatusSource).toContain('desktopOpenSubagentTab({');
+    expect(workStatusSource).toContain('props.onOpenChat({');
+    expect(chatSource).toContain('onOpenChat={openSubagentTarget}');
 
     const workbenchSource = readFileSync(path.join(root, 'desktop-workbench.tsx'), 'utf8');
     expect(workbenchSource).toContain('<DesktopChatTabContent');

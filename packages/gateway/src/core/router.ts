@@ -104,7 +104,7 @@ export function isSsePath(pathname: string): boolean {
 }
 
 export function isSessionGenerateRequest(method: string, pathname: string): boolean {
-  return method === 'POST' && /^\/api\/session\/[^/]+\/generate$/.test(pathname);
+  return method === 'POST' && /^(?:\/api\/hosts\/[^/]+)?\/api\/session\/[^/]+\/generate$/.test(pathname);
 }
 
 const PREVIEW_PROXY_WS_PATH = /^\/api\/preview\/proxy\/[^/]+(?:\/.*)?$/;

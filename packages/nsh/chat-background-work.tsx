@@ -300,6 +300,7 @@ function sameDesktopDisplay(a: DesktopPillSnapshot, b: DesktopPillSnapshot): boo
 }
 
 export function NativeChatBackgroundWork(props: {
+  sessionWork?: () => ReturnType<typeof sessionWork>;
   remote?: ChatTarget['remote'];
   remoteShells?: () => readonly WorkShell[];
   sessionID?: string;
@@ -313,25 +314,24 @@ export function NativeChatBackgroundWork(props: {
   onNotify?: (title: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
   const desktop = platform?.desktop === true;
+  const snapshot = () => props.sessionWork ? props.sessionWork() : props.remote ? undefined : sessionWork();
   const open = signal(false), settled = signal<ReadonlySet<string>>(new Set());
   const candidates = computed(() => {
     if (props.work) return { isLive: false, agents: [] as WorkAgent[], shells: [] as WorkShell[] };
     const isLive = props.active && isBackgroundWorkLifecycleActive(desktop);
-    if (props.remote) {
-      const blocking = new Set((props.messages?.() ?? []).flatMap(m => messageWork(m).blockingShells));
-      const shells = isLive ? props.remoteShells?.() ?? [] : [];
-      return { isLive, agents: [] as WorkAgent[], shells: shells.filter(s => s.sessionID === props.sessionID && !blocking.has(s.id)) };
-    }
-    const { executing, identities, shells } = sessionWork();
-    if (!isLive || (!executing.size && !shells.length && ![...settled()].some(k => k.startsWith('agent:')))) {
+    const work = isLive ? snapshot() : undefined;
+    const shells = isLive ? props.remoteShells?.() ?? work?.shells ?? [] : [];
+    const executing = work?.executing;
+    if (!isLive || (!executing?.size && !shells.length && ![...settled()].some(k => k.startsWith('agent:')))) {
       return { isLive, agents: [] as WorkAgent[], shells: [] as WorkShell[] };
     }
     const sid = props.sessionID ?? '';
-    const children = [...identities.values()].filter(r => r.parentID === sid), tasks: Array<ReturnType<typeof projectTranscriptSubagents>[number]> = [], blockingShells = new Set<string>();
+    const children = work ? [...work.identities.values()].filter(r => r.parentID === sid) : [];
+    const tasks: Array<ReturnType<typeof projectTranscriptSubagents>[number]> = [], blockingShells = new Set<string>();
     for (const m of props.messages?.() ?? []) { const w = messageWork(m); tasks.push(...w.tasks); for (const id of w.blockingShells) blockingShells.add(id); }
     return {
       isLive: true,
-      agents: mergeWorkStatusSubagents(tasks, children.map(c => ({ ...c, busy: executing.has(c.id) })), executing),
+      agents: mergeWorkStatusSubagents(tasks, children.map(c => ({ ...c, busy: executing?.has(c.id) === true })), executing),
       shells: shells.filter(s => s.sessionID === sid && !blockingShells.has(s.id)),
     };
   });
@@ -404,6 +404,13 @@ export function NativeChatBackgroundWork(props: {
   });
   const sheetHeight = () => contentSheetDetentFraction(76 + 48 * count() + (agents().length && shells().length ? 52 : 26), windowSize().height, safeArea().bottom, platform.os, { min: .24, max: .65 });
   const labelFor = (v: string) => v.trim() || t('chat.workStatus.subagent.untitled');
+  const openAgent = (agent: WorkAgent) => {
+    const id = agent.sessionID;
+    if (!id || !props.active) return;
+    const row = props.work ? props.work.childByID().get(id) : snapshot()?.identities.get(id);
+    open.set(false);
+    props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent.label), directory: row?.directory || props.directory, ...(props.remote ? { remote: props.remote } : {}) });
+  };
   const shellFace = (size: number) => <View class="items-center justify-center rounded-sm bg-muted" style={{ width: size, height: size }}><Icon name="terminal" size={size <= 24 ? 14 : 16} /></View>;
 
   if (desktop) {
@@ -630,18 +637,7 @@ export function NativeChatBackgroundWork(props: {
                           }}
                           hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                           activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                          onPress={() => {
-                            const id = agent().sessionID;
-                            if (!id || !props.active) return;
-                            const row = sessionWork().identities.get(id);
-                            open.set(false);
-                            props.onOpenChat({
-                              kind: 'session',
-                              id,
-                              title: row?.title || labelFor(agent().label),
-                              directory: row?.directory || props.directory,
-                            });
-                          }}
+                          onPress={() => openAgent(agent())}
                         >
                           <NativeAgentAvatar name={agent().seed} size={20} radius={5} />
                           <Text
@@ -764,7 +760,7 @@ export function NativeChatBackgroundWork(props: {
       <Scroll class="flex-1" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>
         <If when={agents().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.subagents')}</Text>
-          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class={`min-h-12 flex-row items-center gap-3 px-4 ${mobilePressClass('row')}`} accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => { const id = agent().sessionID; if (!id || !props.active) return; const row = props.work?.childByID().get(id) ?? sessionWork().identities.get(id); open.set(false); props.onOpenChat({ kind: 'session', id, title: row?.title || labelFor(agent().label), directory: row?.directory || props.directory }); }}><NativeAgentAvatar name={agent().seed} size={28} radius={6} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
+          <Each of={agents()} key={a => a.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class={`min-h-12 flex-row items-center gap-3 px-4 ${mobilePressClass('row')}`} accessibilityLabel={labelFor(agent().label)} disabled={!agent().sessionID} onPress={() => openAgent(agent())}><NativeAgentAvatar name={agent().seed} size={28} radius={6} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{labelFor(agent().label)}</Text><If when={!!agent().sessionID}><Icon name="arrow-right-s" size={16} /></If></Button>}</Each>
         </If>
         <If when={shells().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.shells')}</Text>

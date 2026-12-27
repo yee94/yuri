@@ -45,6 +45,7 @@ import { buildSessionWorkspaceMetadataPatch } from '../ui/src/lib/workspacePaths
 import { createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { createProjectsUnread } from './projects-unread';
 import { createSessionWork, emptySessionWork } from './session-work';
+import { acquireRemoteSessionWork } from './remote-session-work';
 import { indexSessionCheckouts, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { language, t } from './i18n';
 const contactLanguage = () => {
@@ -1033,7 +1034,16 @@ export function createChat(target: ChatTarget, dependencies: {
   const chatRuntimeReady = () => (boundRuntime ? (boundRuntime.ready ? boundRuntime.ready() : Boolean(boundRuntime.runtimeScope())) : runtimeReady());
   const chatSwitching = () => (boundRuntime ? false : switching);
   const chatOnline = () => (boundRuntime ? boundRuntime.online() : singletonApp.online());
-  const chatSessionWork = () => (boundRuntime ? boundRuntime.sessionWork() : singletonSessionWork());
+  const peerWork = remote ? signal<ReturnType<typeof acquireRemoteSessionWork> | null>(null) : undefined;
+  const chatSessionWork = () => peerWork ? peerWork()?.snapshot() ?? emptySessionWork : (boundRuntime ? boundRuntime.sessionWork() : singletonSessionWork());
+  const scopedChatTarget = (destination: ChatTarget): ChatTarget => {
+    if (destination.kind !== 'session') return destination;
+    const child = chatSessionWork().identities.get(destination.id);
+    const resolved = child?.parentID === target.id
+      ? { ...destination, directory: child.directory, title: child.title || destination.title }
+      : destination;
+    return remote ? { ...resolved, remote, remoteProject: target.remoteProject && { ...target.remoteProject, directory: resolved.directory } } : resolved;
+  };
   const chatSubscribeEvents = (handler: RuntimeEventSubscriber) => (boundRuntime ? boundRuntime.subscribeEvents(handler) : subscribeRawRuntimeEvents(handler));
   const isTopChatOwner = () => (boundRuntime ? true : chatOwners().at(-1) === owner);
 
@@ -2010,7 +2020,8 @@ export function createChat(target: ChatTarget, dependencies: {
 
     const sessionStatusRead = !older && isSession && selected.includes('status') ? apply(async () => {
       try {
-        const value = activeFrom(await request('/api/session/active'), target.id);
+        const peer = peerWork && untracked(peerWork);
+        const value = peer ? (await peer.readActive(request)).has(target.id) : activeFrom(await request('/api/session/active'), target.id);
         if (valid() && statusAtStart === liveRevision) { idleConfirmed = !value; pub.busy.set(value); if (!value) pub.retry.set(null); else if (cacheKey) invalidateHistoryValidation(); }
       } catch (failure) { if (valid() && statusAtStart === liveRevision) { idleConfirmed = false; if (cacheKey) invalidateHistoryValidation(); } throw failure; }
     }) : Promise.resolve();
@@ -3009,6 +3020,8 @@ export function createChat(target: ChatTarget, dependencies: {
     if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); cancelTransientWork(); void durable.flush().catch(() => {}); return; }
     activation++;
     const lane = operationLane, ownerID = `chat-${owner}-${activation}`, useChatStream = !remote && isSession && mode !== null;
+    const peer = remote && lane.scope ? acquireRemoteSessionWork(lane.scope, remote) : null;
+    peerWork?.set(peer);
     nativeStreamReady = false; idleConfirmed = false;
     warmOpening = !!(retainedOpening || (isSession && messagesLoaded && historySWR.isFresh()));
     retainedOpening = false;
@@ -3094,6 +3107,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (startRelayOpening === loadOpening) startRelayOpening = undefined;
       if (activeRemoteUnread === remoteUnread) activeRemoteUnread = undefined;
       remoteUnread?.dispose(); remoteLease?.close(); stopRemoteObservation?.();
+      peerWork?.set(null); peer?.release();
       streamOwnerID = undefined;
       nativeStreamReady = false; resetAssistantQueue();
       void durable.flush().catch(() => {}); activation++; pub.streamState.set('inactive');
@@ -3144,7 +3158,7 @@ export function createChat(target: ChatTarget, dependencies: {
   if (!detached) cleanup(dispose);
 
   return {
-    ...pub, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
+    ...pub, sessionWork: chatSessionWork, scopedChatTarget, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
     compact, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment,
     editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, authorityRetired, rebuildOperationLane, goal, tasks,
     activityMaterialization, observeMessageCommits, observeSessionEvents, get messageScope() { priv.laneRevision(); return messageScope; },

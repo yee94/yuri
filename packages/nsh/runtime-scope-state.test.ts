@@ -266,6 +266,50 @@ it('uses the same remote authority for history, prompts, interrupt and content e
   expect(h.call.mock.calls.filter(([name, input]) => name === 'runtime.stream' && input.key === 'chat')).toHaveLength(0);
 });
 
+it('shares remote work by lease, merges child events during a read and never starts its own active poll', async () => {
+  const state = await import('./state'); await state.loadConnections(); state.runtimeLifecycle(); await ticks();
+  const { acquireRemoteSessionWork } = await import('./remote-session-work');
+  const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'remote', scopeGeneration: 'one' };
+  const fallback = handler;
+  handler = (path, method, body) => path === '/api/hosts' ? { supported: true, hubId: 'hub', hosts: [{
+    id: remote.hostId, instanceId: remote.instanceId, scopeGeneration: remote.scopeGeneration, state: 'connected', generation: 'wire',
+  }] } : fallback(path, method, body);
+  const reads: string[] = [];
+  remoteHandler = ({ path }) => {
+    reads.push(path);
+    if (path === '/api/session/child') return { data: { id: 'child', parentID: 'parent', title: 'Task', directory: '/remote/checkout' } };
+    if (path === '/api/session/parent') return { data: { id: 'parent', directory: '/remote' } };
+    throw new Error('Unexpected remote request');
+  };
+  const scope = state.app.runtimeScope()!;
+  const first = acquireRemoteSessionWork(scope, remote), second = acquireRemoteSessionWork(scope, remote);
+  const other = acquireRemoteSessionWork(scope, { ...remote, scopeGeneration: 'two' });
+  expect(first.snapshot).toBe(second.snapshot); expect(first.snapshot).not.toBe(other.snapshot);
+  const streams = h.call.mock.calls.filter(([name, input]) => name === 'runtime.stream' && input.path === '/api/global/event');
+  expect(streams).toHaveLength(1);
+  const { key, expectedHost } = streams[0]![1];
+  const emit = (frame: object) => { for (const cb of h.listeners.get('runtime.event') ?? []) cb({ key, expectedHost, ...frame }); };
+  const status = (type: string, created: number) => emit({ data: JSON.stringify({ type: 'yuri:host-event', properties: {
+    ...remote, generation: 'wire', directory: '/remote/checkout', payload: { type, created, properties: { sessionID: 'child' } },
+  } }) });
+  try {
+    emit({ type: 'reconnected' }); await ticks();
+    const pending = deferred<unknown>();
+    const startup = first.readActive(() => pending.promise);
+    status('session.execution.started', 10);
+    pending.resolve({ data: {} }); await startup; await ticks();
+    expect(second.snapshot().executing).toEqual(new Set(['child']));
+    expect(second.snapshot().running).toEqual(new Set(['child', 'parent']));
+    expect(other.snapshot().running.size).toBe(0);
+    await expect(first.readActive(async () => ({ data: [] }))).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(reads).toEqual(['/api/session/child', '/api/session/parent']);
+    expect(second.snapshot().identities.get('child')?.directory).toBe('/remote/checkout');
+    status('session.execution.succeeded', 20); status('session.execution.started', 15); await ticks();
+    expect(second.snapshot().running.size).toBe(0);
+  } finally { first.release(); second.release(); other.release(); }
+});
+
 it('rejects malformed remote chat identity without falling back to local requests', async () => {
   const state = await import('./state'); await state.loadConnections(); await ticks();
   const before = h.call.mock.calls.length;

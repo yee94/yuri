@@ -23,7 +23,8 @@ export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; ac
   const current = () => props.active && props.route.active();
   const speech = bindGlobalSpeechSurface({
     current,
-    scopeKey: () => `btw:${props.route.target.id}`,
+    remote: props.route.target.remote,
+    scopeKey: () => `btw:${props.route.owner.diagnosticID}:${props.route.target.id}`,
     operation: props.route.operation,
     title: () => props.route.target.title || 'Yuri',
     subtitle: () => 'Yuri',

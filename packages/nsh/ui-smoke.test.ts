@@ -137,7 +137,7 @@ test('settled turn Changes keeps its preview on failure, then opens historical d
 }, 60_000);
 
 test('detached work drives the project spinner, tool shimmer, footer hint, title sheet and grouped chat sheet from live status', () => {
-  runWithHost('tests/background-work-host.js', [
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/background-work-host.js', [
     'await app.waitFor("id:projects-indicator-ses_1-running");',
     'await app.press("text:Native conversation >> nth=0");',
     'await app.waitFor("text:Latest follow-up response");',
@@ -148,14 +148,15 @@ test('detached work drives the project spinner, tool shimmer, footer hint, title
     'expect(app.texts()).toContain("2 background task(s) running");',
     'await app.waitFor("label:2 background task(s) running");',
     // Title info sheet shares the same background source, showing both active subagent and background shell.
+    'await app.waitFor("id:chat-header-details");',
     'await app.press("id:chat-header-details");',
-    'await app.waitFor("id:chat-metadata-panel");',
+    'await app.waitFor("id:chat-metadata-close");',
     'await app.waitFor("id:chat-info-subagent-ses_child");',
     'await app.waitFor("id:chat-info-shell-sh_background");',
     'await app.press("id:chat-metadata-close");',
     'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
     'await app.press("id:chat-background-work");',
-    'await app.waitFor("id:chat-background-work-sheet");',
+    'await app.waitFor("id:background-subagent-ses_child");',
     'expect(app.shows("text:Subagents")).toBe(true);',
     'expect(app.shows("text:Background commands")).toBe(true);',
     'expect(app.shows("id:background-shell-sh_background")).toBe(true);',
@@ -173,7 +174,12 @@ test('detached work drives the project spinner, tool shimmer, footer hint, title
     'await app.back();',
     'await app.waitFor("text:Native conversation");',
     'expect(app.shows("id:projects-indicator-ses_1-running")).toBe(false);',
-  ]);
+  ], {}, { platform: 'android', width: 390, height: 844 });
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
 }, 60_000);
 
 test('confirmed subagent chat replaces the entire composer with its read-only execution footer', () => {
@@ -447,6 +453,28 @@ test('Android session composer enlarges the shared toolbar geometry at 320dp', (
     'await app.press("id:send");',
     'await app.waitFor("text:Message accepted by native transport");',
   ], {}, { platform: 'android', width: 320, height: 720 });
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
+}, 60_000);
+
+test('Android remote background work stays visible after closing session info and opens the child on the peer', () => {
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-remote-session-remote-project-existing-remote");',
+    'await app.press("id:projects-remote-session-remote-project-existing-remote");',
+    'await app.waitFor("id:history-background-activity-remote-answer");',
+    'await app.waitFor("id:chat-background-work");',
+    'await app.press("id:chat-header-details");',
+    'await app.waitFor("id:chat-info-subagent-peer-child");',
+    'await app.press("id:chat-metadata-close");',
+    'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
+    'await app.press("id:chat-background-work");',
+    'await app.waitFor("id:background-subagent-peer-child");',
+    'await app.press("id:background-subagent-peer-child");',
+    'await app.waitFor("Remote child reply");',
+  ], { backgroundWork: true }, { platform: 'android', width: 390, height: 844 });
   try {
     const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();

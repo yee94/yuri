@@ -13,7 +13,8 @@ import { editNativeReferences, insertNativeReference, type ScopedReferenceDocume
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { searchTranscriptRows, stepTranscriptSearchIndex } from './transcript-search';
 import { EMPTY_COMPOSER_QUOTES } from '../ui/src/stores/composerQuotes';
-import type { createNativeBtwOwner } from './chat-btw';
+import type { ChatBtwLifecycleDeps } from './chat-overlay-coordinator';
+import type { RemoteRuntimeTarget } from './runtime-scope';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import type { NativeChatTimelineProps } from './chat-timeline';
 import type { createChatModeAdapter } from './chat-mode';
@@ -53,27 +54,27 @@ function loadProductionModule<T>(code: string, modules: Record<string, unknown>)
 }
 
 /** Execute actual Chat controllers, event callbacks and JSX props; no app bootstrap, engine, Host or model. */
-function fixture({ immediateBtwPresentation = false } = {}) {
+function fixture({ immediateBtwPresentation = false, remote }: { immediateBtwPresentation?: boolean; remote?: RemoteRuntimeTarget } = {}) {
   const scope = { host: 'host', draft: 'session', directory: '/repo' };
   let document: ScopedReferenceDocument = { text: '', references: [], scope }, revision = 0;
   const route = { kind: 'chat' } as Record<string, unknown>, routes = signal<Array<Record<string, unknown>>>([route]), active = signal(true), lifecycle = signal('active');
   const runtime = signal<RuntimeScope | null>({ hostID: 'host', lease: 'lease-1' });
-  const requests: Array<{ runtime: RuntimeScope; path: string; method: string; body: unknown }> = [];
+  const requests: Array<{ runtime: RuntimeScope; path: string; method: string; body: unknown; remote?: RemoteRuntimeTarget }> = [];
   let reply: (path: string, method: string, body: unknown) => Promise<unknown> = async () => ({ data: { text: 'Mock answer' } });
-  const nativeRequest = (captured: RuntimeScope) => async (requestPath: string, method = 'GET', body?: unknown) => {
+  const nativeRequest = (captured: RuntimeScope, peer?: RemoteRuntimeTarget) => async (requestPath: string, method = 'GET', body?: unknown) => {
     if (!sameRuntimeScope(captured, runtime())) throw new Error('old lease');
-    requests.push({ runtime: captured, path: requestPath, method, body }); return reply(requestPath, method, body);
+    requests.push({ runtime: captured, path: requestPath, method, body, remote: peer }); return reply(requestPath, method, body);
   };
   let operation = { generation: 1, scope: runtime(), current: () => active() && lifecycle() === 'active' && routes().at(-1) === route, request: nativeRequest(runtime()!) };
   const operations = { operation: () => immediateBtwPresentation && !operation.current() ? null : operation, current: () => operation.current(), displayCurrent: () => active(), onRetire: () => {} };
-  const createPageOperations = (isActive: () => boolean = () => true) => {
+  const createPageOperations = (isActive: () => boolean = () => true, peer?: RemoteRuntimeTarget) => {
     let cached: (typeof operation) | undefined;
     let cachedGen = 0;
     const read = () => {
       if (!cached || cachedGen !== operation.generation) {
         cachedGen = operation.generation;
         const captured = operation;
-        cached = { ...captured, current: () => captured.generation === operation.generation && active() && lifecycle() === 'active' && isActive() };
+        cached = { ...captured, request: nativeRequest(captured.scope!, peer), current: () => captured.generation === operation.generation && active() && lifecycle() === 'active' && isActive() };
       }
       return cached;
     };
@@ -120,11 +121,11 @@ function fixture({ immediateBtwPresentation = false } = {}) {
     };
     return revision;
   };
-  const btwSource = ts.createSourceFile('chat-btw.tsx', readFileSync(path.join(root, 'chat-btw.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+  const btwSource = ts.createSourceFile('chat-overlay-coordinator.ts', overlaySource, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TS);
   const btwOwner = btwSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createNativeBtwOwner')!;
   const createNativeOwner = vi.fn(vm.runInNewContext(transpile(`(${btwOwner.getText(btwSource).replace(/^export /, '')})`), {
     signal: immediateBtwPresentation ? presentRevision : signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
-  }) as typeof createNativeBtwOwner);
+  }) as NonNullable<ChatBtwLifecycleDeps['createOwner']>);
   let keyboard: Parameters<typeof createNativeReferenceKeyboard>[0] | undefined;
   const scrollToEnd = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
   const sessionActions = { undo: vi.fn(async () => {}), redo: vi.fn(async () => {}), fork: vi.fn(async () => {}) };
@@ -150,7 +151,7 @@ function fixture({ immediateBtwPresentation = false } = {}) {
     platform: { os: 'ios' },
     safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
   };
-  const target = { kind: 'session' as const, id: 's', directory: '/repo', title: 'Session' };
+  const target = { kind: 'session' as const, id: 's', directory: '/repo', title: 'Session', remote };
   const { createChatModeAdapter: makeMode } = loadProductionModule<{ createChatModeAdapter: typeof createChatModeAdapter }>(modeSource, {
     nsh: nshMock,
     './appearance': { nativeDensity: () => ({ chat: { transcript: { paddingHorizontal: 16, paddingBottom: 0, gap: 0 } } }) },
@@ -409,6 +410,21 @@ test('history unknown/idle/fork rejections display action-specific error keys wi
 
   expect(x.requests).toEqual([]); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
+test('remote BTW keeps a running main turn intact and submits through the side page operation', async () => {
+  const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: 'g1' };
+  const x = fixture({ remote, immediateBtwPresentation: true });
+  x.chat.sending.set(true); x.chat.historyBusy.set(true); x.setText('/btw progress?');
+  expect(x.api.sendDisabled()).toBe(false);
+  x.api.sendDraft(); x.syncBtwRoute(); await flush();
+  expect(x.chat.draft()).toBe('');
+  expect(x.routes().at(-1)).toMatchObject({ kind: 'btw', target: { remote } });
+  expect(x.api.btw()?.state().turns[0]).toMatchObject({ answer: 'Mock answer', status: 'complete' });
+  expect(x.requests).toMatchObject([{ remote, path: '/api/session/s/generate', method: 'POST' }]);
+  expect(x.chat.send).not.toHaveBeenCalled();
+  expect(x.queue).toEqual([{ id: 'q' }]); expect(x.pending).toEqual({ id: 'main-flight' });
+  x.dispose();
+});
+
 test('actual Chat BTW pushes a NavPage route, stays active while on top, and clears on Back pop', async () => {
   const x = fixture(); x.chat.sending.set(true); x.chat.historyBusy.set(true); x.chat.queueEdit.set({ id: 'edit' }); x.setText('/btw');
   expect(x.api.sendDisabled()).toBe(false); x.api.sendDraft(); x.syncBtwRoute();

@@ -2,11 +2,12 @@ import { signal, untracked, type Signal } from 'nsh';
 import { createBtwGenerate, createBtwOwner, type BtwOwner } from './chat-btw-model';
 import { t } from './i18n';
 import type { ChatTarget } from './model';
-import { bindRequest } from './runtime';
+import { bindRemoteRequest, bindRequest, type RemoteRuntimeTarget } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { app } from './state';
+import { app, resolveActiveHostRuntime } from './state';
 import {
   desktopOpenContextTab,
+  desktopScopedTabId,
   desktopState,
   registerDesktopLifecycleHooks,
   useDesktopWindowState,
@@ -23,6 +24,8 @@ export type DesktopBtwEntry = {
   sessionId: string;
   directory: string;
   runtime: RuntimeScope;
+  remote?: RemoteRuntimeTarget;
+  request: ReturnType<typeof bindRequest>;
   owner: BtwOwner;
   revision: Signal<number>;
   model: Signal<DesktopBtwModelBadge | undefined>;
@@ -37,14 +40,8 @@ function resolveWindowId(explicit?: string): string {
   return explicit?.trim() || useDesktopWindowState().windowId;
 }
 
-export function desktopBtwTabId(sessionId: string): string {
-  return `btw:${sessionId.trim()}`;
-}
-
-function sessionIdFromDesktopBtwTabId(tabId: string): string | null {
-  if (!tabId.startsWith('btw:')) return null;
-  const sessionId = tabId.slice(4).trim();
-  return sessionId || null;
+export function desktopBtwTabId(sessionId: string, remote?: RemoteRuntimeTarget): string {
+  return desktopScopedTabId(`btw:${sessionId.trim()}`, remote);
 }
 
 function getWindowEntries(windowId: string): Map<string, DesktopBtwEntry> {
@@ -66,18 +63,26 @@ export function getOrCreateDesktopBtwEntry(options: {
   sessionId: string;
   directory: string;
   runtime: RuntimeScope;
+  remote?: RemoteRuntimeTarget;
   model?: DesktopBtwModelBadge;
 }): DesktopBtwEntry {
   const sessionId = options.sessionId.trim();
+  const tabId = desktopBtwTabId(sessionId, options.remote);
   const map = getWindowEntries(options.windowId);
-  const existing = map.get(sessionId);
-  if (existing && existing.alive && sameRuntimeScope(existing.runtime, options.runtime)) {
+  const existing = map.get(tabId);
+  if (existing?.alive && existing.directory === options.directory && sameRuntimeScope(existing.runtime, options.runtime)) {
+    if (options.remote && existing.remote?.scopeGeneration !== options.remote.scopeGeneration) {
+      // A reconnect to the same instance keeps the draft and history, never the old request.
+      existing.remote = options.remote;
+      existing.request = bindRemoteRequest(options.runtime, options.remote);
+      if (existing.owner.snapshot().turns.at(-1)?.status === 'pending') existing.owner.cancel();
+    }
     if (options.model) existing.model.set(options.model);
     return existing;
   }
   if (existing) {
     retireEntry(existing);
-    map.delete(sessionId);
+    map.delete(tabId);
   }
 
   let serial = 0;
@@ -85,12 +90,11 @@ export function getOrCreateDesktopBtwEntry(options: {
   const model = signal<DesktopBtwModelBadge | undefined>(options.model);
   const focusNonce = signal(0);
   const scope = { runtime: options.runtime, sessionID: sessionId, directory: options.directory };
-  let entryRef: DesktopBtwEntry | null = null;
-  const current = () =>
-    Boolean(entryRef?.alive) && sameRuntimeScope(untracked(app.runtimeScope), options.runtime);
+  const runtimeScope = resolveActiveHostRuntime()?.runtimeScope ?? app.runtimeScope;
+  const current = () => created.alive && sameRuntimeScope(untracked(runtimeScope), options.runtime);
   const owner = createBtwOwner(
     scope,
-    createBtwGenerate(scope, bindRequest(options.runtime)),
+    createBtwGenerate(scope, (path, method, body) => created.request(path, method, body)),
     current,
     () => revision.set(++serial),
   );
@@ -99,14 +103,15 @@ export function getOrCreateDesktopBtwEntry(options: {
     sessionId,
     directory: options.directory,
     runtime: options.runtime,
+    remote: options.remote,
+    request: options.remote ? bindRemoteRequest(options.runtime, options.remote) : bindRequest(options.runtime),
     owner,
     revision,
     model,
     focusNonce,
     alive: true,
   };
-  entryRef = created;
-  map.set(sessionId, created);
+  map.set(tabId, created);
   registryRevision.set(untracked(registryRevision) + 1);
   return created;
 }
@@ -118,18 +123,17 @@ export function desktopCanOpenBtw(target?: ChatTarget | null): boolean {
     resolved &&
       resolved.kind === 'session' &&
       resolved.id.trim() &&
-      !resolved.remote &&
       app.runtimeScope(),
   );
 }
 
 /** Syncs the active session's model badge into an open desktop BTW entry when available. */
 export function desktopSyncBtwModel(
-  sessionId: string,
+  target: ChatTarget,
   model: DesktopBtwModelBadge | undefined,
   windowId?: string,
 ): void {
-  const entry = entriesByWindow.get(resolveWindowId(windowId))?.get(sessionId.trim());
+  const entry = entriesByWindow.get(resolveWindowId(windowId))?.get(desktopBtwTabId(target.id, target.remote));
   if (entry && entry.alive) entry.model.set(model);
 }
 
@@ -138,21 +142,22 @@ export function desktopSyncBtwModel(
  * selected quote or submitting an initial `/btw <question>` prompt.
  */
 export function desktopOpenBtw(options: {
-  sessionId: string;
-  directory: string;
+  target: ChatTarget;
   quote?: string;
   question?: string;
   model?: DesktopBtwModelBadge;
   windowId?: string;
 }): boolean {
-  const sessionId = options.sessionId.trim();
+  const { id, directory, remote, kind } = options.target;
+  const sessionId = id.trim();
   const runtime = untracked(app.runtimeScope);
-  if (!sessionId || !runtime) return false;
+  if (kind !== 'session' || !sessionId || !runtime) return false;
   const windowId = resolveWindowId(options.windowId);
   const entry = getOrCreateDesktopBtwEntry({
     windowId,
     sessionId,
-    directory: options.directory,
+    directory,
+    remote,
     runtime,
     model: options.model,
   });
@@ -169,24 +174,23 @@ export function desktopOpenBtw(options: {
 
   entry.focusNonce.set(untracked(entry.focusNonce) + 1);
   desktopOpenContextTab({
-    id: desktopBtwTabId(sessionId),
+    id: desktopBtwTabId(sessionId, remote),
     kind: 'btw',
     title: t('chat.btw.title'),
     sessionId,
-    directory: options.directory,
+    directory,
+    remote,
   });
   return true;
 }
 
 /** Closes and clears the BTW side conversation when its context tab is closed. */
 function desktopCloseBtwForTab(tabId: string, windowId?: string): void {
-  const sessionId = sessionIdFromDesktopBtwTabId(tabId);
-  if (!sessionId) return;
   const id = resolveWindowId(windowId);
   const map = entriesByWindow.get(id);
-  const entry = map?.get(sessionId);
+  const entry = map?.get(tabId);
   if (!entry) return;
-  map!.delete(sessionId);
+  map!.delete(tabId);
   retireEntry(entry);
   registryRevision.set(untracked(registryRevision) + 1);
 }
@@ -214,9 +218,9 @@ function desktopDisposeBtwWindow(windowId: string): void {
 }
 
 /** Reads an active desktop BTW entry for tests and Workbench panel rendering. */
-export function getDesktopBtwEntry(sessionId: string, windowId?: string): DesktopBtwEntry | null {
+export function getDesktopBtwEntry(sessionId: string, windowId?: string, remote?: RemoteRuntimeTarget): DesktopBtwEntry | null {
   registryRevision();
-  const entry = entriesByWindow.get(resolveWindowId(windowId))?.get(sessionId.trim());
+  const entry = entriesByWindow.get(resolveWindowId(windowId))?.get(desktopBtwTabId(sessionId, remote));
   return entry && entry.alive ? entry : null;
 }
 

@@ -37,7 +37,7 @@ export type ChatDispatchDeps = {
  * admission, slash commands, and inline reference keyboard orchestration.
  */
 export function createChatDispatchController(deps: ChatDispatchDeps) {
-  const { target, chat, operations } = deps, remote = target.remote, isAssistant = target.kind === 'assistant', current = operations.displayCurrent;
+  const { target, chat, operations } = deps, isAssistant = target.kind === 'assistant', current = operations.displayCurrent;
   const admissionState = signal<NewSessionAdmissionState>(deps.handoff ? 'idle' : 'complete');
   // The first send replaces the draft page in place: UIKit takes the entering page's animation for a replace, so it must not slide in.
   const enteringFromDraft = signal(!!deps.handoff);
@@ -213,11 +213,11 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(), attachments: () => isAssistant || displayingSubmittedDraft() ? [] : displayedAttachments(),
     editAttachmentCitations: isAssistant ? undefined : (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
     chooseCommand: isAssistant ? undefined : (...args) => batch(() => commandRouter.choose(...args)), commandOwner: isAssistant ? undefined : operations.operation,
-    commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
+    commandActions: () => ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
     returnSubmits: { active: () => btwDraft(true), submit: () => sendDraft() },
   });
   const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || (inputMode() === 'normal' && deps.conversationQuotes().length > 0);
-  const btwDraft = (bareOnly = false) => !remote && target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode(), bareOnly), composerComposing = () => isAssistant ? deps.contactComposing() : referenceKeyboard.composing();
+  const btwDraft = (bareOnly = false) => target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode(), bareOnly), composerComposing = () => isAssistant ? deps.contactComposing() : referenceKeyboard.composing();
   const sendDisabled = () => composerComposing() || !chat.canSend() || admissionState() !== 'complete' || chat.draftStatus() !== 'ready' || deps.recording() || deps.attaching() || (btwDraft() ? !operations.current() : chat.sending() || chat.historyBusy() || chat.historyRepairPending() || !!chat.queueEdit() || !hasComposerContent());
 
   const retryFailedSend = () => {

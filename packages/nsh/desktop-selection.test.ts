@@ -86,6 +86,10 @@ vi.mock('./i18n', () => ({
 }));
 
 vi.mock('./runtime', () => ({
+  bindRemoteRequest: (_scope: unknown, target: { scopeGeneration: string }) => async (path: string, method: string, body: unknown) => {
+    hoisted.requests.push({ path, method, body });
+    return { data: { text: `Answer from ${target.scopeGeneration}` } };
+  },
   bindRequest: () => async (path: string, method = 'GET', body?: unknown) => {
     hoisted.requests.push({ path, method, body });
     return { data: { text: 'Quick side answer' } };
@@ -93,6 +97,7 @@ vi.mock('./runtime', () => ({
 }));
 
 vi.mock('./state', () => ({
+  resolveActiveHostRuntime: () => null,
   app: {
     runtimeScope: () => hoisted.runtimeScopeRef.current,
     connection: () => ({ id: 'local', url: 'http://127.0.0.1:3456' }),
@@ -653,13 +658,38 @@ describe('desktop selection & btw alignment', () => {
     );
   });
 
+  it('isolates matching session IDs by instance and drops late answers after a remote reconnect', async () => {
+    const target = desktopState.activeChat()!;
+    const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'one', scopeGeneration: 'first' };
+    const second = { ...remote, instanceId: 'two' };
+    const renewed = { ...remote, scopeGeneration: 'renewed' };
+    desktopOpenBtw({ target, quote: 'Local' });
+    desktopOpenBtw({ target: { ...target, remote: second }, quote: 'Other instance' });
+    desktopOpenBtw({ target: { ...target, remote }, question: 'First question' });
+    expect(desktopState.contextTabs()).toHaveLength(3);
+    const entry = getDesktopBtwEntry(target.id, 'main', remote)!;
+    entry.owner.edit('Keep this draft');
+    expect(desktopOpenBtw({ target: { ...target, remote }, question: 'Busy' })).toBe(false);
+    desktopOpenBtw({ target: { ...target, remote: renewed } });
+    await Promise.resolve(); await Promise.resolve();
+    expect(entry.owner.snapshot()).toMatchObject({ draft: 'Keep this draft', turns: [{ status: 'cancelled', answer: '' }] });
+    expect(entry.owner.submit()).toBe(true);
+    await Promise.resolve(); await Promise.resolve();
+    expect(entry.owner.snapshot().turns.at(-1)?.answer).toBe('Answer from renewed');
+    expect(hoisted.requests).toHaveLength(2);
+    desktopCloseContextTab(desktopBtwTabId(target.id, renewed));
+    expect(entry.owner.isCurrent()).toBe(false);
+    expect(getDesktopBtwEntry(target.id, 'main')?.owner.snapshot().quotes).toEqual(['Local']);
+    expect(getDesktopBtwEntry(target.id, 'main', second)?.owner.snapshot().quotes).toEqual(['Other instance']);
+  });
+
   it('opens desktop BTW tab with quotes and retires it when tab closes or host resets', () => {
     expect(desktopCanOpenBtw()).toBe(true);
+    const target = desktopState.activeChat()!;
 
     expect(
       desktopOpenBtw({
-        sessionId: 'ses_1',
-        directory: '/workspace/yuri',
+        target,
         quote: '`app.ts:1-2`\n```ts\nconst a = 1;\n```',
         model: { providerID: 'anthropic', modelID: 'claude-4', label: 'Claude 4' },
       }),
@@ -675,14 +705,13 @@ describe('desktop selection & btw alignment', () => {
     expect(entry!.owner.snapshot().quotes).toEqual(['`app.ts:1-2`\n```ts\nconst a = 1;\n```']);
     expect(entry!.model()?.label).toBe('Claude 4');
 
-    desktopSyncBtwModel('ses_1', { providerID: 'openai', modelID: 'gpt-5', label: 'GPT-5' }, 'main');
+    desktopSyncBtwModel(target, { providerID: 'openai', modelID: 'gpt-5', label: 'GPT-5' }, 'main');
     expect(entry!.model()?.label).toBe('GPT-5');
 
     // Second quote appends to the same open BTW owner
     expect(
       desktopOpenBtw({
-        sessionId: 'ses_1',
-        directory: '/workspace/yuri',
+        target,
         quote: 'Second excerpt',
       }),
     ).toBe(true);
@@ -698,7 +727,7 @@ describe('desktop selection & btw alignment', () => {
 
     // Reopen and verify host switch clears both quotes and BTW entries
     desktopAddConversationQuote('Pending quote');
-    desktopOpenBtw({ sessionId: 'ses_1', directory: '/workspace/yuri', quote: 'BTW quote' });
+    desktopOpenBtw({ target, quote: 'BTW quote' });
     desktopResetForHostSwitch();
     expect(getDesktopBtwEntry('ses_1', 'main')).toBeNull();
     expect(desktopConversationQuotes('session:/workspace/yuri:ses_1', 'main')).toEqual([]);
@@ -706,7 +735,7 @@ describe('desktop selection & btw alignment', () => {
     // Window disposal cleans up isolated window entries
     createDesktopWindowState('win-2');
     runWithDesktopWindowState('win-2', () => {
-      desktopOpenBtw({ sessionId: 'ses_w2', directory: '/workspace/yuri', quote: 'Win2 quote' });
+      desktopOpenBtw({ target: { ...target, id: 'ses_w2' }, quote: 'Win2 quote' });
     });
     expect(getDesktopBtwEntry('ses_w2', 'win-2')).not.toBeNull();
     disposeDesktopWindowState('win-2');

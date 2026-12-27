@@ -1140,8 +1140,8 @@ describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () =>
 
     expect(chatSource).not.toContain('captureKeys={[...composer.captureKeys()]}');
     expect(chatSource).toContain('trackFocus: true');
-    expect(chatSource).toContain('onFocus={composer.handleFocus}');
-    expect(chatSource).toContain('onBlur={composer.handleBlur}');
+    expect(chatSource).toMatch(/onFocus=\{\(\) => \{[\s\S]*?composer\.handleFocus\(\);\s*\}\}/);
+    expect(chatSource).toMatch(/onBlur=\{\(\) => \{[\s\S]*?composer\.handleBlur\(\);\s*\}\}/);
     expect(chatSource).toContain('composer.handleKeyPress(e)');
 
     expect(newSessionSource).not.toContain("captureKeys={['arrowup'");

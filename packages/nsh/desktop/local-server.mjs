@@ -737,11 +737,12 @@ export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rp
             if (value) headers[name] = value;
           }
           request.signal.throwIfAborted();
+          const generating = request.method === 'POST' && /^\/api\/session\/[^/]+\/generate$/.test(url.pathname);
           const result = await rpc.call('relayRequest', {
             hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search,
             verb: request.method, contentType: request.headers.get('content-type'), body,
             ...(Object.keys(headers).length ? { headers } : {}),
-          }, request.method === 'GET' ? 15_000 : 300_000);
+          }, generating ? null : request.method === 'GET' ? 15_000 : 300_000);
           request.signal.throwIfAborted();
           return new Response(result.body ? Buffer.from(result.body, 'base64') : null, {
             status: result.status, headers: { 'content-type': result.contentType || 'application/json' },

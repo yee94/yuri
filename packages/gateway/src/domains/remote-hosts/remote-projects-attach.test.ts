@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import type { GatewayConfigData } from '../../core/config.ts';
-import { GatewayRouter } from '../../core/router.ts';
+import { GatewayRouter, isSessionGenerateRequest } from '../../core/router.ts';
 import { openSqliteDb } from '../../core/sqlite.ts';
 import { createRemoteHostsService, isAllowedRemoteRoute } from './service.ts';
 
@@ -73,7 +73,8 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
     const fetchImpl: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
       const method = (init?.method ?? 'GET').toUpperCase();
-      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body)
+        : init?.body instanceof ArrayBuffer && init.body.byteLength ? JSON.parse(new TextDecoder().decode(init.body)) : undefined;
       requests.push({ method, pathname: url.pathname, body });
       const override = read?.(url);
       if (override) return override;
@@ -150,6 +151,24 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
       await vi.waitFor(async () => expect((await service.list()).projects[0]).not.toHaveProperty('iconImage'));
       expect((await service.list()).projects[0]).toMatchObject({ id: linked.project.id, label: 'Repo', remoteProjectId: id });
     } finally { events?.close(); service.close(); db.close(); }
+  });
+
+  it('forwards BTW to the pinned session once and rejects retired scope generations', async () => {
+    const path = '/api/session/s/generate', endpoint = `/api/hosts/h1${path}`;
+    expect(isSessionGenerateRequest('POST', endpoint)).toBe(true);
+    expect(isSessionGenerateRequest('GET', endpoint)).toBe(false);
+    expect(isSessionGenerateRequest('POST', `/api/hosts/h2${endpoint}`)).toBe(false);
+    const { db, service, router, requests } = await createHarness(url => {
+      if (url.pathname === path) return Response.json({ data: { text: 'Remote answer' } });
+    });
+    try {
+      const { data } = await call(router, 'POST', '/api/hosts/h1/connect', undefined, AUTH);
+      const headers = { ...AUTH, 'x-yuri-target-instance': data.host.instanceId, 'x-yuri-target-scope-generation': data.host.scopeGeneration };
+      const body = { prompt: 'Question' };
+      expect(await call(router, 'POST', endpoint, body, headers)).toMatchObject({ status: 200, data: { data: { text: 'Remote answer' } } });
+      expect((await call(router, 'POST', endpoint, body, { ...headers, 'x-yuri-target-scope-generation': 'retired' })).status).toBe(409);
+      expect(requests.filter(r => r.pathname === path)).toEqual([{ pathname: path, method: 'POST', body }]);
+    } finally { service.close(); db.close(); }
   });
 
   it('forwards search and speech to the pinned instance and rejects retired voice scopes before dispatch', async () => {

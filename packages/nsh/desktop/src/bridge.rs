@@ -695,6 +695,18 @@ fn is_session_message_page_path(path: &str) -> bool {
     is_session_endpoint(path, "/message")
 }
 
+fn is_session_generate_path(path: &str) -> bool {
+    let route = path.split_once('?').map_or(path, |(p, _)| p);
+    let endpoint = match route.strip_prefix("/api/hosts/") {
+        Some(rest) => match rest.find('/') {
+            Some(index) if index > 0 => &rest[index..],
+            _ => return false,
+        },
+        None => route,
+    };
+    is_session_endpoint(endpoint, "/generate")
+}
+
 pub(crate) async fn perform_http_raw(
     connection: &SavedConnection,
     tunnel: Option<RelayTunnel>,
@@ -707,7 +719,7 @@ pub(crate) async fn perform_http_raw(
     if !path.starts_with('/') || path.starts_with("//") {
         return Err("invalid_path".to_owned());
     }
-    let waits_for_generation = method == "POST" && is_session_endpoint(path, "/generate");
+    let waits_for_generation = method == "POST" && is_session_generate_path(path);
     let mut headers = extra_headers;
     headers
         .entry("accept".into())
@@ -6490,6 +6502,15 @@ mod tests {
         assert!(collected.fallback_paths[3].is_directory);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generation_wait_applies_to_local_and_single_hub_session_paths_only() {
+        assert!(super::is_session_generate_path("/api/session/s/generate"));
+        assert!(super::is_session_generate_path("/api/hosts/peer/api/session/s/generate?directory=%2Fwork"));
+        assert!(!super::is_session_generate_path("/api/hosts/peer/api/session/s/prompt"));
+        assert!(!super::is_session_generate_path("/api/hosts/peer/api/hosts/h/api/session/s/generate"));
+        assert!(!super::is_session_generate_path("/api/hosts/peer?path=/api/session/s/generate"));
     }
 
     #[test]

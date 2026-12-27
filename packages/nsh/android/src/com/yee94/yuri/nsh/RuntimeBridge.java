@@ -3042,7 +3042,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         request.method = method;
         if ("POST".equals(method) && "/api/quota/magpie/refresh".equals(decoded)) {
             request.timeoutMs = 40000;
-        } else if ("POST".equals(method) && decoded.matches("/api/session/[^/]+/generate")) {
+        } else if ("POST".equals(method) && decoded.matches("(?:/api/hosts/[^/]+)?/api/session/[^/]+/generate")) {
             request.timeoutMs = 0;
         }
         StringBuilder url = new StringBuilder();

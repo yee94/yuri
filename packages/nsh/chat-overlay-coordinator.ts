@@ -9,7 +9,6 @@ import type { ChatModeAdapter } from './chat-mode';
 import { createChatStatusPopovers, type ChatStatusPopover } from './chat-tasks-model';
 import type { ChatTarget } from './model';
 import type { PageOperation } from './page-operations';
-import { bindRequest } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { NativeBodyRow } from './transcript-body-model';
 import {
@@ -33,11 +32,11 @@ export type ChatBtwLifecycleDeps = {
   /** Whether a route is the page the user interacts with; defaults to the top of `routes`, two-pane layouts inject their own. */
   isRouteOnTop?: (route: Route) => boolean; pushRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
   replaceRoute: (previous: Extract<Route, { kind: 'btw' }>, next: Extract<Route, { kind: 'btw' }>) => void; removeRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
-  runtimeScope: () => RuntimeScope | null; createPageOperations: (active: () => boolean) => PageOperationsLike;
+  runtimeScope: () => RuntimeScope | null; createPageOperations: (active: () => boolean, remote?: ChatTarget['remote']) => PageOperationsLike;
   changesGenerationContext: () => { preferredProviderID?: string; preferredModelID?: string };
   turnModelName: (model: { providerID?: string; modelID?: string }) => string; onOpenLink?: (href: string) => void;
-  /** Override BTW owner creation (defaults to standard bindRequest-backed owner). */
-  createOwner?: (scope: BtwScope, current: () => boolean) => { owner: BtwOwner; state: Accessor<BtwState> };
+  /** The side page owns its operation even while the source chat is covered. */
+  createOwner?: typeof createNativeBtwOwner;
 };
 export type ChatOverlayCoordinatorDeps = {
   target: ChatTarget; mode: ChatModeAdapter; current: () => boolean; active: () => boolean; readOnlyPrompt: () => boolean; goalEnabled: () => boolean; onGoalDisabled?: () => void; editorFocused: () => boolean;
@@ -54,9 +53,9 @@ export type ChatOverlayCoordinatorDeps = {
 };
 export type ChatHeaderOptionHandlers = { onNewSession?: () => void; onBtw?: () => void; onSelection?: () => void; onFiles?: () => void; onRemoteDesktop?: () => void; onRefresh?: () => Promise<unknown> | void; onAutoRead?: () => Promise<unknown> | void };
 
-function createDefaultBtwOwner(scope: BtwScope, current: () => boolean): { owner: BtwOwner; state: Accessor<BtwState> } {
+function createNativeBtwOwner(scope: BtwScope, current: () => boolean, request: PageOperation['request']): { owner: BtwOwner; state: Accessor<BtwState> } {
   const revision = signal(0); let serial = 0;
-  const owner = createBtwOwner(scope, createBtwGenerate(scope, bindRequest(scope.runtime)), current, () => revision.set(++serial));
+  const owner = createBtwOwner(scope, createBtwGenerate(scope, request), current, () => revision.set(++serial));
   effect(() => { if (!current()) untracked(owner.close); });
   cleanup(owner.retire);
   return { owner, state: computed(() => { revision(); return owner.snapshot(); }) };
@@ -114,21 +113,21 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   const btwOnTop = () => { const found = findBtwRoute(); return !!btwDeps && !!found && (btwDeps.isRouteOnTop ? btwDeps.isRouteOnTop(found) : btwDeps.routes().at(-1) === found); };
   const btwSourceOnTop = () => { const source = btwSourceRoute(); return !!btwDeps && !!source && (btwDeps.isRouteOnTop ? btwDeps.isRouteOnTop(source) : btwDeps.routes().at(-1) === source); };
   const btwRouteActive = () => !!btwDeps && (btwSourceOnTop() || btwOnTop());
-  const btwOperations = btwDeps ? btwDeps.createPageOperations(btwRouteActive) : null;
+  const btwOperations = btwDeps ? btwDeps.createPageOperations(btwRouteActive, deps.target.remote) : null;
   const btwOperation = computed<PageOperation | null>(() => {
     if (!btwDeps || !btwOperations) return null;
     const op = btwOperations.operation(), runtime = btwDeps.runtimeScope();
-    return !deps.mode.isRemote && deps.mode.isSession && lifecycle() === 'active' && btwRouteActive() && op?.current() && runtime && sameRuntimeScope(op.scope, runtime) ? op : null;
+    return deps.mode.isSession && lifecycle() === 'active' && btwRouteActive() && op?.current() && runtime && sameRuntimeScope(op.scope, runtime) ? op : null;
   });
 
   let btwPresentation: ReturnType<typeof createBtwRoutePresentation<Extract<Route, { kind: 'btw' }>>> | null = null;
   if (btwDeps && btwOperations) {
-    const createOwner = btwDeps.createOwner ?? createDefaultBtwOwner;
+    const createOwner = btwDeps.createOwner ?? createNativeBtwOwner;
     effect(() => {
       const op = btwOperation(); untracked(() => timelineOpen.set(false));
       if (!op?.scope) return;
       const runtime = Object.freeze({ ...op.scope });
-      const binding = createOwner({ runtime, sessionID: deps.target.id, directory: deps.target.directory }, () => !deps.readOnlyPrompt() && op === btwOperations.operation() && op.current() && sameRuntimeScope(runtime, btwDeps.runtimeScope()) && lifecycle() === 'active' && btwRouteActive());
+      const binding = createOwner({ runtime, sessionID: deps.target.id, directory: deps.target.directory }, () => !deps.readOnlyPrompt() && op === btwOperations.operation() && op.current() && sameRuntimeScope(runtime, btwDeps.runtimeScope()) && lifecycle() === 'active' && btwRouteActive(), op.request);
       untracked(() => btw.set({ ...binding, operation: op }));
       return binding.owner.retire;
     });

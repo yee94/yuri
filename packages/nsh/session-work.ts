@@ -20,7 +20,7 @@ export const shellFrom = (value: unknown, directory: string): Shell | undefined 
 };
 
 /** One owner per foreground Host lease. Its projection serves navigation, never send or queue admission. */
-export function createSessionWork(input: { current: () => boolean; request: (path: string) => Promise<unknown>; publish: (snapshot: Snapshot) => void; previous?: Snapshot }) {
+export function createSessionWork(input: { current: () => boolean; request: (path: string) => Promise<unknown>; publish: (snapshot: Snapshot) => void; previous?: Snapshot; chatOwnsStatusReads?: boolean }) {
   let last = input.previous ?? emptySessionWork, catalog = new Map<string, Identity>();
   const executing = new Set(last.executing), executionStartedAt = new Map(last.executionStartedAt), identities = new Map(last.identities);
   const inventory = new Map(last.shells.map(s => [s.id, s])), boundaries = new Map<string, number | null>();
@@ -47,6 +47,8 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   function scheduleRecheck(delay: number) {
+    // Remote chats already repair status from their foreground snapshot loop.
+    if (input.chatOwnsStatusReads) return;
     if (!input.current() || (!activeCheckPending && !last.running.size && !last.shells.length)) { cancelRecheck(); return; }
     const now = Date.now(), due = Math.max(now + delay, lastRecheckAt + minRecheckGapMs);
     if (recheckTimer !== undefined && recheckDue <= due) return;
@@ -137,24 +139,27 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     identitiesDirty = true; schedule();
   }
 
+  async function readActive(request = input.request) {
+    const touched = activeRead = new Map<string, boolean>();
+    try {
+      const data = unwrap(await request('/api/session/active'));
+      if (!data || typeof data !== 'object' || Array.isArray(data) || Object.values(data).some(r => record(r).type !== 'running')) throw new Error('Invalid active membership');
+      const next = new Set(Object.keys(data));
+      for (const [id, busy] of touched) busy ? next.add(id) : next.delete(id);
+      if (input.current() && activeRead === touched && !activeRefreshPending) {
+        executing.clear(); next.forEach(id => executing.add(id));
+        for (const id of executionStartedAt.keys()) if (!next.has(id)) executionStartedAt.delete(id);
+        loadedActive = true; schedule();
+      }
+      return next;
+    } finally { if (activeRead === touched) activeRead = undefined; }
+  }
+
   async function refreshActive() {
     if (activeRead) { activeRefreshPending = true; return; }
     while (input.current()) {
       activeRefreshPending = false;
-      const touched = activeRead = new Map<string, boolean>();
-      try {
-        const data = unwrap(await input.request('/api/session/active'));
-        if (!data || typeof data !== 'object' || Array.isArray(data) || Object.values(data).some(r => record(r).type !== 'running')) throw new Error('Invalid active membership');
-        if (!input.current()) return;
-        // A readiness or reconnect signal can cover events the earlier read missed.
-        if (activeRefreshPending) continue;
-        const next = new Set(Object.keys(data));
-        for (const [id, busy] of touched) busy ? next.add(id) : next.delete(id);
-        executing.clear(); next.forEach(id => executing.add(id));
-        for (const id of executionStartedAt.keys()) if (!next.has(id)) executionStartedAt.delete(id);
-        loadedActive = true; schedule();
-      } catch { /* Keep the last live membership until the Host can confirm a replacement. */ }
-      finally { activeRead = undefined; }
+      try { await readActive(); } catch { /* Keep the last live membership until the Host can confirm a replacement. */ }
       if (!activeRefreshPending) return;
     }
   }
@@ -187,7 +192,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   return {
     setCatalog(sessions: readonly Identity[]) { catalog = new Map(sessions.map(r => [r.id, r])); for (const r of sessions) if (r.parentID) remember(r, r.directory); schedule(); },
     enableLiveEvents() { if (!liveEvents) { liveEvents = true; schedule(); } },
-    refresh: () => Promise.all([refreshActive(), refreshShells()]), dispose: cancelRecheck,
+    readActive, refresh: () => Promise.all([refreshActive(), refreshShells()]), dispose: cancelRecheck,
     verifyChatStatus(event: RuntimeEvent) {
       // Chat and product streams have independent clocks. A mismatch is a hint, not a write.
       const busy = eventBusy(event), id = eventSessionID(event);

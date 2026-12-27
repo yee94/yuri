@@ -3,7 +3,7 @@ import { createHost as chatHost } from './host.js';
 import { assertNewSessionFixtureScope, fixtureRequest } from './new-session-request.js';
 
 /** Own production-navigation fixture; all requests stay in this fake bridge. */
-export function createHost() {
+export function createHost(options = {}) {
   const startup = chatHost();
   const base = draftHost({ hostID: 'new-session-production', lease: 'new-session-production-lease' });
   const runtimeScope = base.call('connection.list', {}).runtimeScope;
@@ -18,6 +18,20 @@ export function createHost() {
       assertNewSessionFixtureScope(input, runtimeScope);
       const target = input.remoteTarget;
       if (target?.hubId !== 'hub-fixture' || target.hostId !== 'remote-host' || target.instanceId !== 'remote-instance' || target.scopeGeneration !== 'remote-scope') throw new Error('Invalid remote fixture target');
+      if (options.backgroundWork === true) {
+        const ok = data => ({ status: 200, body: { data } });
+        const child = { id: 'peer-child', parentID: 'existing-remote', directory: '/fixture/child', title: 'Remote worker' };
+        if (input.path === '/api/session/active') return ok({ 'peer-child': { type: 'running' } });
+        if (input.path.startsWith('/api/session?') && input.path.includes('parentID=existing-remote')) return ok([child]);
+        if (input.path.startsWith('/api/session?') && input.path.includes('parentID=peer-child')) return ok([]);
+        if (input.path.startsWith('/api/session/peer-child/message?directory=%2Ffixture%2Fchild')) return ok([{ type: 'assistant', id: 'answer', content: [{ type: 'text', text: 'Remote child reply' }] }]);
+        if (input.path.startsWith('/api/session/peer-child')) return ok(child);
+        if (input.path.startsWith('/api/session/existing-remote/message?')) return ok([
+          { type: 'assistant', id: 'remote-answer', finish: 'stop', content: [{ type: 'text', text: 'Remote parent reply' }] },
+          { type: 'user', id: 'remote-question', text: 'Check progress' },
+        ]);
+        if (input.path === '/api/session/existing-remote') return ok({ id: 'existing-remote', directory: remoteProject.path });
+      }
       if (input.path === '/api/fs/home') return { status: 200, body: { home: '/remote-home' } };
       if (input.path === '/api/fs/list?path=%2Fremote-home') return { status: 200, body: { entries: [{ name: 'new-project', path: '/remote-home/new-project', isDirectory: true }] } };
       if (input.path === '/api/fs/list?path=%2Fremote-home%2Fnew-project') return { status: 200, body: { entries: [] } };

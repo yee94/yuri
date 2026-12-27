@@ -72,7 +72,7 @@ export function createChatSelectionController(deps: ChatSelectionControllerDeps)
     selectionBarPressed = false; selectionClearedWhilePressed = false; cancelSelectionBarTimers();
     const selected = selectedQuote(), operation = deps.operation(), btwOp = deps.btwOperation(), binding = deps.btw();
     if (!selected || !operation?.current() || !selectionAllowed()) return;
-    if (toBtw ? (deps.mode.isRemote || !btwOp?.current() || !binding?.owner.isCurrent()) : (deps.sending() || deps.inputMode() !== 'normal' || !deps.canSend())) return;
+    if (toBtw ? (!btwOp?.current() || !binding?.owner.isCurrent()) : (deps.sending() || deps.inputMode() !== 'normal' || !deps.canSend())) return;
     const quote = await resolveQuoteText(selected);
     if (selectedQuote() !== selected || !operation.current() || !selectionAllowed()) return;
     if (toBtw) { if (binding?.operation === btwOp && btwOp.current() && binding.owner.addQuote(quote)) clearQuoteSelection(); return; }

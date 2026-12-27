@@ -399,7 +399,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
 
     for (const [name, open, close] of toggles) {
       open();
-      const editing = ['fullscreenComposer', 'composerDragTop', 'editorFocused', 'keyboardFrame', 'tapRecording', 'modelPicker'];
+      const editing = ['fullscreenComposer', 'composerDragTop', 'editorFocused', 'keyboardFrame', 'modelPicker'];
       expect(coordinator.composerPinned(), name).toBe(editing.includes(name));
       expect(coordinator.sheetSwipeAllowed(), `${name} should block sheet swipe`).toBe(false);
       close();
@@ -909,14 +909,14 @@ describe('chat-selection-controller (createChatSelectionController)', () => {
     expect(clearSelection).toHaveBeenCalledTimes(2);
   });
 
-  it('blocks askBtwWithSelection for remote sessions', async () => {
+  it('quotes the selection into the remote side conversation', async () => {
     const { controller, tv, btwQuotes } = setupSelection({ isRemote: true });
 
     controller.onQuoteSelection(tv, 'Remote quote');
     await Promise.resolve();
     await controller.askBtwWithSelection();
-    expect(btwQuotes).toEqual([]);
-    expect(controller.selectionBar()).toBe(true);
+    expect(btwQuotes).toEqual(['**Quoted markdown**']);
+    expect(controller.selectionBar()).toBe(false);
   });
 
   it('keeps text selection enabled for quoting into an already-open side-by-side BTW pane', async () => {

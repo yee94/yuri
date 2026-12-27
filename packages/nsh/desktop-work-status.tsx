@@ -28,7 +28,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createQuery, createScopeLane, createStore, createTimeout } from './kit';
 import { nameOf, record, text, unwrap, type ChatTarget, type Message, type Project } from './model';
-import { app, sessionWork } from './state';
+import { app, type SessionWorkSnapshot } from './state';
 import { NativeShimmerText } from './text-motion';
 
 const DESKTOP_WORK_STATUS_INLINE_WIDTH = 196;
@@ -156,7 +156,9 @@ function parseChildren(value: unknown, sessionId: string, dir: string): ChildSes
 
 export function DesktopWorkStatusPanel(props: {
   target: ChatTarget;
-  remoteShells?: () => ReturnType<typeof sessionWork>['shells'];
+  sessionWork: () => SessionWorkSnapshot;
+  onOpenChat: (target: ChatTarget) => void;
+  remoteShells?: () => SessionWorkSnapshot['shells'];
   messages: () => readonly Message[];
   busy: () => boolean;
   active?: () => boolean;
@@ -168,7 +170,6 @@ export function DesktopWorkStatusPanel(props: {
   const {
     desktopOpenRightSidebar,
     desktopOpenShellLogTab,
-    desktopOpenSubagentTab,
     desktopState,
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
@@ -454,7 +455,7 @@ export function DesktopWorkStatusPanel(props: {
   const todoSummary = computed(() => summarizeWorkStatusTasks(todos(), props.busy()));
   const todoRows = computed(() => todoSummary().rows());
 
-  const work = () => (props.target.remote ? undefined : sessionWork());
+  const work = props.sessionWork;
   const childByID = computed(() => {
     const rows = new Map(children().map(row => [row.id, row]));
     for (const row of work()?.identities.values() ?? []) {
@@ -978,7 +979,7 @@ export function DesktopWorkStatusPanel(props: {
                               if (!sid) return;
                               closeOverlay();
                               const child = childByID().get(sid);
-                              desktopOpenSubagentTab({
+                              props.onOpenChat({
                                 kind: 'session',
                                 id: sid,
                                 title: agent().label || child?.title || sid,

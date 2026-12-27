@@ -123,7 +123,7 @@ export type DesktopContextTab =
   | DesktopDiffContextTab
   | { id: string; kind: 'context'; title: string; sessionId: string; directory: string }
   | DesktopBrowserContextTab
-  | { id: string; kind: 'btw'; title: string; sessionId: string; directory: string }
+  | { id: string; kind: 'btw'; title: string; sessionId: string; directory: string; remote?: RemoteRuntimeTarget }
   | { id: string; kind: 'chat'; title: string; target: ChatTarget };
 
 export type DesktopServicesTab = 'instance' | 'usage' | 'mcp';

@@ -305,7 +305,7 @@ import {
   createNativeSpeechFollow,
 } from './speech';
 import { createDesktopFirstSendController } from './desktop-first-send';
-import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
+import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, type SendOptions } from './state';
 import { createStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
@@ -1053,17 +1053,7 @@ export function DesktopChat(props: DesktopChatProps) {
     releaseResourceLease(untracked(ui.assistantPreview)?.lease);
   });
 
-  const scopedChatTarget = (target: ChatTarget): ChatTarget =>
-    target.kind === 'session' && props.target.remote
-      ? {
-          ...target,
-          remote: props.target.remote,
-          remoteProject: props.target.remoteProject && {
-            ...props.target.remoteProject,
-            directory: target.directory,
-          },
-        }
-      : target;
+  const scopedChatTarget = chat.scopedChatTarget;
 
   const openSubagentTarget = (target: ChatTarget) => {
     const scoped = scopedChatTarget(target);
@@ -3108,17 +3098,15 @@ export function DesktopChat(props: DesktopChatProps) {
             redo: () => run(() => history.sessionActions.redo()),
             fork: () => run(() => history.sessionActions.fork()),
             btw: intent => {
-              if (remote || !desktopCanOpenBtw(props.target)) {
+              if (readOnlyPrompt() || !desktopCanOpenBtw(props.target)) {
                 showActionToast(t('common.unavailable'), 'error');
                 return false;
               }
-              runInWindow(() => desktopOpenBtw({
-                sessionId: props.target.id,
-                directory: props.target.directory,
+              return runInWindow(() => desktopOpenBtw({
+                target: props.target,
                 ...(intent.argument ? { question: intent.argument } : {}),
                 model: untracked(btwModelBadge),
               }));
-              return true;
             },
           }
         : {}),
@@ -3339,8 +3327,8 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   effect(() => {
-    if (!session || remote || !viewActive()) return;
-    desktopSyncBtwModel(props.target.id, btwModelBadge());
+    if (!session || !viewActive()) return;
+    desktopSyncBtwModel(props.target, btwModelBadge(), effectiveWindowId);
   });
 
   const textSelection = createDesktopTextSelectionController({
@@ -3354,15 +3342,14 @@ export function DesktopChat(props: DesktopChatProps) {
       !readOnlyPrompt() &&
       !desktopHasOpenModal(),
     canAddToChat: () => !readOnlyPrompt() && !chat.sending(),
-    canAddToSideChat: () => !remote && desktopCanOpenBtw(props.target),
+    canAddToSideChat: () => desktopCanOpenBtw(props.target),
     onAddToChat: markdown => {
       desktopAddConversationQuote(markdown, props.target, { windowId: effectiveWindowId, focusComposer: false });
       focusComposerNow();
     },
     onAddToSideChat: markdown => {
       runInWindow(() => desktopOpenBtw({
-        sessionId: props.target.id,
-        directory: props.target.directory,
+        target: props.target,
         quote: markdown,
         model: untracked(btwModelBadge),
       }));
@@ -5015,7 +5002,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                               }));
                                             }}
                                             onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)}
-                                            childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
+                                            childExecuting={id => chat.sessionWork().executing.has(id)}
                                             onOpenChat={target => openSubagentTarget(target)}
                                             onOpenFile={(filePath, target, line) => openDesktopFile(filePath, target.directory, line)}
                                             onOpenReadImageFile={(filePath, directory) => {
@@ -5499,6 +5486,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
           <If when={session && !assistantSurface() && rawMessages().length > 0}>
             <NativeChatBackgroundWork
+              sessionWork={chat.sessionWork}
               remote={props.target.remote}
               remoteShells={remoteShells}
               sessionID={props.target.id}
@@ -6682,6 +6670,8 @@ export function DesktopChat(props: DesktopChatProps) {
 
       <If when={session && !assistantSurface() && !props.miniChat && !contextPanel()}>
         <DesktopWorkStatusPanel
+          sessionWork={chat.sessionWork}
+          onOpenChat={openSubagentTarget}
           remoteShells={remoteShells}
           target={props.target}
           messages={rawMessages}
@@ -6698,7 +6688,7 @@ export function DesktopChat(props: DesktopChatProps) {
         open={textSelection.open}
         anchor={textSelection.anchor}
         canAddToChat={() => !readOnlyPrompt() && !chat.sending()}
-        canAddToSideChat={() => !remote && desktopCanOpenBtw(props.target)}
+        canAddToSideChat={() => desktopCanOpenBtw(props.target)}
         onAddToChat={textSelection.addToChat}
         onAddToSideChat={textSelection.addToSideChat}
         onHoldPress={textSelection.holdMenuPress}

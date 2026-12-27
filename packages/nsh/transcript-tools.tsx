@@ -119,7 +119,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
     catch { if (current() && toolID() === id) setUi('toolMaterializeFailed', true); } finally { if (toolID() === id) setUi('toolMaterializing', false); }
   }
   const rowStyle = nativeToolLabelStyle, palette = nativeToolPaletteTokens, failed = () => ['error', 'failed'].includes(details().status);
-  const taskBusy = () => { const d = details(); return d.task && !failed() && (active() || !props.target.remote && !!d.sessionID && props.childExecuting?.(d.sessionID) === true); };
+  const taskBusy = () => { const d = details(); return d.task && !failed() && (active() || !!d.sessionID && props.childExecuting?.(d.sessionID) === true); };
   const grouped = () => props.agentGroup === true && details().task, titleColor = () => grouped() ? palette()?.description : palette()?.title, descriptionColor = () => grouped() ? palette()?.title : palette()?.description;
   const icon = () => toolIconSpec(details().name), skillName = computed(() => details().name === 'skill' ? getSkillNameFromToolPart(props.tool) : null);
   const skillPreview = computed(() => {

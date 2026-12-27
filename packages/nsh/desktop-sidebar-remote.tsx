@@ -828,7 +828,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         const target = reconcileActiveRemoteChatScope(tab.target, meta);
         return target ? { ...tab, target } : tab;
       }
-      if (tab.kind !== 'file' && tab.kind !== 'diff') return tab;
+      if (tab.kind !== 'file' && tab.kind !== 'diff' && tab.kind !== 'btw') return tab;
       const remote = refreshedRemoteTarget(tab.remote, meta);
       if (!remote) return tab;
       if (tab.kind === 'diff' && tab.turnSource) return { ...tab, remote, turnSource: { ...tab.turnSource, remote } };

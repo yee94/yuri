@@ -78,6 +78,7 @@ function readChildren(payload: unknown, parent: ChatTarget): BackgroundWorkChild
  */
 export function createChatBackgroundWork(input: {
   target: ChatTarget;
+  sessionWork?: () => ReturnType<typeof sessionWork>;
   current: () => boolean;
   operation: () => PageOperation | null;
   messages?: () => readonly Message[];
@@ -128,6 +129,7 @@ export function createChatBackgroundWork(input: {
   };
 
   const refreshRemoteActive = () => {
+    if (input.sessionWork) return;
     const lane = ensureLane();
     if (!input.target.remote || !lane?.current() || !input.current()) return () => {};
     const tokenID = ++remoteRequestToken;
@@ -141,18 +143,19 @@ export function createChatBackgroundWork(input: {
     return () => { if (tokenID === remoteRequestToken) { remoteRequestToken++; remoteActive.set(null); } };
   };
 
+  const work = () => input.sessionWork ? input.sessionWork() : input.target.remote ? undefined : sessionWork();
   effect(() => {
     ensureLane();
-    if (input.autoFetch === false || input.target.remote) return;
+    if (input.autoFetch === false) return;
     const lane = input.operation();
     if (!lane?.current() || !input.current() || lifecycle() !== 'active') return;
-    const w = sessionWork();
+    const w = work();
+    if (!w) return;
     const hasActiveDescendant = w.running.has(input.target.id) || [...w.executing].some(id => id !== input.target.id);
     if (!hasActiveDescendant && untracked(children).length === 0) return;
     void refreshChildren();
   });
 
-  const work = () => input.target.remote ? undefined : sessionWork();
   const remoteShells = createRemoteShells(input.target, () => input.current() && input.operation()?.current() === true);
   const childByID = computed(() => {
     const map = new Map(children().map(r => [r.id, r]));
@@ -184,7 +187,7 @@ export function createChatBackgroundWork(input: {
     return { tasks, blockingShells };
   });
 
-  const busyIDs = () => (input.target.remote ? remoteActive() : work()?.running) ?? undefined;
+  const busyIDs = () => work()?.running ?? remoteActive() ?? undefined;
   const allSubagents = computed<WorkStatusSubagent[]>(() => {
     const { tasks } = projectedMessages();
     const live = busyIDs();
@@ -201,7 +204,7 @@ export function createChatBackgroundWork(input: {
   const historyReady = () => input.historyReady ? input.historyReady() : true;
   const capsuleKeys = computed(() => {
     if (!input.current() || !historyReady() || lifecycle() !== 'active') return '';
-    const agents = input.target.remote ? [] : workingSubagents();
+    const agents = workingSubagents();
     return [...agents.map(a => `agent:${a.key}`), ...shells().map(s => `shell:${s.id}`)].join('\n');
   });
   const addTimer = createTimeout(), removeTimer = createTimeout();
@@ -219,7 +222,7 @@ export function createChatBackgroundWork(input: {
 
   const settledAgents = computed(() => workingSubagents().filter(a => settled().has(`agent:${a.key}`)));
   const settledShells = computed(() => shells().filter(s => settled().has(`shell:${s.id}`)));
-  const workingCount = computed(() => (input.target.remote ? 0 : workingSubagents().length) + shells().length);
+  const workingCount = computed(() => workingSubagents().length + shells().length);
 
   function countForRow(row: NativeBodyRow): number {
     if (!input.current()) return 0;
@@ -228,9 +231,9 @@ export function createChatBackgroundWork(input: {
     if (!parts?.length) return 0;
     const scope = collectBackgroundWorkScope(parts);
     if (scope.childSessionIDs.size === 0 && scope.shellIDs.size === 0) return 0;
-    const workingAgentIDs = new Set(input.target.remote ? [] : workingSubagents().flatMap(a => a.sessionID ? [a.sessionID] : []));
+    const workingAgentIDs = new Set(workingSubagents().flatMap(a => a.sessionID ? [a.sessionID] : []));
     const runningShellIDs = new Set(shells().map(s => s.id));
-    const live = work()?.running;
+    const live = busyIDs();
     let count = 0;
     for (const childID of scope.childSessionIDs) {
       if (childID === input.target.id) continue;

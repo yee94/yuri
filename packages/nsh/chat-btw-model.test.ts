@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acceptBtwIntent, createBtwGenerate, createBtwOwner, type BtwScope } from './chat-btw-model';
-import { bindRequest } from './runtime';
+import { bindRemoteRequest, bindRequest } from './runtime';
 
 const nativeHost = vi.hoisted(() => ({ available: () => true, call: vi.fn() }));
 vi.mock('nsh', () => ({ host: nativeHost }));
@@ -16,6 +16,15 @@ describe('Native BTW official request adapter', () => {
     await expect(generate('question')).resolves.toBe('answer');
     expect(nativeHost.call).toHaveBeenCalledExactlyOnceWith('runtime.request', {
       path: '/api/session/session%2Fone/generate', method: 'POST', body: { prompt: 'question' }, expectedHost: { hostID: 'host', lease: 'lease-1' },
+    }, { timeout: 0 });
+  });
+  it('binds remote generation to the original instance and keeps the native call open', async () => {
+    const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: 'generation' };
+    nativeHost.call.mockResolvedValueOnce({ status: 200, body: { data: { text: 'answer' } } });
+    const generate = createBtwGenerate({ ...scope, sessionID: 's' }, bindRemoteRequest(scope.runtime, remote));
+    await expect(generate('question')).resolves.toBe('answer');
+    expect(nativeHost.call).toHaveBeenLastCalledWith('runtime.remoteRequest', {
+      path: '/api/session/s/generate', method: 'POST', body: { prompt: 'question' }, expectedHost: scope.runtime, remoteTarget: remote,
     }, { timeout: 0 });
   });
   it('keeps waiting for a side answer after five minutes of model thinking', async () => {

@@ -499,7 +499,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         request.httpMethod = method
         if method == "POST", decoded == "/api/quota/magpie/refresh" {
             request.timeoutInterval = 40
-        } else if method == "POST", decoded.range(of: #"^/api/session/[^/]+/generate$"#, options: .regularExpression) != nil {
+        } else if method == "POST", decoded.range(of: #"^(?:/api/hosts/[^/]+)?/api/session/[^/]+/generate$"#, options: .regularExpression) != nil {
             request.timeoutInterval = .infinity
         }
         request.setValue("application/json", forHTTPHeaderField: "Accept")

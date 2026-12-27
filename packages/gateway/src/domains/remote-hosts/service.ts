@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { shake } from 'radashi';
 import type { GatewayConfigData } from '../../core/config.ts';
-import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
+import { isSessionGenerateRequest, type GatewayRouter, type GatewayWebSocket, type RouteContext } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
 import { body, fail, isRecord, json, required, route, text, type Body } from '../workspace/http.ts';
@@ -410,11 +410,15 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const send = (transport: PreparedHost, requestPath: string, init: RequestInit, timeoutMs: number): Promise<Response> => {
     const headers = new Headers(init.headers);
     if (transport.token) headers.set('Authorization', `Bearer ${transport.token}`);
+    const target = `${transport.baseUrl.replace(/\/+$/, '')}${requestPath}`;
+    if (isSessionGenerateRequest(init.method ?? 'GET', requestPath.split('?')[0]!)) {
+      const options = { ...init, headers, redirect: 'manual' as const, timeout: false as const };
+      return (transport.fetch ?? fetchImpl)(target, options);
+    }
     // The deadline covers response headers only, so streaming bodies stay open.
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
-    const target = `${transport.baseUrl.replace(/\/+$/, '')}${requestPath}`;
     return (transport.fetch ?? fetchImpl)(target, { ...init, headers, signal, redirect: 'manual' }).finally(() => clearTimeout(timer));
   };
 
@@ -956,7 +960,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const connection = await connect(hostId, targetInstance);
 
     const generation = ctx.headers.get('x-yuri-target-scope-generation');
-    const fenced = /^\/api\/fs\/(stat|raw|read|list|find)$/.test(raw) || /^\/api\/plugin(?:\/gui)?$/.test(raw) ||
+    const fenced = isSessionGenerateRequest(method, raw) || /^\/api\/fs\/(stat|raw|read|list|find)$/.test(raw) || /^\/api\/plugin(?:\/gui)?$/.test(raw) ||
       /^\/api\/projects\/[^/]+\/icon(?:\/discover)?$/.test(raw) || /^\/api\/(rpc|voice|stt|tts|dictation)\//.test(raw) ||
       raw.startsWith('/api/fs/serve/') || raw.startsWith('/api/preview/proxy/');
     if (fenced && generation && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);

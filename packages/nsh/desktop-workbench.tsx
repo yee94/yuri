@@ -1587,7 +1587,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     if (toBtw) {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote }));
+        runInWindow(() => desktopOpenBtw({ target: active, quote }));
       }
     } else {
       desktopAddConversationQuote(quote, undefined, { windowId: owner.windowId });
@@ -1701,7 +1701,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     onAddToSideChat: markdown => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote: markdown }));
+        runInWindow(() => desktopOpenBtw({ target: active, quote: markdown }));
       }
     },
   });
@@ -2898,7 +2898,7 @@ function DesktopNativeDiffCanvas(props: {
     onAddToSideChat: quote => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote }));
+        runInWindow(() => desktopOpenBtw({ target: active, quote }));
       }
     },
   });
@@ -4894,17 +4894,6 @@ export function DesktopWorkbench() {
                           <DesktopBtwTabContent
                             tab={tab() as Extract<DesktopContextTab, { kind: 'btw' }>}
                             active={selected}
-                            onOpenFile={(filePath, dir) => {
-                              const activeRemote = untracked(desktopState.activeChat)?.remote;
-                              desktopOpenContextTab({
-                                id: `file:${filePath}`,
-                                kind: 'file',
-                                title: basename(filePath) || filePath,
-                                directory: dir,
-                                path: filePath,
-                                ...(activeRemote ? { remote: activeRemote } : {}),
-                              });
-                            }}
                           />
                         </If>
                         <If when={tab().kind === 'chat'}>

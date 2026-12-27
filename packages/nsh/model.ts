@@ -250,7 +250,7 @@ export function runtimeEventFrom(payload: unknown): RuntimeEvent | null {
   if (typeof n.data !== 'string') return null;
   return runtimeEventDataFrom(n.key, n.data);
 }
-function eventFrom(key: RuntimeEvent['key'], event: Row, directory: string): RuntimeEvent | null {
+export function eventFrom(key: RuntimeEvent['key'], event: Row, directory: string): RuntimeEvent | null {
   const durable = record(event.durable);
   if (text(durable.kind ?? durable.type ?? durable.source).toLowerCase() === 'sync' || durable.sync === true || text(durable.aggregateID).startsWith('sync:') || !text(event.type)) return null;
   const body = event.data && typeof event.data === 'object' ? record(event.data) : event.properties ? record(event.properties) : event;

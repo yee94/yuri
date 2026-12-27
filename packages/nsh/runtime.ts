@@ -44,6 +44,7 @@ const COALESCEABLE_READ_PREFIXES = [
   '/api/session-folders/order',
 ];
 const inFlightSafeReads = new Map<string, Promise<RawNativeResponse>>();
+const isSessionGenerate = (path: string, method: string) => method === 'POST' && /^\/api\/session\/[^/?]+\/generate(?:\?|$)/.test(path);
 
 function isCoalesceableReadPath(path: string): boolean {
   const q = path.indexOf('?');
@@ -60,7 +61,7 @@ export function bindRawRequest(scope: RuntimeScope | null) {
     if (verb !== 'GET' && !expectedHost) throw new Error('scope_required');
     let timeout: number | undefined;
     if (verb === 'POST') {
-      if (/^\/api\/session\/[^/?]+\/generate(?:\?|$)/.test(path)) timeout = 0;
+      if (isSessionGenerate(path, verb)) timeout = 0;
       else if (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) timeout = 45_000;
     }
     if (verb === 'GET' && expectedHost && body === undefined && isCoalesceableReadPath(path)) {
@@ -97,7 +98,7 @@ export function bindRemoteRawRequest(scope: RuntimeScope | null, target: RemoteR
       inFlightSafeReads.set(key, flight);
       return flight;
     }
-    return callRaw('runtime.remoteRequest', { expectedHost, remoteTarget, path, method: verb, ...(body === undefined ? {} : { body }) });
+    return callRaw('runtime.remoteRequest', { expectedHost, remoteTarget, path, method: verb, ...(body === undefined ? {} : { body }) }, isSessionGenerate(path, verb) ? 0 : undefined);
   };
 }
 export const bindRemoteRequest = (scope: RuntimeScope | null, target: RemoteRuntimeTarget) => unwrapRaw(bindRemoteRawRequest(scope, target));

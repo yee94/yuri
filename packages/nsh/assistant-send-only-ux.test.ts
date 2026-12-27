@@ -61,6 +61,8 @@ it('discovers Relay without exposing credentials and forwards task HTTP through 
     expect.any(Number),
   );
   await expect(transport.fetch('https://other.invalid/api/session', {})).rejects.toThrow('invalid_relay_target');
+  await transport.fetch(`${transport.baseUrl}/api/session/s/generate`, { method: 'POST', body: '{"prompt":"question"}' });
+  expect(call).toHaveBeenLastCalledWith('relayRequest', expect.objectContaining({ hostId: 'paired', verb: 'POST', path: '/api/session/s/generate' }), null);
   writeFileSync(file, JSON.stringify({ connections: [] }));
   await expect(adapter.prepareHost('paired')).rejects.toThrow('host_unavailable');
 });

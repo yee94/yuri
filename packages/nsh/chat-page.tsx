@@ -100,7 +100,7 @@ import { CompactComposerPreview, MobilePromptHint, NativeSessionComposer } from 
 import { createNextPrompt } from './chat-next-prompt';
 import { createSessionReplyMotion, replyMotionTrackStart, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './session-switcher';
-import { app, createChat, epoch, report, reportOwnedError, run, sessionWork } from './state';
+import { app, createChat, epoch, report, reportOwnedError, run } from './state';
 import { createStreamingHeightFloor } from './streaming-height-floor';
 import { createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageActions } from './transcript-actions';
 import { applyComposerPasteFromChange } from './composer-clipboard';
@@ -207,7 +207,11 @@ export function Chat(props: ChatPageProps) {
   effect(() => { const op = operations.operation(); if (chat.draftStatus() === 'error' && chat.active() && op?.current()) untracked(() => reportOwnedError(undefined, { scope: op.scope, current: () => op.current() && chat.active(), retry: chat.retryDraft })); });
   mountedChats.set(props.route, chat); cleanup(() => mountedChats.delete(props.route));
 
-  const scopedChatTarget = (target: ChatTarget): ChatTarget => target.kind === 'session' && props.target.remote ? { ...target, remote: props.target.remote, remoteProject: props.target.remoteProject && { ...props.target.remoteProject, directory: target.directory } } : target;
+  const scopedChatTarget = chat.scopedChatTarget;
+  const openSubagentTarget = (target: ChatTarget) => {
+    if (!liveChat()) return;
+    openChildChat(scopedChatTarget(target), { fromSide: sidePane });
+  };
   const history = createNativeTranscriptHistory({
     chat, target: props.target, current, operation: operations.operation,
     key: remote ? JSON.stringify([epoch(), ...mode.remoteIdentityParts, props.target.directory, props.target.id]) : `${epoch()}:${props.target.kind}:${props.target.directory}:${props.target.id}`,
@@ -352,7 +356,8 @@ export function Chat(props: ChatPageProps) {
     }
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
-    else if (link?.kind === 'file') void run(async () => openAppResourceFile(link.path, props.target.directory, link.line), { current: linkCurrent });
+    else if (link?.kind === 'remoteMedia') void run(async () => openAppResourceFile(link.path, link.directory, undefined, link.target), { current: linkCurrent });
+    else if (link?.kind === 'file') void run(async () => openAppResourceFile(link.path, props.target.directory, link.line, props.target.remote), { current: linkCurrent });
   }
 
   // 2. Mediator: overlays, search, resize, voice flags, and BTW lifecycle.
@@ -693,12 +698,12 @@ export function Chat(props: ChatPageProps) {
     messagePage: () => chat.messagesResolved() || chat.historySeedShown() ? { data: chat.messages().slice(-20).reverse().flatMap(r => r.contextRaw ? [r.contextRaw] : []) } : undefined,
   });
   const backgroundWork = session ? createChatBackgroundWork({
-    target: props.target, current: statusCurrent, operation: operations.operation, messages: chat.visibleMessages,
+    target: props.target, current: statusCurrent, operation: operations.operation, sessionWork: chat.sessionWork, messages: chat.visibleMessages,
     historyReady: () => chat.messagesResolved() || chat.historySeedShown(), busy: chat.busy,
   }) : undefined;
   const contextRatio = () => chatHeaderContextRatio(headerDisplay.metadata());
   const openSessionInfo = () => { if (headerCurrent() && !overlays.voiceOverlayVisible()) { overlays.closeTransientPanels(); overlays.sessionInfo.set('open'); } };
-  const canOpenBtw = () => session && !remote && !readOnlyPrompt() && !!overlays.btw()?.owner.isCurrent();
+  const canOpenBtw = () => session && !readOnlyPrompt() && !!overlays.btw()?.owner.isCurrent();
   const headerSidebarToggle = () => embedded && !sidePane && !headerBackVisible()
     ? <ChatHeaderSidebarToggle open={!leftSidebarHidden() && sideNav.routes().length === 0} disabled={!headerCurrent()} onPress={toggleWideSidebar} />
     : undefined;
@@ -844,7 +849,7 @@ export function Chat(props: ChatPageProps) {
                         onLayout={streaming() || dispatch.sendFlight.reserves(row().head.id) ? event => { const height = event.bounds.size.height; measure(height + gap()); floor.measure(height); } : undefined}>
                         <If when={hasTurnHeader()}>{renderTurnHeader(row)}</If>
                         <AssistantTranscriptRow enabled={mode.isAssistant} outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'} bot={sender()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} date={row().contact?.date} joinedBefore={row().contact?.joinedBefore} joinedAfter={row().contact?.joinedAfter} failed={!!row().head.error}>
-                          <NativeTranscriptBody row={row()} containerWidth={embedded ? mode.transcriptContentWidth : undefined} searchHighlight={overlays.searchRowHighlight(row().key)} sessionGallery={sessionGallery.gallery} rowOrder={historyList.indexOf(rowID()) ?? 0} sendFlight={dispatch.sendFlight} stagedAttachmentPreview={dispatch.optimisticMessage()?.id === row().head.id} userSendState={userSendState(row().head.id)} onRetrySend={dispatch.retryFailedSend} sessions={remote ? undefined : () => app.sessions()} contactBot={mode.isAssistant ? contactBot() : undefined} live={working()} activityMaterialization={chat.activityMaterialization} autoRead={voice.autoRead} autoReadScope={voice.autoReadScope()} streaming={streaming()} streamFadeInitial={transcriptListReady() && !chat.initialHistoryPending()} collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null} renderCard={card => remote ? <></> : <ResourceCard card={card} contact={mode.isAssistant} branches={contactBranches} operation={operations.operation} />} target={props.target} current={statusCurrent} onOpenAttachment={previewMessageAttachment} onOpenSkill={remote ? undefined : name => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'skills.installed', entity: name, directory: props.target.directory } }); }} onOpenSession={(sessionId, directory) => { void openReferencedSession(sessionId, directory); }} hasTurnHeader={hasTurnHeader()} trailingReplyChrome={session && row().head.role === 'assistant' && (followedByStatus() || (hasReplyFooter() && !cardTurn()))} speech={voice.messageSpeech} speechFollow={voice.speechFollow} onQuoteSelection={session ? selection.onQuoteSelection : undefined} retained={rowDisclosures} compactionDisclosure={compactionDisclosure()} activityChoice={activityChoices()[row().turn?.turnId ?? row().key]} onToggleActivity={(turnID, expanded) => { const present = new Set(bodyRows().map(e => e.turn?.turnId ?? e.key)); activityChoices.set({ ...Object.fromEntries(Object.entries(activityChoices()).filter(([k]) => present.has(k))), [turnID]: expanded }); }} onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)} childExecuting={remote ? undefined : id => sessionWork().running.has(id)} onOpenChat={t => openChildChat(scopedChatTarget(t), { fromSide: sidePane })} onOpenFile={(p, tgt, line) => { void run(async () => { if (liveChat()) openChatToolFile(p, tgt.directory, line); }); }} onOpenReadImageFile={(p, dir) => { void run(async () => { if (statusCurrent()) openChatLinkedFile(p, dir); }); }} onOpenLink={openChatMarkdownLink} onError={showChatError}
+                          <NativeTranscriptBody row={row()} containerWidth={embedded ? mode.transcriptContentWidth : undefined} searchHighlight={overlays.searchRowHighlight(row().key)} sessionGallery={sessionGallery.gallery} rowOrder={historyList.indexOf(rowID()) ?? 0} sendFlight={dispatch.sendFlight} stagedAttachmentPreview={dispatch.optimisticMessage()?.id === row().head.id} userSendState={userSendState(row().head.id)} onRetrySend={dispatch.retryFailedSend} sessions={remote ? undefined : () => app.sessions()} contactBot={mode.isAssistant ? contactBot() : undefined} live={working()} activityMaterialization={chat.activityMaterialization} autoRead={voice.autoRead} autoReadScope={voice.autoReadScope()} streaming={streaming()} streamFadeInitial={transcriptListReady() && !chat.initialHistoryPending()} collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null} renderCard={card => remote ? <></> : <ResourceCard card={card} contact={mode.isAssistant} branches={contactBranches} operation={operations.operation} />} target={props.target} current={statusCurrent} onOpenAttachment={previewMessageAttachment} onOpenSkill={remote ? undefined : name => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'skills.installed', entity: name, directory: props.target.directory } }); }} onOpenSession={(sessionId, directory) => { void openReferencedSession(sessionId, directory); }} hasTurnHeader={hasTurnHeader()} trailingReplyChrome={session && row().head.role === 'assistant' && (followedByStatus() || (hasReplyFooter() && !cardTurn()))} speech={voice.messageSpeech} speechFollow={voice.speechFollow} onQuoteSelection={session ? selection.onQuoteSelection : undefined} retained={rowDisclosures} compactionDisclosure={compactionDisclosure()} activityChoice={activityChoices()[row().turn?.turnId ?? row().key]} onToggleActivity={(turnID, expanded) => { const present = new Set(bodyRows().map(e => e.turn?.turnId ?? e.key)); activityChoices.set({ ...Object.fromEntries(Object.entries(activityChoices()).filter(([k]) => present.has(k))), [turnID]: expanded }); }} onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)} childExecuting={id => chat.sessionWork().running.has(id)} onOpenChat={openSubagentTarget} onOpenFile={(p, tgt, line) => { void run(async () => { if (liveChat()) openChatToolFile(p, tgt.directory, line); }); }} onOpenReadImageFile={(p, dir) => { void run(async () => { if (statusCurrent()) openChatLinkedFile(p, dir); }); }} onOpenLink={openChatMarkdownLink} onError={showChatError}
                             onOpenDiff={(p, tgt, messageID, files) => {
                               if (!liveChat() || tgt.kind !== 'session') return;
                               overlays.modelPicker.set(null);
@@ -885,7 +890,7 @@ export function Chat(props: ChatPageProps) {
             onOpenSettings={() => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'chat', target: 'chat.subagent-read-only-banner' } }); }}
             accessories={<>
               <history.Indicator />
-              <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded onOpenChat={t => { if (liveChat()) openChildChat(t, { fromSide: sidePane }); }} /></If>
+              <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded onOpenChat={openSubagentTarget} /></If>
             </>}
             onHeight={v => scroll.composerHeight.set(v)}
           />
@@ -958,7 +963,7 @@ export function Chat(props: ChatPageProps) {
             </NativeInlineVoiceComposer>}
             accessories={<View class="flex-col" onLayout={e => { if (!overlays.resizedComposer()) overlays.composerAccessoriesHeight.set(e.bounds.size.height); }}>
               <history.Indicator />
-              <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded={scroll.chromeState().dock === 0} onOpenChat={t => { if (liveChat()) openChildChat(t, { fromSide: sidePane }); }} /></If>
+              <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded={scroll.chromeState().dock === 0} onOpenChat={openSubagentTarget} /></If>
               <If when={session || !remote}>
                 <View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={sessionGlass ? { ...nativeDensity().chat.status, paddingVertical: 0 } : nativeDensity().chat.status}>
                   <View class="flex-1 min-w-0"><NativeComposerChanges remote={props.target.remote} directory={props.target.directory} workspaceDirectories={workspaceDirectories()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'changes'} onExpandedChange={o => overlays.statusPopovers.changes(o)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(p, line, dir) => { overlays.statusPopovers.close(); void run(async () => openChatFile(p, dir ?? props.target.directory, line)); }} /></View>
@@ -989,10 +994,10 @@ export function Chat(props: ChatPageProps) {
         </If>
 
         {/* Text selection bar & overlay sheets */}
-        <If when={selection.selectionBar()}><View testID="chat-selection-actions" class="absolute inset-x-0 bottom-0 flex-row items-center justify-center gap-2 bg-background" style={{ minHeight: Math.max(64 + safeArea().bottom, scroll.chromeState().dock >= 1 ? 0 : scroll.composerHeight()), paddingTop: 12, paddingLeft: Math.max(16, safeArea().left), paddingRight: Math.max(16, safeArea().right), paddingBottom: Math.max(12, safeArea().bottom), zIndex: 2 }} onTouchStartCapture={selection.holdSelectionBarPress} onTouchEndCapture={selection.releaseSelectionBarPress} onTouchCancelCapture={selection.releaseSelectionBarPress}>{selectionBtn('chat-selection-quote', 'chat.textSelection.actions.addToChat', false, () => chat.sending() || !chat.canSend() || dispatch.inputMode() !== 'normal')}<If when={!remote && overlays.btw()?.owner.isCurrent()}>{selectionBtn('chat-selection-btw', 'chat.textSelection.actions.addToSideChat', true)}</If></View></If>
+        <If when={selection.selectionBar()}><View testID="chat-selection-actions" class="absolute inset-x-0 bottom-0 flex-row items-center justify-center gap-2 bg-background" style={{ minHeight: Math.max(64 + safeArea().bottom, scroll.chromeState().dock >= 1 ? 0 : scroll.composerHeight()), paddingTop: 12, paddingLeft: Math.max(16, safeArea().left), paddingRight: Math.max(16, safeArea().right), paddingBottom: Math.max(12, safeArea().bottom), zIndex: 2 }} onTouchStartCapture={selection.holdSelectionBarPress} onTouchEndCapture={selection.releaseSelectionBarPress} onTouchCancelCapture={selection.releaseSelectionBarPress}>{selectionBtn('chat-selection-quote', 'chat.textSelection.actions.addToChat', false, () => chat.sending() || !chat.canSend() || dispatch.inputMode() !== 'normal')}<If when={canOpenBtw()}>{selectionBtn('chat-selection-btw', 'chat.textSelection.actions.addToSideChat', true)}</If></View></If>
         <If when={inPageHeader && !overlays.voiceOverlayVisible()}>{renderHeader()}</If>
         <If when={session}>
-          <ChatSessionInfoSheet target={props.target} title={headerTitle()} project={headerProject()} open={overlays.sessionInfo() === 'open'} presented={infoModal()} current={statusCurrent} operation={operations.operation} header={headerDisplay} backgroundWork={backgroundWork} messages={chat.visibleMessages} tasks={chat.tasks} busy={chat.busy()} onRequestClose={overlays.closeSessionInfo} onClosed={child => { overlays.sessionInfo.set('closed'); if (child && statusCurrent() && isRouteOnTop()) openChildChat(scopedChatTarget(child), { fromSide: sidePane }); }} />
+          <ChatSessionInfoSheet target={props.target} title={headerTitle()} project={headerProject()} open={overlays.sessionInfo() === 'open'} presented={infoModal()} current={statusCurrent} operation={operations.operation} header={headerDisplay} backgroundWork={backgroundWork} messages={chat.visibleMessages} tasks={chat.tasks} busy={chat.busy()} onRequestClose={overlays.closeSessionInfo} onClosed={child => { overlays.sessionInfo.set('closed'); if (child && statusCurrent() && isRouteOnTop()) openSubagentTarget(child); }} />
           <NativeChatTimeline open={overlays.timelineOpen()} operation={operations.operation()} onOpenChange={v => overlays.timelineOpen.set(v)} messages={chat.messages} messagesResolved={chat.messagesResolved} focusedMessageID={() => pageUi.focusState()?.messageID ?? props.messageID ?? null} more={chat.more} olderLoading={chat.olderLoading} historyError={chat.historyError} loadOlder={chat.loadOlder} focusMessage={messageFocus.focus} resumeLatest={scroll.resumeLatest} messageOptions={history.props} />
         </If>
         <If when={!!overlays.changesSource()}><NativeChangesSheet source={overlays.changesSource()!} open active={chat.active()} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => overlays.changesSource.set(null)}
