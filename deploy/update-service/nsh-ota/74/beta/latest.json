@@ -1,29 +1,39 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.7-beta.40",
+  "version": "0.4.7-beta.41",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.40"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.41"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     },
     "android-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.40/YuriNative-0.4.7-beta.40-android-arm64.apk",
-      "sha256": "63244c7b6fb452b1132040b0a5700610d7695075b4d969612e58e5b38a40c690",
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.41/YuriNative-0.4.7-beta.41-android-arm64.apk",
+      "sha256": "084e0eb559b6d53aa32e3a498f6d68e2b476b8bb5465f7788a2f585722b52972",
       "size": 57452042
     }
   },
   "package": {
-    "version": "0.4.7-beta.40",
-    "build": 1328,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/74/bundles/yuri-nsh-beta-1328.nshpkg",
-    "sha256": "5820a9128978d381ec3f119bacd5ca9db6bef4c5139227ff1c2e1d010bb941ac",
-    "size": 5816542,
+    "version": "0.4.7-beta.41",
+    "build": 1329,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/74/bundles/yuri-nsh-beta-1329.nshpkg",
+    "sha256": "285c1921f860dbec730504dd3b5ea6713b39ef726e44334db83d7e645a6117e7",
+    "size": 5816484,
     "minRuntime": "0.11.0",
     "parts": [
       "diff",
       "editor"
+    ],
+    "deltas": [
+      {
+        "from": "0.4.7-beta.40",
+        "base": "409dc5cdcb7314d3061d91252575c946eca3c38ab8b95aaeeb5a034f812cacf9",
+        "url": "https://yuri-updates.xiaobe.top/nsh-ota/74/bundles/yuri-nsh-beta-1329.nshpkg.from-1328-409dc5cdcb73.nshpatch",
+        "sha256": "c0ddc642c2076508639453f54d21c25b4a6072299363cb11fef38c6837efe2d8",
+        "size": 9201,
+        "result": "9b7b1986783017aa5af8f17013749517b10bbf1acaeb1796d1d9b45c048adb7c"
+      }
     ]
   }
 }
