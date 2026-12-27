@@ -11,7 +11,7 @@ import type { QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { usageProviderSections } from './settings-usage-core';
 import { isMagpieTargetRefreshing, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { createStore, SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelectRow, SettingsSheetLoading, SettingsSpinner, SettingsSwitch, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsWideSurface } from './settings-controls';
+import { createStore, SettingsActionButton, SettingsConfirmButton, SettingsErrorToast, SettingsField, SettingsGroup, SettingsRow, SettingsSelectRow, SettingsSheetLoading, SettingsSpinner, SettingsSwitch, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsWideSurface } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
@@ -89,7 +89,9 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
   const orderedIds = computed(() => sections().visible.map(p => p.id));
   const orderScroll = createUsageOrderScroll(androidNavigationHeaderTopInset);
   const { Item: OrderRow, dragging } = createUsageOrder(orderedIds, () => !disabled(), (from, to) => { void owner.moveProvider(from, to); }, orderScroll);
-  const brand = (id: string) => <UsageBrandTile providerID={id} size={27} dark={colorScheme() === 'dark'} ink={token('foreground')} border={token('border')} />;
+  const brand = (id: string) => <UsageBrandTile providerID={id} size={isDesktop() && !props.entity ? 20 : 27} dark={colorScheme() === 'dark'} ink={token('foreground')} border={token('border')} />;
+  const serviceText = () => isDesktop() ? { fontSize: 12.5, numberOfLines: 1, textOverflow: 'ellipsis' as const } : { numberOfLines: 2 };
+  const resetOrder = () => { void owner.resetOrder(); };
   const openProvider = (id: QuotaProviderId) => {
     owner.selectProvider(id);
     props.onOpen({ page: 'usage', entity: id });
@@ -111,23 +113,28 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
         <SettingsToggleRow testID="usage-auto-refresh" label={t('settings.usage.sidebar.field.autoRefresh')} accessibilityLabel={t('settings.usage.sidebar.actions.toggleAutoRefreshAria')} checked={displaySettings().usageAutoRefresh === true} disabled={disabled()} onChange={e => { void owner.setPreference({ usageAutoRefresh: e }); }} />
         <SettingsSelectRow mobileSheet testID="usage-refresh-interval" label={t('settings.usage.sidebar.field.refreshInterval')} separated value={String(usageRefreshInterval(displaySettings()))} disabled={disabled() || displaySettings().usageAutoRefresh !== true} items={[{ value: '30000', title: fmtUnit(30, 'second') }, { value: '60000', title: fmtUnit(1, 'minute') }, { value: '300000', title: fmtUnit(5, 'minute') }]} onChange={v => { void owner.setPreference({ usageRefreshIntervalMs: Number(v) }); }} />
       </SettingsGroup></SettingsTarget>
-      <If when={orderedIds().length > 0}><SettingsGroup label={t('usageInsights.serviceOrder')} actions={<SettingsConfirmButton label={t('usageInsights.filters.reset')} disabled={disabled()} onPress={() => { void owner.resetOrder(); }} />}>
-        <Each of={sections().visible} key={p => p.id}>{(p, i) => <OrderRow id={p().id} label={p().name}>{handle =>
-          <SettingsRow layout="flush" separated={i() > 0}><View class="flex-row items-center bg-card">
+      <If when={orderedIds().length > 0}><SettingsGroup label={t('usageInsights.serviceOrder')} actions={isDesktop()
+        ? <SettingsActionButton compact label={t('usageInsights.filters.reset')} disabled={disabled()} onPress={resetOrder} />
+        : <SettingsConfirmButton label={t('usageInsights.filters.reset')} disabled={disabled()} onPress={resetOrder} />}>
+        <Each of={sections().visible} key={p => p.id}>{(p, i) => <OrderRow id={p().id} label={p().name} compactHandle={isDesktop()}>{handle =>
+          <SettingsRow layout="flush" separated={i() > 0}><View class={`flex-row items-center ${isDesktop() && props.selectedEntity === p().id ? 'bg-accent' : 'bg-card'}`}
+            hoverStyle={isDesktop() ? { backgroundColor: token('accent') } : undefined}>
             {handle}
-            <Button testID={`usage-provider-${p().id}`} class={`flex-1 min-w-0 px-1 flex-row items-center gap-2 hover:bg-accent ${isDesktop() || settingsWideSurface() ? 'min-h-10' : 'min-h-12'} ${props.selectedEntity === p().id ? 'bg-accent' : ''}`} onPress={() => openProvider(p().id)}>
-              {brand(p().id)}<Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 2 }}>{p().name}</Text>
+            <Button testID={`usage-provider-${p().id}`} class={`flex-1 min-w-0 flex-row items-center gap-2 ${isDesktop() ? 'min-h-8 pr-2' : `px-1 hover:bg-accent ${settingsWideSurface() ? 'min-h-10' : 'min-h-12'} ${props.selectedEntity === p().id ? 'bg-accent' : ''}`}`} onPress={() => openProvider(p().id)}>
+              {brand(p().id)}<Text class="flex-1 min-w-0 text-sm text-foreground" style={serviceText()}>{p().name}</Text>
             </Button>
-            <Each of={[-1, 1]} key={step => step}>{step => <Button class="size-8 items-center justify-center disabled:opacity-30" disabled={disabled() || !orderedIds()[i()+step()]} accessibilityLabel={t(step()<0?'mobile.sessions.moveUpAria':'mobile.sessions.moveDownAria',{label:p().name})} onPress={() => { const to = orderedIds()[i()+step()]; if (to) void owner.moveProvider(p().id, to); }}><Icon name={step()<0?'arrow-up-s':'arrow-down-s'} size={15}/></Button>}</Each>
+            <If when={!isDesktop()}>
+              <Each of={[-1, 1]} key={step => step}>{step => <Button class="size-8 items-center justify-center disabled:opacity-30" disabled={disabled() || !orderedIds()[i()+step()]} accessibilityLabel={t(step()<0?'mobile.sessions.moveUpAria':'mobile.sessions.moveDownAria',{label:p().name})} onPress={() => { const to = orderedIds()[i()+step()]; if (to) void owner.moveProvider(p().id, to); }}><Icon name={step()<0?'arrow-up-s':'arrow-down-s'} size={15}/></Button>}</Each>
+            </If>
           </View></SettingsRow>
         }</OrderRow>}</Each>
       </SettingsGroup></If>
       <If when={sections().inactive.length > 0}><SettingsGroup testID="usage-inactive-services">
         <Each of={sections().inactive} key={p => p.id}>{(p, i) =>
           <SettingsRow layout="flush" separated={i() > 0}>
-            <Button testID={`usage-provider-${p().id}`} class={`flex-row items-center gap-2 px-3 hover:bg-accent ${isDesktop() || settingsWideSurface() ? 'min-h-10' : 'min-h-12'} ${props.selectedEntity === p().id ? 'bg-accent' : ''}`} onPress={() => openProvider(p().id)}>
+            <Button testID={`usage-provider-${p().id}`} class={`flex-row items-center gap-2 px-3 hover:bg-accent ${isDesktop() ? 'min-h-8' : settingsWideSurface() ? 'min-h-10' : 'min-h-12'} ${props.selectedEntity === p().id ? 'bg-accent' : ''}`} onPress={() => openProvider(p().id)}>
               {brand(p().id)}
-              <Text class="flex-1 min-w-0 text-sm text-muted-foreground" style={{ numberOfLines: 2 }}>{p().name}</Text>
+              <Text class="flex-1 min-w-0 text-sm text-muted-foreground" style={serviceText()}>{p().name}</Text>
               <Text class="text-xs text-muted-foreground">{t(p().configured ? 'settings.switch.off' : 'settings.usage.sidebar.status.notSet')}</Text>
               <Icon name="arrow-right-s" size={15} color={token('muted-foreground')} />
             </Button>

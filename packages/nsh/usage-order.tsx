@@ -44,6 +44,7 @@ export function createUsageOrder(
   function Item(props: {
     id: string;
     handleID?: string;
+    compactHandle?: boolean;
     label: string;
     width?: number | `${number}%`;
     placement?: { top: number; left: `${number}%` };
@@ -94,10 +95,10 @@ export function createUsageOrder(
               testID={`usage-drag-${props.handleID ?? id}`}
               {...gesture.handlers}
               class="items-center justify-center"
-              style={{ width: 32, height: 36, opacity: enabled() ? 0.72 : 0.35 }}
+              style={{ width: props.compactHandle ? 26 : 32, height: props.compactHandle ? 32 : 36, opacity: enabled() ? 0.72 : 0.35 }}
               accessibilityLabel={t('mobile.sessions.dragHandleAria', { label: props.label })}
             >
-              <Icon name="drag-move-2" size={15} />
+              <Icon name="drag-move-2" size={props.compactHandle ? 13 : 15} />
             </View>
           </If>
         )}
