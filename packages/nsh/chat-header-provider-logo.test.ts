@@ -4,7 +4,11 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
 import { expect, test } from 'vitest';
+import { getModelBrandLogoCandidates, resolveModelBrand } from '../ui/src/lib/modelBrand';
+import { getProviderLogoCandidates } from '../ui/src/lib/providerBrand';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const waferSvg = 'packages/ui/src/assets/provider-logos/wafer.ai.svg';
@@ -46,4 +50,85 @@ test('native Wafer raster is byte-identical to the original embedded PNG, with r
   });
   const check = spawnSync(process.execPath, ['packages/nsh/scripts/generate-provider-raster.mjs', '--check'], { cwd: root, encoding: 'utf8', timeout: 10_000 });
   expect(check.status, check.stdout + check.stderr).toBe(0);
+});
+
+type JsxNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+function renderImageProps(tree: unknown): Record<string, unknown> {
+  if (!tree || typeof tree !== 'object' || !('type' in tree)) throw new Error('Expected JSX node');
+  const node = tree as JsxNode;
+  if (node.type === 'If') {
+    const when = typeof node.props.when === 'function' ? (node.props.when as () => unknown)() : node.props.when;
+    return renderImageProps(when ? node.children[0] : node.props.else);
+  }
+  if (node.type === 'Image') return node.props;
+  throw new Error(`Unexpected node type: ${String(node.type)}`);
+}
+
+function renderImageStyle(tree: unknown): Record<string, unknown> {
+  return (renderImageProps(tree).style ?? {}) as Record<string, unknown>;
+}
+
+function loadNshLogoModule<T>(file: string, mocks: Record<string, unknown>): T {
+  const source = ts.transpileModule(readFileSync(path.join(root, 'packages/nsh', file), 'utf8'), {
+    fileName: file,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
+  }).outputText;
+  const module = { exports: {} as T };
+  const signal = <V,>(initial: V) => {
+    let value = initial;
+    return Object.assign(() => value, { set: (next: V) => { value = next; } });
+  };
+  const nsh = {
+    Image: 'Image', Text: 'Text', View: 'View',
+    computed: (fn: () => unknown) => fn,
+    effect: () => {},
+    platform: { desktop: true },
+    reduceMotion: () => false,
+    signal,
+    token: (name: string) => `token:${name}`,
+    untracked: <V,>(fn: () => V) => fn(),
+  };
+  const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): JsxNode => ({ type, props: props ?? {}, children });
+  const requireFn = (id: string) => {
+    if (id === 'nsh') return nsh;
+    if (id in mocks) return mocks[id];
+    if (id.startsWith('./assets/')) return { default: id };
+    throw new Error(`Unexpected import ${id} in ${file}`);
+  };
+  vm.runInNewContext(source, { exports: module.exports, module, require: requireFn, jsx, Fragment: 'Fragment', If: 'If' });
+  return module.exports;
+}
+
+test('Gemini model and provider logos use monochrome foreground tint like peer brands', () => {
+  const { NativeModelLogo } = loadNshLogoModule<typeof import('./chat-identity')>('chat-identity.tsx', {
+    '../ui/src/lib/modelBrand': { getModelBrandLogoCandidates, resolveModelBrand },
+    './Icon': { Icon: 'Icon' },
+    './appearance': { nativeAgentPaletteTokens: () => undefined, nativeToolPaletteTokens: () => ({ foreground: '#111111' }) },
+    './chat-identity-core': { nativeAgentPalette: () => ({ background: '#000' }) },
+    './agent-avatar': { NativeAgentAvatar: 'NativeAgentAvatar', NativeAgentAvatarStack: 'NativeAgentAvatarStack' },
+  });
+
+  const geminiProps = renderImageProps(NativeModelLogo({ modelID: 'gemini-4-carbon', providerID: 'magpie-us/agy-tui', size: 16 }));
+  const geminiStyle = (geminiProps.style ?? {}) as Record<string, unknown>;
+  const claudeStyle = renderImageStyle(NativeModelLogo({ modelID: 'claude-sonnet-4-5', providerID: 'anthropic', size: 16 }));
+  expect(geminiProps.src).toBe('./assets/model-icons/gemini.svg');
+  expect(geminiStyle.tintColor).toBe('#111111');
+  expect(geminiStyle.tintColor).toBe(claudeStyle.tintColor);
+
+  const { NativeProviderLogo } = loadNshLogoModule<typeof import('./provider-logo')>('provider-logo.tsx', {
+    './appearance-colors': { token: (name: string) => `token:${name}` },
+    '../ui/src/lib/providerBrand': { getProviderLogoCandidates },
+    './native-density': { nativeControlScale: 1 },
+    './Icon': { Icon: 'Icon' },
+    './provider-icon-catalog': { customProviderIcon: () => undefined },
+  });
+
+  const googleProviderProps = renderImageProps(NativeProviderLogo({ providerID: 'google', size: 16 }));
+  expect(googleProviderProps.src).toBe('./assets/model-icons/gemini.svg');
+  expect((googleProviderProps.style as Record<string, unknown>).tintColor).toBe('token:foreground');
+  expect(renderImageStyle(NativeProviderLogo({ providerID: 'gemini', size: 16, color: '#222222' })).tintColor).toBe('#222222');
+  expect(renderImageStyle(NativeProviderLogo({ providerID: 'openai', size: 16 })).tintColor).toBe('token:foreground');
+  expect(renderImageStyle(NativeProviderLogo({ providerID: 'wafer.ai', size: 16 })).tintColor).toBeUndefined();
+  expect(renderImageStyle(NativeProviderLogo({ providerID: 'antigravity', size: 16 })).tintColor).toBeUndefined();
 });

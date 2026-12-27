@@ -2,7 +2,7 @@ import { computed, effect, Image, reduceMotion, signal, Text, token, untracked, 
 import { getModelBrandLogoCandidates, resolveModelBrand } from '../ui/src/lib/modelBrand';
 import gpt from './assets/model-icons/gpt.svg';
 import claude from './assets/model-icons/claude.svg';
-import gemini from './assets/model-icons/gemini.png';
+import gemini from './assets/model-icons/gemini.svg';
 import gemma from './assets/model-icons/gemma.svg';
 import grok from './assets/model-icons/grok.png';
 import qwen from './assets/model-icons/qwen.svg';
@@ -48,7 +48,7 @@ function resolveCachedModelLogo(modelID?: string | null, providerID?: string | n
 export function NativeModelLogo(props: { modelID?: string | null; providerID?: string | null; size?: number }) {
   const source = computed(() => resolveCachedModelLogo(props.modelID, props.providerID));
   const tint = () => nativeToolPaletteTokens()?.foreground ?? token('foreground');
-  return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} color={tint()} />}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0, objectFit: 'contain', tintColor: source() === gemini ? undefined : tint() }} /></If>;
+  return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} color={tint()} />}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0, objectFit: 'contain', tintColor: tint() }} /></If>;
 }
 
 export function nativeAgentAccent(name?: string) {

@@ -10,7 +10,7 @@ import evroc from './assets/provider-logos/evroc.svg';
 import copilot from './assets/provider-logos/github-copilot.svg';
 import gocode from './assets/provider-logos/gocode.svg';
 import antigravity from './assets/model-icons/antigravity.png';
-import google from './assets/model-icons/gemini.png';
+import google from './assets/model-icons/gemini.svg';
 import kimi from './assets/provider-logos/kimi-for-coding.svg';
 import lmstudio from './assets/provider-logos/lmstudio.svg';
 import magpie from './assets/provider-logos/magpie.svg';
@@ -65,6 +65,6 @@ export function NativeProviderLogo(props: { providerID: string; size?: number; c
   return <If when={source() && failed() !== source()} else={<View testID={`provider-logo-${props.providerID}`} class="items-center justify-center shrink-0" style={{ width: size(), height: size(), flexShrink: 0 }}><Icon name="stack" size={fallbackIconSize()} color={props.color ?? token('foreground')} opacity={props.opacity} /></View>}>
     <Image testID={`provider-logo-${props.providerID}`} src={source()!} fadeDuration={0} accessible={false}
       onError={() => override() ? failedCustom.set(override()) : failed.set(source()!)}
-      style={{ width: size(), height: size(), opacity: props.opacity, flexShrink: 0, objectFit: 'contain', tintColor: override() || source() === wafer || source() === google || source() === antigravity ? undefined : (props.color ?? token('foreground')) }} />
+      style={{ width: size(), height: size(), opacity: props.opacity, flexShrink: 0, objectFit: 'contain', tintColor: override() || source() === wafer || source() === antigravity ? undefined : (props.color ?? token('foreground')) }} />
   </If>;
 }
