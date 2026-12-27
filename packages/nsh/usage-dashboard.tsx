@@ -17,7 +17,7 @@ import type {
   UsageAnalyticsProjectRow,
   UsageAnalyticsProviderRow,
 } from '../ui/src/types/usageAnalytics';
-import { bucketValue, defaultUsageMetric, metrics, previousValues, sortedUsage, type UsageMetric } from './usage-dashboard-core';
+import { bucketValue, defaultUsageMetric, metrics, mobileMetrics, previousValues, sortedUsage, type UsageMetric } from './usage-dashboard-core';
 import {
   formatInsightsCompact,
   formatInsightsCurrency,
@@ -30,10 +30,10 @@ type Owner = ReturnType<typeof createUsageInsightsController>;
 type Data = () => UsageAnalyticsResponse;
 type Context = Parameters<Parameters<typeof Canvas>[0]['draw']>[0];
 const dashboard = {
-  costUsd: { title: 'usageInsights.metrics.cost', icon: 'bar-chart-2', delta: 'costDeltaPct' },
-  totalTokens: { title: 'usageInsights.metrics.tokens', icon: 'stack', delta: 'tokensDeltaPct' },
-  sessions: { title: 'usageInsights.metrics.sessions', icon: 'chat-3', delta: 'sessionsDeltaPct' },
-  turns: { title: 'usageInsights.metrics.turns', icon: 'chat-thread', delta: 'turnsDeltaPct' },
+  costUsd: { title: 'usageInsights.metrics.cost', icon: 'usage-usd', delta: 'costDeltaPct' },
+  totalTokens: { title: 'usageInsights.metrics.tokens', icon: 'usage-token', delta: 'tokensDeltaPct' },
+  sessions: { title: 'usageInsights.metrics.sessions', icon: 'usage-sessions', delta: 'sessionsDeltaPct' },
+  turns: { title: 'usageInsights.metrics.turns', icon: 'usage-turns', delta: 'turnsDeltaPct' },
 } as const;
 const dark = () => colorScheme() === 'dark';
 const panel = (): ViewStyle => ({
@@ -107,7 +107,7 @@ function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide
       accessibilityState={{ selected: props.selected }}
       onPress={props.choose}
       style={{
-        width: props.wide ? '24%' : '48.6%',
+        width: platform.desktop && props.wide ? '24%' : '48.6%',
         borderRadius: platform.desktop ? 21 : 17,
         backgroundColor: token(props.selected ? 'foreground' : 'card'),
         borderWidth: 0.5,
@@ -120,7 +120,7 @@ function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide
     >
       <View class="flex-row items-center justify-between" style={{ paddingHorizontal: 13, gap: 4 }}>
         <View class="flex-row items-center min-w-0" style={{ gap: 4, flexShrink: 1 }}>
-          <Icon name={style.icon} size={14} color={secondary()} />
+          <Icon name={m === 'costUsd' && props.owner.store.currency() === 'CNY' ? 'usage-cny' : style.icon} size={16} color={secondary()} />
           <Text style={{ fontSize: 12, color: secondary(), fontWeight: '500', flexShrink: 1 }}>{t(style.title)}</Text>
         </View>
         <If when={delta()}>
@@ -492,7 +492,7 @@ export function UsageDashboard(props: { owner: Owner; data: Data; width: number;
   return (
     <View class="gap-3" testID="usage-insights-hero">
       <View class="flex-row flex-wrap justify-between" style={{ rowGap: 10 }}>
-        <Each of={metrics} key={(m) => m}>
+        <Each of={platform.desktop ? metrics : mobileMetrics} key={(m) => m}>
           {(m) => (
             <MetricTile
               owner={props.owner}

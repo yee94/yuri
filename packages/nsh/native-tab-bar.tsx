@@ -17,8 +17,8 @@ const filledGlyphs = {
 } as const satisfies Record<string, Parameters<typeof Icon>[0]['name']>;
 export interface NativeTabItem { title: string; icon: string; glyph: keyof typeof filledGlyphs }
 const avatarSize = androidFloatingTabBar.avatarSize, eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
-// NSH rasterizes iOS TabBar SVGs into a 24pt template slot; padding the viewBox scales the glyph slightly smaller (~20.6pt).
-const IOS_TAB_ICON_VIEWBOX = '-2 -2 28 28';
+// Center the 24-unit artwork in the 24pt template slot with one unit of padding per side (~22.2pt).
+const IOS_TAB_ICON_VIEWBOX = '-1 -1 26 26';
 const IOS_TAB_ICON_STROKE = 1.9;
 const iosTabIconCache = new Map<keyof typeof iconSpriteData, string>();
 function iosTabIconSvg(name: keyof typeof iconSpriteData): string {

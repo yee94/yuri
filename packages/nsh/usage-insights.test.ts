@@ -54,7 +54,7 @@ import {
   type UsageQuotaSnapshot,
 } from './usage-insights-core';
 import { usageFixtureResult, usageResult, usageWindow } from './settings-usage-fixture-data';
-import { compactQuotaTitle, defaultUsageMetric, metrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaLayout, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
+import { compactQuotaTitle, defaultUsageMetric, metrics, mobileMetrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaLayout, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
 import { createProjectsOrderGesture } from './projects-order-gesture';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -877,6 +877,11 @@ describe('NSH usage-insights core & Settings entry', () => {
 
   it('fits one, two or three account cards according to available pane width', () => {
     expect([320, 703, 704, 1059, 1060].map(quotaCardWidth)).toEqual(['100%', '100%', '49%', '49%', '32.5%']);
+  });
+
+  it('limits mobile cards to spend and tokens while retaining all desktop metrics', () => {
+    expect(mobileMetrics).toEqual(['costUsd', 'totalTokens']);
+    expect(metrics).toEqual(['costUsd', 'totalTokens', 'sessions', 'turns']);
   });
 
   it('opens on tokens only when spend is zero and tokens are present', () => {

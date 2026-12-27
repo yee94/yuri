@@ -22,7 +22,8 @@ export function quotaAccountSubtitle(result: ProviderResult, index: number, comp
   return { identity, extra: extra.join(' · ') };
 }
 
-export const metrics = ['costUsd', 'totalTokens', 'sessions', 'turns'] as const;
+export const mobileMetrics = ['costUsd', 'totalTokens'] as const;
+export const metrics = [...mobileMetrics, 'sessions', 'turns'] as const;
 export type UsageMetric = (typeof metrics)[number];
 
 export function defaultUsageMetric(summary: Pick<UsageAnalyticsResponse['summary'], 'costUsd' | 'totalTokens'>): UsageMetric {

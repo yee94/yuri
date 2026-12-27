@@ -185,10 +185,10 @@ it('iOS keeps the localized tab name bound to the native owner without a bot ava
     ['settings-3', 'settings-3-fill'],
   ].entries()) {
     expect(tabItems[idx]!.icon?.type).toBe('TabBarIcon');
-    expect(String(tabItems[idx]!.icon?.props.svg)).toContain(`viewBox="-2 -2 28 28"`);
+    expect(String(tabItems[idx]!.icon?.props.svg)).toContain(`viewBox="-1 -1 26 26"`);
     expect(String(tabItems[idx]!.icon?.props.svg)).toContain(`d="${outline}"`);
     expect(tabItems[idx]!.selectedIcon?.type).toBe('TabBarIcon');
-    expect(String(tabItems[idx]!.selectedIcon?.props.svg)).toContain(`viewBox="-2 -2 28 28"`);
+    expect(String(tabItems[idx]!.selectedIcon?.props.svg)).toContain(`viewBox="-1 -1 26 26"`);
     expect(String(tabItems[idx]!.selectedIcon?.props.svg)).toContain(`d="${filled}"`);
   }
   const withAvatar = render('助理', { index: 1, seed: 'bot-a' });
