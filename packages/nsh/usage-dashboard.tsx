@@ -415,6 +415,7 @@ function Rankings(props: { owner: Owner; data: Data; metric: UsageMetric; projec
             <Button
               testID={`usage-rank-${props.projects ? 'project' : detail() ? 'model' : 'provider'}-${i()}`}
               class="flex-row items-center gap-2 rounded-xl py-1 hover:bg-accent active:bg-accent"
+              style={platform.desktop ? { paddingHorizontal: 10, marginHorizontal: -10, paddingVertical: 8, marginVertical: -4 } : undefined}
               onPress={() => choose(r().key)}
             >
               <If when={platform.desktop}>
