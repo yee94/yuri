@@ -365,6 +365,26 @@ describe("mergeSessionTranscript", () => {
   })
 
   for (const mode of ["sse-event", "sse-event-batch"] as const) {
+    test(`${mode}: builtin message snapshots project files and reconcile file-only updates`, () => {
+      const apply = (previous: SessionTranscriptData | undefined, message: Record<string, unknown>) => {
+        const event = { type: 'message.updated', properties: { sessionID: SESSION, message } }
+        return mergeSessionTranscript(previous, SESSION, mode === 'sse-event'
+          ? { type: mode, event } : { type: mode, events: [event] })
+      }
+      const user = { id: 'u', type: 'user', time: { created: 1 }, text: 'input', files: [{ uri: 'file:///work/input.png' }] }
+      const assistant = { id: 'a', type: 'assistant', time: { created: 2 }, content: [{ type: 'text', text: 'reply' }], files: [{ mime: 'image/png', data: 'YQ==' }] }
+      const first = apply(undefined, user).data
+      const second = apply(first, assistant).data
+      expect(second?.pages[0].partsByMessageID.u).toEqual(normalizeSessionProjectionMessage(SESSION, user)?.parts)
+      expect(second?.pages[0].partsByMessageID.a).toMatchObject([{ text: 'reply' }, { id: 'a:file:0', url: 'data:image/png;base64,YQ==' }])
+      const updated = { ...assistant, files: [{ url: 'file:///work/output.jpg', filename: 'new.jpg' }] }
+      const third = apply(second, updated)
+      expect(third.result.changed).toBe(true)
+      expect(third.data?.pages[0].partsByMessageID.a).toEqual(normalizeSessionProjectionMessage(SESSION, updated)?.parts)
+      expect(third.data?.pages[0].partsByMessageID.u).toBe(second?.pages[0].partsByMessageID.u)
+      expect(apply(third.data, updated).result.changed).toBe(false)
+    })
+
     test(`${mode}: session.shell.ended completes a shell card loaded over HTTP`, () => {
       const running = normalizeSessionProjectionMessage(SESSION, {
         id: "msg_shell", type: "shell", shellID: "sh_1", command: "sleep 4; echo DONE",

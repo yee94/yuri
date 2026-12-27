@@ -91,7 +91,8 @@ export const parseSlashCommandInvocation = (text: string): SlashCommandInvocatio
     if (!rest) return null;
     const separatorIndex = rest.search(/\s/u);
     const commandName = separatorIndex === -1 ? rest : rest.slice(0, separatorIndex);
-    if (!commandName) return null;
+    // The gateway consumes /delegate as authored prompt text, including its target list.
+    if (!commandName || commandName === 'delegate') return null;
     return {
         commandName,
         argumentsText: separatorIndex === -1 ? '' : rest.slice(separatorIndex).trim(),

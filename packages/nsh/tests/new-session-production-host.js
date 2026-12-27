@@ -27,6 +27,7 @@ export function createHost() {
         return { status: 200, body: { project: addedProject, created: true } };
       }
       if (input.path.startsWith('/api/git/worktrees?')) return { status: 200, body: [] };
+      if (input.path === '/api/engines?directory=%2Ffixture%2Fproject') return { status: 200, body: { data: [{ id: 'codex', name: 'Codex', available: true, models: [{ id: '__default__', name: 'CLI default' }] }] } };
       if (input.path === '/model-favorites' && input.method === 'GET') return { status: 200, body: { favoriteModels: [] } };
       if (input.path.startsWith('/api/session?')) return { status: 200, body: { data: [{ id: 'existing-remote', directory: '/fixture/project', title: 'Existing remote session', time: { updated: 1 } }], cursor: {} } };
       if (input.path === '/api/session/existing-remote?directory=%2Ffixture%2Fproject') return { status: 200, body: { data: { id: 'existing-remote', title: 'Existing remote session' } } };
@@ -40,6 +41,11 @@ export function createHost() {
       if (input.path.startsWith('/api/config/catalog/providers?')) return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'remote', name: 'Remote provider', models: { 'remote-model': { id: 'remote-model', name: 'Remote model only', variants: {} } } }] } };
       if (input.path.includes('/prompt?') && input.method === 'POST') {
         const session = remoteHost.call('runtime.request', { ...input, method: 'GET', path: input.path.replace('/prompt?', '?') }).body.data;
+        if (!session.agent && session.model?.providerID === 'yuri-cli-codex' && session.model.id === '__default__' && input.body.text.startsWith('/delegate claude-code,antigravity inspect')) {
+          const result = remoteHost.call('runtime.request', input);
+          remoteResult = 'remote codex delegation';
+          return result;
+        }
         if (session.model?.providerID !== 'remote' || session.model?.id !== 'remote-model' || session.agent !== 'plan') throw new Error('Remote dispatch lost selection');
         const result = remoteHost.call('runtime.request', input);
         remoteResult = 'remote prompt selected model and agent';

@@ -245,6 +245,7 @@ describe('native new-session durable draft and handoff', () => {
     draft.insertReference({ kind: 'agent', value: 'explore', label: 'explore' }); draft.insertReference({ kind: 'skill', value: 'review', label: 'Review' }); draft.durable.attachments.set([file]);
     await draft.select({ agent: 'build', model: { providerID: 'p', id: 'm', variant: 'high' } });
     const first = draft.submit(); expect(draft.submit()).toBe(first); const token = (await first)!;
+    expect(requests().filter(input => input.method === 'POST' && /\/(agent|model)\?/.test(input.path)).map(input => input.path.split('?')[0].split('/').at(-1))).toEqual(['agent', 'model']);
     expect(creates()).toHaveLength(1); expect(creates()[0]?.body).toEqual({ id: expect.stringMatching(/^ses_/), location: { directory: '/repo' }, metadata: { yuri: { workspaceId: 'project' } }, agent: 'build', model: { providerID: 'p', id: 'm', variant: 'high' } }); expect(prompts()).toEqual([]);
     const chat = await mountChat(token);
     expect(chat.pendingSend()?.id).toBe(token.inputID); expect(chat.references()).toHaveLength(3); expect(chat.attachments()).toEqual([file]);
@@ -255,6 +256,29 @@ describe('native new-session durable draft and handoff', () => {
     expect(prompts()[0]?.body.files).toContainEqual({ uri: 'file:///repo/src/a.ts', name: 'a.ts' });
     expect(await sendNewSessionHandoff(chat, token)).toBe(true); expect(prompts()).toHaveLength(1);
     await draft.complete(token); expect(draft.phase()).toBe('draft'); expect(draft.durable.draft()).toBe('');
+  });
+  it.each(['claude-code', 'codex', 'antigravity', 'acp-team'])('creates a %s terminal without a role or variant and delivers delegation with an image', async engine => {
+    const draft = await open(); await draft.ready;
+    const text = '/delegate claude-code,antigravity inspect this image';
+    const image = { uri: 'file:///repo/screen.png', name: 'screen.png', mime: 'image/png' };
+    draft.setDraftText(text); draft.durable.attachments.set([image]);
+    const model = { providerID: `yuri-cli-${engine}`, id: engine === 'acp-team' ? 'vendor/native/model' : '__default__' };
+    const original = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/session' && method === 'POST') authority.model = body.model;
+      return original(path, method, body);
+    };
+    await draft.select({ agent: 'plan', model: { ...model, variant: 'high' } });
+    const token = (await draft.submit())!;
+    expect(creates()[0]?.body.agent).toBeUndefined();
+    expect(creates()[0]?.body.model).toEqual(model);
+    expect(requests().some(input => input.path.includes('/agent?') && input.method === 'POST')).toBe(false);
+    expect(requests().some(input => input.path.includes('/model?') && input.method === 'POST')).toBe(false);
+    const chat = await mountChat(token);
+    const { sendNewSessionHandoff } = await import('./new-session');
+    expect(await sendNewSessionHandoff(chat, token)).toBe(true);
+    expect(prompts()[0]?.body.text.startsWith(text)).toBe(true);
+    expect(prompts()[0]?.body.files).toContainEqual({ uri: image.uri, name: image.name });
   });
   it('a Host that applies create-time selection needs no configuration writes, verification read or first-send reconcile', async () => {
     const original = handle;

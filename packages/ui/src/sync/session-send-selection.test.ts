@@ -68,6 +68,26 @@ describe("resolveSendSelection / official model switch boundary", () => {
     setStateCalls.length = 0
   })
 
+  test.each(['codex', 'claude-code', 'antigravity', 'acp-lab'])('switches %s through model while retaining the OpenCode role', (terminal) => {
+    const desired = { agent: 'plan', providerID: `yuri-cli-${terminal}`, modelID: 'vendor/native', variant: 'high' }
+    const model = { providerID: desired.providerID, id: 'vendor/native' }
+    expect(resolveSendSelection(SESSION, DIRECTORY, desired)).toEqual({ model, agent: undefined })
+    directorySessions.push({ id: SESSION, agent: 'build', model: { id: 'model', providerID: 'provider', variant: 'high' } })
+    expect(resolveSendSelection(SESSION, DIRECTORY, desired)).toEqual({ model, agent: undefined })
+    patchLocalSessionSelection(SESSION, DIRECTORY, { model })
+    expect(directorySessions[0].agent).toBe('build')
+    expect(resolveSendSelection(SESSION, DIRECTORY, desired)).toEqual({ model: undefined, agent: undefined })
+    expect(resolveSendSelection(SESSION, DIRECTORY, { ...desired, agent: 'build', providerID: 'provider', modelID: 'model' })).toEqual({
+      agent: undefined, model: { providerID: 'provider', id: 'model', variant: 'high' },
+    })
+  })
+
+  test('a custom role named codex has ordinary OpenCode model semantics', () => {
+    directorySessions.push({ id: SESSION, agent: 'codex', model: { id: 'm', providerID: 'p' } })
+    expect(resolveSendSelection(SESSION, DIRECTORY, { agent: 'plan', modelID: 'm', providerID: 'p' }))
+      .toEqual({ agent: 'plan', model: undefined })
+  })
+
   test("same session.model as desired → no switch (new session already set)", () => {
     directorySessions.push({
       id: SESSION,

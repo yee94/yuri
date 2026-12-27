@@ -1,7 +1,10 @@
 import { Effect } from 'effect';
+import { OpenCode } from '@opencode/client';
+import { readFleetCatalog } from './models.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GatewayHttpError } from '../../core/errors.ts';
 import { GatewayRouter } from '../../core/router.ts';
+import { engines, engineProvider } from '../../runtime/agent-turn.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { createRemoteDelegationService, createRemoteDelegationStore } from './index.ts';
 import type {
@@ -19,6 +22,7 @@ import type {
 type Json = Record<string, any>;
 
 const caller: DelegationCaller = { parentKind: 'session', parentId: 'ses_parent', parentDirectory: '/hub/project', model: 'test/alpha' };
+const image = { mime: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' };
 
 const node = (id: string, access: AgentHostAccessLike, over: Partial<FleetHostNodeLike> = {}): FleetHostNodeLike => ({
   id,
@@ -47,6 +51,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 interface FakeSession {
   id: string;
+  model?: { providerID: string; id: string };
   directory: string;
   metadata: Json;
   messages: Json[];
@@ -71,6 +76,13 @@ function createFakeRemote() {
     execMode: 'ok' as 'ok' | '404',
     autoReply: undefined as string | undefined,
     failCreate: false,
+    ignoreEngine: false,
+    rejectFile: false,
+    uploads: [] as string[],
+    engines: [...engines, 'acp-remote-only'] as string[],
+    engineDirectories: [] as Array<string | null>,
+    engineStatus: 200,
+    unavailable: new Set<string>(),
     failInterrupt: 0,
     releases: 0,
     leases: 0,
@@ -111,6 +123,15 @@ function createFakeRemote() {
         const signal = init.signal ?? undefined;
         let match: RegExpMatchArray | null;
 
+        if (method === 'GET' && url.pathname === '/api/engines') {
+          remote.engineDirectories.push(url.searchParams.get('directory'));
+          if (remote.engineStatus !== 200) return new Response(null, { status: remote.engineStatus });
+          return Response.json({ data: remote.engines.map(id => ({ id, name: id, available: !remote.unavailable.has(id),
+            models: ['__default__', 'test-model', 'provider/native-v1'].map(id => ({ id, name: id })) })) });
+        }
+        if (method === 'GET' && (match = url.pathname.match(/^\/api\/session\/(ses_[^/]+)$/))) {
+          return Response.json({ data: sessions.get(match[1]!) });
+        }
         if (method === 'POST' && url.pathname === '/api/session') {
           remote.onCreate?.();
           if (remote.failCreate) return Response.json({ error: 'boom', code: 'remote_boom' }, { status: 500 });
@@ -118,22 +139,26 @@ function createFakeRemote() {
           creates.push({ hostId, body });
           sessions.set(id, {
             id,
+            model: remote.ignoreEngine ? undefined : body!.model,
             directory: body!.location.directory,
             metadata: body!.metadata,
             messages: [],
             active: false,
             waitingInput: false,
           });
-          return Response.json({ id, location: { directory: body!.location.directory } });
+          return Response.json({ id, model: sessions.get(id)?.model, location: { directory: body!.location.directory } });
         }
         if (url.pathname.endsWith('/model') && method === 'POST') {
           switched.push(body!.model);
+          const session = sessions.get(url.pathname.split('/')[3]!);
+          if (session && !remote.ignoreEngine) session.model = body!.model;
           return new Response(null, { status: 204 });
         }
         if ((match = url.pathname.match(/^\/api\/session\/([^/]+)\/prompt$/)) && method === 'POST') {
           const session = sessions.get(match[1]!);
           if (!session) return Response.json({ error: 'missing' }, { status: 404 });
           prompts.push({ sessionId: session.id, body: body! });
+          if (remote.rejectFile) return Response.json({ error: `Invalid ${body?.files[0].uri}` }, { status: 400 });
           session.messages.push({ id: body!.id, type: 'user', text: body!.text });
           session.active = true;
           if (remote.autoReply !== undefined) {
@@ -156,6 +181,10 @@ function createFakeRemote() {
           return Response.json(
             Object.fromEntries([...sessions.values()].filter((s) => s.active).map((s) => [s.id, { type: 'running' }])),
           );
+        }
+        if ((match = url.pathname.match(/^\/api\/session\/([^/]+)\/message\/([^/]+)$/)) && method === 'GET') {
+          const entry = sessions.get(match[1]!)?.messages.find(row => row.id === match![2]);
+          return Response.json({ info: { id: entry?.id, role: entry?.type }, parts: entry?.content });
         }
         if ((match = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/)) && method === 'GET') {
           const session = sessions.get(match[1]!);
@@ -204,6 +233,10 @@ function createFakeRemote() {
         if (method === 'GET' && url.pathname === '/api/yuri/assistants/snapshot') {
           return Response.json({ assistants: [{ id: 'ast_1', name: 'first' }, { id: 'ast_2', name: 'pinned', pinned: true }] });
         }
+        if (url.pathname.includes('/contact/attachments/uploads/') && method === 'PUT') {
+          remote.uploads.push(Buffer.from(await new Response(init.body).arrayBuffer()).toString('base64'));
+          return Response.json({ attachmentID: `attachment_${remote.uploads.length}`, mime: new Headers(init.headers).get('content-type') });
+        }
         if ((match = url.pathname.match(/^\/api\/yuri\/assistants\/([^/]+)\/messages$/)) && method === 'POST') {
           assistantSends.push({ assistantId: match[1]!, body: body! });
           assistantRows.push({
@@ -217,7 +250,7 @@ function createFakeRemote() {
           });
           return Response.json({ accepted: true }, { status: 202 });
         }
-        if ((match = url.pathname.match(/^\/api\/yuri\/assistants\/([^/]+)\/contact\/messages$/)) && method === 'GET') {
+        if (/^\/api\/yuri\/assistants\/[^/]+\/contact\/messages$/.test(url.pathname) && method === 'GET') {
           return Response.json({ messages: assistantRows });
         }
         return Response.json({ error: 'Not Found' }, { status: 404 });
@@ -253,7 +286,7 @@ interface Harness {
 
 const open: Array<{ db: SqliteDb; services: RemoteDelegationService[] }> = [];
 
-async function harness(): Promise<Harness> {
+async function harness(localOpenCodeClient?: RemoteDelegationPorts['localOpenCodeClient'], localEngines?: RemoteDelegationPorts['localEngines']): Promise<Harness> {
   const db = await openSqliteDb(':memory:');
   const remote = createFakeRemote();
   const nodes = new Map<string, FleetHostNodeLike>([
@@ -274,6 +307,8 @@ async function harness(): Promise<Harness> {
   );
   const waiting = vi.fn(async (_record: RemoteDelegationRecord) => {});
   const ports: RemoteDelegationPorts = {
+    localOpenCodeClient,
+    localEngines,
     catalog: async () => new Map([['test/alpha', ['high']], ['other/beta', []]]),
     onWaitingInput: waiting,
     db,
@@ -338,6 +373,198 @@ afterEach(async () => {
 
 const settledAs = (h: Harness, id: string, status: string) =>
   vi.waitFor(() => expect(h.service.get(id)?.status).toBe(status), { timeout: 3_000, interval: 10 });
+
+describe('Fleet inline images', () => {
+  it('rejects paths, URLs, malformed data, mismatched types and excessive count or combined size before launch', async () => {
+    const h = await harness();
+    const large = { ...image, data: Buffer.concat([Buffer.from(image.data, 'base64').subarray(0, -1), Buffer.alloc(4 * 1024 * 1024), Buffer.of(0x3b)]).toString('base64') };
+    for (const images of [[{ ...image, path: '/outside' }], [{ ...image, uri: 'file:///outside' }],
+      [{ ...image, data: 'https://example.org/image' }], [{ ...image, data: image.data + '!' }], [{ ...image, data: 'YQ==' }],
+      [{ ...image, mime: 'image/png' }], [{ ...image, mime: 'image/svg+xml' }], Array(9).fill(image), [large, large]]) {
+      await expect(h.service.delegate({ host: 'remote-1', prompt: 'inspect', images }, caller)).rejects.toMatchObject({ code: 'validation_error' });
+    }
+    expect(h.acquireCalls).toEqual([]);
+    expect(h.service.list()).toEqual([]);
+  });
+
+  it('keeps bytes out of the ledger and events even when the target echoes a rejected data URI', async () => {
+    const h = await harness();
+    h.remote.rejectFile = true;
+    await expect(h.service.delegate({ host: 'remote-1', prompt: 'test', images: [image] }, caller)).rejects.toThrow();
+    expect(JSON.stringify(h.db.prepare('SELECT * FROM remote_delegation').all())).not.toContain(image.data);
+    expect(JSON.stringify(h.events)).not.toContain(image.data);
+  });
+
+  it('uploads assistant images to the selected host and stores only output locators', async () => {
+    const h = await harness();
+    const record = await h.service.delegate({ host: 'remote-1', prompt: 'inspect', mode: 'assistant', images: [image] }, caller);
+    expect(h.remote.uploads).toEqual([image.data]);
+    expect(h.remote.assistantSends[0]?.body.parts).toEqual([expect.objectContaining({ type: 'text' }), { type: 'file', attachmentID: 'attachment_1' }]);
+    h.remote.assistantRows.push({ role: 'assistant', messageID: 'reply', turnID: 'turn_1', status: 'complete',
+      parts: [{ type: 'file', ...image, attachmentID: 'output' }] });
+    await settledAs(h, record.id, 'completed');
+    expect(h.service.get(record.id)?.report?.artifacts).toEqual([{ messageID: 'reply', mime: image.mime, fileIndex: 0, attachmentID: 'output' }]);
+    expect(JSON.stringify(h.db.prepare('SELECT * FROM remote_delegation').all())).not.toContain(image.data);
+  });
+});
+
+describe('Fleet engine selection', () => {
+  it('keeps OpenCode variants from both the built-in dictionary and upstream list', async () => {
+    const client = OpenCode.make({ baseUrl: 'http://target.invalid', fetch: (async request => {
+      const data = new URL(new Request(request).url).pathname === '/api/provider' ? [{ id: 'p' }] : [
+        { providerID: 'p', id: 'builtin', variants: { high: {}, low: {} } },
+        { providerID: 'p', id: 'upstream', variants: [{ id: 'medium' }] },
+      ];
+      return Response.json({ data });
+    }) as typeof fetch });
+    expect(await readFleetCatalog(client, '/project')).toEqual(new Map([['p/builtin', ['high', 'low']], ['p/upstream', ['medium']]]));
+  });
+
+  it('resolves every terminal on the target Host, preserving directory and native model prefixes', async () => {
+    const local = vi.fn(async () => { throw new Error('unexpected Hub lookup'); });
+    const h = await harness(undefined, local);
+    const directory = '/remote/project + #1';
+    for (const engine of [...engines, 'acp-remote-only'] as const) {
+      const job = await h.service.delegate({ host: 'remote-1', directory, engine, model: 'provider/native-v1', prompt: '/delegate unchanged' }, caller);
+      expect(job.engine).toBe(engine);
+      const body = h.remote.creates.at(-1)!.body;
+      expect(body.model).toEqual({ providerID: engineProvider(engine), id: 'provider/native-v1' });
+      expect(body).not.toHaveProperty('agent');
+      expect(h.remote.prompts.at(-1)!.body.text).toContain('/delegate unchanged');
+      await h.service.cancel(job.id);
+    }
+    expect(h.remote.engineDirectories).toEqual(Array(engines.length + 1).fill(directory));
+    expect(local).not.toHaveBeenCalled();
+    expect(h.remote.switched).toEqual([]);
+  });
+
+  it('uses the selected directory for discovery and refuses unavailable, missing or legacy CLI targets', async () => {
+    const local = vi.fn(async () => ({ data: [{ id: 'pi', available: true, models: [{ id: 'local-only' }] }] }));
+    const h = await harness(undefined, local);
+    h.remote.unavailable.add('pi');
+    const listed = await h.service.listModels('remote-1', '/chosen');
+    expect(listed.models).toContain('yuri-cli-acp-remote-only/provider/native-v1');
+    expect(listed.models.some(id => id.startsWith('yuri-cli-pi/'))).toBe(false);
+    expect(listed.engines.find(row => row.id === 'pi')?.available).toBe(false);
+    expect(h.remote.engineDirectories).toEqual(['/chosen']);
+    const task = { host: 'remote-1', prompt: 'inspect' };
+    await expect(h.service.delegate({ ...task, engine: 'pi' }, caller)).rejects.toMatchObject({ code: 'delegation_engine_unavailable' });
+    await expect(h.service.delegate({ ...task, engine: 'acp-other' }, caller)).rejects.toMatchObject({ code: 'delegation_engine_unavailable' });
+    await expect(h.service.delegate({ ...task, model: 'yuri-cli-codex/missing' }, caller)).rejects.toMatchObject({ code: 'delegation_model_unavailable' });
+    await expect(h.service.delegate({ ...task, model: 'yuri-cli-unknown/native' }, caller)).rejects.toMatchObject({ code: 'validation_error' });
+    await expect(h.service.delegate({ ...task, engine: 'pi', model: 'yuri-cli-codex/test-model' }, caller)).rejects.toMatchObject({ code: 'validation_error' });
+    await expect(h.service.delegate({ ...task, model: { providerID: 'yuri-cli-pi', modelID: 'test-model', variant: 'high' } }, caller)).rejects.toMatchObject({ code: 'validation_error' });
+    h.remote.engineStatus = 404;
+    expect((await h.service.listModels('remote-1')).models).toEqual(['test/alpha', 'other/beta']);
+    h.remote.engineStatus = 503;
+    await expect(h.service.listModels('remote-1')).rejects.toMatchObject({ code: 'engine_catalog_unavailable' });
+    expect(h.remote.creates).toEqual([]);
+    expect(local).not.toHaveBeenCalled();
+    expect((await h.service.listModels('self', '/local')).models).toContain('yuri-cli-pi/local-only');
+    expect(local).toHaveBeenCalledWith('/local', undefined, undefined);
+    await expect(h.service.listModels('remote-off')).rejects.toMatchObject({ status: 403 });
+    expect(h.remote.leases).toBe(h.remote.releases);
+  });
+
+  it('keeps the current terminal on follow-up, switches by model and verifies before prompting', async () => {
+    const h = await harness();
+    h.remote.autoReply = 'done';
+    const first = await h.service.delegate({ host: 'remote-1', model: 'yuri-cli-acp-remote-only/provider/native-v1', wait: 'sync', prompt: 'start' }, caller);
+    expect(first.engine).toBe('acp-remote-only');
+    const input = { delegationId: first.id, prompt: 'continue', wait: 'sync' } as const;
+    await h.service.delegate(input, caller);
+    expect(h.remote.switched).toEqual([]);
+    const next = await h.service.delegate({ ...input, model: 'yuri-cli-codex/test-model' }, caller);
+    expect(next.engine).toBe('codex');
+    const original = await h.service.delegate({ ...input, model: 'test/alpha' }, caller);
+    expect(original.engine).toBe('opencode');
+    expect(h.remote.switched).toEqual([{ providerID: 'yuri-cli-codex', id: 'test-model' }, { providerID: 'test', id: 'alpha' }]);
+    h.remote.ignoreEngine = true;
+    await expect(h.service.delegate({ ...input, model: 'yuri-cli-omp/__default__' }, caller)).rejects.toMatchObject({ code: 'delegation_engine_mismatch' });
+    expect(h.remote.prompts).toHaveLength(4);
+    expect(h.remote.creates).toHaveLength(1);
+  });
+
+  it('creates a local session with the target model and preserves the local authorization boundary', async () => {
+    const create = vi.fn(async (input: Json) => ({ id: 'ses_local', model: input.model }));
+    const prompt = vi.fn(async () => ({}));
+    const interrupt = vi.fn(async () => ({}));
+    const local = vi.fn(async () => Response.json({ data: [{ id: 'pi', available: true, models: [{ id: '__default__' }] }] }));
+    const h = await harness(() => ({
+      session: { create, prompt, interrupt, active: async () => ({}) }, message: { list: async () => [] },
+    }), local);
+    const record = await h.service.delegate({ host: 'self', engine: 'pi', prompt: 'inspect', images: [image] }, caller);
+    expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ files: [{ uri: `data:${image.mime};base64,${image.data}` }] }), undefined);
+    expect(local).toHaveBeenCalledWith('/work', undefined, 'pi');
+    expect(create.mock.calls[0]![0]).toMatchObject({ model: { providerID: 'yuri-cli-pi', id: '__default__' }, location: { directory: '/work' } });
+    expect(create.mock.calls[0]![0]).not.toHaveProperty('agent');
+    expect(record).toMatchObject({ engine: 'pi', remoteSessionId: 'ses_local' });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    await h.service.cancel(record.id);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(h.acquireCalls).toEqual([]);
+  });
+
+  it('persists engine through restart, retry and follow-up, rejecting changes and target drift', async () => {
+    const h = await harness();
+    h.remote.autoReply = 'done';
+    const input = { host: 'remote-1', prompt: 'inspect', launchKey: 'worker', wait: 'sync' } as const;
+    const first = await h.service.delegate({ ...input, engine: 'codex' }, caller);
+    expect(h.remote.creates[0]!.body).toMatchObject({ model: { providerID: 'yuri-cli-codex', id: '__default__' }, metadata: { yuri: { delegatedFrom: { delegationId: first.id } } } });
+    expect(h.remote.switched).toEqual([]);
+    await h.service.close();
+    const service = h.createService();
+    expect(await service.delegate(input, caller)).toMatchObject({ id: first.id, engine: 'codex' });
+    await expect(service.delegate({ ...input, engine: 'omp' }, caller)).rejects.toMatchObject({ code: 'launch_key_conflict' });
+    const follow = { delegationId: first.id, prompt: 'continue', wait: 'sync' } as const;
+    await expect(service.delegate({ ...follow, engine: 'antigravity' }, caller)).rejects.toMatchObject({ code: 'delegation_engine_mismatch' });
+    expect(await service.delegate(follow, caller)).toMatchObject({ id: first.id, engine: 'codex', status: 'completed' });
+    h.remote.sessions.get(first.remoteSessionId!)!.model = { providerID: 'test', id: 'alpha' };
+    await expect(service.delegate(follow, caller)).rejects.toMatchObject({ code: 'delegation_engine_mismatch' });
+    expect(h.remote.creates).toHaveLength(1);
+    expect(h.remote.prompts).toHaveLength(2);
+  });
+
+  it('blocks unauthorised targets, assistant overrides, legacy hosts and ignored model fields before prompting', async () => {
+    const h = await harness();
+    const input = { host: 'remote-1', prompt: 'inspect', engine: 'claude-code' } as const;
+    await expect(h.service.delegate({ ...input, host: 'remote-ro' }, caller)).rejects.toMatchObject({ status: 403 });
+    await expect(h.service.delegate({ ...input, mode: 'assistant' }, caller)).rejects.toMatchObject({ status: 400 });
+    expect(h.acquireCalls).toEqual([]);
+    h.remote.engineStatus = 404;
+    await expect(h.service.delegate(input, caller)).rejects.toMatchObject({ code: 'delegation_engine_unavailable' });
+    expect(h.remote.creates).toHaveLength(0);
+    h.remote.engineStatus = 200;
+    h.remote.ignoreEngine = true;
+    await expect(h.service.delegate(input, caller)).rejects.toMatchObject({ code: 'delegation_engine_mismatch' });
+    expect(h.remote.prompts).toEqual([]);
+    expect(h.remote.leases).toBe(h.remote.releases);
+  });
+
+  it('migrates existing ledger rows without assigning them an engine', async () => {
+    const h = await harness();
+    h.store.insertPending({ ...caller, id: 'old', launchKey: 'old-key', hostId: 'remote-1', hostName: 'old', mode: 'coding-agent', prompt: 'old' });
+    h.db.exec('ALTER TABLE remote_delegation DROP COLUMN engine');
+    const store = createRemoteDelegationStore(h.db);
+    expect(store.getById('old')?.prompt).toBe('old');
+    expect(store.getById('old')?.engine).toBeUndefined();
+    expect((await h.service.delegate({ host: 'remote-1', engine: 'antigravity', prompt: 'new' }, caller)).engine).toBe('antigravity');
+  });
+
+  it('resumes a pending launch with its stored engine and only creates a matching model', async () => {
+    const h = await harness();
+    h.store.insertPending({ ...caller, id: 'pending', launchKey: 'retry', hostId: 'remote-1', hostName: 'worker',
+      mode: 'coding-agent', engine: 'codex', directory: '/work', prompt: 'inspect' });
+    const retry = { host: 'remote-1', launchKey: 'retry', prompt: 'inspect' };
+    await expect(h.service.delegate({ ...retry, model: 'test/alpha' }, caller)).rejects.toMatchObject({ status: 409 });
+    expect(h.remote.creates).toHaveLength(0);
+    const record = await h.service.delegate({ ...retry, model: 'yuri-cli-codex/test-model' }, caller);
+    expect(record.id).toBe('pending');
+    expect(h.remote.creates[0]?.body.model).toEqual({ providerID: 'yuri-cli-codex', id: 'test-model' });
+    expect(h.remote.switched).toEqual([]);
+    expect(h.remote.prompts).toHaveLength(1);
+  });
+});
 
 describe('Record-Before-Launch and launchKey idempotency', () => {
   it('persists pending before contacting the remote and replays by launchKey', async () => {
@@ -881,14 +1108,19 @@ describe('HTTP routes', () => {
       body: JSON.stringify({ host: 'remote-1', prompt: 'spoof', parentId: caller.parentId, parentKind: 'session' }),
     })).status).toBe(400);
 
+    for (const engine of ['unknown', '', null, 1]) {
+      expect((await call(router, '/api/yuri/delegations', { method: 'POST', headers,
+        body: JSON.stringify({ host: 'remote-1', prompt: 'invalid', engine }),
+      })).status).toBe(400);
+    }
     const created = await call(router, '/api/yuri/delegations', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ host: 'remote-1', prompt: 'via http' }),
+      body: JSON.stringify({ host: 'remote-1', prompt: 'via http', engine: 'codex' }),
     });
     expect(created.status).toBe(200);
     const { delegation } = (await created.json()) as { delegation: RemoteDelegationRecord };
-    expect(delegation).toMatchObject({ status: 'running', parentKind: 'api', parentId: 'client-1' });
+    expect(delegation).toMatchObject({ status: 'running', parentKind: 'api', parentId: 'client-1', engine: 'codex' });
 
     const listed = (await (await call(router, '/api/yuri/delegations?status=running', { headers })).json()) as {
       delegations: RemoteDelegationRecord[];

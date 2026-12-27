@@ -169,7 +169,7 @@ const isWithinNormalizedDir = (dir: string, root: string): boolean => {
 
 const basenameOf = (dir: string): string => dir.split('/').filter(Boolean).at(-1) || dir;
 
-function buildWorkspaceInstruction(
+export function buildWorkspaceInstruction(
   project: LifecycleProjectRecord,
   attached: readonly string[],
   activeDirectory: string,
@@ -444,20 +444,6 @@ export function createProjectSessionLifecycle(deps: ProjectSessionLifecycleDeps)
       } catch (error) {
         if (isNotFound(error)) throw notFound();
         throw error;
-      }
-
-      const workspaceInstruction = buildWorkspaceInstruction(project, attached, targetDirectory);
-      if (workspaceInstruction) {
-        await client?.session?.instructions?.entry?.put?.({
-          sessionID,
-          key: WORKSPACE_INSTRUCTION_KEY,
-          value: workspaceInstruction,
-        }).catch(() => {});
-      } else {
-        await client?.session?.instructions?.entry?.remove?.({
-          sessionID,
-          key: WORKSPACE_INSTRUCTION_KEY,
-        }).catch(() => {});
       }
 
       const recordWithTargetDir: Json = {

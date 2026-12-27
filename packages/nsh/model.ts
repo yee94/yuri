@@ -33,7 +33,26 @@ export type Submission = { id: string; text: string; files: Attachment[]; delive
 export type QueueEdit = { id: string; text: string; files: Attachment[]; references?: ScopedReferenceDocument['references'] };
 export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; directory: string; id?: string; created?: number; sequence?: number };
 
-export const slashCommand = (value: string): SlashCommand | undefined => { const m = /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(value.trim()); return m ? { name: m[1]!, text: m[2] ?? '' } : undefined; };
+// Delegation is a prompt directive. It needs prompt admission, attachments and a stable input ID.
+export const slashCommand = (value: string): SlashCommand | undefined => { const m = /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(value.trim()); return m && m[1] !== 'delegate' ? { name: m[1]!, text: m[2] ?? '' } : undefined; };
+
+const terminalPrefix = 'yuri-cli-';
+export function terminalName(providerID?: string) {
+  return providerID?.startsWith(terminalPrefix) ? providerID.slice(terminalPrefix.length) : undefined;
+}
+export function terminalModelLabel(providerID?: string, id?: string, label?: string) {
+  const terminal = terminalName(providerID);
+  const name = terminal && (label || terminal);
+  return name && id && id !== '__default__' ? `${name} · ${id}` : name;
+}
+/** The adjacent Agent button already identifies the terminal. Keep its full label for accessibility. */
+export function composerModelLabel(label: string | undefined) {
+  return label?.replace(/^.+? · /, '');
+}
+export function sessionCreationSelection(selection: { agent?: string; model?: Session['model'] }) {
+  const model = selection.model;
+  return model && terminalName(model.providerID) ? { model: { providerID: model.providerID, id: model.id } } : selection;
+}
 
 const finiteNonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const safeNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;

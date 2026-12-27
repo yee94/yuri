@@ -89,7 +89,7 @@ export function planNativeComposerCommand(snapshot: NativeCommandSnapshot, selec
   const { command, context } = selection, doc = snapshot.document, local = command.source === 'yuri' && command.id === `yuri:${command.name}`;
   if (context.owner && context.owner !== snapshot.owner || !sameReferenceScope(context.scope, doc.scope) || context.text !== doc.text || !Number.isInteger(context.start) || !Number.isInteger(context.end) || context.start !== 0 || context.end <= 0 || context.end > doc.text.length || doc.text[0] !== '/' || /\s/.test(doc.text.slice(0, context.end)) || doc.text.slice(1, context.end) !== context.query || command.source === 'yuri' && !local) return blocked();
   if (local && !nativeCommandAvailable(command.name, snapshot.context)) return blocked(command.name === 'btw' && !snapshot.context.hasSession ? 'session-required' : 'unavailable');
-  if (!local) { const next = replace(doc, `/${command.name} ${doc.text.slice(context.end)}`); return next ? { kind: 'insert', document: next } : blocked(); }
+  if (!local || command.name === 'delegate') { const next = replace(doc, `/${command.name} ${doc.text.slice(context.end)}`); return next ? { kind: 'insert', document: next } : blocked(); }
   const commandText = `/${command.name}`, plain = `${commandText} `, insert = promoteTypedSlashChipSlots(plain, new Set([command.name.toLowerCase()]), plain.length)?.text ?? plain;
   // ChatInput.handleCommandSelect: BTW edits only its token; every other local
   // candidate uses replacePlainDocument (whole body, empty inline references).

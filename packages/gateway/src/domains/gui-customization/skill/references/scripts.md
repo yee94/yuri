@@ -162,10 +162,11 @@
 
 `host` 可用机器 ID、别名、准确名称或本机 `self`。Fleet 按主机授权执行，不能用 `target` 代替 `host`。禁用的机器不可见。脚本无法自行指定调用者。
 
-- `list()` 返回可见机器清单。`list({ host })` 按需读取单机详情 `{ host, models, defaultModel? }`，`models` 是 `provider/model` 字符串数组。目录读取失败会抛错。
+- `list()` 返回可见机器清单。`list({ host, directory? })` 读取目标主机在指定目录下的 `{ host, engines, models, defaultModel? }`。`engines` 包含终端及其可用状态，`models` 返回可直接用于委派的完整模型标识。旧主机可能只提供 OpenCode 模型。`openCodeCatalogUnavailable` 为真时，OpenCode 模型目录暂不可用。
 - `exec({ host, command, cwd?, timeoutMs?, maxOutputBytes? })` 仅限 `full` 权限。检查 `ok`、`exitCode`、`timedOut` 和 `truncated` 再使用 `stdout`、`stderr`。超时范围 1,000–120,000 毫秒，每路输出限制 1,024–262,144 字节。
-- `delegate({ host, task, mode?, directory?, title?, model?, assistantId?, wait?, delegationId?, launchKey? })` 要求 `delegate` 或 `full` 权限。默认 `mode: 'coding-agent'`、`wait: 'sync'`，返回委派记录。检查 `status`，完成时读 `report.reply`。传 `delegationId` 续派，重试同一次发起可复用 `launchKey`。
-- 编码委派的 `model` 接受 `provider/model` 或 `{ providerID, modelID, variant? }`。服务依次使用显式模型、目标主机默认模型、父会话或助理的模型。定时任务和用户临时脚本没有父模型，可以省略 `model` 使用目标主机的默认模型。三者都缺失时服务抛 `delegation_model_required`，此时用 `list({ host })` 查可用模型并显式指定。`mode: 'assistant'` 使用远端助理自己的配置，省略 `model`。
+- `delegate({ host, task, mode?, engine?, images?, directory?, title?, model?, assistantId?, wait?, delegationId?, launchKey? })` 要求 `delegate` 或 `full` 权限。默认 `mode: 'coding-agent'`、`wait: 'sync'`。从目标主机的 `engines` 选可用终端，包含该机配置的 `acp-*`。指定 CLI 的 `engine` 时，`model` 填原生 ID 并保留前缀，省略则用 `__default__`。也可直接填完整标识，如 `model: 'yuri-cli-codex/__default__'`。CLI 不带 `variant`。检查 `status`，完成时读 `report.reply`。续派传 `delegationId`，省略终端和模型沿用原配置，传完整模型标识可切换终端，传原 OpenCode 模型可切回。重试同一次发起可复用 `launchKey`。
+- 新建和续派均可传 `images: [{ mime, data }]`，仅限调用方明确提供的 PNG、JPEG、GIF、WebP 图片。`data` 为纯 Base64，每轮最多 8 张、解码后共 8 MiB。生成图保存在目标主机，`report.artifacts` 返回定位信息，取图方式见 `fleet.md`。
+- 不指定 `engine` 时，编码委派的 `model` 接受 `provider/model` 或 `{ providerID, modelID, variant? }`。服务依次使用显式模型、目标主机默认模型、父会话或助理的模型。定时任务和用户临时脚本没有父模型，可以省略 `model` 使用目标主机的默认模型。三者都缺失时服务抛 `delegation_model_required`，此时用 `list({ host })` 查可用模型并显式指定。`mode: 'assistant'` 使用远端助理自己的配置，省略 `engine` 和 `model`。
 - `wait: 'async'` 立即返回，用记录的 `id` 作为 `delegationId`。`status({ delegationId })` 返回 `{ delegation }`，`status({ limit? }?)` 返回 `{ delegations }`。`cancel(delegationId)` 返回 `{ delegation }`。脚本不会因异步委派结束而自动再次运行。
 
 同一项目的同一定时任务可跨次查询、续派或取消自己的委派。不同项目、任务、助理触发器各自隔离。用户临时脚本仅本次运行可访问。带 `delegatedFrom` 的子会话不能通过脚本调用 Fleet，也不能创建、修改、恢复或启动脚本任务，或创建、修改触发器，违反时抛 `delegation_recursion_denied`。Fleet 调用参数和成功结果在调用轨迹里隐藏，仍须避免将敏感信息写入源码、日志、状态和运行结果。

@@ -21,7 +21,6 @@ import {
   isBoundSkillCaller,
   parseSkillCaller,
   PROJECTS_SKILL_PATH,
-  registerCustomizationSessionSkill,
   registerGuiCustomizationRoutes,
   registerRemoteConnectionsSkill,
   REMOTE_CONNECTIONS_SKILL_PATH,
@@ -30,11 +29,6 @@ import {
   type SkillSessionClient,
 } from './index.ts';
 import {
-  installYuriOpenCodeSkill,
-  readScheduledTaskSkillReference,
-  readYuriGuiSkillDefinition,
-  readYuriSkillDefinition,
-  YURI_GUI_SKILL_ID,
   YURI_SKILL_ID,
 } from './session-skill.ts';
 
@@ -516,7 +510,7 @@ describe('gui-customization session-skills', () => {
     ).toBe(true);
   });
 
-  it('stages skill files, formats assistant commands without leaking secrets, and injects session instructions', async () => {
+  it('stages assistant commands without exposing secrets or attaching session instructions', async () => {
     const installer = createCustomizationSkillInstaller({ yuriDataDir: root });
     const unbound = await installer.resolve({ sessionID: 'ses_bound' });
     expect(unbound.file).toContain('yuri-customization-');
@@ -538,53 +532,8 @@ describe('gui-customization session-skills', () => {
     expect(assistantSkill.remoteCommand).not.toContain(skillToken);
     expect(assistantSkill.file).not.toBe(unbound.file);
 
-    await installer.injectSessionInstructions(mockClient, 'ses_bound', {
-      projectBinding: { hostOrigin: httpServer!.origin, upstreamOrigin, registrationFile },
-    });
-    const entry = instructions.get('ses_bound:yuri.customization');
-    expect(entry).toContain(`skill({"id":"${YURI_SKILL_ID}"})`);
-    expect(entry).not.toContain('SKILL.md');
-    expect(entry).toContain('Bound project helper:');
-    expect(entry).toContain('move-session');
-    expect(entry).toContain('No bound SSH/Relay command is provided.');
-    expect(entry).not.toContain(password);
-  });
 
-  it('installs both built-in skills in native OpenCode layout, prunes stale refs, and preserves user-owned definitions', async () => {
-    const skillsRoot = path.join(root, 'opencode', 'skills');
-    await Promise.all([installYuriOpenCodeSkill(skillsRoot), installYuriOpenCodeSkill(skillsRoot)]);
-    const opsDirectory = path.join(skillsRoot, YURI_SKILL_ID);
-    const guiDirectory = path.join(skillsRoot, YURI_GUI_SKILL_ID);
-    const [opsDef, guiDef] = await Promise.all([readYuriSkillDefinition(), readYuriGuiSkillDefinition()]);
-    expect(await fs.readFile(path.join(opsDirectory, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(opsDef.path, 'utf8'));
-    expect(await fs.readFile(path.join(opsDirectory, 'references', 'scheduled-tasks.md'), 'utf8')).toBe(await readScheduledTaskSkillReference());
-    expect(await fs.readFile(path.join(guiDirectory, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(guiDef.path, 'utf8'));
-    expect(await fs.readFile(path.join(guiDirectory, 'references', 'gui-api.md'), 'utf8')).toContain('Client support matrix');
-    expect((await fs.readdir(skillsRoot)).sort()).toEqual([YURI_SKILL_ID, YURI_GUI_SKILL_ID].sort());
-
-    // Upgrade prunes stale references and retires Yuri-managed legacy directories without touching user-owned ones.
-    const staleLegacyRef = path.join(opsDirectory, 'references', 'gui-api.md');
-    await fs.writeFile(staleLegacyRef, '# Stale legacy reference\n');
-    const legacyManagedDir = path.join(skillsRoot, 'yuri-customization');
-    await fs.mkdir(legacyManagedDir, { recursive: true });
-    await fs.writeFile(path.join(legacyManagedDir, '.yuri-managed'), 'yuri-customization\n');
-    await fs.writeFile(path.join(legacyManagedDir, 'SKILL.md'), '# Legacy managed\n');
-    await installYuriOpenCodeSkill(skillsRoot);
-    await expect(fs.access(staleLegacyRef)).rejects.toThrow();
-    await expect(fs.access(legacyManagedDir)).rejects.toThrow();
-
-    // User-owned definition for one skill (or a user-owned legacy-named directory) is preserved.
-    const userRoot = path.join(root, 'user-skills');
-    const userSkill = path.join(userRoot, YURI_SKILL_ID, 'SKILL.md');
-    const userLegacy = path.join(userRoot, 'yuri-customization', 'SKILL.md');
-    await fs.mkdir(path.dirname(userSkill), { recursive: true });
-    await fs.mkdir(path.dirname(userLegacy), { recursive: true });
-    await fs.writeFile(userSkill, '# User-maintained instructions\n');
-    await fs.writeFile(userLegacy, '# User-owned legacy name\n');
-    await expect(installYuriOpenCodeSkill(userRoot)).rejects.toThrow('already installed outside Yuri');
-    expect(await fs.readFile(userSkill, 'utf8')).toBe('# User-maintained instructions\n');
-    expect(await fs.readFile(userLegacy, 'utf8')).toBe('# User-owned legacy name\n');
-    expect(await fs.readFile(path.join(userRoot, YURI_GUI_SKILL_ID, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(guiDef.path, 'utf8'));
+    expect(instructions.size).toBe(0);
   });
 
   it('executes staged projects.mjs end-to-end across local, workspace, lifecycle, import, and remote operations', async () => {
@@ -764,8 +713,7 @@ describe('gui-customization session-skills', () => {
     expect(movedSameDir.value.directory).toBe(workspaceA);
     expect(movedSameDir.value.directoryChanged).toBe(false);
     expect(mockClient.session.move).not.toHaveBeenCalled();
-    expect(instructions.get('ses_active1:yuri.workspace')).toContain(workspaceA);
-    expect(instructions.get('ses_active1:yuri.workspace')).toContain(workspaceB);
+    expect(mockClient.session.instructions?.entry?.put).not.toHaveBeenCalled();
 
     const stateAfterMove = await runCommand(cmds['session-state']!, { sessionID: 'ses_active1' });
     expect(stateAfterMove.code).toBe(0);
@@ -792,7 +740,7 @@ describe('gui-customization session-skills', () => {
     );
     expect((sessions.get('ses_bound')?.metadata as { yuri?: { workspaceId?: string; worktree?: unknown } })?.yuri?.workspaceId).toBe(multiId);
     expect((sessions.get('ses_bound')?.metadata as { yuri?: { worktree?: unknown } })?.yuri?.worktree).toBeUndefined();
-    expect(instructions.get('ses_bound:yuri.workspace')).toContain('Multi Workspace');
+    expect(mockClient.session.instructions?.entry?.put).not.toHaveBeenCalled();
 
     // 6c. Moving back to a single-path project clears `yuri.workspace` instruction
     const singleDir = await fs.realpath(await fs.mkdtemp(path.join(root, 'single-')));
@@ -803,7 +751,7 @@ describe('gui-customization session-skills', () => {
     expect(movedToSingle.value.directoryChanged).toBe(true);
     expect(movedToSingle.value.directory).toBe(singleDir);
     expect(movedToSingle.value.workspaceId).toBe(singleAdded.value.project.id);
-    expect(instructions.has('ses_active1:yuri.workspace')).toBe(false);
+    expect(mockClient.session.instructions?.entry?.remove).not.toHaveBeenCalled();
 
     // 6d. Rejects directory outside target project and unknown projectId
     const badDir = await runCommand(cmds['move-session']!, { sessionID: 'ses_active1', projectId: multiId, directory: singleDir });
@@ -895,37 +843,4 @@ describe('gui-customization session-skills', () => {
     expect(unauth.headers.get('cache-control')).toBe('no-store');
   });
 
-  it('rolls back session when customization instruction injection fails on POST /api/session', async () => {
-    const sessionRouter = new GatewayRouter();
-    const failingClient: SkillSessionClient = {
-      session: {
-        ...mockClient.session,
-        instructions: {
-          entry: {
-            put: vi.fn(async () => {
-              throw new Error('upstream unavailable');
-            }),
-          },
-        },
-      },
-    };
-    registerCustomizationSessionSkill(sessionRouter, {
-      yuriDataDir: root,
-      createClient: () => failingClient,
-    });
-    const res = await Effect.runPromise(
-      sessionRouter.handle(
-        new Request('http://127.0.0.1:9999/api/session', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'Will Fail' }),
-        }),
-      ),
-    );
-    expect(res.status).toBe(503);
-    const body = await res.json();
-    expect(body.code).toBe('session_skill_initialization_failed');
-    expect(body.sessionID).toBeUndefined();
-    expect(mockClient.session.remove).toHaveBeenCalledTimes(1);
-  });
 });

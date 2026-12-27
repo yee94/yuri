@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from 'nsh';
+import { mount, platform, signal, Text, View } from 'nsh';
 import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
 import { language } from './i18n';
 import { native } from './runtime';
@@ -21,7 +21,7 @@ function CollectionsFixture() {
       <Button testID="collections-fixture-audit" onPress={() => { void native<Record<string, number>>('collections.fixture.audit').then(value => audit.set(JSON.stringify(value))); }}><Text>Audit fixture</Text></Button>
       <Text testID="collections-fixture-audit-result">{audit()}</Text>
     </View>
-    <If when={boot.mounted()}><NavStack state={nav} class="flex-1">{route => <NavPage title="Collections fixture" class="flex-1"><SettingsCollection {...callbacks} {...route} active={boot.active() && nav.routes().at(-1) === route} directory="/fixture/project" /></NavPage>}</NavStack></If>
+    <If when={boot.mounted()}><NavStack state={nav} class="flex-1">{route => <NavPage title="Collections fixture" class="flex-1"><SettingsCollection {...callbacks} {...route} active={boot.active() && nav.routes().at(-1) === route} directory={platform.desktop && route.page === 'plugins' ? undefined : '/fixture/project'} /></NavPage>}</NavStack></If>
   </View>;
 }
 mount(CollectionsFixture);

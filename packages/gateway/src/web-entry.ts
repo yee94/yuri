@@ -37,3 +37,4 @@ export async function mintOutsideFileGrant(
 }
 
 export { startGatewayServer, runGatewayCli, type GatewayServerController, type StartGatewayServerOptions };
+export { Plugin } from './plugins/agent-sdk.ts';

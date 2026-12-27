@@ -12,6 +12,7 @@ export { TERMINAL_DELEGATION_STATUSES } from './types.ts';
 export type {
   AgentHostAccessLike,
   DelegateInput,
+  DelegationEngine,
   DelegationCaller,
   DelegationListFilter,
   DelegationMode,

@@ -78,6 +78,7 @@ export function makePermissionAutoAccept(options: AutoPolicyOptions & { retryDel
   };
 
   const process = (permission: Record<string, any>, directory?: string): Promise<boolean> => {
+    if (permission.action === 'yuri.plugin' || permission.payload?.action === 'yuri.plugin') return Promise.resolve(false);
     const id = str(permission.id) || str(permission.requestID);
     const sessionID = str(permission.sessionID);
     const upstream = ports.upstream;

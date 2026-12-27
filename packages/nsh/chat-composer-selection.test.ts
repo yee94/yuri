@@ -6,7 +6,7 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-function run(steps: string[], failFirst = false, deferWrite = false, closedOnly = false, modelMode?: 'warm' | 'cold') {
+function run(steps: string[], failFirst = false, deferWrite = false, closedOnly = false, modelMode?: 'warm' | 'cold' | 'switch') {
   const temporary = mkdtempSync(path.join(tmpdir(), 'nsh-composer-selection-'));
   const fixture = path.join(temporary, 'host.js');
   writeFileSync(fixture, `export function createHost() {
@@ -17,6 +17,14 @@ function run(steps: string[], failFirst = false, deferWrite = false, closedOnly 
       if (name !== 'runtime.request') throw new Error('Unexpected bridge request ' + name);
       if (input.method !== 'GET' && (input.expectedHost?.hostID !== 'fixture-host' || input.expectedHost?.lease !== 'fixture-lease')) throw new Error('Missing synthetic write authority');
       const pathname = input.path.split('?')[0];
+      if (${modelMode === 'switch'}) {
+        if (pathname === '/api/engines') return { status: 200, body: { data: [{ id: 'codex', name: 'Codex', available: true, models: [{ id: '__default__', name: 'CLI default' }] }] } };
+        if (pathname === '/api/session/selection-session/agent') throw new Error('Terminal selection must preserve the role');
+        if (pathname === '/api/session/selection-session/model') {
+          if (agent !== 'build' || input.body.agent || input.body.model.variant || input.body.model.providerID !== (writes++ === 0 ? 'yuri-cli-codex' : 'fixture')) throw new Error('Incompatible engine model');
+          model = input.body.model; return { status: 204, body: null };
+        }
+      }
       if (pathname === '/fixture/release') { if (release) { release(); release = null; } return { status: 200, body: {} }; }
       if (pathname === '/api/config/catalog/providers') {
         if (${closedOnly} && ++catalogReads > 1) throw new Error('Closed picker enumerated catalog again');
@@ -51,6 +59,23 @@ function run(steps: string[], failFirst = false, deferWrite = false, closedOnly 
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
+
+test('existing mobile chat switches terminals through Agent and retains its OpenCode role and model', () => {
+  run([
+    'await app.waitFor("label:Fixture model");',
+    'await app.drag("id:chat-agent-selection", { x: 0, y: 0 }, { hold: 650 });',
+    'await app.waitFor("id:agent-terminal-codex");',
+    'await app.press("id:agent-terminal-codex");',
+    'await app.waitFor("label:Codex");',
+    'expect(app.shows("label:Fixture model")).toBe(false);',
+    'await app.waitUntil(() => app.enabled("id:chat-selection"));',
+    'await app.press("id:chat-agent-selection");',
+    'await app.waitFor("id:agent-terminal-opencode");',
+    'await app.press("id:agent-terminal-opencode");',
+    'await app.waitFor("label:Fixture model");',
+    'await app.waitFor("label:build");',
+  ], false, false, false, 'switch');
+}, 75_000);
 
 test.each([false, true])('cached model rows stay usable during refresh and a model tap closes before the Host responds (rejected: %s)', rejected => {
   run([

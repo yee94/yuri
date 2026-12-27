@@ -13,10 +13,10 @@ export function createHost(player) {
   let update = -1;
   const projectOrderActivity = { since: 100, byId: {} };
   return { call(name, input) {
-    if (name === 'runtime.stream' && input.path === '/api/global/event') {
+    if (name === 'runtime.stream' && (input.path === '/api/global/event' || input.path === '/api/yuri/events')) {
       const envelope = { key: input.key, expectedHost: input.expectedHost };
       streams.set(input.key, envelope);
-      setTimeout(() => player.hostEvent('runtime.event', { ...envelope, type: 'reconnected' }), 10);
+      if (input.path === '/api/global/event') setTimeout(() => player.hostEvent('runtime.event', { ...envelope, type: 'reconnected' }), 10);
     }
     if (name === 'runtime.stop') streams.delete(input.key);
     if (name === 'runtime.request' && input.path === '/api/config/settings' && input.method === 'PUT' && input.body?.promoteProjects) {
@@ -45,7 +45,10 @@ export function createHost(player) {
         projectOrderActivity.byId = {};
       }
       if (update === 2) projectSortOrder = 'a-z';
-      if (update === 4) projectSortOrder = 'z-a';
+      if (update === 4) {
+        if (!streams.has('global')) throw new Error('Switcher did not subscribe to Hub events');
+        projectSortOrder = 'z-a';
+      }
       for (const stream of streams.values()) {
         player.hostEvent('runtime.event', { ...stream, data: JSON.stringify({ directory: 'global', payload: {
           type: 'yuri:project-order-changed', properties: { occurredAt: update },

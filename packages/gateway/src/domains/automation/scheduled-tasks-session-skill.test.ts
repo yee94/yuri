@@ -11,16 +11,21 @@ import { buildGatewayConfig } from '../../core/config.ts';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
-import { createCustomizationSkillInstaller } from '../gui-customization/session-skill.ts';
-import type { SkillSessionClient } from '../gui-customization/skill-caller.ts';
+import { formatSessionSkillCommand, type SkillSessionClient } from '../gui-customization/skill-caller.ts';
+import { createPrivateSkillHelpers, createPrivateSkillPlugins } from '../gui-customization/private-skills.ts';
+import { AgentRegistry } from '../../plugins/agent-registry.ts';
 import type { ScriptRunRequest, ScriptRunner } from '../scripts/contract.ts';
 import { makeScheduledTasksService } from './scheduled-tasks.ts';
 import {
   createScheduledTaskSessionSkill,
-  SCHEDULED_TASK_SKILL_KEY,
   SCHEDULED_TASK_SKILL_PATH,
   SCHEDULED_TASKS_SKILL_PATH,
 } from './scheduled-tasks-session-skill.ts';
+
+function legacyCommand(sessionID: string, binding: Record<string, string>, operation = 'describe') {
+  const encoded = Buffer.from(JSON.stringify({ ...binding, sessionID })).toString('base64url');
+  return formatSessionSkillCommand(process.execPath, path.join(import.meta.dirname, 'scheduled-task-client.mjs'), encoded, operation);
+}
 
 function runCommand(command: string, input?: unknown, rawInput?: string): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
   return new Promise((resolve, reject) => {
@@ -128,6 +133,7 @@ describe('scheduled-tasks session-skill', () => {
   let mockClient: SkillSessionClient;
   let admitScheduledSession: ReturnType<typeof vi.fn<() => Promise<string>>>;
   let sessionSkill: ReturnType<typeof createScheduledTaskSessionSkill>;
+  let tasks: ReturnType<typeof makeScheduledTasksService>;
   let scriptRunner: ScriptRunner | null;
   let startedScripts: ScriptRunRequest[];
 
@@ -160,6 +166,7 @@ describe('scheduled-tasks session-skill', () => {
       },
     });
 
+    tasks = scheduledTasks;
     sessions = new Map();
     instructions = new Map();
     mockClient = {
@@ -227,23 +234,111 @@ describe('scheduled-tasks session-skill', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it('attaches to session with live preflight check, injects instructions without credentials, and runs full CRUD + run-now + list-runs via staged client', async () => {
-    const customization = createCustomizationSkillInstaller({ yuriDataDir: root });
-    const attached = await sessionSkill.attachToSession(mockClient, 'ses_one', {
-      hostOrigin: httpServer!.origin,
-      upstreamOrigin,
-      registrationFile,
-      customizationSkill: customization,
-    });
+  it('registers private skill references and gates mutations by operation, approval and call ID', async () => {
+    const shared = { hostOrigin: httpServer!.origin, createClient: () => mockClient };
+    const setup = vi.fn(async () => ({ id: 'box', running: true, clientToken: password }));
+    const options = {
+      instanceID: 'local', scheduledSkill: sessionSkill, scheduled: { ...shared, scheduledTasks: tasks },
+      gui: { ...shared, yuriDataDir: root, readSettingsFromDiskStrict: async () => ({}), registerProject: vi.fn(),
+        adapter: { list: vi.fn(), setup, pair: vi.fn() } },
+    };
+    const registry = new AgentRegistry(sqliteDb!, 'local');
+    const scope = { instanceID: 'local', directory: projectADir, sessionID: 'ses_one', messageID: 'm', engine: 'codex',
+      signal: new AbortController().signal, skills: ['yuri'], approve: vi.fn(async () => false) };
+    try {
+      expect(await createPrivateSkillPlugins({ ...options, engines: [] })).toEqual([]);
+      for (const plugin of await createPrivateSkillPlugins({ ...options, engines: [scope.engine] })) registry.register(plugin, 'builtin');
+      expect(registry.list(projectADir).map(row => row.enabled)).toEqual([false, false]);
+      for (const row of registry.list(projectADir)) registry.enable(projectADir, row.id, row.revision, true);
+      await registry.run(scope, registry.revision(projectADir, scope.engine), async extensions => {
+        expect(extensions.context).toContain('# Yuri');
+        expect(extensions.context).not.toContain(root);
+        expect(extensions.context).not.toContain(password);
+        await expect(extensions.call('ops-ref', 'yuri_reference', { resource: 'references/projects.md' }))
+          .resolves.toContain('Never locate or execute a helper file');
+        await expect(extensions.call('ref', 'change_yuri_reference', { resource: 'references/gui-api.md' })).resolves.toContain('Client support matrix');
+        const input = { operation: 'setup', input: { id: 'box' } };
+        await expect(extensions.call('read', 'yuri_remote_connections_read', input)).rejects.toThrow();
+        const invoke = (id: string) => extensions.call(id, 'yuri_remote_connections_external', input);
+        await expect(invoke('denied')).rejects.toThrow();
+        expect(setup).not.toHaveBeenCalled();
+        scope.approve.mockResolvedValue(true);
+        const result = await Promise.all([invoke('approved'), invoke('approved')]);
+        expect(setup).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(result)).not.toContain(password);
+        expect(result[0]).toMatchObject({ id: 'box', running: true });
+      });
+    } finally { registry.close(); }
+  });
 
-    const schedEntry = instructions.get(`ses_one:${SCHEDULED_TASK_SKILL_KEY}`);
-    expect(schedEntry).toContain('skill({"id":"yuri"})');
-    expect(schedEntry).toContain(attached.describeCommand);
-    expect(schedEntry).not.toContain(password);
-    expect(instructions.get('ses_one:yuri.customization')).toContain('Bound project helper:');
+  it('uses the same scheduler and caller bindings privately, with no command, credential or session writes', async () => {
+    const hostOrigin = httpServer!.origin;
+    const listProjects = async () => [{ id: 'proj_a', name: 'Project A', path: projectADir }];
+    const shared = { hostOrigin, createClient: () => mockClient, getAuthHeaders: vi.fn(() => basicAuth) };
+    const pair = vi.fn(async () => ({ url: 'yuri://connect?fixture' }));
+    const deliverPairing = vi.fn(async () => {});
+    const delegate = vi.fn(async () => ({ id: 'delegated' }));
+    const isPrivateSessionBound = vi.fn(async () => false);
+    const options = {
+      instanceID: 'local', scheduledSkill: sessionSkill, isPrivateSessionBound,
+      scheduled: { ...shared, scheduledTasks: tasks, listProjects },
+      gui: {
+        ...shared, yuriDataDir: root, readSettingsFromDiskStrict: async () => ({ projects: await listProjects() }),
+        registerProject: vi.fn(), adapter: { list: vi.fn(), setup: vi.fn(), pair },
+        sessionLifecycle: async () => ({ sessionID: 'ses_one', directory: projectADir,
+          project: { id: 'ws_ab', path: projectADir, paths: [projectADir, projectBDir] } }),
+        fleet: { delegate, listFleet: vi.fn(), fileOnHost: vi.fn(), execOnHost: vi.fn(), getStatus: vi.fn(), cancel: vi.fn() },
+      },
+    };
+    const call = createPrivateSkillHelpers({ ...options, deliverPairing });
+    const controller = new AbortController();
+    const scope = { instanceID: 'local', sessionID: 'ses_one', directory: projectADir, messageID: 'm',
+      engine: 'test', signal: controller.signal, approve: async () => false };
+    await expect(call(scope, 'projects', 'list')).resolves.toMatchObject({ projects: [{ id: 'proj_a' }] });
+    await expect(call(scope, 'projects', 'move-session', { projectId: 'ws_ab' })).resolves.toMatchObject({
+      workspaceContext: expect.stringContaining(projectBDir),
+    });
+    await expect(call(scope, 'scheduled-tasks', 'create', {
+      name: 'Private task', schedule: { kind: 'daily', times: ['09:00'], timezone: 'Asia/Shanghai' },
+      execution: { prompt: 'Check status' },
+    })).resolves.toMatchObject({ created: true, projectId: 'proj_a' });
+    await expect(call(scope, 'scheduled-tasks', 'list')).resolves.toMatchObject({ tasks: [{ own: true }] });
+    await expect(createPrivateSkillHelpers(options)(scope, 'remote-connections', 'pair')).rejects.toThrow('private UI');
+    expect(pair).not.toHaveBeenCalled();
+    await expect(call(scope, 'remote-connections', 'pair')).resolves.toEqual({ delivered: true });
+    expect(deliverPairing).toHaveBeenCalledWith(scope, { url: 'yuri://connect?fixture' });
+    expect(shared.getAuthHeaders).not.toHaveBeenCalled();
+    expect(instructions.size).toBe(0);
+    expect(await fs.readdir(root)).not.toContain('session-skills');
+    await expect(call({ ...scope, instanceID: 'other' }, 'fleet', 'delegate')).rejects.toThrow('scope');
+    sessions.set('ses_one', { metadata: { yuri: { scheduledTaskSkill: { hostOrigin: 'http://127.0.0.1:1' } } } });
+    await expect(call(scope, 'projects', 'list')).rejects.toThrow('403');
+    await expect(call(scope, 'scheduled-tasks', 'list')).rejects.toThrow('403');
+    expect(isPrivateSessionBound).not.toHaveBeenCalled();
+    sessions.set('ses_one', { id: 'ses_one' });
+    await expect(call(scope, 'projects', 'list')).rejects.toThrow('403');
+    isPrivateSessionBound.mockResolvedValue(true);
+    await expect(call(scope, 'projects', 'list')).resolves.toMatchObject({ projects: [{ id: 'proj_a' }] });
+    await expect(call(scope, 'scheduled-tasks', 'check')).resolves.toEqual({ ready: true });
+    isPrivateSessionBound.mockResolvedValue(false);
+    const input = { host: 'self', task: 'check' };
+    await expect(call(scope, 'fleet', 'delegate', input)).resolves.toEqual({ id: 'delegated' });
+    expect(delegate).toHaveBeenCalledWith(input, { parentKind: 'session', parentId: 'ses_one' }, expect.anything());
+    sessions.set('ses_one', { metadata: { yuri: { delegatedFrom: 'other' } } });
+    await expect(call(scope, 'fleet', 'delegate', input)).rejects.toThrow('Fleet unavailable');
+    controller.abort();
+    await expect(call(scope, 'fleet', 'delegate', input)).rejects.toThrow();
+    expect(delegate).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports legacy preflight, CRUD, run-now and list-runs without session writes or staging', async () => {
+    const binding = { hostOrigin: httpServer!.origin, upstreamOrigin, registrationFile };
+    expect((await runCommand(legacyCommand('ses_one', binding, 'check'))).value.ready).toBe(true);
 
     // 1. describe
-    const described = await runCommand(attached.describeCommand);
+    const described = await runCommand(legacyCommand('ses_one', binding));
+    expect(instructions.size).toBe(0);
+    expect(await fs.readdir(root)).not.toContain('session-skills');
     expect(described.code).toBe(0);
     expect(described.value.skill).toContain('# Yuri 内置定时任务');
     expect(described.value.project).toEqual({ id: 'proj_a', name: 'Project A' });
@@ -335,12 +430,12 @@ describe('scheduled-tasks session-skill', () => {
 
   describe('script operations', () => {
     const attach = async () => {
-      const attached = await sessionSkill.attachToSession(mockClient, 'ses_one', {
+      const command = legacyCommand('ses_one', {
         hostOrigin: httpServer!.origin,
         upstreamOrigin,
         registrationFile,
       });
-      const described = await runCommand(attached.describeCommand);
+      const described = await runCommand(command);
       return described.value.commands as Record<string, string>;
     };
 
@@ -456,13 +551,15 @@ describe('scheduled-tasks session-skill', () => {
         model: { providerID: 'openai', id: 'gpt-5' },
         metadata: { yuri: { scheduledTaskSkill: { hostOrigin: localServer.origin } } },
       });
-      const attached = await localSkill.attachToSession(mockClient, 'ses_local', {
+      const tokenFile = path.join(root, 'fixture-auth');
+      await fs.writeFile(tokenFile, token, { mode: 0o600 });
+      const command = legacyCommand('ses_local', {
         hostOrigin: localServer.origin,
-        authHeaders: { 'X-Yuri-Skill-Token': token },
+        tokenFile,
         endpointPath: SCHEDULED_TASK_SKILL_PATH,
       });
-      expect(attached.describeCommand).not.toContain(token);
-      const described = await runCommand(attached.describeCommand);
+      expect(command).not.toContain(token);
+      const described = await runCommand(command);
       expect(described.code).toBe(0);
       expect(described.value.project).toEqual({ id: 'proj_a', name: 'Project A' });
     } finally {

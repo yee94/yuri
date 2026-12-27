@@ -1,15 +1,12 @@
 import fsSync from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RouteTier, type GatewayRouter } from '../../core/router.ts';
 import { parseSkillMarkdown } from '../../core/skill-markdown.ts';
-import { route } from '../assistants/support.ts';
 import {
   formatSessionSkillCommand,
   normalizeLoopbackOrigin,
-  type SkillSessionClient,
 } from './skill-caller.ts';
 
 export const CUSTOMIZATION_SKILL_KEY = 'yuri.customization';
@@ -17,8 +14,6 @@ export const FLEET_SKILL_KEY = 'yuri.fleet';
 export const YURI_SKILL_ID = 'yuri';
 export const YURI_GUI_SKILL_ID = 'change-yuri';
 export const SCHEDULED_TASK_SKILL_REFERENCE = 'references/scheduled-tasks.md';
-
-const LEGACY_MANAGED_SKILL_IDS = ['yuri-customization', 'yuri-gui-customization'] as const;
 
 const SCRIPTS: Record<string, string> = {
   'remote-connections.mjs': 'remote-connections-client.mjs',
@@ -73,12 +68,10 @@ const GUI_SKILL_SPEC: ManagedSkillSpec = {
   documents: GUI_SKILL_DOCUMENTS,
 };
 
-const MANAGED_OPEN_CODE_SKILLS: readonly ManagedSkillSpec[] = [
+export const PRIVATE_SKILLS: readonly ManagedSkillSpec[] = [
   OPERATIONS_SKILL_SPEC,
   GUI_SKILL_SPEC,
 ];
-
-const MANAGED_SKILL_MARKER = '.yuri-managed';
 
 export interface CustomizationSkill {
   readonly file?: string | null;
@@ -118,7 +111,6 @@ export interface CustomizationResolveOptions {
   readonly remoteBinding?: SkillBinding | null;
   readonly projectBinding?: SkillBinding | null;
   readonly fleetBinding?: SkillBinding | null;
-  readonly fleetContextXml?: string | null;
 }
 
 function resolveAssetPath(
@@ -164,7 +156,13 @@ function resolveAssetPath(
 }
 
 export function readScheduledTaskSkillReference(): Promise<string> {
-  return readFile(resolveAssetPath(SCHEDULED_TASK_SKILL_REFERENCE, undefined, 'skill'), 'utf8');
+  return readPrivateSkill(YURI_SKILL_ID, SCHEDULED_TASK_SKILL_REFERENCE);
+}
+
+export async function readPrivateSkill(id: string, resource = 'SKILL.md'): Promise<string> {
+  const spec = PRIVATE_SKILLS.find((entry) => entry.id === id);
+  if (!spec?.documents.includes(resource)) throw new Error('Unknown Yuri skill resource');
+  return readFile(resolveAssetPath(resource, undefined, spec.assetSubdir), 'utf8');
 }
 
 type ShippedSkillDefinition = {
@@ -216,89 +214,7 @@ async function writeAtomicFile(target: string, content: string, mode = 0o600): P
   }
 }
 
-async function installManagedOpenCodeSkill(skillsRoot: string, spec: ManagedSkillSpec): Promise<void> {
-  const directory = path.join(skillsRoot, spec.id);
-  const documents = await Promise.all(spec.documents.map(async (name) => ({
-    name,
-    content: await readFile(resolveAssetPath(name, undefined, spec.assetSubdir), 'utf8'),
-  })));
-  const expectedRefs = new Set(
-    spec.documents
-      .filter((name) => name.startsWith('references/'))
-      .map((name) => name.slice('references/'.length)),
-  );
-  const installDocuments = async (target: string) => {
-    const refsDir = path.join(target, 'references');
-    await mkdir(refsDir, { recursive: true, mode: 0o700 });
-    const [entry, ...references] = documents;
-    await Promise.all(references.map(publish));
-    await publish(entry!);
-
-    const existingRefs = await readdir(refsDir).catch(() => [] as string[]);
-    await Promise.all(
-      existingRefs
-        .filter((name) => !expectedRefs.has(name))
-        .map((name) => rm(path.join(refsDir, name), { recursive: true, force: true })),
-    );
-
-    async function publish({ name, content }: (typeof documents)[number]) {
-      const file = path.join(target, name);
-      if (await readFile(file, 'utf8').catch(() => null) !== content) await writeAtomicFile(file, content);
-    }
-  };
-
-  await mkdir(skillsRoot, { recursive: true });
-  const current = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (!current) {
-    const staging = await mkdtemp(path.join(skillsRoot, '.yuri-skill-'));
-    try {
-      await installDocuments(staging);
-      await writeFile(path.join(staging, MANAGED_SKILL_MARKER), `${spec.id}\n`, { mode: 0o600 });
-      try {
-        await rename(staging, directory);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'EEXIST' && code !== 'ENOTEMPTY' && code !== 'EPERM') throw error;
-      }
-    } finally {
-      await rm(staging, { recursive: true, force: true });
-    }
-  }
-
-  if (!(await lstat(directory)).isDirectory() ||
-      await readFile(path.join(directory, MANAGED_SKILL_MARKER), 'utf8').catch(() => null) !== `${spec.id}\n`) {
-    throw new Error(`OpenCode skill ${spec.id} is already installed outside Yuri`);
-  }
-  await installDocuments(directory);
-}
-
-/** Install the public Markdown and references for all built-in Yuri skills in OpenCode's standard skill directory. */
-export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void> {
-  const results = await Promise.allSettled(
-    MANAGED_OPEN_CODE_SKILLS.map((spec) => installManagedOpenCodeSkill(skillsRoot, spec)),
-  );
-  // Retire renamed legacy Yuri-managed skill directories while preserving any user-owned directory.
-  await Promise.allSettled(
-    LEGACY_MANAGED_SKILL_IDS.map(async (legacyId) => {
-      const legacyDir = path.join(skillsRoot, legacyId);
-      const stat = await lstat(legacyDir).catch(() => null);
-      if (!stat?.isDirectory()) return;
-      const marker = await readFile(path.join(legacyDir, MANAGED_SKILL_MARKER), 'utf8').catch(() => null);
-      if (marker === `${legacyId}\n`) {
-        await rm(legacyDir, { recursive: true, force: true });
-      }
-    }),
-  );
-  const firstRejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-  if (firstRejected) throw firstRejected.reason;
-}
-
 export interface CustomizationSkillInstaller {
-  (client: SkillSessionClient, sessionID: string, options?: CustomizationResolveOptions): Promise<CustomizationSkill>;
   readonly resolve: (
     caller: { readonly sessionID: string } | { readonly assistantID: string },
     options?: CustomizationResolveOptions,
@@ -306,11 +222,6 @@ export interface CustomizationSkillInstaller {
   readonly resolveForAssistant: (
     assistantID: string,
     options?: ResolveAssistantSkillOptions,
-  ) => Promise<CustomizationSkill>;
-  readonly injectSessionInstructions: (
-    client: SkillSessionClient,
-    sessionID: string,
-    options?: CustomizationResolveOptions,
   ) => Promise<CustomizationSkill>;
   readonly ensureTokenFile: (hostOrigin: string, authHeaders: Record<string, string>) => Promise<string>;
 }
@@ -419,145 +330,5 @@ export function createCustomizationSkillInstaller({
     return resolve({ assistantID }, { projectBinding, remoteBinding, fleetBinding });
   };
 
-  const injectSessionInstructions: CustomizationSkillInstaller['injectSessionInstructions'] = async (
-    client,
-    sessionID,
-    options = {},
-  ) => {
-    const skill = await resolve({ sessionID }, options);
-    const { projectsCommand, remoteCommand, fleetCommand } = skill;
-    const projects = projectsCommand
-      ? `\nBound project helper: ${projectsCommand}\n`
-      : ' No bound project helper is provided.';
-    const remote = remoteCommand
-      ? ` Bound local desktop helper: ${remoteCommand}`
-      : ' No bound SSH/Relay command is provided.';
-    const put = client?.session?.instructions?.entry?.put;
-    if (typeof put !== 'function') {
-      throw new Error('OpenCode client does not support session.instructions.entry.put');
-    }
-    const moveHint = projectsCommand
-      ? ' To move a session to a Yuri project or multi-directory workspace, use the bound project helper (`move-session` with `projectId` from `list`) rather than `tools.opencode.session.move` alone (OpenCode only changes the raw directory and cannot bind Yuri workspace ownership).'
-      : '';
-    await put({
-      sessionID,
-      key: CUSTOMIZATION_SKILL_KEY,
-      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) before using these session-bound helpers.${moveHint}${projects}${remote}`,
-    });
-    if (fleetCommand) {
-      const fleetLines = [
-        options.fleetContextXml?.trim() || '',
-        'Coding agents inherit the parent model unless the host has a default-model override. On model mismatch, choose an explicit target from details.suggestions and re-delegate with a fresh launchKey. Surface waiting_input to the user.',
-        'Call fleet-list for live status or project paths. On access="full" hosts use host-read, host-write, host-edit, host-grep or host-exec (shell) directly. Use delegate for a remote subagent/A2A task. Async wakes you with the report.',
-        `For fleet & remote delegation details, load skill({"id":"${YURI_SKILL_ID}"}) and read references/fleet.md.`,
-        `Bound fleet helper: ${fleetCommand}`,
-      ].filter(Boolean).join('\n');
-      await put({
-        sessionID,
-        key: FLEET_SKILL_KEY,
-        value: fleetLines,
-      });
-    }
-    return skill;
-  };
-
-  const install = Object.assign(
-    (client: SkillSessionClient, sessionID: string, options?: CustomizationResolveOptions) =>
-      injectSessionInstructions(client, sessionID, options),
-    {
-      resolve,
-      resolveForAssistant,
-      injectSessionInstructions,
-      ensureTokenFile,
-    },
-  );
-
-  return install;
-}
-
-export interface RegisterCustomizationSessionSkillOptions {
-  readonly yuriDataDir: string;
-  readonly sourceDir?: string;
-  readonly shouldIntercept?: () => boolean;
-  readonly waitForOpenCodeReady?: () => Promise<void>;
-  readonly createClient: () => SkillSessionClient;
-  readonly resolveBindings?: (req: Request) => Promise<CustomizationResolveOptions> | CustomizationResolveOptions;
-}
-
-/** Managed local servers share the resource filesystem; external servers do not. */
-export function registerCustomizationSessionSkill(
-  router: GatewayRouter,
-  options: RegisterCustomizationSessionSkillOptions,
-): CustomizationSkillInstaller {
-  const installer = createCustomizationSkillInstaller({
-    yuriDataDir: options.yuriDataDir,
-    sourceDir: options.sourceDir,
-  });
-
-  router.post(
-    '/api/session',
-    route(async (ctx) => {
-      if (options.shouldIntercept && !options.shouldIntercept()) {
-        return Response.json({ error: 'Not handled by customization session admission' }, { status: 404 });
-      }
-      let rawText: string;
-      try {
-        rawText = await ctx.request.text();
-      } catch {
-        return Response.json({ error: 'Session input must be an object' }, { status: 400 });
-      }
-      if (Buffer.byteLength(rawText, 'utf8') > 1024 * 1024) {
-        return Response.json({ error: 'Payload too large' }, { status: 413 });
-      }
-      let body: unknown = {};
-      if (rawText.trim()) {
-        try {
-          body = JSON.parse(rawText);
-        } catch {
-          return Response.json({ error: 'Session input must be an object' }, { status: 400 });
-        }
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return Response.json({ error: 'Session input must be an object' }, { status: 400 });
-      }
-      const input = body as Record<string, unknown>;
-      let client: SkillSessionClient | undefined;
-      let created: Record<string, unknown> | undefined;
-      try {
-        await options.waitForOpenCodeReady?.();
-        client = options.createClient();
-        if (typeof client.session.create !== 'function') {
-          throw new Error('Session creation unavailable');
-        }
-        created = await client.session.create(input);
-        if (typeof created?.id !== 'string' || !created.id) {
-          throw new Error('Session creation was not confirmed');
-        }
-        const bindings = options.resolveBindings ? await options.resolveBindings(ctx.request) : {};
-        await installer.injectSessionInstructions(client, created.id, bindings);
-        return Response.json({ data: created });
-      } catch {
-        let retainedSessionID = typeof created?.id === 'string' ? created.id : undefined;
-        if (retainedSessionID && !input.id && typeof client?.session?.remove === 'function') {
-          try {
-            await client.session.remove({ sessionID: retainedSessionID });
-            retainedSessionID = undefined;
-          } catch {
-            // Preserve the ID when rollback cannot be confirmed.
-          }
-        }
-        return Response.json(
-          {
-            code: 'session_skill_initialization_failed',
-            error: 'New session capability initialization failed',
-            ...(retainedSessionID ? { sessionID: retainedSessionID } : {}),
-          },
-          { status: 503 },
-        );
-      }
-    }),
-    RouteTier.YURI_DOMAINS,
-  );
-
-  return installer;
+  return { resolve, resolveForAssistant, ensureTokenFile };
 }

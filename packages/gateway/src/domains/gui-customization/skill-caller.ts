@@ -60,6 +60,8 @@ export interface SkillSessionClient {
 }
 
 export interface SkillAuthOptions {
+  /** Only set on the in-process router. No HTTP header conveys a private session binding. */
+  readonly privateBinding?: (req: Request, sessionID: string) => Promise<boolean>;
   /** Returns expected auth headers (e.g. `{ Authorization: 'Basic ...' }` or `{ 'X-Yuri-Skill-Token': '...' }`). */
   readonly getAuthHeaders?: () => Record<string, string> | null | undefined;
   /** Optional custom verifier; takes precedence when provided. */
@@ -70,7 +72,7 @@ export interface SkillAuthOptions {
   readonly isEnabled?: () => boolean;
 }
 
-export interface BoundCallerOptions {
+export interface BoundCallerOptions extends Pick<SkillAuthOptions, 'privateBinding'> {
   readonly createClient: () => SkillSessionClient;
   readonly hasAssistant?: (assistantID: string) => boolean | Promise<boolean>;
   /** Explicit Host origin (`http://127.0.0.1:<port>` or `http://[::1]:<port>`) or resolver from the request. */
@@ -184,7 +186,7 @@ export async function authorizeSkillRequest(ctx: RouteContext, options: SkillAut
 export async function isBoundSkillCaller(
   req: Request,
   caller: SkillCaller,
-  { createClient, hasAssistant, hostOrigin, scope = 'session' }: BoundCallerOptions,
+  { createClient, hasAssistant, hostOrigin, privateBinding, scope = 'session' }: BoundCallerOptions,
 ): Promise<boolean> {
   if (caller.kind === 'assistant') return Boolean(await hasAssistant?.(caller.id));
   const expectedOrigin = resolveHostOrigin(req, hostOrigin);
@@ -195,12 +197,16 @@ export async function isBoundSkillCaller(
   const visited = new Set<string>();
   for (let depth = 0; sessionID && depth < 16 && !visited.has(sessionID); depth += 1) {
     visited.add(sessionID);
-    const session = await client.session.get({ sessionID });
+    const session = await client.session.get({ sessionID }, { signal: req.signal });
+    if (!session || req.signal.aborted) return false;
     const metadata = session?.metadata as Record<string, unknown> | undefined;
     const yuri = metadata?.yuri as Record<string, unknown> | undefined;
     const boundOrigin = (yuri?.scheduledTaskSkill as Record<string, unknown> | undefined)?.hostOrigin;
-    if (typeof boundOrigin === 'string') return normalizeLoopbackOrigin(boundOrigin) === expectedOrigin;
+    if (yuri?.scheduledTaskSkill !== undefined) {
+      return typeof boundOrigin === 'string' && normalizeLoopbackOrigin(boundOrigin) === expectedOrigin;
+    }
     sessionID = typeof session?.parentID === 'string' ? session.parentID : undefined;
+    if (!sessionID && privateBinding) return privateBinding(req, caller.id);
   }
   return false;
 }

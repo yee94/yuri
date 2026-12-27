@@ -26,6 +26,12 @@ import type {
 import { RuntimeSupervisor, type TrackedRuntimeDriver } from '../runtime/supervisor.ts';
 import type { ScriptCaller, ScriptTaskRef } from '../domains/scripts/contract.ts';
 import { validPluginToolSegment } from './tool-name.ts';
+import { attachAgentPlugins } from './agent-routes.ts';
+import type { AgentPlugin } from './agent-contract.ts';
+import { assertAgentPlugin } from './agent-package.ts';
+import { createAgentIntegrations, type AgentIntegrations } from './agent-integrations.ts';
+import { Plugin } from './agent-sdk.ts';
+import { privateEngines } from './agent-registry.ts';
 import { isRecord } from '../core/values.ts';
 import { localGuiResolver, localGuiWatches, readLocalGui } from './local-gui.ts';
 import { defaultConfigLocations, type ConfigLocations } from './config-files.ts';
@@ -74,6 +80,7 @@ export interface YuriAssistantTool {
 export interface YuriPluginTool extends YuriAssistantTool { readonly pluginId: string }
 
 export interface YuriPlugin {
+  readonly agent?: AgentPlugin;
   readonly manifest: YuriPluginManifest;
   /** The `Effect` module the plugin was built against; native plugins must use the host's instance. */
   readonly effect?: unknown;
@@ -102,6 +109,10 @@ export class YuriPluginHost extends Context.Service<YuriPluginHost, YuriPluginHo
 ) {}
 
 export interface YuriPluginHostOptions {
+  /** Explicit trusted host bindings only. Never resolved from a package supplied over HTTP. */
+  readonly agentIntegrations?: Omit<AgentIntegrations, 'engines'>;
+  readonly agentDefinitions?: readonly Parameters<typeof Plugin.activate>[0][];
+  readonly projectRoots?: () => Promise<readonly string[]>;
   readonly configLocations?: () => ConfigLocations;
   readonly getNpmInfo?: GetNpmInfo;
 }
@@ -185,6 +196,18 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
     Effect.gen(function* () {
       const supervisor = yield* RuntimeSupervisor;
       const bus = yield* CanonicalEventBus;
+      if (supervisor.agentPlugins) {
+        for (const plugin of createAgentIntegrations({ ...options.agentIntegrations, engines: privateEngines })) {
+          supervisor.agentPlugins.register(plugin, 'native');
+        }
+        for (const definition of options.agentDefinitions ?? []) {
+          const active = yield* Effect.acquireRelease(
+            Effect.promise(() => Plugin.activate(definition)),
+            value => Effect.promise(() => value.dispose()),
+          );
+          supervisor.agentPlugins.register(active.plugin, 'native');
+        }
+      }
       const plugins = new Map<string, YuriPlugin>();
       const observedGuiRevisions = new Map<string, string>();
       const observeGuiRevision = (scopeKey: string, pluginId: string, response: Response) => {
@@ -233,7 +256,7 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           if (!manifest?.id || plugins.has(manifest.id)) {
             return yield* Effect.fail(invalidPlugin('PLUGIN_ID_INVALID', 'Plugin id is missing or already registered'));
           }
-          const contributes = plugin.routes || plugin.tools || plugin.channels || plugin.runtimeDrivers;
+          const contributes = plugin.agent || plugin.routes || plugin.tools || plugin.channels || plugin.runtimeDrivers;
           if (manifest.kind === 'opencode-compat' && contributes) {
             return yield* Effect.fail(
               invalidPlugin('PLUGIN_CONTRIBUTION_REJECTED', 'OpenCode plugins cannot contribute to the Yuri host'),
@@ -260,7 +283,18 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             }
             tools.set(tool.name, { ...tool, pluginId: manifest.id, execute: (input, ctx) => tool.execute(input, ctx) });
           }
+          if (plugin.agent) {
+            const agent = plugin.agent;
+            if (manifest.kind !== 'yuri-native' || agent.id !== manifest.id || agent.version !== manifest.version || !supervisor.agentPlugins) {
+              return yield* Effect.fail(invalidPlugin('PLUGIN_ID_INVALID', 'Invalid agent contribution'));
+            }
+            yield* Effect.try({ try: () => assertAgentPlugin(agent), catch: () => invalidPlugin('PLUGIN_INVALID', 'Invalid agent declaration') });
+          }
           for (const driver of plugin.runtimeDrivers ?? []) yield* supervisor.registerDriver(driver);
+          if (plugin.agent) {
+            const agent = plugin.agent;
+            yield* Effect.try({ try: () => supervisor.agentPlugins!.register(agent, 'native'), catch: () => invalidPlugin('PLUGIN_CONFLICT', 'Could not register agent plugin') });
+          }
           plugins.set(manifest.id, plugin);
           if (tools.size) {
             pluginTools.set(manifest.id, { enabled: true, tools });
@@ -506,6 +540,7 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
 
       const attach = (router: GatewayRouter) => {
         const tier = RouteTier.YURI_PLUGINS;
+        if (supervisor.agentPlugins && options.projectRoots) attachAgentPlugins(router, supervisor.agentPlugins, options.projectRoots);
         router.get('/api/plugin', uncacheable(list), tier);
         router.get('/api/plugin/gui', uncacheable(gui), tier);
 

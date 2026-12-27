@@ -16,6 +16,7 @@ export const existingNativeCommandContext: NativeCommandContext = { hasSession: 
 export const nativeLocalAction = (command: NativeSlashCommand): NativeComposerAction | undefined => nativeComposerActions.find(name => command.source === 'yuri' && command.id === `yuri:${name}` && command.name === name);
 
 export function nativeCommandAvailable(name: string, context: NativeCommandContext): boolean {
+  if (name === 'delegate') return context.hasSession || context.hasNewDraft;
   if (name === 'new' || name === 'model' || name === 'compact') return true;
   if (name === 'init') return context.hasSession && !context.hasMessages;
   if (['btw', 'undo', 'redo', 'fork', 'timeline', 'summary'].includes(name)) return context.hasSession;
@@ -24,6 +25,7 @@ export function nativeCommandAvailable(name: string, context: NativeCommandConte
 
 const LOCAL_COMMANDS: readonly [string, I18nKey][] = [
   ['new', 'chat.commandAutocomplete.command.newDescription'], ['init', 'chat.commandAutocomplete.command.initDescription'], ['btw', 'chat.btw.description'],
+  ['delegate', 'chat.messageBody.subtask.title'],
   ['undo', 'chat.commandAutocomplete.command.undoDescription'], ['redo', 'chat.commandAutocomplete.command.redoDescription'], ['fork', 'chat.commandAutocomplete.command.forkDescription'],
   ['timeline', 'chat.commandAutocomplete.command.timelineDescription'], ['model', 'chat.commandAutocomplete.command.modelDescription'], ['compact', 'chat.commandAutocomplete.command.compactDescription'],
   ['summary', 'chat.commandAutocomplete.command.summaryDescription'], ['workspace-review', 'chat.commandAutocomplete.command.workspaceReviewDescription'], ['craft-goal', 'chat.commandAutocomplete.command.craftGoalDescription'],
@@ -34,7 +36,7 @@ const LOCAL_NAMES = new Set(LOCAL_COMMANDS.map(([name]) => name));
 /** Metadata-only rows; called only inside a mounted slash surface, never ordinary text echo. */
 export function nativeCommandRows(commands: readonly Row[], query: string, scope: ReferenceScope, t: (key: I18nKey) => string, context: NativeCommandContext = existingNativeCommandContext): NativeCommandRow[] {
   const local: NativeSlashCommand[] = LOCAL_COMMANDS.filter(([name]) => nativeCommandAvailable(name, context)).map(([name, desc]) => ({
-    id: `yuri:${name}`, name, source: 'yuri', description: t(desc), ...(magicCommands.some(c => c.name === name) ? { isYuri: true } : { isBuiltIn: true }),
+    id: `yuri:${name}`, name, source: 'yuri', description: name === 'delegate' ? `codex ${t(desc)} · claude-code,antigravity ${t(desc)}` : t(desc), ...(magicCommands.some(c => c.name === name) ? { isYuri: true } : { isBuiltIn: true }),
   }));
   const rows: NativeSlashCommand[] = [...local, ...commands.flatMap((c, i): NativeSlashCommand[] => {
     const name = text(c.name);

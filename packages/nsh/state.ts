@@ -139,7 +139,7 @@ export type ActiveHostRuntime = Readonly<{
   captureHostOperation: (remote?: RemoteRuntimeTarget) => CapturedHostOperation;
   captureHostRequest: () => (path: string, method?: string, body?: unknown) => Promise<unknown>;
   refresh: () => Promise<void>;
-  createSession?: (project: Project) => Promise<ChatTarget>;
+  createSession?: (project: Project, model?: Session['model']) => Promise<ChatTarget>;
   subscribeEvents: (handler: (event: RuntimeEvent, payload: Row) => void) => () => void;
   acquireChatStream?: (scope: RuntimeScope, path: string, mode: NativeMessageStreamTransport, ownerID: string) => {
     key: string; ownerID: string; ready: boolean; start: () => Promise<void>; release: () => void;
@@ -652,19 +652,19 @@ export async function refresh() {
   finally { if (started === generation) { refreshFlight = undefined; singletonApp.loading.set(false); if (dirtyDomains.size) void run(refresh, { retry: refresh, current: () => true }); } }
 }
 
-export async function createSession(project: Project): Promise<ChatTarget> {
+export async function createSession(project: Project, model?: Session['model']): Promise<ChatTarget> {
   const activeRuntime = resolveActiveHostRuntime();
   if (activeRuntime) {
-    if (activeRuntime.createSession) return activeRuntime.createSession(project);
+    if (activeRuntime.createSession) return activeRuntime.createSession(project, model);
     const started = activeRuntime.epoch();
     const metadata = buildSessionWorkspaceMetadataPatch(project.id);
-    const value = record(unwrap(await activeRuntime.captureHostRequest()('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
+    const value = record(unwrap(await activeRuntime.captureHostRequest()('/api/session', 'POST', { location: { directory: project.path }, ...(model ? { model } : {}), ...(metadata ? { metadata } : {}) })));
     if (started !== activeRuntime.epoch()) throw new Error('Connection changed');
     if (!text(value.id)) throw new Error('Server returned no session ID');
     return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
   }
   const started = generation, metadata = buildSessionWorkspaceMetadataPatch(project.id);
-  const value = record(unwrap(await bindRequest(singletonApp.runtimeScope())('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
+  const value = record(unwrap(await bindRequest(singletonApp.runtimeScope())('/api/session', 'POST', { location: { directory: project.path }, ...(model ? { model } : {}), ...(metadata ? { metadata } : {}) })));
   if (started !== generation) throw new Error('Connection changed');
   if (!text(value.id)) throw new Error('Server returned no session ID');
   return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
@@ -2632,7 +2632,7 @@ export function createChat(target: ChatTarget, dependencies: {
       const promptFiles = isSession ? partitionSessionPromptFiles(sendFiles) : { files: [], reminders: [] };
       const sendText = isSession
         ? appendPromptAttachmentReminders(
-            messageWithComposerQuotes(submission.quotes ?? [], deliverAttachmentCitations(preparedText, citationFiles)),
+            messageWithComposerQuotes(submission.quotes ?? [], deliverAttachmentCitations(preparedText.replace(/^(\s*)\/\u2003delegate(?=\s|$)/, '$1/delegate'), citationFiles)),
             promptFiles.reminders,
           )
         : preparedText;

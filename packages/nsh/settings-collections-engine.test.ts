@@ -4,17 +4,17 @@ import { expect, test } from 'vitest';
 import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-function run(steps: string[]) {
-    const result = runSettingsEngineFixture(directory, 'settings-collections-fixture.tsx', 'tests/settings-collections-host.js', steps, 60_000, ['collections.fixture.audit']);
+function run(steps: string[], platform = 'macos') {
+    const result = runSettingsEngineFixture(directory, 'settings-collections-fixture.tsx', 'tests/settings-collections-host.js', steps, 60_000, ['collections.fixture.audit'], platform);
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 // Prepared only: this file launches NSH. Do not include it in pure Vitest commands.
 test('production Agent editor displays object model/variant and stored prompt; patches one field', () => run([
   'await app.waitFor("text:review");', 'await app.press("text:review");',
-  'await app.waitFor("id:features-model-picker >> text:example/model");',
+  'await app.waitFor("id:features-model-picker >> text:Example model");',
   'await app.waitFor("id:features-model-picker >> text:Deep");',
-  'expect(app.shows("id:features-model-picker >> text:example/model")).toBe(true);',
+  'expect(app.shows("id:features-model-picker >> text:Example model")).toBe(true);',
   'expect(app.shows("id:features-model-picker >> text:Deep")).toBe(true);',
   'await app.waitFor("id:settings-system");',
   'expect(app.value("id:settings-system")).toBe("Stored fixture prompt");',
@@ -49,6 +49,14 @@ test('production MCP JSON parse/cancel never writes or connects; reviewed import
     'await app.press("id:collections-fixture-audit");', 'await app.waitUntil(() => app.texts().some(text => text.includes("\\"mcpWrites\\":1")));',
   ]);
 }, 75_000);
+
+test.each(['macos', 'ios', 'android'])('plugin list retains the existing single group on %s', platform => run([
+  'await app.press("id:collections-fixture-plugins");', 'await app.waitFor("text:example-plugin");',
+  'expect(app.shows("text:Private plugins")).toBe(false);',
+  'expect(app.shows("id:agent-plugin-install")).toBe(false);',
+  'expect(app.texts().filter(s => s.includes("Plugins · "))).toEqual(["Plugins · 1"]);',
+  'await app.press("text:example-plugin");', 'await app.waitFor("id:settings-plugin-options");',
+], platform), 75_000);
 
 test('production plugin status exposes full failure/copy, real reload and in-place package update', () => run([
   'await app.press("id:collections-fixture-plugins");', 'await app.waitFor("text:example-plugin");',
@@ -89,4 +97,4 @@ test('production Commands and Skills keep list navigation and distinct save scop
   'await app.press("text:reference.md");', 'await app.waitFor("id:settings-skill-file-editor");',
   'await app.waitFor("id:settings-skill-file-content");',
   'expect(app.value("id:settings-skill-file-content")).toContain("Revised reference");',
-]), 75_000);
+], 'ios'), 75_000);

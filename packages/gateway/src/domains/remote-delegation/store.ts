@@ -21,6 +21,7 @@ interface DelegationRow {
   host_alias: string | null;
   target_json: string | null;
   mode: string;
+  engine: RemoteDelegationRecord['engine'] | null;
   directory: string | null;
   remote_session_id: string | null;
   remote_assistant_id: string | null;
@@ -49,6 +50,7 @@ export interface InsertPendingInput {
   readonly hostAlias?: string;
   readonly target?: RemoteDelegationTarget;
   readonly mode: DelegationMode;
+  readonly engine?: RemoteDelegationRecord['engine'];
   readonly directory?: string;
   readonly remoteAssistantId?: string;
   readonly title?: string;
@@ -56,6 +58,7 @@ export interface InsertPendingInput {
 }
 
 export interface RemotePatch {
+  readonly engine?: RemoteDelegationRecord['engine'];
   readonly target?: RemoteDelegationTarget;
   readonly directory?: string;
   readonly remoteSessionId?: string;
@@ -124,6 +127,7 @@ const toRecord = (row: DelegationRow): RemoteDelegationRecord => {
     ...(row.host_alias ? { hostAlias: row.host_alias } : {}),
     ...(target ? { target } : {}),
     mode: row.mode as DelegationMode,
+    ...(row.engine !== null ? { engine: row.engine } : {}),
     ...(row.directory ? { directory: row.directory } : {}),
     ...(row.remote_session_id ? { remoteSessionId: row.remote_session_id } : {}),
     ...(row.remote_assistant_id ? { remoteAssistantId: row.remote_assistant_id } : {}),
@@ -155,6 +159,7 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
       host_alias TEXT,
       target_json TEXT,
       mode TEXT NOT NULL,
+      engine TEXT,
       directory TEXT,
       remote_session_id TEXT,
       remote_assistant_id TEXT,
@@ -177,6 +182,10 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
       ON remote_delegation(status, updated_at DESC);
   `);
 
+  if (!db.prepare('PRAGMA table_info(remote_delegation)').all<{ name: string }>().some(column => column.name === 'engine')) {
+    db.exec('ALTER TABLE remote_delegation ADD COLUMN engine TEXT');
+  }
+
   const getById = (id: string): RemoteDelegationRecord | undefined => {
     const row = db.prepare('SELECT * FROM remote_delegation WHERE id = ?').get<DelegationRow>(id);
     return row ? toRecord(row) : undefined;
@@ -188,6 +197,7 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
   };
 
   const patchParams = (patch: RemotePatch) => [
+    patch.engine ?? null,
     patch.target ? JSON.stringify(patch.target) : null,
     patch.directory ?? null,
     patch.remoteSessionId ?? null,
@@ -198,6 +208,7 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
   ];
 
   const PATCH_SQL = `
+      engine = COALESCE(?, engine),
       target_json = COALESCE(?, target_json),
       directory = COALESCE(?, directory),
       remote_session_id = COALESCE(?, remote_session_id),
@@ -213,9 +224,9 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
         .prepare(
           `INSERT OR IGNORE INTO remote_delegation (
              id, launch_key, parent_kind, parent_id, parent_directory, host_id, host_name, host_alias,
-             target_json, mode, directory, remote_assistant_id, title, prompt, status,
+             target_json, mode, engine, directory, remote_assistant_id, title, prompt, status,
              stop_owed, stop_count, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, ?, ?)`,
         )
         .run(
           input.id,
@@ -227,7 +238,8 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
           input.hostName,
           input.hostAlias ?? null,
           input.target ? JSON.stringify(input.target) : null,
-          input.mode,
+            input.mode,
+            input.engine ?? null,
           input.directory ?? null,
           input.remoteAssistantId ?? null,
           input.title ?? null,

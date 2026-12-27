@@ -222,6 +222,32 @@ describe("fetchSessionProjectionPage", () => {
     expect(byID.msg_sys).toBeUndefined()
   })
 
+  test("GET projects uploaded, inline and official file references for both roles", async () => {
+    const { fetchSessionProjectionPage } = await import('./session-projection-api')
+    const files = [
+      { uri: 'file:///uploads/hash.png', name: 'shot.png' },
+      { url: 'data:image/jpeg;base64,YQ==', filename: 'preview.jpg' },
+      { mime: 'image/webp', data: 'Yg==' },
+      { source: { type: 'uri', uri: 'file:///work/ref.gif' } },
+      { mime: 'application/pdf', url: 'file:///work/design.pdf' },
+    ]
+    responseImpl = async () => jsonResponse({ data: [{ ...ASSISTANT_JSON, files }, { ...USER_JSON, files }] })
+    const page = await fetchSessionProjectionPage({ sessionID: SESSION, directory: '/repo' })
+    expect(page.records.map(row => row.info.role)).toEqual(['user', 'assistant'])
+    for (const { info, parts } of page.records) {
+      const projected = parts?.filter(part => part.type === 'file')
+      expect(projected).toMatchObject([
+        { url: files[0].uri, filename: 'shot.png', mime: 'image/png' },
+        { url: files[1].url, filename: 'preview.jpg', mime: 'image/jpeg' },
+        { url: 'data:image/webp;base64,Yg==', mime: 'image/webp' },
+        { url: 'file:///work/ref.gif', mime: 'image/gif' },
+        { url: 'file:///work/design.pdf', mime: 'application/pdf' },
+      ])
+      expect(projected?.map(part => part.id)).toEqual(files.map((_, index) => `${info.id}:file:${index}`))
+    }
+    expect(page.records[1].parts?.slice(0, 3).map(part => part.type)).toEqual(['text', 'reasoning', 'tool'])
+  })
+
   test("assistant GET keeps tokens/cost for TPS chrome", async () => {
     responseImpl = async () =>
       jsonResponse({

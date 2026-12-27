@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
   const draftEntries = draftFile && existsSync(draftFile) ? JSON.parse(readFileSync(draftFile, 'utf8')) : [];
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
   const promptDelayMs = options?.promptDelayMs ?? 0;
+  mkdirSync(path.join(nshRoot, '.nsh', 'test'), { recursive: true });
   const macTestDir = options?.platform || options?.clock || options?.quoteControls || options?.windowModeControls ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
@@ -44,6 +45,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       }
       const sentContactMessages = [];
       const createdSessions = [];
+      let requestedPlugins = false;
       const createdMessagesBySession = {};
       let createdSessionSeq = 0;
       let savedContent = 'export const answer = 42;\\n';
@@ -51,6 +53,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const savedDownloads = [];
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
+      let sessionAgent = 'build';
       const connectionId = ${JSON.stringify(options?.localConnection ? 'local' : 'desktop-fixture')};
       const runtimeScope = { hostID: connectionId, lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
@@ -276,6 +279,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           if (name !== 'runtime.request') return null;
 
           const p = input.path;
+          if (p.startsWith('/api/yuri/agent-plugins')) requestedPlugins = true;
           const goal = goalResponse(input);
           if (goal) return goal;
           let body = {};
@@ -343,7 +347,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p === '/api/config/plugins') {
             body = { entries: [{ id: 'fixture-plugin', spec: 'fixture-plugin', scope: 'user', options: { enabled: true } }], files: [] };
           } else if (p === '/api/config/plugins/entry/fixture-plugin' && input.method === 'PATCH') {
-            if (input.body?.scope !== 'user' || input.body?.options?.enabled !== false || Object.keys(input.body).length !== 2) {
+            if (requestedPlugins || input.body?.scope !== 'user' || input.body?.options?.enabled !== false || Object.keys(input.body).length !== 2) {
               return { status: 400, body: { error: 'Unexpected plugin options patch' } };
             }
             body = { ok: true };
@@ -430,6 +434,13 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (p.startsWith('/api/yuri/scripts/runs/')) {
             const id = p.split('/').pop();
             body = { run: { ...scheduleRun(id), logs: 'Log for ' + id, trace: [] } };
+          } else if (p === '/api/session/ses_desk_1/fork?directory=%2Fworkspace%2Fyuri' && input.method === 'POST') {
+            if (requestedPlugins || JSON.stringify(input.body) !== '{}' || createdSessionSeq !== 0) throw new Error('Unexpected fork request');
+            const id = 'ses_desk_new_' + ++createdSessionSeq;
+            const data = { id, title: 'Desktop session (fork)', location: { directory: '/workspace/yuri' }, time: { created: Date.now(), updated: Date.now() } };
+            createdSessions.unshift(data);
+            createdMessagesBySession[id] = this.call(name, { ...input, method: 'GET', path: '/api/session/ses_desk_1/message' }).body.data;
+            body = { data };
           } else if (p === '/api/session/active') {
             body = { data: {
               ...(${options?.missedStart === true} && !serverPinnedSessionIds.length ? {} : { ses_desk_run: { type: 'running' } }),
@@ -618,7 +629,11 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               const delayed = { status: 200, body };
               return new Promise(resolve => setTimeout(() => resolve(delayed), ${promptDelayMs}));
             }
+          } else if (p.startsWith('/api/session/ses_desk_1/agent') && input.method === 'POST') {
+            sessionAgent = input.body.agent;
+            body = { ok: true };
           } else if (p.startsWith('/api/session/ses_desk_1/model')) {
+            if (input.body?.model?.providerID === 'yuri-cli-acp-team' && (input.body.model.id !== 'vendor/team-v2' || input.body.model.variant || input.body.agent)) throw new Error('Incorrect terminal selection');
             if (input.body?.model) {
               sessionModel = {
                 id: input.body.model.id,
@@ -656,7 +671,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { metadata: {} };
           } else if (p === '/api/session/ses_desk_1' || p.startsWith('/api/session/ses_desk_1?')) {
             if (input.method === 'PATCH' && input.body?.title) manualTitleWrites++;
-            body = { data: { id: 'ses_desk_1', title: sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
+            body = { data: { id: 'ses_desk_1', title: sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: sessionAgent, contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
           } else if (p.startsWith('/api/config/catalog/providers')) {
             body = {
               schemaVersion: 1,
@@ -667,6 +682,13 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             };
           } else if (p.startsWith('/api/config/models/preferences') || p.startsWith('/api/yuri/model-preferences')) {
             body = { favorites: [], recents: [] };
+          } else if (p.startsWith('/api/engines?')) {
+            body = { data: [
+              { id: 'opencode', name: 'OpenCode', available: true, models: [] },
+              { id: 'codex', name: 'Codex', available: true, models: [{ id: '__default__', name: 'CLI default' }] },
+              { id: 'pi', name: 'pi', available: false, models: [] },
+              { id: 'acp-team', name: 'Team ACP', available: true, models: [{ id: 'vendor/team-v2', name: 'Team Pro' }] },
+            ] };
           } else if (p.startsWith('/api/agent?')) {
             body = { data: [{ id: 'build', name: 'Build', mode: 'primary' }, { id: 'plan', name: 'Plan', mode: 'primary' }] };
           } else if (p.startsWith('/api/command')) {
@@ -677,7 +699,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             const title = 'Created desktop session ' + createdSessionSeq;
             const dir = input.body?.location?.directory || '/workspace/yuri';
             const now = Date.now();
-            createdSessions.unshift({ id, title, time: { created: now, updated: now } });
+            if (input.body?.model?.providerID === 'yuri-cli-codex' && (input.body.agent || input.body.model.variant || input.body.model.id !== '__default__')) throw new Error('Invalid CLI defaults');
+            createdSessions.unshift({ id, title, model: input.body?.model, time: { created: now, updated: now } });
             createdMessagesBySession[id] = [];
             const res = { status: 200, body: { data: { id, title, location: { directory: dir }, time: { created: now, updated: now } } } };
             if (${createSessionDelayMs} > 0) {
@@ -699,7 +722,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           } else if (/^\\/api\\/session\\/ses_desk_new_\\d+(\\?|$)/.test(p)) {
             const sid = p.split('/')[3].split('?')[0];
             const found = createdSessions.find(s => s.id === sid);
-            body = { data: { id: sid, title: found?.title || sid, execution: { type: 'idle' }, model: sessionModel, agent: 'build' } };
+            body = { data: { id: sid, title: found?.title || sid, execution: { type: 'idle' }, model: found?.model ?? sessionModel, agent: 'build' } };
           } else if (p.startsWith('/api/session?')) {
             if (pagedSessions && p.includes('directory=%2Fworkspace%2Fyuri') && p.includes('cursor=cur_page_2') && !p.includes('search=')) {
               body = {
@@ -1089,6 +1112,74 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('ordinary /fork opens the OpenCode branch without a plugin lookup', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-session-row-ses_desk_1');
+      await app.press('id:desktop-session-row-ses_desk_1');
+      await app.waitFor('text:Welcome to Yuri Desktop NSH');
+      await app.hover('id:desktop-composer-input');
+      await app.type('id:desktop-composer-input', '/fork');
+      await app.waitFor('id:desktop-slash-row-fork');
+      await app.press('id:desktop-slash-row-fork');
+      await app.waitFor('text:Desktop session (fork)');
+      await app.waitFor('text:Welcome to Yuri Desktop NSH');
+    `, { platform: 'macos' });
+  });
+  test.each(['macos', 'windows'] as const)('selects terminals, admits /delegate and switches an existing chat back to OpenCode on %s', platform => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-new-session-input');
+      await app.press('id:desktop-new-session-agent-button');
+      await app.waitFor('id:agent-terminal-codex');
+      expect(app.enabled('id:agent-terminal-pi')).toBe(false);
+      await app.press('id:agent-terminal-codex');
+      await app.waitFor('label:Codex');
+      await app.press('id:desktop-new-session-model-button');
+      await app.waitFor('id:model-yuri-cli-codex-__default__');
+      expect(app.shows('id:agent-terminal-codex')).toBe(false);
+      expect(app.shows('id:model-anthropic-claude-4')).toBe(false);
+      await app.press('id:model-yuri-cli-codex-__default__');
+      await app.waitFor('label:Codex');
+      await app.type('id:desktop-new-session-input', '/del');
+      await app.waitFor('id:desktop-slash-row-delegate');
+      await app.press('id:desktop-slash-row-delegate');
+      await app.waitUntil(() => app.value('id:desktop-new-session-input') === '/delegate ');
+      await app.type('id:desktop-new-session-input', 'codex inspect');
+      await app.press('id:desktop-new-session-send-button');
+      await app.waitFor('id:desktop-composer-input');
+      await app.waitFor('label:Codex');
+      await app.waitUntil(() => app.texts().some(t => t.includes('/delegate codex inspect')));
+      await app.press('id:desktop-session-row-ses_desk_1');
+      await app.waitFor('text:Welcome to Yuri Desktop NSH');
+      await app.press('id:desktop-composer-agent-button');
+      await app.waitFor('id:agent-terminal-acp-team');
+      await app.type('id:model-agent-search', 'Team ACP');
+      await app.waitFor('id:agent-terminal-codex', { state: 'gone' });
+      await app.keyboard.press('enter');
+      await app.waitFor('label:Team ACP · Team Pro');
+      await app.waitFor('id:desktop-composer-model-button >> text:Team Pro');
+      await app.press('id:desktop-composer-model-button');
+      await app.type('id:model-search', 'Team Pro');
+      await app.waitFor('id:model-yuri-cli-acp-team-vendor/team-v2');
+      await app.press('id:model-yuri-cli-acp-team-vendor/team-v2');
+      await app.waitFor('label:Team ACP · Team Pro');
+      await app.waitFor('text:Welcome to Yuri Desktop NSH');
+      await app.press('id:desktop-composer-agent-button');
+      await app.waitUntil(() => app.enabled('id:agent-terminal-opencode'));
+      await app.press('id:agent-terminal-opencode');
+      await app.waitFor('id:desktop-composer-model-button >> text:Claude 4');
+      await app.press('id:desktop-composer-model-button');
+      await app.waitFor('id:model-anthropic-claude-4 >> nth=0');
+      expect(app.shows('id:agent-terminal-codex')).toBe(false);
+      expect(app.shows('id:model-yuri-cli-codex-__default__')).toBe(false);
+      await app.type('id:model-search', 'Team Pro');
+      await app.waitFor('id:model-anthropic-claude-4', { state: 'gone' });
+      expect(app.shows('id:model-yuri-cli-acp-team-vendor/team-v2')).toBe(false);
+      await app.press('id:model-search-clear');
+      await app.press('id:model-anthropic-claude-4 >> nth=0');
+      await app.waitFor('id:desktop-composer-model-button >> text:Claude 4');
+      await app.waitFor('text:Welcome to Yuri Desktop NSH');
+    `, { platform, localConnection: true });
+  }, 75_000);
   test('switches from a saved light palette to the default dark palette in General settings', () => {
     runDesktopSmoke(`
       const key = 'desktop-appearance-v1.main.desktop-fixture-transport';
@@ -1476,6 +1567,9 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-settings-nav-plugins");
       await app.waitFor("fixture-plugin");
       expect(app.shows(scope)).toBe(false);
+      expect(app.shows("text:Private plugins")).toBe(false);
+      expect(app.shows("id:agent-plugin-install")).toBe(false);
+      expect(app.shows("role:button[Switch project]")).toBe(false);
       await app.press("fixture-plugin");
       await app.waitFor("id:settings-plugin-options");
       expect(app.value("id:settings-plugin-options")).toContain('"enabled": true');

@@ -2,15 +2,23 @@ import { unique } from 'radashi';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
 import { persistCatalogAgents, persistCatalogOpencode, persistCatalogPreferences, persistCatalogProviders } from './catalog-persistence';
-import { modelCost, modelHasReasoning, modelHasToolCall, modelReleased, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, type ModelRef } from './chat-models-helpers';
+import { modelCost, modelHasReasoning, modelHasToolCall, modelReleased, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, terminalGroups, type TerminalGroup, type ModelRef } from './chat-models-helpers';
 import { t } from './i18n';
 import { createStore } from './kit/store';
-import { list, record, text, unwrap, type Row } from './model';
+import { list, record, terminalModelLabel, terminalName, text, unwrap, type Row } from './model';
 import { projectDraftAgent } from './new-session-ui-helpers';
 import { query, type request } from './runtime';
 
 type Providers = { providers: Row[]; partial: boolean; complete: boolean };
 const catalogKey = (scope: string | undefined, directory: string, domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
+
+export function sessionTerminalLabel(scope: string | undefined, directory: string, providerID?: string, modelID?: string) {
+  const id = terminalName(providerID);
+  if (!id) return undefined;
+  const terminal = scope ? nativeCatalogCache.peek<TerminalGroup[]>(catalogKey(scope, directory, 'engines'))?.find(group => group.id === id) : undefined;
+  const label = terminal?.entries.find(entry => entry.modelID === modelID)?.model.name;
+  return terminalModelLabel(providerID, modelID === '__default__' ? modelID : text(label) || modelID, terminal?.name);
+}
 
 function sameJsonValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -112,12 +120,27 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
   const populated = (rows: Row[]) => rows.some(provider => Object.keys(record(provider.models)).length > 0);
   const pickPreferences = (value: Row): Row => Object.fromEntries(['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder', 'defaultVariant', 'defaultModel', 'defaultAgent'].filter(k => value[k] !== undefined).map(k => [k, value[k]]));
   const [state, setState] = createStore({
+    terminals: cache.peek<TerminalGroup[]>(key('engines')) ?? [],
     providers: (seed?.providers ?? []) as Row[], agents: (agentSeed ?? []) as Row[], preferences: (saved ?? {}) as Row,
     providersReady: !!seed && (seed.complete || populated(seed.providers)), preferencesReady: !!saved, agentsReady: !!agentSeed,
     opencode: (cache.peek<{ defaultAgent?: string; defaultModel?: string }>(key('opencode')) ?? {}),
     busy: false, refreshing: false, error: '', partial: seed?.partial ?? false, resolved: false,
   });
   let alive = true, serial = 0;
+  const latestRead = new Map<string, number>();
+  // The Agent picker and the active CLI's model list share one Host catalog.
+  let terminalRead = 0;
+  async function loadTerminals() {
+    if (!alive || !current()) return;
+    const ticket = ++terminalRead;
+    try {
+      const value = await cache.refresh<TerminalGroup[]>(key('engines'), async () => {
+        try { return terminalGroups(await send(`/api/engines?${query(directory)}`)); }
+        catch (cause) { if (record(cause).status === 404) return []; throw cause; }
+      });
+      if (alive && ticket === terminalRead && current() && !sameJsonValue(value, state.terminals())) setState('terminals', value);
+    } catch { /* A failed refresh preserves this Host's last confirmed catalog. */ }
+  }
   const ready = (mode: 'model' | 'agent' | 'preferences') => mode === 'model' ? state.providersReady() && state.preferencesReady() : mode === 'preferences' ? state.preferencesReady() : state.agentsReady();
 
   function syncFromCache() {
@@ -157,7 +180,15 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     const ticket = ++serial, valid = () => alive && ticket === serial && current(), isReady = ready(mode), failures: string[] = [];
     setState({ resolved: isReady, busy: !isReady, refreshing: true, error: '' });
     const apply = async <T>(domain: string, read: (previous: T | undefined) => Promise<T>, publish: (value: T) => void) => {
-      try { const value = await cache.refresh(key(domain), read); if (valid()) { publish(value); const done = ready(mode); setState({ resolved: done, busy: !done }); } }
+      // Draft startup loads agents and models concurrently. Only a newer read of
+      // this same resource can supersede its result. The active tab owns loading UI.
+      latestRead.set(domain, ticket);
+      try {
+        const value = await cache.refresh(key(domain), read);
+        if (!alive || !current() || latestRead.get(domain) !== ticket) return;
+        publish(value);
+        if (valid()) { const done = ready(mode); setState({ resolved: done, busy: !done }); }
+      }
       catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', unique(failures).join('\n')); } }
     };
     const loadPreferences = () => apply<Row>('preferences', async previous => {
@@ -226,5 +257,6 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
       if (alive && current()) setState('opencode', value);
     } catch { /* optional layer */ }
   }
-  return { ...state, loadOpencode, syncFromCache, setPreferences, persistPreference, load, dispose: () => { alive = false; serial++; } };
+  const terminalLabel = (providerID?: string, modelID?: string) => sessionTerminalLabel(scope, directory, providerID, modelID);
+  return { ...state, terminalLabel, loadTerminals, loadOpencode, syncFromCache, setPreferences, persistPreference, load, dispose: () => { alive = false; serial++; } };
 }

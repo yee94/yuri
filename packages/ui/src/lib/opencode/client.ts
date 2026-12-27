@@ -25,11 +25,13 @@ import type {
   TextPartInput,
 } from "./v2-types";
 import { projectAgent } from "./agent-identity";
+import { isDelegationPrompt, terminalForProvider } from './terminal-model';
 import { isBlockedProviderId } from "./blockedProviders";
 import { skillAttachmentsFromText } from "@/composer/skill-attachments";
 import { mergeConfigDocuments, projectSession } from "./v2-types";
 import {
   patchLocalSessionSelection,
+  toOfficialModelRef,
   type OfficialModelRef,
 } from "@/sync/session-send-selection";
 import type { PermissionRequest } from "@/types/permission";
@@ -848,7 +850,7 @@ class OpencodeService {
     if (!sessionID || !id || !providerID) {
       throw new Error("switchSessionModel requires sessionID, model.id, and providerID")
     }
-    const variant = typeof model.variant === "string" && model.variant.trim()
+    const variant = terminalForProvider(providerID) === 'opencode' && typeof model.variant === "string" && model.variant.trim()
       ? model.variant.trim()
       : undefined
     const body: OfficialModelRef = {
@@ -865,7 +867,7 @@ class OpencodeService {
       model: body,
     })
     this.assertCapturedRuntime(generation, runtimeKey, "session model switch")
-    patchLocalSessionSelection(sessionID, scopedDir || directory, { model: body })
+    patchLocalSessionSelection(sessionID, this.hostEntry?.key ?? (scopedDir || directory), { model: body })
   }
 
   async switchSessionAgent(
@@ -887,7 +889,7 @@ class OpencodeService {
       agent: name,
     })
     this.assertCapturedRuntime(generation, runtimeKey, "session agent switch")
-    patchLocalSessionSelection(sessionID, scopedDir || directory, { agent: name })
+    patchLocalSessionSelection(sessionID, this.hostEntry?.key ?? (scopedDir || directory), { agent: name })
   }
 
   /**
@@ -930,11 +932,11 @@ class OpencodeService {
     selection: { model?: OfficialModelRef | ModelRef; agent?: string },
     directory?: string | null,
   ): Promise<void> {
+    if (selection.agent && terminalForProvider(selection.model?.providerID) === 'opencode') {
+      await this.switchSessionAgent(sessionID, selection.agent, directory)
+    }
     if (selection.model) {
       await this.switchSessionModel(sessionID, selection.model, directory)
-    }
-    if (selection.agent) {
-      await this.switchSessionAgent(sessionID, selection.agent, directory)
     }
   }
 
@@ -1088,7 +1090,7 @@ class OpencodeService {
     return response.data.map(projectSession)
   }
 
-  async createSession(params?: { parentID?: string; title?: string; metadata?: Record<string, unknown> }, directory?: string | null): Promise<Session> {
+  async createSession(params?: { parentID?: string; title?: string; agent?: string; model?: OfficialModelRef; metadata?: Record<string, unknown> }, directory?: string | null): Promise<Session> {
     const requestDirectory = this.normalizeCandidatePath(directory) ?? this.currentDirectory;
     if (params?.parentID) {
       // Official 2.x SessionForkInput is { sessionID, before? } (no boundary).
@@ -1118,7 +1120,10 @@ class OpencodeService {
       }
       return projectSession(forked);
     }
+    const model = params?.model && toOfficialModelRef({ ...params.model, modelID: params.model.id });
     const created = await this.client.session.create({
+      ...(model ? { model } : {}),
+      ...(terminalForProvider(model?.providerID) === 'opencode' && params?.agent?.trim() ? { agent: params.agent.trim() } : {}),
       ...(requestDirectory ? { location: { directory: requestDirectory } } : {}),
       title: params?.title,
       ...(params?.metadata && Object.keys(params.metadata).length > 0
@@ -1602,14 +1607,19 @@ class OpencodeService {
     const messageId = params.messageId ?? ascendingId("msg");
     const requestDirectory = this.normalizeCandidatePath(params.directory ?? null) ?? this.currentDirectory;
     const commit: PromptCommitScope = capturePromptCommitScope(requestDirectory ?? "", this.hostEntry);
+    const delegated = isDelegationPrompt(params.text);
+    const external = terminalForProvider(params.switchModel?.providerID ?? params.providerID) !== 'opencode';
+    const providerID = delegated || external ? '' : params.providerID;
 
     // Build parts using the shared builder (uploads check the same capture).
     const parts = await this.buildMessageParts({
-      text: params.text,
-      prefaceText: params.prefaceText,
+      text: delegated ? params.text.replace(/^\s*\/\u2003?delegate/u, '/delegate') : params.text,
+      prefaceText: delegated ? undefined : params.prefaceText,
       prefaceTextSynthetic: params.prefaceTextSynthetic,
       files: params.files,
-      additionalParts: params.additionalParts,
+      additionalParts: delegated && params.prefaceText
+        ? [{ text: params.prefaceText, synthetic: params.prefaceTextSynthetic !== false }, ...params.additionalParts ?? []]
+        : params.additionalParts,
       agentMentions: params.agentMentions,
     }, { generation: runtimeGeneration, runtimeKey });
     assertSameRuntime();
@@ -1631,7 +1641,7 @@ class OpencodeService {
     }
 
     const providerScope = this.hostScope ? locationCachePartition(this.hostScope) : undefined;
-    assertProviderCircuitClosed(params.providerID, providerScope);
+    assertProviderCircuitClosed(providerID, providerScope);
 
     const text = parts
       .flatMap((part) => (part.type === "text" && typeof part.text === "string" ? [part.text] : []))
@@ -1663,8 +1673,8 @@ class OpencodeService {
           await this.applySendSelection(
             params.id,
             {
-              model: params.switchModel,
-              agent: params.switchAgent,
+              model: delegated ? undefined : params.switchModel,
+              agent: delegated || external ? undefined : params.switchAgent,
             },
             requestDirectory,
           )
@@ -1690,10 +1700,10 @@ class OpencodeService {
           ...(params.agent || params.variant || params.format || params.providerID
             ? {
                 metadata: {
-                  ...shake({ agent: params.agent || undefined, variant: params.variant || undefined }),
+                  ...(!delegated && !external ? shake({ agent: params.agent || undefined, variant: params.variant || undefined }) : {}),
                   // Observability / diagnostic only — runner uses session.model
                   // after steer switch; queue inherits session config at consume.
-                  model: { providerID: params.providerID, modelID: params.modelID },
+                  ...(delegated ? {} : { model: { providerID: params.providerID, modelID: params.modelID } }),
                   ...shake({ format: params.format || undefined }),
                 },
               }
@@ -1709,7 +1719,7 @@ class OpencodeService {
 
         try {
           const admittedID = await admitOnce()
-          recordProviderSuccess(params.providerID, providerScope)
+          recordProviderSuccess(providerID, providerScope)
           return admittedID
         } catch (error) {
           assertSameRuntime()
@@ -1729,14 +1739,14 @@ class OpencodeService {
           })
           assertSameRuntime()
           if (reconciled.status === "pending" || reconciled.status === "promoted") {
-            recordProviderSuccess(params.providerID, providerScope)
+            recordProviderSuccess(providerID, providerScope)
             return messageId
           }
           // unknown: do not mint a new draft identity — same id/payload retry only.
           // One bounded prompt-only retry with the same id + payload.
           try {
             const admittedID = await admitOnce()
-            recordProviderSuccess(params.providerID, providerScope)
+            recordProviderSuccess(providerID, providerScope)
             return admittedID
           } catch (retryError) {
             assertSameRuntime()
@@ -1754,7 +1764,7 @@ class OpencodeService {
             })
             assertSameRuntime()
             if (again.status === "pending" || again.status === "promoted") {
-              recordProviderSuccess(params.providerID, providerScope)
+              recordProviderSuccess(providerID, providerScope)
               return messageId
             }
             throw retryError
@@ -1762,7 +1772,7 @@ class OpencodeService {
         }
       })
     } catch (error) {
-      recordProviderError(params.providerID, (error as Error & { status?: number }).status, providerScope);
+      recordProviderError(providerID, (error as Error & { status?: number }).status, providerScope);
       throw error;
     }
   }
@@ -1780,6 +1790,9 @@ class OpencodeService {
     directory?: string | null;
     delivery?: 'steer' | 'queue';
   }): Promise<string> {
+    if (params.command === 'delegate') {
+      return this.sendMessage({ ...params, text: params.arguments ? `/delegate ${params.arguments}` : '/delegate' });
+    }
     const generation = getRuntimeGeneration();
     const runtimeKey = getRuntimeKey();
     const client = params.directory ? this.getScopedSdkClient(params.directory) : this.client;
@@ -2345,6 +2358,14 @@ class OpencodeService {
     return result;
   }
 
+  async openTerminalPicker(input: import('@/queries/terminalModels').PickerInput) {
+    const generation = getRuntimeGeneration();
+    const runtimeKey = getRuntimeKey();
+    const { openTerminalPicker } = await import('@/queries/terminalModels');
+    this.assertCapturedRuntime(generation, runtimeKey, 'terminal catalog');
+    return openTerminalPicker(this, input);
+  }
+
   async getProviders(): Promise<{
     providers: Provider[];
     default: { [key: string]: string };
@@ -2494,13 +2515,19 @@ class OpencodeService {
     }
   }
 
-  // Command Management — CommandInfo is only { name, description? } on 2.0.12.
-  async listCommands(): Promise<Array<{ name: string; description?: string; agent?: string; model?: string; source?: string }>> {
+  private async composerCommands() {
     const response = await this.client.command.list(locationOf(this.currentDirectory));
     const commands = response.data;
     if (!Array.isArray(commands)) {
       throw new Error(`command.list failed: ${formatSdkError(response)}`);
     }
+    if (commands.some(command => command.name === 'delegate')) return commands;
+    return [...commands, { name: 'delegate', description: '/delegate codex … · /delegate claude-code,antigravity …' }];
+  }
+
+  // Command Management — CommandInfo is only { name, description? } on 2.0.12.
+  async listCommands(): Promise<Array<{ name: string; description?: string; agent?: string; model?: string; source?: string }>> {
+    const commands = await this.composerCommands();
     // Return only lightweight info for autocomplete; agent/model stay optional undefined.
     return commands.map((cmd) => ({
       name: cmd.name,
@@ -2513,11 +2540,7 @@ class OpencodeService {
   }
 
   async listCommandsWithDetails(): Promise<Array<{ name: string; description?: string; agent?: string; model?: string; source?: string; template?: string }>> {
-    const response = await this.client.command.list(locationOf(this.currentDirectory));
-    const commands = response.data;
-    if (!Array.isArray(commands)) {
-      throw new Error(`command.list failed: ${formatSdkError(response)}`);
-    }
+    const commands = await this.composerCommands();
     // UI contract keeps optional agent/model/template; 2.0.12 CommandInfo has neither.
     return commands.map((cmd) => ({
       name: cmd.name,

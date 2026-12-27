@@ -3,7 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { GatewayConfigData } from '../../core/config.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb } from '../../core/sqlite.ts';
-import { createRemoteHostsService } from './service.ts';
+import { createRemoteHostsService, isAllowedRemoteRoute } from './service.ts';
+
+it('only exposes read access to the remote terminal catalog', () => {
+  expect(isAllowedRemoteRoute('/api/engines', 'GET')).toBe(true);
+  expect(isAllowedRemoteRoute('/api/engines', 'POST')).toBe(false);
+  expect(isAllowedRemoteRoute('/api/engines/config', 'GET')).toBe(false);
+});
 
 function makeRouter() {
   const router = new GatewayRouter();

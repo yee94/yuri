@@ -109,7 +109,10 @@ it('provider visibility preflight fails only after explicit arming, makes zero P
   const result = await f.transaction('/api/config/settings', 'PUT', patch);
   expect(result).toMatchObject({ hiddenModels: [{ providerID: 'unrelated', modelID: 'preserved' }, { providerID: 'fixture', modelID: 'model' }], summaryCommitPrompt: 'Preserved prompt' });
   expect(await f.send('/api/config/settings')).toEqual(result);
-  expect(await readProviderRemovalSnapshot(f.send, 'fixture', '/fixture/project')).toEqual({ present: true, integrationID: 'fixture', credentials: [], environment: false, files: ['/fixture/project/opencode.json'] });
+  expect(await readProviderRemovalSnapshot(f.send, 'fixture', '/fixture/project')).toEqual({
+    present: true, integrationID: 'fixture', credentials: [], connections: [], environment: false, files: ['/fixture/project/opencode.json'],
+    source: { origin: 'config', files: [{ scope: 'project', path: '/fixture/project/opencode.json' }] },
+  });
   expect(await f.send('/fixture/providers/audit')).toEqual({ visibilityAttempts: 1, modelAttempts: 0 });
   await f.transaction('/api/config/settings', 'PUT', settingsProviderModelsPatch(await f.send('/api/config/settings'), 'fixture', ['model'], true));
   expect(await f.send('/api/config/settings')).toEqual(original);

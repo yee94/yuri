@@ -32,7 +32,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createStore, createTimeout } from './kit';
-import { messageFrom, nameOf, record, rowsFrom, text, type ChatTarget, type Message, type Project, type Row } from './model';
+import { messageFrom, nameOf, record, rowsFrom, sessionCreationSelection, text, type ChatTarget, type Message, type Project, type Row } from './model';
 import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -233,7 +233,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; vi
   const catalog = createNewSessionCatalog(owner.directory, () => alive() && owner.current(), request, catalogScope, !!remote);
   effect(() => {
     if (remote || !props.onSelection || !current()) { publishedSelection = undefined; return; }
-    const draftSelection = owner.selection(), model = draftSelection.model;
+    const draftSelection = sessionCreationSelection(owner.selection()), model = draftSelection.model;
     const selection = model?.providerID && model.id ? { providerID: model.providerID, modelID: model.id, ...(model.variant !== undefined ? { variant: model.variant } : {}) } : undefined;
     const signature = JSON.stringify([owner.directory, selection, draftSelection.agent]);
     if (signature === publishedSelection) return;
@@ -469,7 +469,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; vi
           if (row) batch(() => { setState('preview', row); startEmbeddedLaunch({ hasPreview: true, useBubbleFlight: false, useShellGlide: true }); });
           return;
         }
-        const sel = owner.selection(), media = input.files.length > 0;
+        const sel = sessionCreationSelection(owner.selection()), media = input.files.length > 0;
         const msg = messageFrom({ id: input.id, role: 'user', parts: [...(input.text.trim() ? [{ type: 'text', text: input.text }] : []), ...input.files.map(file => ({ ...file, type: 'file', filename: file.name }))], model: sel.model, agent: sel.agent, time: { created: Date.now() } });
         const row = msg && nativeBodyRows([msg])[0];
         if (row) batch(() => {
@@ -684,7 +684,7 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
     const defaults = defaultDraftSelection(catalog.agents(), catalog.providers(), catalog.preferences(), catalog.opencode());
     // Fill only what is missing; a remembered/explicit pick always wins.
     const agent = canonical ?? selection.agent ?? defaults.agent, model = selection.model ?? defaults.model;
-    if (!agent && !model) return;
+    if (agent === selection.agent && model === selection.model) return;
     try { await props.owner.select({ ...(agent ? { agent } : {}), ...(model ? { model } : {}) }); } catch { /* A concurrent explicit pick wins; the next load retries. */ }
   }
   async function load(force = false) {
@@ -727,7 +727,7 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   });
   const agent = () => props.owner.selection().agent ?? '', agentLabel = () => agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent');
   const model = computed(() => { const s = props.owner.selection().model; return { providerID: s?.providerID ?? '', modelID: s?.id ?? '', variant: s?.variant }; });
-  const modelLabel = () => getProviderModelDisplayName(catalog.providers().find(p => p.id === model().providerID), model().modelID) || t('chat.modelControls.selectModel');
+  const modelLabel = () => catalog.terminalLabel(model().providerID, model().modelID) || getProviderModelDisplayName(catalog.providers().find(p => p.id === model().providerID), model().modelID) || t('chat.modelControls.selectModel');
   return <NativeComposerSelectionControls agentID="new-session-agent" modelID="new-session-model" agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agentLabel()} agentLabelVisible={state.labelVisible()} agentDisabled={!current() || state.pending()} model={model()} modelLabel={modelLabel()} modelLoading={false} modelUnavailable={false} modelDisabled={!current()} active={current()} onCycle={() => { void cycle(); }} onOpen={value => { if (current()) props.onOpen(value); }} />;
 }
 

@@ -143,7 +143,7 @@ const HOST_EVENT_RETRY_MAX_MS = 30_000;
 const unavailable = (code = 'host_unavailable', status = 503) => fail(status, code, code);
 
 const ALLOWED = /^\/api\/(info|fs|git|terminal|shell|preview|session|sessions|session-folders|session-order|permission|permission-auto-accept|question|question-auto-delegate|form|command|agent|provider|config|plugin|skill|mcp|find|file|vcs|path|project|projects|experimental|location|session-activity)(\/|$)|^\/api\/yuri\/(session|session-index|session-unread|session-folders|session-order|message-queue|content-search|events)(\/|$)/;
-const READ_ONLY = /^\/api\/(magic-prompts|github\/(auth\/status|issues\/(list|get|comments)|pulls\/(list|context))|quota\/(?!credentials)[^/]+)$/;
+const READ_ONLY = /^\/api\/(engines|magic-prompts|github\/(auth\/status|issues\/(list|get|comments)|pulls\/(list|context))|quota\/(?!credentials)[^/]+)$/;
 
 /** Client capability allowlist: machine-level configuration and recursive host APIs never cross the boundary. */
 export function isAllowedRemoteRoute(pathname: string, method: string): boolean {

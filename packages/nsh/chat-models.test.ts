@@ -17,7 +17,6 @@ beforeAll(() => {
     let agent = 'build', recentFailed = false, modelWrites = 0;
     let settings = { unrelated: 'preserve', hiddenModels: [{ providerID: 'fixture', modelID: 'hidden' }], favoriteModels: [], recentModels: [{ providerID: 'other', modelID: 'second', variant: 'high' }] };
     return { call(name, input) {
-      if (name === 'fixture.nativeModal') return false;
       if (name !== 'runtime.request') throw new Error('Unexpected bridge call');
       if (input.method !== 'GET' && (input.expectedHost?.hostID !== 'fixture-host' || input.expectedHost?.lease !== 'fixture-lease')) throw new Error('Missing synthetic write authority');
       const pathname = input.path.split('?')[0];
@@ -57,7 +56,6 @@ beforeAll(() => {
       return [id, { id, name: 'Bulk ' + p + '-' + m, variants: { low: {}, high: {} }, limit: { context: 200000 } }];
     })) }));
     return { call(name, input) {
-      if (name === 'fixture.nativeModal') return false;
       const pathname = input.path.split('?')[0];
       const body = pathname === '/api/config/catalog/providers' ? { schemaVersion: 1, providers }
         : pathname === '/api/session/test-session' ? { id: 'test-session', model: { providerID: 'p0', id: 'm0-0' }, agent: 'build' } : {};
@@ -68,9 +66,17 @@ beforeAll(() => {
 afterAll(() => { if (temporary) rmSync(temporary, { recursive: true, force: true }); });
 
 function run(steps: string[], host = fixture) {
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'chat-models-fixture.tsx', '--web-host', host], { cwd: directory, encoding: 'utf8', timeout: 60_000, input: steps.join('\n') });
+  // Concurrent suites using the same entry must not share the CLI's stdin step file.
+  const script = path.join(temporary, 'picker-steps.test.ts');
+  writeFileSync(script, `import { expect, open, test } from 'nsh/test';
+test('picker steps', async () => {
+  const app = await open(${JSON.stringify(path.join(directory, 'chat-models-fixture.tsx'))});
+  try { ${steps.join('\n')} } finally { app.dispose(); }
+});`);
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, '--web-host', host], { cwd: directory, encoding: 'utf8', timeout: 60_000 });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout + result.stderr).not.toContain('unhandled rejection');
 }
 test('native sheet navigates provider sections, disables the rail during flat search, and persists favorites', () => {
   run([
@@ -159,7 +165,10 @@ test('a 400-model catalog mounts only the rows near the viewport when opened, ju
     'await app.waitFor("id:model-p0-m0-0");',
     'bounded();',
     'await app.scroll("id:model-results", 3000);',
+    'await app.waitFor("id:model-p0-m0-0", { state: "gone" });',
+    'bounded();',
     'await app.type("id:model-search", " 7-");',
+    'expect(app.value("id:model-search")).toBe("bulk 7-");',
     'await app.waitFor("id:model-p7-m7-0");',
     'bounded();',
     'await app.press("id:model-search-clear");',
@@ -252,7 +261,6 @@ test('unavailable catalog renders centered SVG banner and retry action without s
   writeFileSync(unavailableHost, `export function createHost() {
     let providerCalls = 0;
     return { call(name, input) {
-      if (name === 'fixture.nativeModal') return false;
       if (name !== 'runtime.request') throw new Error('Unexpected bridge call');
       const pathname = input.path.split('?')[0];
       if (pathname === '/api/config/catalog/providers') {
@@ -283,7 +291,6 @@ test('empty catalog shows centered SVG illustration with add-provider guidance a
   const emptyHost = path.join(temporary, 'empty-host.js');
   writeFileSync(emptyHost, `export function createHost() {
     return { call(name, input) {
-      if (name === 'fixture.nativeModal') return false;
       if (name !== 'runtime.request') throw new Error('Unexpected bridge call');
       const pathname = input.path.split('?')[0];
       if (pathname === '/api/config/catalog/providers') return { status: 200, body: { schemaVersion: 1, providers: [] } };

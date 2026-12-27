@@ -23,7 +23,7 @@ const t = (key: string) => key;
 test('300 Host commands retain Web fuzzy ordering, rows, labels and icons without truncation', () => {
   const catalog = Array.from({ length: 300 }, (_, index) => ({ name: `task-${index}`, description: `Describe ${index}`, scope: 'project' }));
   const all = nativeCommandRows(catalog, '', scope, t);
-  expect(all).toHaveLength(315);
+  expect(all).toHaveLength(316);
   for (const query of ['', 'tsk2', 'Describe 29', 'model', 'no-match-ever']) {
     const actual = nativeCommandRows(catalog, query, scope, t);
     const ranked = rankCommandsForQuery(all.map(row => row.command), query);
@@ -45,10 +45,10 @@ test('mobile local catalog follows session, message and unsent-draft context wit
   const host = ['init', 'new', 'undo', 'redo', 'fork', 'timeline', 'compact', 'btw', 'model', 'summary', 'workspace-review', 'craft-goal', 'catch-up', 'debug', 'weigh', 'explore'].map(name => ({ name: name.toUpperCase(), isBuiltIn: true }));
   const names = (context: Parameters<typeof nativeCommandRows>[4]) => nativeCommandRows([...host, { name: 'goal' }], '', scope, t, context);
   const draft = names({ hasSession: false, hasMessages: false, hasNewDraft: true });
-  expect(draft.filter(row => row.command.source === 'yuri').map(row => row.command.name).sort()).toEqual(['new', 'model', 'compact', 'workspace-review', 'craft-goal', 'catch-up', 'debug', 'weigh', 'explore'].sort());
+  expect(draft.filter(row => row.command.source === 'yuri').map(row => row.command.name).sort()).toEqual(['delegate', 'new', 'model', 'compact', 'workspace-review', 'craft-goal', 'catch-up', 'debug', 'weigh', 'explore'].sort());
   expect(draft.some(row => row.command.name === 'summary' || row.command.name === 'init')).toBe(false);
   const empty = names({ hasSession: true, hasMessages: false, hasNewDraft: false });
-  expect(empty.filter(row => row.command.source === 'yuri')).toHaveLength(16);
+  expect(empty.filter(row => row.command.source === 'yuri')).toHaveLength(17);
   expect(empty.find(row => row.command.name === 'init')?.command.id).toBe('yuri:init');
   const session = names({ hasSession: true, hasMessages: true, hasNewDraft: false });
   expect(session.some(row => row.command.name === 'init')).toBe(false);

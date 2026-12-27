@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { createNativeComposerCommandRouter, type NativeCommandActions, type NativeCommandIntent, type NativeCommandSnapshot } from './composer-command-router';
-import type { NativeComposerAction } from './composer-commands-model';
+import { nativeCommandRows, type NativeComposerAction } from './composer-commands-model';
 import { insertNativeReference, type ScopedReferenceDocument } from './composer-references';
 import type { ReferenceKeyboardContext } from './composer-reference-keyboard';
 
@@ -22,6 +22,17 @@ function fixture(text: string, wired: readonly NativeComposerAction[] = ['new', 
   return { router, write, notify, intents, attachments, queue, selection, keyboardContext,
     read: () => snapshot!, set: (next: NativeCommandSnapshot | null) => { snapshot = next; } };
 }
+test('only /fork is built in and a custom Host command stays editable and passes through on send', () => {
+  const name = 'private-fork';
+  const rows = nativeCommandRows([{ name }], 'fork', scope, key => key, context).filter(row => row.command.name.endsWith('fork'));
+  expect(rows.map(row => [row.command.name, row.command.source])).toEqual([['fork', 'yuri'], [name, 'opencode']]);
+  const picked = fixture('/pri');
+  expect(picked.router.choose(rows[1].command, true, picked.keyboardContext())).toBe(true);
+  expect(picked.read().document.text).toBe(`/${name} `);
+  expect(picked.router.submit()).toBe('pass');
+  expect(picked.intents).toEqual([]);
+  expect(fixture(`/${name} arg`).router.submit()).toBe('pass');
+});
 test.each(['new', 'undo', 'redo', 'fork', 'compact', 'btw', 'model'] as const)('%s candidate click/Enter and manual send use one action contract; Tab only inserts', action => {
   const typed = fixture(`/${action}`);
   expect(typed.router.submit()).toBe('handled');

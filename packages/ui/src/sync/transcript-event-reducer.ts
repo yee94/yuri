@@ -316,7 +316,13 @@ export function applyTranscriptDirectoryEvent(
 ): DirectoryEventResult {
   switch (event.type) {
     case "message.updated": {
-      const info = (event.properties as { info: Message }).info
+      // Builtin emits a full session message. Legacy info events carry only
+      // message metadata and receive their parts separately.
+      const props = event.properties
+      const sessionID = asString(props?.sessionID)
+      const row = sessionID && props?.message ? normalizeSessionProjectionMessage(sessionID, props.message) : null
+      const info = row?.info ?? (props?.info as Message | undefined)
+      if (!info) return false
       // v2 control rows (idle / model-switched / …) must not enter the live
       // transcript; they render as empty Assistant headers after reload.
       const wireExtras = info as Record<string, unknown>
@@ -331,6 +337,18 @@ export function applyTranscriptDirectoryEvent(
         || controlRole === "idle"
       ) {
         return false
+      }
+      let partsChanged = false
+      if (row) {
+        const previous = draft.part[info.id]
+        partsChanged = !previous || previous.length !== row.parts.length || row.parts.some((part, index) => {
+          const old = previous[index]
+          if (part.type === 'file' && old?.type === 'file') {
+            return old.id !== part.id || old.url !== part.url || old.filename !== part.filename || old.mime !== part.mime
+          }
+          return !areJsonEquivalent(old, part)
+        })
+        if (partsChanged) draft.part[info.id] = row.parts
       }
       const messages = draft.message[info.sessionID]
       const sessionWasRenderable = Boolean(messages) && messages.every(
@@ -351,7 +369,7 @@ export function applyTranscriptDirectoryEvent(
         const unchanged = areMessageUpdateFieldsEqual(existing, merged)
         if (unchanged) {
           syncDebug.reducer.messageUpdatedUnchanged(info.sessionID, info.id, info.role, (info as { finish?: unknown }).finish, (info.time as { completed?: number })?.completed)
-          return false
+          return partsChanged
         }
         const next = [...messages]
         next[index] = merged

@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { runHostFile, validHostFile, type FileTool, type HostFileInput } from '../remote-hosts/host-files.ts';
-import { checkSelection, parseSelection } from './models.ts';
+import { checkSelection, readEngines, targetEngine, terminalSelection, type Selection } from './models.ts';
+import { engineProvider } from '../../runtime/agent-turn.ts';
+import { isDelegationEngine } from './types.ts';
+import { imageArtifacts, maxDelegationBody, promptFiles, validImages, type ImageArtifact } from './images.ts';
 import { GatewayHttpError } from '../../core/errors.ts';
 import type { GatewayRouter, RouteContext, RouteTier } from '../../core/router.ts';
 import { body as readBody, json, route } from '../workspace/http.ts';
@@ -67,6 +70,9 @@ const hasControlChars = (value: string): boolean => /[\x00-\x08\x0b\x0c\x0e-\x1f
 const httpError = (status: number, code: string, message: string = code, details?: unknown) =>
   new GatewayHttpError({ status, code, message, details });
 
+// Provider errors and markdown replies may echo an attachment URL into otherwise textual fields.
+const withoutInlineImages = (value: string) => value.replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/gi, '[image]');
+
 class RemoteHttpError extends Error {
   constructor(
     readonly status: number,
@@ -106,6 +112,15 @@ const toHttpError = (error: unknown, fallbackCode: string): GatewayHttpError => 
   const status = info.status !== undefined && info.status >= 400 && info.status < 500 ? info.status : 502;
   return httpError(error instanceof RemoteHttpError ? 502 : status, info.code ?? fallbackCode, info.message);
 };
+
+function launchError(error: unknown, images: DelegateInput['images']) {
+  if (!images?.length || isAbortError(error)) return error;
+  const { message, code, status } = errorInfo(error);
+  if (images.some(image => message.includes(image.data) || code?.includes(image.data)) || withoutInlineImages(message) !== message) {
+    return httpError(status && status >= 400 && status < 500 ? status : 502, 'delegation_image_rejected', 'Target rejected the image request.');
+  }
+  return error;
+}
 
 const isTerminalFailure = (info: ErrorInfo): boolean =>
   (info.status !== undefined && [401, 403, 404].includes(info.status)) ||
@@ -180,6 +195,7 @@ const textOfContent = (content: unknown): string => {
 };
 
 interface NormalizedMessage {
+  readonly artifacts: ImageArtifact[];
   readonly id?: string;
   readonly role: string;
   readonly completed: boolean;
@@ -206,6 +222,7 @@ const normalizeMessage = (row: Json): NormalizedMessage => {
   return {
     ...(id ? { id } : {}),
     role: str(info.role) ?? str(info.type) ?? '',
+    artifacts: id ? imageArtifacts(id, row.files ?? info.files ?? row.parts) : [],
     completed: typeof time.completed === 'number' && time.completed > 0,
     ...(info.error ? { error: errorText(info.error) } : {}),
     text,
@@ -213,6 +230,7 @@ const normalizeMessage = (row: Json): NormalizedMessage => {
 };
 
 interface MessageAnalysis {
+  readonly artifacts: ImageArtifact[];
   readonly reply: string;
   readonly messageID?: string;
   readonly error?: string;
@@ -228,9 +246,10 @@ const analyzeMessages = (rows: Json[], since?: string): MessageAnalysis | undefi
   const latest = assistants[assistants.length - 1];
   if (!latest) return undefined;
   const reply = [...assistants].reverse().find((message) => message.text)?.text ?? '';
-  if (latest.error) return { reply, error: latest.error, ...(latest.id ? { messageID: latest.id } : {}) };
+  const artifacts = assistants.flatMap(message => message.artifacts);
+  if (latest.error) return { reply, artifacts, error: latest.error, ...(latest.id ? { messageID: latest.id } : {}) };
   if (!latest.completed) return undefined;
-  return { reply, ...(latest.id ? { messageID: latest.id } : {}) };
+  return { reply, artifacts, ...(latest.id ? { messageID: latest.id } : {}) };
 };
 
 const readJson = async (res: Response): Promise<unknown> => {
@@ -265,21 +284,26 @@ interface WaitResponse {
   readonly body?: Json;
 }
 
+type SessionModel = { providerID: string; id: string; variant?: string };
+
 interface AgentApi {
+  session(sessionID: string, signal?: AbortSignal): Promise<Json>;
+  switchModel(sessionID: string, model: SessionModel, signal?: AbortSignal): Promise<void>;
   readonly lease?: RemoteTaskLeaseLike;
   readonly target?: RemoteDelegationTarget;
   createSession(
-    input: { directory: string; title?: string; metadata: Json },
+    input: { directory: string; title?: string; metadata: Json; model?: SessionModel },
     signal?: AbortSignal,
   ): Promise<{ id: string }>;
   prompt(
     sessionId: string,
-    input: { id: string; text: string; model?: { providerID: string; modelID: string }; variant?: string },
+    input: { id: string; text: string; images?: DelegateInput['images'] },
     signal?: AbortSignal,
     options?: { tolerateConflict?: boolean },
   ): Promise<void>;
   interrupt(sessionId: string, signal?: AbortSignal): Promise<void>;
   activeSessions(signal?: AbortSignal): Promise<Set<string>>;
+  message?(sessionID: string, messageID: string, signal: AbortSignal): Promise<unknown>;
   messages(sessionId: string, signal?: AbortSignal): Promise<Json[]>;
   wait(
     sessionId: string,
@@ -288,7 +312,7 @@ interface AgentApi {
   ): Promise<WaitResponse>;
   home(signal?: AbortSignal): Promise<string | undefined>;
   listAssistants(signal?: AbortSignal): Promise<Json[]>;
-  sendAssistant(assistantId: string, input: { messageID: string; text: string }, signal?: AbortSignal): Promise<void>;
+  sendAssistant(assistantId: string, input: { messageID: string; text: string; images?: DelegateInput['images'] }, signal?: AbortSignal, checkStop?: () => void): Promise<void>;
   assistantMessages(assistantId: string, signal?: AbortSignal): Promise<Json[]>;
   abortAssistant(assistantId: string, signal?: AbortSignal): Promise<void>;
   release(): void;
@@ -313,7 +337,21 @@ const activeFrom = (payload: unknown): Set<string> => {
   return active;
 };
 
-const createdSessionId = (payload: unknown): string => {
+function sessionModel(selection: Selection): SessionModel {
+  return { providerID: selection.model.providerID, id: selection.model.modelID, ...(selection.variant ? { variant: selection.variant } : {}) };
+}
+
+function confirmedModel(session: Json, expected?: SessionModel): SessionModel {
+  const model = session.model;
+  if (!isRecord(model) || typeof model.providerID !== 'string' || typeof model.id !== 'string' ||
+      (expected && (model.providerID !== expected.providerID || model.id !== expected.id))) {
+    throw httpError(409, 'delegation_engine_mismatch', 'Target session did not confirm the requested model. No prompt sent.');
+  }
+  return { providerID: model.providerID, id: model.id };
+}
+
+const createdSessionId = (payload: unknown, model?: SessionModel): string => {
+  if (model) confirmedModel(unwrapSession(payload), model);
   const id = str(unwrapSession(payload).id);
   if (!id) throw new RemoteHttpError(502, 'remote_response_invalid', 'Remote session response had no id.');
   return id;
@@ -340,36 +378,32 @@ function remoteApi(lease: RemoteTaskLeaseLike): AgentApi {
         '/api/session',
         {
           ...(input.title ? { title: input.title } : {}),
+          ...(input.model ? { model: input.model } : {}),
           location: { directory: input.directory },
           metadata: input.metadata,
         },
         signal,
       );
       await ensureOk(res);
-      return { id: createdSessionId(await readJson(res)) };
+      return { id: createdSessionId(await readJson(res), input.model) };
     },
-
+    async session(sessionID, signal) {
+      const res = await get(`/api/session/${enc(sessionID)}`, signal);
+      await ensureOk(res);
+      return unwrapSession(await readJson(res));
+    },
+    async switchModel(sessionID, model, signal) {
+      const res = await post(`/api/session/${enc(sessionID)}/model`, { model }, signal);
+      await ensureOk(res);
+      await discard(res);
+    },
     async prompt(sessionId, input, signal, options) {
-      if (input.model) {
-        const sw = await post(
-          `/api/session/${enc(sessionId)}/model`,
-          {
-            model: {
-              providerID: input.model.providerID,
-              id: input.model.modelID,
-              ...(input.variant ? { variant: input.variant } : {}),
-            },
-          },
-          signal,
-        );
-        await ensureOk(sw);
-        await discard(sw);
-      }
       const res = await post(
         `/api/session/${enc(sessionId)}/prompt`,
         {
           id: input.id,
           text: input.text,
+          ...promptFiles(input.images),
           delivery: 'steer',
         },
         signal,
@@ -397,6 +431,8 @@ function remoteApi(lease: RemoteTaskLeaseLike): AgentApi {
       return activeFrom(await readJson(res));
     },
 
+    // Exact reads on a Gateway return the projected { info, parts } envelope.
+    message: (sessionID, messageID, signal) => lease.json(`/api/session/${enc(sessionID)}/message/${enc(messageID)}`, { signal }),
     async messages(sessionId, signal) {
       const res = await get(`/api/session/${enc(sessionId)}/message?limit=10&order=desc`, signal);
       await ensureOk(res);
@@ -436,10 +472,30 @@ function remoteApi(lease: RemoteTaskLeaseLike): AgentApi {
       return rowsOf(await readJson(res), 'assistants');
     },
 
-    async sendAssistant(assistantId, input, signal) {
-      const res = await post(`/api/yuri/assistants/${enc(assistantId)}/messages`, input, signal);
-      await ensureOk(res);
-      await discard(res);
+    async sendAssistant(assistantId, { messageID, text, images }, signal, checkStop) {
+      const base = `/api/yuri/assistants/${enc(assistantId)}`;
+      const parts: Json[] = [{ type: 'text', text }];
+      const uploads: string[] = [];
+      try {
+        for (const image of images ?? []) {
+          const path = `${base}/contact/attachments/uploads/${enc(messageID)}_${uploads.length}`;
+          const response = await lease.request(path, withSignal({
+            method: 'PUT', headers: { 'content-type': image.mime }, body: Buffer.from(image.data, 'base64'),
+          }, signal));
+          await ensureOk(response);
+          uploads.push(path);
+          const file = await readJson(response);
+          if (!isRecord(file) || !str(file.attachmentID) || file.mime !== image.mime) throw httpError(502, 'invalid_attachment_receipt');
+          parts.push({ type: 'file', attachmentID: file.attachmentID });
+          checkStop?.();
+        }
+        const res = await post(`${base}/messages`, uploads.length ? { messageID, parts } : { messageID, text }, signal);
+        await ensureOk(res);
+        await discard(res);
+      } catch (error) {
+        await Promise.allSettled(uploads.map(path => lease.request(path, { method: 'DELETE' }).then(discard)));
+        throw error;
+      }
     },
 
     async assistantMessages(assistantId, signal) {
@@ -465,39 +521,37 @@ function localApi(client: LocalOpenCodeClientLike): AgentApi {
     throw httpError(501, 'local_assistant_delegation_unsupported', 'Assistant delegation to the local host is not supported.');
   };
   const options = (signal?: AbortSignal) => (signal ? { signal } : undefined);
+  const message = client.session.message;
   return {
+    async session(sessionID, signal) {
+      if (!client.session.get) throw httpError(501, 'delegation_engine_unavailable');
+      return unwrapSession(await client.session.get({ sessionID }, options(signal)));
+    },
+    async switchModel(sessionID, model, signal) {
+      if (!client.session.switchModel) throw httpError(501, 'model_switch_unsupported');
+      await client.session.switchModel({ sessionID, model }, options(signal));
+    },
+    message: message && ((sessionID, messageID, signal) => message.get({ sessionID, messageID }, { signal })),
     async createSession(input, signal) {
       const created = await client.session.create(
         {
           location: { directory: input.directory },
+          ...(input.model ? { model: input.model } : {}),
           ...(input.title ? { title: input.title } : {}),
           metadata: input.metadata,
         },
         options(signal),
       );
-      return { id: createdSessionId(created) };
+      return { id: createdSessionId(created, input.model) };
     },
     async prompt(sessionId, input, signal, opts) {
-      if (input.model) {
-        if (!client.session.switchModel) throw httpError(501, 'model_switch_unsupported');
-        await client.session.switchModel(
-          {
-            sessionID: sessionId,
-            model: {
-              providerID: input.model.providerID,
-              id: input.model.modelID,
-              ...(input.variant ? { variant: input.variant } : {}),
-            },
-          },
-          options(signal),
-        );
-      }
       try {
         await client.session.prompt(
           {
             sessionID: sessionId,
             id: input.id,
             text: input.text,
+            ...promptFiles(input.images),
             delivery: 'steer',
           },
           options(signal),
@@ -649,14 +703,17 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
 
   const buildOutcome = (
     record: RemoteDelegationRecord,
-    input: { reply?: string; error?: string; messageID?: string; failed?: boolean; errorCode?: string },
+    input: { reply?: string; error?: string; messageID?: string; failed?: boolean; errorCode?: string; artifacts?: ImageArtifact[]; artifactsUnavailable?: boolean },
   ): SettleInput => {
-    const reply = input.reply ?? '';
+    const reply = withoutInlineImages(input.reply ?? '');
+    const error = input.error && withoutInlineImages(input.error);
     const truncated = reply.length > MAX_REPLY_CHARS;
     const report: DelegationReport = {
       reply: truncated ? reply.slice(0, MAX_REPLY_CHARS) : reply,
+      ...(input.artifacts?.length ? { artifacts: input.artifacts } : {}),
+      ...(input.artifactsUnavailable ? { artifactsUnavailable: true } : {}),
       ...(input.messageID ? { messageID: input.messageID } : {}),
-      ...(input.error ? { error: input.error } : {}),
+      ...(error ? { error } : {}),
       durationMs: Math.max(0, Date.now() - record.createdAt),
       ...(truncated ? { truncated: true } : {}),
     };
@@ -665,7 +722,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
         status: 'failed',
         report,
         errorCode: input.errorCode ?? 'remote_session_failed',
-        errorMessage: input.error ?? 'Remote delegation failed.',
+        errorMessage: error ?? 'Remote delegation failed.',
       };
     }
     return { status: 'completed', report };
@@ -685,6 +742,68 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     });
     return remoteApi(lease);
   };
+
+  const listModels: RemoteDelegationService['listModels'] = async (host, directory, signal) => {
+    const node = await ports.resolveHost(host);
+    if (node.annotations.agentAccess === 'off') throw httpError(403, 'host_access_denied');
+    if (directory !== undefined && (!str(directory) || directory.length > 4096 || hasControlChars(directory))) {
+      throw httpError(400, 'validation_error', 'Invalid target directory.');
+    }
+    const lease = node.id === 'self' ? undefined : await ports.acquireTask(node.id, { instanceId: node.instanceId, signal });
+    try {
+      const cwd = directory ?? node.annotations.defaultWorkdir ?? node.projects?.[0]?.path;
+      const engines = await readEngines(ports, lease, cwd, signal);
+      const external = engines.flatMap(({ id, available, models }) => available && id !== 'opencode'
+        ? models.map(model => `${engineProvider(id)}/${model.id}`) : []);
+      let models: string[] = [];
+      let openCodeCatalogUnavailable = false;
+      try {
+        models = [...(await ports.catalog(lease, cwd, signal)).keys()].filter(key => !key.startsWith('yuri-cli-'));
+      } catch (error) {
+        if (!engines.length || errorInfo(error).code !== 'model_catalog_unavailable') throw error;
+        openCodeCatalogUnavailable = true;
+      }
+      return { host: node, models: [...models, ...external], engines, defaultModel: node.annotations.defaultModel,
+        ...(openCodeCatalogUnavailable ? { openCodeCatalogUnavailable } : {}) };
+    } finally {
+      lease?.release();
+    }
+  };
+
+  async function validateTerminal(api: AgentApi, model: SessionModel, directory?: string, signal?: AbortSignal) {
+    const engine = targetEngine(model);
+    const catalog = await readEngines(ports, api.lease, directory, signal, engine);
+    const target = catalog.find(item => item.id === engine);
+    if (!target?.available) throw httpError(409, 'delegation_engine_unavailable', `Target does not offer ${model.providerID}. No prompt sent.`);
+    if (!target.models.some(item => item.id === model.id)) {
+      throw httpError(409, 'delegation_model_unavailable', 'Target terminal does not offer the requested model. No prompt sent.', {
+        suggestions: target.models.slice(0, 5).map(item => `${model.providerID}/${item.id}`),
+      });
+    }
+  }
+
+  async function continueModel(api: AgentApi, record: RemoteDelegationRecord, sessionID: string, selected?: Selection, signal?: AbortSignal) {
+    const expected = record.engine;
+    const cli = targetEngine(selected?.model);
+    const pinned = expected !== undefined && expected !== 'opencode';
+    if (pinned) {
+      const session = await api.session(sessionID, signal);
+      const current = confirmedModel(session);
+      if (session.id !== sessionID || targetEngine(current) !== expected) throw httpError(409, 'delegation_engine_mismatch');
+      if (!selected) await validateTerminal(api, current, record.directory, signal);
+    }
+    if (!selected) return;
+    const model = sessionModel(selected);
+    if (cli) await validateTerminal(api, model, record.directory, signal);
+    else checkSelection(await ports.catalog(api.lease, record.directory, signal), selected);
+    await api.switchModel(sessionID, model, signal);
+    if (cli || pinned) {
+      const session = await api.session(sessionID, signal);
+      if (session.id !== sessionID) throw httpError(409, 'delegation_engine_mismatch');
+      confirmedModel(session, model);
+      store.updateRemote(record.id, { engine: cli ?? 'opencode' });
+    }
+  }
 
   // ---------------------------------------------------------------- guards
 
@@ -835,17 +954,33 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     const messageID = str(body.messageID);
     if (body.settled === true && ['completed', 'failed', 'idle'].includes(status)) {
       let reply = typeof body.lastReply === 'string' ? body.lastReply : '';
-      if (!reply && !error && record.remoteSessionId) {
+      let artifacts: ImageArtifact[] = [];
+      let artifactsUnavailable = false;
+      if (record.remoteSessionId && (messageID || (!reply && !error))) {
         try {
-          reply = analyzeMessages(await api.messages(record.remoteSessionId, signal), record.remoteMessageId)?.reply ?? '';
+          const sessionID = record.remoteSessionId;
+          if (messageID && api.message) {
+            if (!/^[A-Za-z0-9_:-][A-Za-z0-9._:-]{0,255}$/.test(messageID)) throw httpError(502, 'remote_response_invalid');
+            const message = await api.message(sessionID, messageID, signal);
+            const row = normalizeMessage(unwrapSession(message));
+            if (row.id !== messageID || row.role !== 'assistant') throw httpError(502, 'remote_response_invalid');
+            artifacts = row.artifacts;
+            reply ||= row.text;
+          } else {
+            const found = analyzeMessages(await api.messages(sessionID, signal), record.remoteMessageId);
+            reply ||= found?.reply ?? '';
+            artifacts = found?.artifacts ?? [];
+          }
         } catch (readError) {
           if (signal.aborted) throw readError;
+          artifactsUnavailable = true;
         }
       }
       return {
         kind: 'settled',
         outcome: buildOutcome(record, {
           reply,
+          artifacts, artifactsUnavailable,
           ...(error ? { error } : {}),
           ...(messageID ? { messageID } : {}),
           failed: status === 'failed',
@@ -881,6 +1016,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
       kind: 'settled',
       outcome: buildOutcome(record, {
         reply: found.reply,
+        artifacts: found.artifacts,
         ...(found.error ? { error: found.error } : {}),
         ...(found.messageID ? { messageID: found.messageID } : {}),
       }),
@@ -959,6 +1095,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
       kind: 'settled',
       outcome: buildOutcome(record, {
         reply,
+        artifacts: replies.flatMap(row => typeof row.messageID === 'string' ? imageArtifacts(row.messageID, row.parts) : []),
         ...(failedRow ? { error: textOfContent(failedRow.parts) || 'Remote assistant reported an error.' } : {}),
         ...(lastId ? { messageID: lastId } : {}),
         ...(failedRow ? { errorCode: 'remote_assistant_error' } : {}),
@@ -1101,7 +1238,8 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     hub: { hubId: string; hubName: string },
     signal: AbortSignal | undefined,
     resume: boolean,
-    modelOpt?: { model: { providerID: string; modelID: string }; variant?: string },
+    images: DelegateInput['images'],
+    modelOpt?: Selection,
   ): Promise<RemoteDelegationRecord> => {
     const id = initial.id;
     let api: AgentApi | undefined;
@@ -1117,7 +1255,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
         const assistantId = record.remoteAssistantId ?? (await resolveAssistant(api, signal));
         store.updateRemote(id, { remoteAssistantId: assistantId, remoteMessageId: messageId });
         assertNotCancelled(id);
-        await api.sendAssistant(assistantId, { messageID: messageId, text }, signal);
+        await api.sendAssistant(assistantId, { messageID: messageId, text, images }, signal, () => assertNotCancelled(id));
       } else {
         let directory = record.directory;
         if (!directory) {
@@ -1127,15 +1265,20 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
           }
           store.updateRemote(id, { directory });
         }
-        if (modelOpt || record.parentKind !== 'api' || record.parentId.startsWith('script:')) {
-          checkSelection(await ports.catalog(api.lease, directory, signal), modelOpt);
-        }
-        assertNotCancelled(id);
         let sessionId = record.remoteSessionId;
-        if (!sessionId) {
+        if (sessionId) {
+          await continueModel(api, record, sessionId, modelOpt, signal);
+        } else {
+          const cliModel = modelOpt && targetEngine(modelOpt.model) ? sessionModel(modelOpt) : undefined;
+          if (cliModel) await validateTerminal(api, cliModel, directory, signal);
+          else if (modelOpt || record.parentKind !== 'api' || record.parentId.startsWith('script:')) {
+            checkSelection(await ports.catalog(api.lease, directory, signal), modelOpt);
+          }
+          assertNotCancelled(id);
           const created = await api.createSession(
             {
               directory,
+              model: cliModel,
               ...(record.title ? { title: record.title } : {}),
               metadata: {
                 yuri: {
@@ -1153,12 +1296,14 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
           );
           sessionId = created.id;
           store.updateRemote(id, { remoteSessionId: sessionId });
+          assertNotCancelled(id);
+          if (modelOpt && !cliModel) await api.switchModel(sessionId, sessionModel(modelOpt), signal);
         }
         store.updateRemote(id, { remoteMessageId: messageId });
         assertNotCancelled(id);
         await api.prompt(
           sessionId,
-          { id: messageId, text, ...(modelOpt?.model ? { model: modelOpt.model } : {}), ...(modelOpt?.variant ? { variant: modelOpt.variant } : {}) },
+          { id: messageId, text, images },
           signal,
           { tolerateConflict: resume },
         );
@@ -1176,7 +1321,8 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
         resolveWaiters(store.getById(id));
         throw httpError(409, 'delegation_cancelled', 'The delegation was cancelled before it started.');
       }
-      const info = errorInfo(error);
+      const safeError = launchError(error, images);
+      const info = errorInfo(safeError);
       const failed = store.markSettled(id, {
         status: 'failed',
         errorCode: isAbortError(error) ? 'delegation_aborted' : (info.code ?? 'remote_launch_failed'),
@@ -1184,7 +1330,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
       });
       publish(failed);
       resolveWaiters(failed);
-      throw toHttpError(error, 'remote_launch_failed');
+      throw toHttpError(safeError, 'remote_launch_failed');
     } finally {
       api?.release();
     }
@@ -1195,11 +1341,12 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     hub: { hubId: string; hubName: string },
     signal: AbortSignal | undefined,
     resume: boolean,
-    modelOpt?: { model: { providerID: string; modelID: string }; variant?: string },
+    images: DelegateInput['images'],
+    modelOpt?: Selection,
   ): Promise<RemoteDelegationRecord> => {
     const inflight = launching.get(record.id);
     if (inflight) return inflight;
-    const promise = runLaunch(record, hub, signal, resume, modelOpt).finally(() => launching.delete(record.id));
+    const promise = runLaunch(record, hub, signal, resume, images, modelOpt).finally(() => launching.delete(record.id));
     launching.set(record.id, promise);
     return promise;
   };
@@ -1264,6 +1411,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     }
     const node = await ports.resolveHost(previous.hostId);
     assertAccess(node, 'delegate');
+    if (previous.mode === 'assistant' && (input.engine !== undefined || input.model !== undefined)) throw httpError(400, 'assistant_model_fixed');
     if (!isTerminalStatus(previous.status) || launching.has(previous.id)) {
       throw httpError(409, 'delegation_busy', 'The delegation is still running; wait for it or cancel it first.');
     }
@@ -1282,18 +1430,20 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
       const text = withHeader(hubInfo.hubName, previous.id, prompt);
       try {
         if (previous.mode === 'assistant') {
-          await api.sendAssistant(target, { messageID: messageId, text }, signal);
+          await api.sendAssistant(target, { messageID: messageId, text, images: input.images }, signal);
         } else {
-          const modelOpt = parseSelection(input.model);
-          if (modelOpt) checkSelection(await ports.catalog(api.lease, previous.directory, signal), modelOpt);
+          const changing = input.engine !== undefined && input.engine !== (previous.engine ?? 'opencode');
+          if (changing && !input.model) throw httpError(409, 'delegation_engine_mismatch', 'Specify the target model to switch terminals.');
+          const selected = input.model === undefined ? undefined : terminalSelection(input.engine, input.model);
+          await continueModel(api, previous, target, selected, signal);
           await api.prompt(
             target,
-            { id: messageId, text, ...(modelOpt?.model ? { model: modelOpt.model } : {}), ...(modelOpt?.variant ? { variant: modelOpt.variant } : {}) },
+            { id: messageId, text, images: input.images },
             signal,
           );
         }
       } catch (error) {
-        throw toHttpError(error, 'remote_launch_failed');
+        throw toHttpError(launchError(error, input.images), 'remote_launch_failed');
       } finally {
         api.release();
       }
@@ -1313,6 +1463,12 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     await assertCallerAllowed(caller);
     if (closed) throw httpError(503, 'delegation_closed', 'The delegation service is shut down.');
     const prompt = validatePrompt(input.prompt);
+    if (input.images !== undefined && !validImages(input.images)) {
+      throw httpError(400, 'validation_error', 'Expected up to 8 inline PNG, JPEG, GIF or WebP images (8 MiB total).');
+    }
+    if (input.engine !== undefined && (!isDelegationEngine(input.engine) || input.mode === 'assistant')) {
+      throw httpError(400, 'validation_error', 'Specify a supported engine for coding-agent delegation only.');
+    }
     const wait: DelegationWaitMode = input.wait === 'sync' ? 'sync' : 'async';
 
     if (str(input.delegationId)) return followUp(input, caller, prompt, wait, signal);
@@ -1341,10 +1497,18 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     const hubInfo = { hubId: hub.hubId, hubName: hub.self.name };
 
     const existing = store.getByLaunchKey(launchKey);
-    const modelOpt = mode === 'coding-agent' ? parseSelection(input.model !== undefined ? input.model : node.annotations.defaultModel ?? caller.model) : undefined;
     if (mode === 'assistant' && input.model !== undefined) throw httpError(400, 'assistant_model_fixed', 'A named assistant uses its configured model. Use coding-agent to specify a model.');
-    if (existing && (existing.parentKind !== caller.parentKind || existing.parentId !== caller.parentId)) {
-      throw httpError(409, 'launch_key_conflict', 'launchKey is already used by another caller.');
+    if (existing && (existing.parentKind !== caller.parentKind || existing.parentId !== caller.parentId ||
+      existing.hostId !== node.id || existing.mode !== mode || (input.engine !== undefined && input.engine !== existing.engine))) {
+      throw httpError(409, 'launch_key_conflict', 'launchKey belongs to another caller or target.');
+    }
+    const requested = input.engine ?? (input.model === undefined ? existing?.engine : undefined);
+    if (requested !== undefined && !isDelegationEngine(requested)) throw httpError(409, 'delegation_engine_unavailable');
+    const modelOpt = mode === 'coding-agent'
+      ? terminalSelection(requested, input.model, node.annotations.defaultModel ?? caller.model) : undefined;
+    const engine = targetEngine(modelOpt?.model) ?? input.engine;
+    if (existing && input.model !== undefined && (engine ?? 'opencode') !== (existing.engine ?? 'opencode')) {
+      throw httpError(409, 'launch_key_conflict', 'launchKey belongs to another terminal.');
     }
     let record = existing;
     let resume = false;
@@ -1362,6 +1526,8 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
         ...(caller.parentDirectory ? { parentDirectory: caller.parentDirectory } : {}),
         hostId: node.id,
         hostName: node.name,
+        engine,
+        ...(node.id !== 'self' && node.instanceId ? { target: { hubId: hub.hubId, hostId: node.id, instanceId: node.instanceId } } : {}),
         ...(node.annotations.alias ? { hostAlias: node.annotations.alias } : {}),
         mode,
         ...(directory ? { directory } : {}),
@@ -1379,7 +1545,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     const current = record;
     return withHold(current.id, wait, async () => {
       let latest = store.getById(current.id) ?? current;
-      if (latest.status === 'pending') latest = await startLaunch(latest, hubInfo, signal, resume, modelOpt);
+      if (latest.status === 'pending') latest = await startLaunch(latest, hubInfo, signal, resume, input.images, modelOpt);
       return finish(latest, wait, signal);
     });
   };
@@ -1488,14 +1654,8 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
   const register = (router: GatewayRouter, tier?: RouteTier): void => {
     router.get('/api/hosts/:hostId/models', route(async (ctx) => {
       requireAuth(ctx);
-      const node = await ports.resolveHost(ctx.params.hostId!);
-      const api = await acquireApi(node.id, node.instanceId, ctx.request.signal);
-      try {
-        const catalog = await ports.catalog(api.lease, node.annotations.defaultWorkdir, ctx.request.signal);
-        return json({ models: [...catalog.keys()], defaultModel: node.annotations.defaultModel });
-      } finally {
-        api.release();
-      }
+      const { host: _host, ...catalog } = await listModels(ctx.params.hostId!, ctx.query.get('directory') ?? undefined, ctx.request.signal);
+      return json(catalog);
     }), tier);
     router.get(
       '/api/yuri/delegations',
@@ -1526,11 +1686,13 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     router.post(
       '/api/yuri/delegations',
       route(async (ctx) => {
-        const input = await readBody(ctx);
+        const input = await readBody(ctx, maxDelegationBody);
         const caller = callerFromBody(ctx, input);
         const delegation = await delegate(
           {
             prompt: input.prompt as string,
+            images: input.images as DelegateInput['images'],
+            engine: input.engine as DelegateInput['engine'],
             ...(str(input.host) ? { host: str(input.host)! } : {}),
             ...(input.mode ? { mode: input.mode as DelegationMode } : {}),
             ...(input.wait ? { wait: input.wait as DelegationWaitMode } : {}),
@@ -1587,6 +1749,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     get: (id) => store.getById(id),
     list: (filter) => store.list(filter),
     listFleet,
+    listModels,
     register,
     recover,
     close,

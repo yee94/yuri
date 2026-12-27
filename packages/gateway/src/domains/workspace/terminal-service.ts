@@ -9,6 +9,7 @@ import type { GatewayConfigData } from '../../core/config.ts';
 import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
 import { canonicalize, expandPath, isWithin } from './fs-service.ts';
 import { body, fail, json, route } from './http.ts';
+import { inspectTerminalAgent } from './terminal-agent.ts';
 
 export const TERMINAL_WS_PATH = '/api/terminal/ws';
 export const TERMINAL_WS_CONTROL_TAG_JSON = 0x01;
@@ -116,6 +117,7 @@ export interface TerminalServiceDeps {
   readonly config: GatewayConfigData;
   readonly spawner?: PtySpawner;
   readonly resolveProcessCwd?: (pid: number) => Promise<string | null>;
+  readonly inspectAgent?: typeof inspectTerminalAgent;
   readonly maxSessions?: number;
   readonly idleTimeoutMs?: number;
   readonly now?: () => number;
@@ -573,6 +575,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     config,
     spawner = defaultSpawnPty,
     resolveProcessCwd = defaultResolveProcessCwd,
+    inspectAgent = inspectTerminalAgent,
     maxSessions = MAX_TERMINAL_SESSIONS,
     idleTimeoutMs = TERMINAL_IDLE_TIMEOUT_MS,
     now = Date.now,
@@ -580,6 +583,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
 
   const runtimeName = typeof (globalThis as Record<string, unknown>).Bun === 'undefined' ? 'node' : 'bun';
   const sessions = new Map<string, TerminalSession>();
+  const inspections = new WeakMap<TerminalSession, ReturnType<typeof inspectTerminalAgent>>();
   const wsConnections = new Set<WsConnectionState>();
   const processCwdCache = new Map<number, { cwd: string | null; expiresAt: number }>();
 
@@ -863,6 +867,23 @@ export function createTerminalService(deps: TerminalServiceDeps) {
           rows: session.rows,
           capabilities: TERMINAL_TRANSPORT_CAPABILITIES,
         });
+      }),
+    );
+
+    // Require a known terminal ID. Never enumerate writable sessions or expose process arguments.
+    router.get(
+      '/api/terminal/:sessionId/snapshot',
+      route(async (ctx) => {
+        const session = sessions.get(ctx.params.sessionId!);
+        if (!session) throw fail(404, 'terminal_session_not_found', 'Terminal session not found');
+        let pending = inspections.get(session);
+        if (!pending) {
+          pending = inspectAgent(session.pty.pid).catch(() => undefined).finally(() => inspections.delete(session));
+          inspections.set(session, pending);
+        }
+        const agent = await pending;
+        if (session.exited) throw fail(404, 'terminal_session_not_found', 'Terminal session not found');
+        return json({ available: agent !== undefined, agent: agent ?? null }, 200, { 'Cache-Control': 'no-store' });
       }),
     );
 

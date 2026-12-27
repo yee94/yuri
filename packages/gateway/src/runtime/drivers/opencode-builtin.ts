@@ -5,7 +5,7 @@ import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
-import { createBuiltinEngine, type BuiltinCatalog, type BuiltinHistoryReader, type TurnExecutor } from './builtin-engine.ts';
+import { createBuiltinEngine, type BuiltinCatalog, type BuiltinEngineOptions, type BuiltinHistoryReader, type TurnExecutor } from './builtin-engine.ts';
 import { openCodeSessionHandle, runtimeError } from './shared.ts';
 
 export const BUILTIN_INSTANCE_ID = 'opencode:builtin';
@@ -57,6 +57,8 @@ export interface OpenCodeBuiltinDriverOptions extends BuiltinBootstrapOptions {
    */
   readonly bundleModule?: string;
   readonly turnExecutor?: TurnExecutor;
+  readonly pluginAdmission?: BuiltinEngineOptions['pluginAdmission'];
+  readonly validatePrivateModel?: BuiltinEngineOptions['validatePrivateModel'];
   readonly catalog?: BuiltinCatalog;
   readonly loadCatalog?: () => Promise<BuiltinCatalog> | BuiltinCatalog;
   readonly historyReader?: BuiltinHistoryReader;

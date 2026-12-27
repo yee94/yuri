@@ -29,9 +29,10 @@ describe('Fleet script tools', () => {
     expect(methods.map((m) => m.name).sort()).toEqual(Object.keys(handlers).map((name) => `yuri.${name}`).sort());
     expect(JSON.stringify(methods)).not.toContain('includeOff');
     expect(await handlers['fleet.list']!([], ctx)).toEqual({ hosts: [] });
-    expect(await handlers['fleet.list']!([{ host: 'worker' }], ctx)).toEqual({ models: ['p/m'] });
+    expect(await handlers['fleet.list']!([{ host: 'worker', directory: '/work' }], ctx)).toEqual({ models: ['p/m'] });
+    await expect(handlers['fleet.list']!([{ directory: '/work' }], ctx)).rejects.toMatchObject({ code: 'validation_error' });
     await expect(handlers['fleet.list']!([{ includeOff: true }], ctx)).rejects.toMatchObject({ code: 'validation_error' });
-    expect(fleet.listFleet.mock.calls).toEqual([[{}], [{ host: 'worker' }]]);
+    expect(fleet.listFleet.mock.calls).toEqual([[{}], [{ host: 'worker', directory: '/work' }]]);
   });
 
   it('keeps identical task IDs in different projects isolated, including retries with the same launch key', async () => {
@@ -49,6 +50,19 @@ describe('Fleet script tools', () => {
     const assistant = { host: 'worker', mode: 'assistant', assistantId: 'a', task: 'report' };
     await handlers['fleet.delegate']!([assistant], ctx);
     expect(fleet.delegate).toHaveBeenLastCalledWith(expect.objectContaining(assistant), first![1], ctx.signal);
+  });
+
+  it('forwards an explicit engine from automation and rejects invalid combinations', async () => {
+    const { ctx, fleet, handlers } = setup();
+    const images = [{ mime: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' }];
+    const input = { host: 'worker', task: 'inspect', engine: 'acp-remote-only', model: 'native', images };
+    await handlers['fleet.delegate']!([input], ctx);
+    expect(fleet.delegate.mock.calls[0]![0]).toMatchObject({ ...input, wait: 'sync' });
+    const patches: JsonObject[] = [{ engine: 'unknown' }, { engine: null }, { mode: 'assistant' }, { images: [{ path: '/outside' }] }];
+    for (const patch of patches) {
+      await expect(handlers['fleet.delegate']!([{ ...input, ...patch }], ctx)).rejects.toMatchObject({ code: 'validation_error' });
+    }
+    expect(fleet.delegate).toHaveBeenCalledTimes(1);
   });
 
   it('lets the service select the target host default without a parent model', async () => {

@@ -58,6 +58,7 @@ import {
 } from './desktop-selection';
 import { getAgentDisplayName } from '../ui/src/components/chat/mobileControlsUtils';
 import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
+import { NativeTerminalLogo } from './terminal-logo';
 import { compactVariantLabel, modelRefs, wireModelOf } from './chat-models-helpers';
 import { ChatModels } from './chat-models';
 import { Icon } from './Icon';
@@ -79,6 +80,10 @@ import {
   nameOf,
   projectsFrom,
   record,
+  terminalModelLabel,
+  composerModelLabel,
+  terminalName,
+  sessionCreationSelection,
   slashCommand,
   text,
   unwrap,
@@ -1613,10 +1618,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
 
   const activeAgent = computed(() => draft.selection().agent || 'build');
+  const engine = computed(() => {
+    const model = draft.selection().model;
+    return activeSelectionCatalog()?.terminalLabel(model?.providerID, model?.id) || terminalModelLabel(model?.providerID, model?.id);
+  });
   const agentLabelTimer = createTimeout();
 
   function cycleAgent(dir: 1 | -1) {
     if (draft.submitting()) return;
+    if (engine()) return;
     const agents = catalog.primaryAgents().length > 0 ? catalog.primaryAgents() : ['build', 'plan'];
     if (agents.length <= 1) return;
     const currentAgent = activeAgent();
@@ -1637,6 +1647,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   }
 
   function cycleThinkingVariant() {
+    if (engine()) return;
     if (draft.submitting()) return;
     const m = draft.selection().model;
     if (!m) return;
@@ -1659,6 +1670,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   }
 
   function cycleFavoriteModel(delta: 1 | -1) {
+    if (engine()) return;
     const selectionCatalog = untracked(activeSelectionCatalog);
     if (draft.submitting() || !selectionCatalog) return;
     const current = draft.selection().model;
@@ -2391,7 +2403,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const beforeComposerRect = measurementToTransitionRect(beforeComposerMeasurement);
     const needsPostClearMeasure = pendingFiles.length > 0 || pendingQuotes.length > 0 || (draftEditorHeight ?? 0) > 46;
 
-    const sel = draft.selection();
+    const sel = sessionCreationSelection(draft.selection());
+    const createModel = terminalModelLabel(sel.model?.providerID) ? sel.model : undefined;
     const messageID = generateId();
     const createdAt = Date.now();
     const activeQuotes = !isShell && pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/') ? [...pendingQuotes] : [];
@@ -2708,6 +2721,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             unwrap(
               await req('/api/session', 'POST', shake({
                 location: { directory: targetDir },
+                model: createModel,
                 metadata: metadata || undefined,
               })),
             ),
@@ -2727,7 +2741,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         }
         const created = remoteCreated
           ? remoteCreated
-          : await (targetHost ? targetHost.createSession(sessionTarget) : createSession(sessionTarget));
+          : await (targetHost ? targetHost.createSession(sessionTarget, createModel) : createSession(sessionTarget, createModel));
         bindChatAmbientBackdropSession((remoteCreated ?? created).id, submittedBackdropId);
         if (!isStillCurrent()) return;
 
@@ -2739,7 +2753,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           );
           if (!isStillCurrent()) return;
         }
-        if (sel.model) {
+        if (sel.model && !createModel) {
           await req(
             `${sessionPath(created.id, 'model')}?${query(created.directory)}`,
             'POST',
@@ -4780,12 +4794,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     hoverStyle={{ backgroundColor: p().hover }}
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   >
-                    <NativeAgentAvatar name={activeAgent()} size={20} />
+                    <If when={engine()} else={<NativeAgentAvatar name={activeAgent()} size={20} />}>
+                      <NativeTerminalLogo engine={terminalName(draft.selection().model?.providerID)!} size={20} />
+                    </If>
                     <NativeAgentCycleLabel
                       testID="desktop-new-session-agent-cycle-label"
                       agent={activeAgent()}
                       label={getAgentDisplayName([], activeAgent()) ?? ''}
-                      visible={agentLabelTimer.active()}
+                      visible={!engine() && agentLabelTimer.active()}
                     />
                   </View>
                 }
@@ -4825,7 +4841,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                   <View
                     testID="desktop-new-session-model-button"
                     role="button"
-                    accessibilityLabel={t('chat.modelControls.selectModel')}
+                    accessibilityLabel={engine() || t('chat.modelControls.selectModel')}
                     disabled={draft.submitting()}
                     style={{
                       height: 28,
@@ -4844,7 +4860,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     hoverStyle={{ backgroundColor: p().hover }}
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   >
-                    <If when={!!draft.selection().model}>
+                    <If when={!engine() && !!draft.selection().model}>
                       <NativeModelLogo
                         modelID={draft.selection().model?.id}
                         providerID={draft.selection().model?.providerID}
@@ -4864,9 +4880,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                           textOverflow: 'ellipsis',
                         }}
                       >
-                        {selectedModelLabel()}
+                        {composerModelLabel(engine()) || selectedModelLabel()}
                       </Text>
-                      <If when={!!compactVariantLabel(draft.selection().model?.variant)}>
+                      <If when={!engine() && !!compactVariantLabel(draft.selection().model?.variant)}>
                         <Text
                           testID="desktop-new-session-model-variant"
                           style={{ fontSize: 14, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}

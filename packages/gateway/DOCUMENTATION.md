@@ -61,6 +61,59 @@ Managed desktop callers can supply `fallbackPorts` for a loopback listener. Only
 
 ## Multi-Runtime & Plugins
 
+### Private Agent plugins
+
+See [operation and verification](AGENT-PLUGINS.md), [declarative packages](AGENT-PACKAGE.md) and [trusted SDK](AGENT-PLUGIN-SDK.md). `src/plugins/agent-registry.ts` owns project grants on the execution instance, method dispatch, revocation, hooks and write deduplication. `agent-routes.ts` handles private package management. `private-agent.ts` owns temporary profiles and private credentials. `agent-mcp.ts` and the packaged `agent-mcp-stdio.mjs` own per-turn local IPC. `engine-executor.ts` routes explicitly isolated turns before any native resume or shared-service fallback. Private OpenCode branches copy visible history and retain a separate ID.
+
+### Terminal and model selection
+
+See [terminal acceptance checks](TERMINAL-VALIDATION.md) for the model selection, handoff and platform matrix.
+
+The Agent menu and the active external engine's model picker read `GET /api/engines?directory=…` from the project Host. Each entry in `data` has an `id`, `name`, `available` flag and `models` containing native IDs and names. OpenCode uses its existing provider and model catalog. `/api/agent` remains the OpenCode role directory. A role such as `plan` is preserved when switching engines and is only applied to OpenCode.
+
+| Engine IDs | Execution protocol | Model source |
+| --- | --- | --- |
+| `opencode` | Original service, ACP for standalone state engine | OpenCode providers |
+| `claude-code` | Claude Code stream JSON | Initialization result |
+| `codex` | Codex app server | Paginated `model/list` |
+| `pi`, `omp` | CLI RPC | Native model listing |
+| `amp`, `devin`, `grok` | Native CLI | Engine-specific choices when supported |
+| `antigravity` | Antigravity ACP | `agy models` |
+| `gemini`, `commandcode`, `cursor`, `dsh` | ACP | Session configuration options or available models |
+
+An external model is `{providerID: "yuri-cli-codex", id: "<native model ID>"}`. Use `__default__` only for an explicit CLI default. Pass `model` on session creation or `POST /api/session/:id/model`. The full native ID, including slashes, stays intact. The same engine with a different model continues from visible history in a fresh native session. An ordinary prompt invokes only the selected engine.
+
+Install and authenticate CLIs on the execution Host. `available` reflects executable discovery, not proof of a valid subscription. `reason` distinguishes missing installations and failed model discovery. `engine` narrows discovery to one ID and `refresh=1` refreshes the Host cache. The Host can register additional ACP launchers at startup via `YURI_ACP_ENGINES`, a JSON array such as `[{"id":"example","name":"Example","command":"example-cli","args":["acp"]}]`. This exposes `acp-example`. Session requests never specify executables. A missing executable or rejected authentication fails the selected turn.
+
+```mermaid
+flowchart LR
+  UI[Native and shared clients] --> Host[Project Host]
+  Host --> Router[Session routing]
+  Router --> OC[OpenCode service]
+  Router --> Store[Gateway SQLite sessions]
+  Store --> Turn[Turn executor]
+  Turn --> Claude[Claude Code stream JSON]
+  Turn --> Codex[Codex app server]
+  Turn --> ACP[ACP engines]
+  Turn --> CLI[Other native CLIs]
+  Turn --> Children[Explicitly delegated tasks]
+  Children --> Store
+```
+
+`runtime/engine-routing.ts` merges local and upstream pages for the default shared service and injected local servers. An idle OpenCode session moves into Gateway management on the first external selection or explicit delegation. The Gateway copies the transcript under the same logical ID. The original OpenCode record remains on its server. Changes made independently in an upstream client after takeover do not sync back. Switching back uses the original service when present and ACP for the standalone state engine. Deleting the local session retains the upstream ID as a tombstone. Independently configured remote services must provide their own agent support.
+
+OpenCode owns `/fork` for its ordinary sessions, including message boundaries. Changing an OpenCode role or model leaves that ownership intact. Agent selection uses the existing model route for cross-engine handoff. Managed sessions retain their complete local history and isolation on fork.
+
+`drivers/builtin-engine.ts` stores the parent, children, messages and turn receipts. A successful CLI handle is private to the session and the corresponding assistant message. A fork, directory move, revert or different agent starts from the visible conversation. When the driver confirms a missing native session before prompt submission, the executor replays the conversation once. After a clean shutdown, previously queued prompts resume in order. A crash with an unresolved running turn interrupts that session's pending queue too, since a detached tool may still be active. Only active turns own live permissions. CLI input during generation queues for the next turn. The same prompt ID returns its receipt without executing a second time.
+
+`runtime/engine-executor.ts` recognizes `/delegate codex task` and `/delegate claude-code,antigravity task` in ordinary prompts. Explicit delegation runs the named workers and returns their reports. Workers share the project and follow their CLI permission policies. Each worker has its own session and approvals. A failed worker remains visible alongside successful reports. Interrupting the parent cancels outstanding children. Nested delegation is disabled.
+
+Inline images and verified uploads under the Host prompt attachment roots are supplied as bytes. Generated images emitted by a driver are stored on the assistant message. Other file paths are references only. Handoffs send conversation content to the selected engines, including their configured external providers. Model context and image support depend on the provider.
+
+`GET /api/terminal/:sessionId/snapshot` returns `{available, agent}` for a known PTY. The foreground process check on macOS and Linux recognizes 26 CLI identities. The extra names `droid`, `copilot`, `kiro`, `qodercli`, `qwen`, `kimi`, `hermes`, `mastracode`, `cline`, `kilo`, `letta`, `goose` and `crush` are display hints only. A process name grants no permissions and does not create a model provider. Windows foreground inspection returns unavailable.
+
+Run `bun packages/gateway/scripts/engine-e2e.ts claude-code codex antigravity` with authenticated CLIs for a real, billable HTTP test. Each argument also accepts `engine=model`. Set `YURI_TEST_CATALOG_ONLY=1` for discovery without inference, `YURI_TEST_SHARED=1` for the shared-service path, `YURI_TEST_ENGINE_IMAGE=1` for upload and image handoff or `YURI_TEST_ENGINE_SVG=1` for sequential SVG edits.
+
 Desktop `remote-hosts` probes up to four saved connections concurrently and preserves catalog order. A paired Relay uses the same capability check, instance pinning and registered project scope as SSH and direct task leases. Its HTTP transport stays in the desktop host. Unavailable Relay entries appear in `failed` with `hostId`, `name`, `source` and a sanitized `code`. Only entries in `hosts` provide an actionable `target`. `GET /api/hosts/:hostId/remote-projects` (and Skill `remote-host-projects` / Assistant `list_remote_host_projects`) reads the remote Host's existing single-path projects and multi-path workspaces, and `POST /api/hosts/:hostId/projects` (and `add-remote` / `register_remote_project`) accepts `{ remoteProjectId }` to attach an existing remote project or `ws_*` workspace without creating duplicates on the remote Host.
 
 | Path | Ownership |
@@ -124,9 +177,9 @@ After a writable turn settles, the scheduler waits for three seconds of quiet an
 
 Assistant completion subscriptions use `assistant_scheduled_task` keyed by assistant, project and task. `list_scheduled_tasks` exposes `reportsToMe`. A standalone `reportToMe` update changes only the caller's link after exact task lookup, including the empty global project ID. Success and error reviews receive bounded current and previous results for that project/task and can finish with `stay_silent`.
 
-Yuri ships two standard built-in skills: `yuri` (project and session operations, scheduled tasks, session import, deep links and remote connections) and `change-yuri` (Host theme JSON, GUI plugins, global pages, file previews, work-status widgets, exports and DOM-shell styling). Actionable assistant turns advertise both skills by ID and return their Markdown as a `skill` tool result. The local production Gateway installs both public skill directories into OpenCode's user skill directory (`~/.config/opencode/skills/`) so OpenCode's native `skill` tool discovers and loads them directly without injecting GUI documentation into session instructions. Each installed directory carries its `.yuri-managed` ownership marker, prunes stale managed reference files and retired legacy managed directories on upgrade, and preserves user-owned definitions.
+Yuri ships two standard built-in skills: `yuri` (project and session operations, scheduled tasks, session import, deep links and remote connections) and `change-yuri` (Host theme JSON, GUI plugins, global pages, file previews, work-status widgets, exports and DOM-shell styling). Actionable assistant turns advertise both skills by ID and return their Markdown as a `skill` tool result. Private Agent executions receive them through the opt-in `yuri-operations` and `yuri-gui` contributions. Startup never installs them into OpenCode's skill directory. Legacy files are left in place until an explicit, verified maintenance operation.
 
-Authenticated helper bindings apply to the current caller. OpenCode session instructions carry the session's helper commands. Assistant skill results carry helpers available to that assistant, alongside its existing operation tools. The installed skill directory contains only documentation and an ownership marker. Reading the skill grants no operation permissions.
+Authenticated helper bindings apply to the current caller. Assistant skill results carry helpers available to that assistant, alongside its existing operation tools. Private tools use in-process requests bound to the current invocation. Shared OpenCode session creation sends no helper commands or credentials. Reading the skill grants no operation permissions.
 
 ### Script runtime (`src/domains/scripts/`)
 

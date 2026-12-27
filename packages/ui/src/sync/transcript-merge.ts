@@ -640,6 +640,7 @@ function partPayloadEqual(left: Part, right: Part): boolean {
   if (left === right) return true
   if (!left || !right) return false
   if (left.id !== right.id || left.type !== right.type) return false
+  if (left.type === 'file' && right.type === 'file' && (left.mime !== right.mime || left.filename !== right.filename)) return false
   if (left.type === "compaction" && right.type === "compaction") {
     return left.status === right.status && left.reason === right.reason
       && left.summary === right.summary && left.recent === right.recent && left.error === right.error
@@ -682,6 +683,7 @@ function extractEventMessageID(
     messageID?: string
     assistantMessageID?: string
     info?: { id?: string }
+    message?: { id?: string }
     part?: { messageID?: string }
     shell?: { id?: string }
     inputID?: string
@@ -690,6 +692,7 @@ function extractEventMessageID(
   if (typeof props.messageID === "string") return props.messageID
   if (typeof props.assistantMessageID === "string") return props.assistantMessageID
   if (typeof props.info?.id === "string") return props.info.id
+  if (typeof props.message?.id === "string") return props.message.id
   if (typeof props.part?.messageID === "string") return props.part.messageID
   if (typeof props.shell?.id === "string") return findShellMessageID(draft, sessionID, props.shell.id)
   if (event.type.startsWith("session.compaction.")) {

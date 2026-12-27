@@ -15,8 +15,7 @@ function PickerFixture() {
   const sheet = createModelPickerSheet(() => panel.set(''), platform.os === 'android');
   const selection = signal<NativeNewSessionSelection>({ agent: 'build' });
   const owner = { directory: '/fixture/project', current: () => true, status: () => 'ready' as const, selection, select: async (value: NativeNewSessionSelection) => { selection.set(value); } };
-  const nativeModal = signal(false);
-  void host.call('fixture.nativeModal').then(value => nativeModal.set(value === true));
+  const nativeModal = () => host.params.nativeModal === true;
   return <View class="flex-1" style={{ paddingTop: safeArea().top }}>
     <If when={providersOpened()}><Text testID="fixture-providers-opened">Providers opened</Text></If>
     <If when={!panel()}><Button testID="open-model" onPress={() => { sheet.reset(); panel.set('model'); }}><Text>Open model fixture</Text></Button><Button testID="open-new-model" onPress={() => { sheet.reset(); panel.set('new-model'); }}><Text>Open new model fixture</Text></Button><Button testID="open-agent" onPress={() => panel.set('agent')}><Text>Open agent fixture</Text></Button><Button testID="fixture-chinese" onPress={() => language.set('zh-CN')}><Text>Use Chinese fixture</Text></Button></If>

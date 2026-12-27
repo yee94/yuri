@@ -20,13 +20,11 @@ import {
 } from './fleet.ts';
 import {
   createCustomizationSkillInstaller,
-  registerCustomizationSessionSkill,
   CUSTOMIZATION_SKILL_KEY,
   FLEET_SKILL_KEY,
   type CustomizationInstallerOptions,
   type CustomizationResolveOptions,
   type CustomizationSkillInstaller,
-  type RegisterCustomizationSessionSkillOptions,
   type ResolveAssistantSkillOptions,
   type SkillBinding,
 } from './session-skill.ts';
@@ -46,13 +44,11 @@ export {
 
 export {
   createCustomizationSkillInstaller,
-  registerCustomizationSessionSkill,
   CUSTOMIZATION_SKILL_KEY,
   FLEET_SKILL_KEY,
   type CustomizationInstallerOptions,
   type CustomizationResolveOptions,
   type CustomizationSkillInstaller,
-  type RegisterCustomizationSessionSkillOptions,
   type ResolveAssistantSkillOptions,
   type SkillBinding,
 };
@@ -136,6 +132,7 @@ export function registerGuiCustomizationRoutes(
 ): CustomizationSkillInstaller {
   registerProjectsSkill(router, options);
   registerRemoteConnectionsSkill(router, {
+    privateBinding: options.privateBinding,
     adapter: options.adapter,
     createClient: options.createClient,
     hostOrigin: options.hostOrigin,

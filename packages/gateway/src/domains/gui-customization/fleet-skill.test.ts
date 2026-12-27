@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Effect } from 'effect';
+import { GatewayRouter } from '../../core/router.ts';
+import { createYuriContactTools } from '../assistants/yuri-tools.ts';
+import { FLEET_SKILL_PATH, registerFleetSkill, type FleetSkillAdapter } from './fleet.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,10 +13,42 @@ import { startGatewayServer } from '../../server.ts';
 type GatewayServerHandle = Awaited<ReturnType<typeof startGatewayServer>>;
 
 const execFileAsync = promisify(execFile);
+const pixel = { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
+const gif = { mime: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' };
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+it('validates engine selection and binds the caller at both helper and assistant boundaries', async () => {
+  const delegate = vi.fn<FleetSkillAdapter['delegate']>(async () => ({ id: 'job' }));
+  const fleet = { delegate, listFleet: vi.fn(), fileOnHost: vi.fn(), execOnHost: vi.fn(), getStatus: vi.fn(), cancel: vi.fn() };
+  const router = registerFleetSkill(new GatewayRouter(), {
+    fleet, verifyCallerAuth: ctx => ctx.headers.has('x-test-auth'),
+    createClient: () => ({ session: { get: async () => null } }),
+  });
+  const helper = (engine: string, auth = true, images: unknown = [pixel]) => Effect.runPromise(router.handle(new Request(`http://127.0.0.1:1234${FLEET_SKILL_PATH}`, {
+    method: 'POST', headers: auth ? { 'x-test-auth': '1' } : {},
+    body: JSON.stringify({ sessionID: 'ses_parent', operation: 'delegate', input: { host: 'self', task: 'check', engine, images } }),
+  })));
+  expect((await helper('codex', false)).status).toBe(403);
+  expect((await helper('unknown')).status).toBe(400);
+  expect((await helper('codex', true, [{ ...pixel, path: '/outside' }])).status).toBe(400);
+  expect((await helper('codex')).status).toBe(200);
+  expect(delegate.mock.calls[0]?.slice(0, 2)).toEqual([{ host: 'self', task: 'check', engine: 'codex', images: [pixel] }, { parentKind: 'session', parentId: 'ses_parent' }]);
+  const tools = createYuriContactTools({ fleet, assistantID: 'a' });
+  const directory = { host: 'worker', directory: '/project' };
+  await tools.find(t => t.name === 'fleet_list')!.execute('list', directory);
+  expect(fleet.listFleet).toHaveBeenCalledWith(directory);
+  const tool = tools.find(t => t.name === 'remote_delegate')!;
+  const input = { ...directory, task: 'check', engine: 'acp-remote-only', model: 'provider/native-v1', images: [pixel] };
+  expect(await tool.execute('id', { ...input, images: [{ uri: 'file:///outside' }] })).toMatchObject({ isError: true });
+  expect(await tool.execute('id', { ...input, engine: 'unknown' })).toMatchObject({ isError: true });
+  expect(await tool.execute('id', { ...input, mode: 'assistant' })).toMatchObject({ isError: true });
+  expect(await tool.execute('id', input)).toMatchObject({ details: { id: 'job' } });
+  expect(delegate.mock.calls[1]?.slice(0, 2)).toEqual([input, expect.objectContaining({ parentKind: 'assistant', parentId: 'a' })]);
+  expect(delegate).toHaveBeenCalledTimes(2);
+});
 
 describe('Fleet end-to-end (Hub + Remote Gateway + staged fleet.mjs + anti-loop)', () => {
   const handles: GatewayServerHandle[] = [];
@@ -37,7 +73,13 @@ describe('Fleet end-to-end (Hub + Remote Gateway + staged fleet.mjs + anti-loop)
     // 1. Start a real Remote Gateway (runtime: 'ssh-remote', builtin OpenCode)
     const remote = await startGatewayServer({
       runtime: 'ssh-remote',
-      runtimeOptions: { turnExecutor: async turn => { await turn.emitText('verified remote result'); } },
+      runtimeOptions: { turnExecutor: async turn => {
+        if (turn.prompt.files?.length) {
+          turn.emitImage(pixel.mime, pixel.data);
+          if (turn.prompt.files.length === 2) return;
+        }
+        await turn.emitText('verified remote result');
+      } },
       opencodeMode: 'builtin',
       host: '127.0.0.1',
       port: 0,
@@ -205,6 +247,41 @@ describe('Fleet end-to-end (Hub + Remote Gateway + staged fleet.mjs + anti-loop)
     expect(delJson.delegation.remoteSessionId).toBeTruthy();
     expect(delJson.delegation.status).toBe('completed');
     expect(delJson.delegation.report?.reply).toBe('verified remote result');
+
+    const projectedFiles = async (session: string, id: string, role: string) => {
+      const message = await fetch(`${remoteOrigin}/api/session/${session}/message/${id}`);
+      expect(message.status).toBe(200);
+      const { info, parts } = await message.json();
+      expect(info).toMatchObject({ id, role });
+      return parts.filter((part: { type: string }) => part.type === 'file').map(({ url }: { url: string }) => {
+        const match = /^data:(image\/[^;]+);base64,(.+)$/.exec(url);
+        expect(match).toBeTruthy();
+        return { mime: match![1], bytes: Buffer.from(match![2]!, 'base64') };
+      });
+    };
+    const sendImages = async (images: typeof pixel[], delegationId?: string) => {
+      const response = await fetch(`${hubOrigin}/api/yuri/delegations`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ host: 'gpu-box', directory: remoteDir, prompt: 'inspect', wait: 'sync', images, delegationId }),
+      });
+      expect(response.status).toBe(200);
+      const { delegation } = await response.json();
+      for (const image of images) expect(JSON.stringify(delegation)).not.toContain(image.data);
+      expect(delegation.status).toBe('completed');
+      expect(await projectedFiles(delegation.remoteSessionId, delegation.remoteMessageId, 'user')).toEqual(
+        images.map(image => ({ mime: image.mime, bytes: Buffer.from(image.data, 'base64') })),
+      );
+      expect(delegation.report.artifactsUnavailable).toBeUndefined();
+      expect(delegation.report.artifacts).toEqual([{ messageID: delegation.report.messageID, fileIndex: 0, mime: pixel.mime }]);
+      const artifact = delegation.report.artifacts[0];
+      const files = await projectedFiles(delegation.remoteSessionId, artifact.messageID, 'assistant');
+      expect(files[artifact.fileIndex]).toEqual({ mime: pixel.mime, bytes: Buffer.from(pixel.data, 'base64') });
+      return delegation;
+    };
+    const first = await sendImages([pixel]);
+    const second = await sendImages([gif, pixel], first.id);
+    expect(second.remoteSessionId).toBe(first.remoteSessionId);
+    expect(second.report.messageID).not.toBe(first.report.messageID);
 
     // 8. Verify GET /api/yuri/delegations lists the persisted delegation
     const listRes = await fetch(`${hubOrigin}/api/yuri/delegations`);

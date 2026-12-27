@@ -1,17 +1,11 @@
-import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import fsSync from 'node:fs';
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { GatewayHttpError, GatewayNotFoundError, GatewayValidationError } from '../../core/errors.ts';
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { readBytes, route } from '../assistants/support.ts';
 import { localProjects, projectRoots, type LocalProject } from '../config/settings-store.ts';
 import {
   authorizeSkillRequest,
-  formatSessionSkillCommand,
   isBoundSkillCaller,
   normalizeLoopbackOrigin,
   parseSkillCaller,
@@ -19,12 +13,10 @@ import {
   type SkillAuthOptions,
   type SkillSessionClient,
 } from '../gui-customization/skill-caller.ts';
-import { readScheduledTaskSkillReference, YURI_SKILL_ID, type CustomizationSkillInstaller, type SkillBinding } from '../gui-customization/session-skill.ts';
+import { readScheduledTaskSkillReference } from '../gui-customization/session-skill.ts';
 import { summarizeScriptRun } from '../assistants/contact-tools.ts';
 import { ScriptRunnerError, type ScriptRunner } from '../scripts/contract.ts';
 import type { RunQuery, ScheduledTasksServiceShape } from './scheduled-tasks.ts';
-
-const execFileAsync = promisify(execFile);
 
 export const SCHEDULED_TASK_SKILL_PATH = '/api/yuri/session-skills/scheduled-task';
 export const SCHEDULED_TASKS_SKILL_PATH = '/api/yuri/session-skills/scheduled-tasks';
@@ -60,35 +52,8 @@ export interface ScheduledTaskProjectInfo {
 
 export interface ScheduledTaskSessionSkillOptions {
   readonly yuriDataDir: string;
-  /** Optional explicit directory containing `scheduled-task-client.mjs`. */
-  readonly sourceDir?: string;
-  /** Override node/bun executable path used when formatting helper commands. */
-  readonly executable?: string;
   /** Script runner getter for the `run-script` operation; absent or null answers 503. */
   readonly scriptRunner?: () => ScriptRunner | null;
-}
-
-export interface AttachScheduledTaskSessionOptions {
-  readonly hostOrigin: string;
-  readonly upstreamOrigin?: string;
-  readonly registrationFile?: string;
-  readonly tokenFile?: string;
-  /** Auth headers for local-gateway token mode; written to a `0600` file, never embedded in commands. */
-  readonly authHeaders?: Record<string, string>;
-  /** Override bridge endpoint path embedded in binding; defaults to `/api/yuri/session-skills/scheduled-tasks`. */
-  readonly endpointPath?: string;
-  /** Skip preflight execution of `check` (e.g., when attaching before listener accepts traffic in unit tests). */
-  readonly skipPreflight?: boolean;
-  readonly runClient?: (
-    file: string,
-    args: ReadonlyArray<string>,
-    options: Record<string, unknown>,
-  ) => Promise<{ stdout: string; stderr?: string }>;
-  /** Optional customization installer to also attach `yuri.customization` in the same admission step. */
-  readonly customizationSkill?: CustomizationSkillInstaller | null;
-  readonly hasRemoteConnections?: boolean;
-  readonly hasFleet?: boolean;
-  readonly fleetContextXml?: string | null;
 }
 
 export interface RegisterScheduledTaskSkillRoutesOptions extends SkillAuthOptions {
@@ -103,37 +68,6 @@ export interface RegisterScheduledTaskSkillRoutesOptions extends SkillAuthOption
   readonly readSettings?: () => Promise<Record<string, unknown>>;
   readonly validateDirectoryPath?: (directory: unknown) => Promise<{ readonly ok: boolean; readonly directory?: string }>;
   readonly isBlockedProviderId?: (providerID: string) => boolean;
-}
-
-function resolveAutomationAsset(filename: string, customSourceDir?: string): string {
-  const baseDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidates: string[] = [];
-  if (customSourceDir) {
-    candidates.push(path.join(customSourceDir, filename));
-  }
-  candidates.push(
-    path.resolve(baseDir, filename),
-    path.resolve(baseDir, 'session-skills', filename),
-    path.resolve(baseDir, '../session-skills', filename),
-    path.resolve(baseDir, 'automation', filename),
-    path.resolve(baseDir, '../automation', filename),
-    path.resolve(baseDir, '../domains/automation', filename),
-    path.resolve(baseDir, '..', filename),
-  );
-  for (const candidate of candidates) {
-    if (fsSync.existsSync(candidate)) return candidate;
-  }
-  throw new Error(`Shipped scheduled-task session skill asset not found: ${filename}`);
-}
-
-async function writeAtomicFile(target: string, content: string, mode = 0o600): Promise<void> {
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, content, { mode });
-    await rename(temporary, target);
-  } finally {
-    await rm(temporary, { force: true });
-  }
 }
 
 async function defaultValidateDirectory(directory: unknown): Promise<{ readonly ok: boolean; readonly directory?: string }> {
@@ -192,121 +126,11 @@ function mapServiceErrorStatus(error: unknown): { status: number; message: strin
   return null;
 }
 
-/**
- * Stages `scheduled-task-client.mjs` into `yuriDataDir/session-skills/<hash>/`,
- * provides `attachToSession(...)` for `POST /api/session` admission, and registers the
- * authenticated bridge routes on `GatewayRouter`.
- */
 export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSkillOptions) {
-  const { yuriDataDir, sourceDir, executable = process.execPath, scriptRunner } = options;
-  let resourcesPromise: Promise<{ readonly script: string; readonly skill: string }> | undefined;
+  const { scriptRunner } = options;
   /** Tracks session-created task ownership in-process so `list` surfaces `own: true`. */
   const sourceSessionByTask = new Map<string, string>();
   const taskKey = (projectId: string, taskId: string) => JSON.stringify([projectId, taskId]);
-
-  const prepareResources = (): Promise<{ readonly script: string; readonly skill: string }> => {
-    resourcesPromise ??= (async () => {
-      const [client, skill] = await Promise.all([
-        readFile(resolveAutomationAsset('scheduled-task-client.mjs', sourceDir), 'utf8'),
-        readScheduledTaskSkillReference(),
-      ]);
-      const hash = createHash('sha256').update(client).update(skill).digest('hex').slice(0, 16);
-      const directory = path.join(yuriDataDir, 'session-skills', hash);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const script = path.join(directory, 'scheduled-task.mjs');
-      await writeAtomicFile(script, client, 0o600);
-      return { script, skill };
-    })().catch((error) => {
-      resourcesPromise = undefined;
-      throw error;
-    });
-    return resourcesPromise;
-  };
-
-  /** Write a `0600` credential file so auth headers never enter command args or instructions. */
-  const ensureTokenFile = async (hostOrigin: string, authHeaders: Record<string, string>): Promise<string> => {
-    const normalized = normalizeLoopbackOrigin(hostOrigin);
-    if (!normalized) throw new Error('Invalid loopback hostOrigin for scheduled-task skill token file');
-    const entries = Object.entries(authHeaders).filter(
-      ([k, v]) => typeof k === 'string' && typeof v === 'string' && v.trim().length > 0,
-    );
-    if (entries.length === 0) throw new Error('Auth headers are empty');
-    const payload = JSON.stringify({ hostOrigin: normalized, headers: Object.fromEntries(entries) });
-    const hash = createHash('sha256').update(payload).digest('hex').slice(0, 16);
-    const dir = path.join(yuriDataDir, 'session-skills');
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const tokenFile = path.join(dir, `.scheduled-task-skill-auth-${hash}.json`);
-    await writeAtomicFile(tokenFile, payload, 0o600);
-    return tokenFile;
-  };
-
-  const attachToSession = async (
-    client: SkillSessionClient,
-    sessionID: string,
-    attachOptions: AttachScheduledTaskSessionOptions,
-  ) => {
-    const hostOrigin = normalizeLoopbackOrigin(attachOptions.hostOrigin);
-    if (!hostOrigin) throw new Error('Valid loopback hostOrigin is required');
-
-    let binding: SkillBinding;
-    if (attachOptions.registrationFile && attachOptions.upstreamOrigin) {
-      binding = {
-        hostOrigin,
-        upstreamOrigin: attachOptions.upstreamOrigin,
-        registrationFile: attachOptions.registrationFile,
-      };
-    } else if (attachOptions.tokenFile) {
-      binding = { hostOrigin, tokenFile: attachOptions.tokenFile };
-    } else if (attachOptions.authHeaders && Object.keys(attachOptions.authHeaders).length > 0) {
-      const tokenFile = await ensureTokenFile(hostOrigin, attachOptions.authHeaders);
-      binding = { hostOrigin, tokenFile };
-    } else {
-      throw new Error('Scheduled-task skill binding requires registrationFile, tokenFile, or authHeaders');
-    }
-
-    const { script } = await prepareResources();
-    const encoded = Buffer.from(
-      JSON.stringify({
-        ...binding,
-        sessionID,
-        ...(attachOptions.endpointPath ? { endpointPath: attachOptions.endpointPath } : {}),
-      }),
-    ).toString('base64url');
-
-    if (!attachOptions.skipPreflight) {
-      const runner = attachOptions.runClient ?? execFileAsync;
-      const checked = await runner(executable, [script, encoded, 'check'], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-        windowsHide: true,
-        timeout: 35_000,
-        maxBuffer: 64 * 1024,
-      });
-      const parsed = JSON.parse(checked.stdout) as { ready?: boolean };
-      if (parsed?.ready !== true) throw new Error('Skill preflight was not confirmed');
-    }
-
-    const put = client?.session?.instructions?.entry?.put;
-    if (typeof put !== 'function') {
-      throw new Error('OpenCode client does not support session.instructions.entry.put');
-    }
-
-    const describeCommand = formatSessionSkillCommand(executable, script, encoded, 'describe');
-    await put({
-      sessionID,
-      key: SCHEDULED_TASK_SKILL_KEY,
-      value: `For scheduled tasks, load skill({"id":"${YURI_SKILL_ID}"}) and read its scheduled-task reference.\nBound scheduled-task helper: ${describeCommand}`,
-    });
-
-    if (attachOptions.customizationSkill) {
-      await attachOptions.customizationSkill.injectSessionInstructions(client, sessionID, {
-        projectBinding: binding,
-        ...(attachOptions.hasRemoteConnections ? { remoteBinding: binding } : {}),
-        ...(attachOptions.hasFleet ? { fleetBinding: binding, fleetContextXml: attachOptions.fleetContextXml ?? null } : {}),
-      });
-    }
-
-    return { script, describeCommand, key: SCHEDULED_TASK_SKILL_KEY, binding };
-  };
 
   const registerRoutes = (router: GatewayRouter, routeOptions: RegisterScheduledTaskSkillRoutesOptions): GatewayRouter => {
     const {
@@ -368,10 +192,13 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
         if (caller.kind === 'session') {
           const expectedOrigin = resolveHostOrigin(ctx.request, hostOrigin);
           if (!expectedOrigin) return noStoreJson({ error: 'Session is not bound to this Host' }, 403);
-          session = (await client.session.get({ sessionID: caller.id })) ?? null;
+          session = (await client.session.get({ sessionID: caller.id }, { signal: ctx.request.signal })) ?? null;
           const yuri = (session?.metadata as Record<string, unknown> | undefined)?.yuri as Record<string, unknown> | undefined;
           const boundOrigin = (yuri?.scheduledTaskSkill as Record<string, unknown> | undefined)?.hostOrigin;
-          if (typeof boundOrigin !== 'string' || normalizeLoopbackOrigin(boundOrigin) !== expectedOrigin) {
+          const bound = yuri?.scheduledTaskSkill === undefined
+            ? session && await routeOptions.privateBinding?.(ctx.request, caller.id)
+            : typeof boundOrigin === 'string' && normalizeLoopbackOrigin(boundOrigin) === expectedOrigin;
+          if (!bound || ctx.request.signal.aborted) {
             return noStoreJson({ error: 'Session is not bound to this Host' }, 403);
           }
         } else if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin }))) {
@@ -389,7 +216,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
         const currentProject = directory ? await selectCurrentProject(projects, directory, validateDirectoryPath) : null;
 
         if (operation === 'describe') {
-          const { skill } = await prepareResources();
+          const skill = await readScheduledTaskSkillReference();
           return noStoreJson({
             skill,
             project: currentProject ? { id: currentProject.id, name: currentProject.name } : null,
@@ -632,9 +459,6 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
   };
 
   return {
-    prepareResources,
-    ensureTokenFile,
-    attachToSession,
     registerRoutes,
   };
 }

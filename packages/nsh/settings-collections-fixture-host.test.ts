@@ -38,9 +38,12 @@ test('own Host parses/dispatches with no URL globals and keeps exact method/quer
   const send = (path: string, method = 'GET', body?: unknown) => host.call('runtime.request', { path, method, ...(body === undefined ? {} : { body }) });
   expect(send('/api/location?location%5Bdirectory%5D=%2Ffixture%2Fproject').body.project.id).toBe('fixture-project');
   expect(send('/api/permission/saved?projectID=fixture-project').body.data).toHaveLength(1);
-  expect(send('/api/config/plugins/registry?specs=example-plugin%40latest&directory=%2Ffixture%2Fproject').body.results).toHaveLength(1);
-  expect(send('/api/plugin/check?location%5Bdirectory%5D=%2Ffixture%2Fproject', 'POST', {}).status).toBe(200);
+  expect(send('/api/config/plugins/registry?specs=example-plugin%40latest').body.results).toHaveLength(1);
+  expect(send('/api/plugin/check', 'POST', {}).status).toBe(200);
   for (const route of [
+    '/api/yuri/agent-plugins',
+    '/api/yuri/agent-plugins?directory=%2Ffixture%2Fproject',
+    '/api/config/plugins/registry?specs=example-plugin%40latest&directory=%2Ffixture%2Fproject',
     '/api/location?location%5Bdirectory%5D=%2Fother',
     '/api/location?directory=%2Ffixture%2Fproject',
     '/api/location?location%5Bdirectory%5D=%2Ffixture%2Fproject&location%5Bdirectory%5D=%2Fother',

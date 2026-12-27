@@ -31,6 +31,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test.each(['build', 'plan'])('switches OpenCode role to %s before applying its model and prompting', async (agent) => {
+  const calls: string[] = [];
+  const model = { id: 'chosen', providerID: 'provider', variant: 'high' };
+  nativeFetch.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    const body = await request.json();
+    calls.push(path);
+    if (path === '/api/session/ses_return/agent') {
+      expect(body).toEqual({ agent });
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/api/session/ses_return/model') {
+      expect(body).toEqual({ model });
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ data: { id: body.id, sessionID: 'ses_return' } });
+  });
+  await opencodeClient.sendMessage({ id: 'ses_return', text: 'continue', directory, agent, switchAgent: agent,
+    switchModel: model, providerID: model.providerID, modelID: model.id, variant: model.variant });
+  expect(calls).toEqual(['/api/session/ses_return/agent', '/api/session/ses_return/model', '/api/session/ses_return/prompt']);
+});
+
+test.each(['agent', 'model'])('does not prompt when the %s switch fails', async (failed) => {
+  const paths: string[] = [];
+  nativeFetch.mockImplementation(async (input: string | URL | Request) => {
+    const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+    paths.push(path);
+    if (path.endsWith(`/${failed}`)) return Response.json({ message: 'Rejected' }, { status: 400 });
+    return new Response(null, { status: 204 });
+  });
+  await expect(opencodeClient.sendMessage({ id: 'ses_failed', text: 'continue', directory, agent: 'build', switchAgent: 'build',
+    switchModel: { providerID: 'provider', id: 'chosen' }, providerID: 'provider', modelID: 'chosen' })).rejects.toThrow();
+  expect(paths).toEqual(failed === 'agent' ? ['/api/session/ses_failed/agent'] : ['/api/session/ses_failed/agent', '/api/session/ses_failed/model']);
+});
+
 test('a client created before desktop restore reads worktree agents from the current remote Host', async () => {
   configureRuntimeUrlResolver({ apiBaseUrl: 'https://remote.example' });
   expect(opencodeClient.getBaseUrl()).toBe('https://remote.example/api');

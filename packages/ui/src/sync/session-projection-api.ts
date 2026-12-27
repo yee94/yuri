@@ -11,6 +11,7 @@
 import type { FilePart, Message, Part, ToolPart } from '@/lib/opencode/v2-types'
 
 import { runtimeFetch } from "../lib/runtime-fetch"
+import { getImageMimeType, isImageFile } from "../lib/toolHelpers"
 import type { HostRuntimeEntry } from "@/lib/remote-projects/registry"
 import type { TranscriptTransportPage } from "./transcript-repository"
 import { mergeTranscriptOrder } from "./transcript-order"
@@ -281,6 +282,29 @@ function applyProjectedUserIdentity(info: Message, item: SessionProjectionRecord
   if (agent) info.agent = agent
 }
 
+function appendProjectionFiles(parts: Part[], sessionID: string, item: SessionProjectionRecord) {
+  if (!Array.isArray(item.files)) return
+  item.files.forEach((file: unknown, index: number) => {
+    if (!record(file)) return
+    const source = record(file.source) ? file.source : undefined
+    const uri = (source?.type === 'uri' ? asString(source.uri) : undefined) ?? asString(file.uri) ?? asString(file.url)
+    const filename = asString(file.name) ?? asString(file.filename)
+    const data = asString(file.data)
+    let mime = asString(file.mime)
+    if (!mime && uri?.startsWith('data:')) mime = /^data:([^;,]+)/i.exec(uri)?.[1]
+    if (!mime) {
+      const path = uri && !uri.startsWith('data:') ? uri.split(/[?#]/, 1)[0] : undefined
+      const image = path && isImageFile(path) ? path : filename && isImageFile(filename) ? filename : undefined
+      mime = image ? getImageMimeType(image) : 'application/octet-stream'
+    }
+    const part: FilePart = {
+      id: partID(item.id, 'file', index), sessionID, messageID: item.id, type: 'file', mime, filename,
+      url: uri ?? (data ? `data:${mime};base64,${data}` : ''),
+    }
+    parts.push(part)
+  })
+}
+
 function baseMessage(
   sessionID: string,
   item: SessionProjectionRecord,
@@ -331,27 +355,7 @@ export function normalizeSessionProjectionMessage(
     const parts: Part[] = []
     const text = asString(item.text)
     if (text) parts.push(textPart(sessionID, id, 0, text))
-    const files = item.files
-    if (Array.isArray(files)) {
-      files.forEach((file: unknown, index: number) => {
-        if (!record(file)) return
-        const mime = asString(file.mime) ?? "application/octet-stream"
-        const source = record(file.source) ? file.source : {}
-        const uri = source.type === "uri" ? asString(source.uri) : undefined
-        const data = asString(file.data)
-        const url = uri ? uri : data ? `data:${mime};base64,${data}` : ""
-        const part: FilePart = {
-          id: `${id}:file:${index}`,
-          sessionID,
-          messageID: id,
-          type: "file",
-          mime,
-          filename: asString(file.name),
-          url,
-        }
-        parts.push(part)
-      })
-    }
+    appendProjectionFiles(parts, sessionID, item)
     return { info, parts }
   }
 
@@ -427,6 +431,7 @@ export function normalizeSessionProjectionMessage(
         parts.push(toolPart(sessionID, id, entry))
       }
     }
+    appendProjectionFiles(parts, sessionID, item)
     return { info, parts }
   }
 

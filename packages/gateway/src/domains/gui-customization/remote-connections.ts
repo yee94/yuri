@@ -112,7 +112,7 @@ export function registerRemoteConnectionsSkill(
       }
 
       try {
-        if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin }))) {
+        if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin, privateBinding: options.privateBinding }))) {
           return noStoreJson({ error: 'Caller is not bound to this Host' }, 403);
         }
         if (operation === 'describe') {

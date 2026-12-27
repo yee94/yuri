@@ -1,4 +1,4 @@
-import { list, record, text, type Row } from './model';
+import { list, record, terminalName, text, type Row } from './model';
 import { getModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { orderModelVariants } from '../ui/src/lib/modelVariantOrder';
 import { buildModelSearchText, matchesModelSearch, scoreModelSearch } from '../ui/src/lib/search/modelSearch';
@@ -15,7 +15,25 @@ export function pickerPreferences(value: unknown): Row | undefined {
   return row.ok === false || row.success === false || ['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder'].some(k => row[k] !== undefined && !Array.isArray(row[k])) ? undefined : row;
 }
 export const modelRefs = (value: unknown): ModelRef[] => list(value).filter(r => text(r.providerID) && text(r.modelID)).map(r => ({ providerID: text(r.providerID), modelID: text(r.modelID), ...(text(r.variant) ? { variant: text(r.variant) } : {}) }));
-export const wireModelOf = (ref: ModelRef) => ({ providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) });
+export const wireModelOf = (ref: ModelRef) => ({ providerID: ref.providerID, id: ref.modelID, ...(ref.variant && !terminalName(ref.providerID) ? { variant: ref.variant } : {}) });
+
+export type TerminalGroup = { id: string; name: string; available: boolean; reason?: string; entries: PickerModel[] };
+export function terminalGroups(payload: unknown): TerminalGroup[] {
+  const data = record(payload).data;
+  if (!Array.isArray(data)) throw new Error('invalid-engine-catalog');
+  const groups: TerminalGroup[] = [];
+  for (const row of list(data)) {
+    const id = text(row.id), providerID = `yuri-cli-${id}`, name = text(row.name) || id;
+    if (!id || id === 'opencode' || groups.some(group => group.id === id)) continue;
+    const provider = { id: providerID, name };
+    const entries = row.available === true ? list(row.models).flatMap(model => {
+      const modelID = text(model.id);
+      return modelID ? [{ providerID, provider, modelID, model }] : [];
+    }) : [];
+    groups.push({ id, name, available: entries.length > 0, reason: text(row.reason), entries });
+  }
+  return groups;
+}
 export const variantHostID = (hostID: string, remote?: { hubId: string; hostId: string; instanceId: string }) => remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID;
 export const sameModel = (a: ModelRef, b: ModelRef) => a.providerID === b.providerID && a.modelID === b.modelID;
 export const modelKey = (entry: ModelRef) => JSON.stringify([entry.providerID, entry.modelID]);

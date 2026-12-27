@@ -10,6 +10,49 @@ file fallback uses the native local-machine capability, not that adapter flag,
 to offer system open. Remote Project files never use the client's local opener;
 Web, VS Code and mobile retain Save without local native file access.
 
+## Terminal and model selection
+
+`src/components/chat/TerminalModelPicker.tsx` exports the controlled React
+`TerminalModelPicker`. Mount it under `QueryClientProvider` and `I18nProvider`
+inside the selected project's Host boundary. Pass `directory`, `value` and
+`onChange`. The callback receives `{ providerID, modelID, providerName, name }`
+and the parent updates `value` after accepting the selection. The Agent menu
+switches terminals using the Host's `__default__` model or first listed model.
+Pass `terminalIcons` keyed by terminal ID for host artwork, `openCodeValue` to
+restore the last OpenCode model, and `agents`, `agent` and `onAgentChange` for
+OpenCode role selection. The parent retains role and variant state. The model
+menu loads and searches only the selected terminal's catalog. The Agent menu
+loads both catalogs independently and can retry a failed catalog. This component
+is currently mounted by its React test only.
+
+Use `service.openTerminalPicker({ directory, sessionID, initial })` on the selected
+Host service. Omit `sessionID` for a draft. `initial` carries the scoped OpenCode
+model, role and variant for a draft or a return from another terminal. A loaded
+session's model wins over the draft. `useTerminalModels` observes the same catalog
+through the project Host context. Only the catalog is shared across sessions.
+
+`groups` follows the Host's `/api/engines` order, including disabled entries and
+custom ACP terminals. OpenCode uses the original provider and model lists. A 404
+keeps only OpenCode. `focus(id)` browses a terminal, `models(query)` searches
+across groups and `choose(providerID, modelID, variant?)` stages the pair.
+`create()` materializes a draft. `apply()` switches an existing session immediately.
+`send({ text, files })` creates or switches as needed before sending. Use
+`returnToOpenCode()` to stage the previous OpenCode model. Queued prompts inherit
+the session selection at consumption.
+
+External model references use `yuri-cli-<terminal>` and the exact native model ID
+or `__default__`. OpenCode roles remain independent and never select a terminal.
+
+The shared command catalog suggests `/delegate codex review this change` and
+`/delegate claude-code,antigravity review this change`. The composer parser leaves
+these as ordinary prompts. `sendCommand` also routes `delegate` through the same
+prompt path, preserving attached images and leaving the primary agent unchanged.
+
+Built-in `message.updated` events carry a complete `properties.message` snapshot.
+The event reducer and history GET use the same projection for user and assistant
+files, including Host `uri`/`url` references, official `source.uri` and inline
+base64 responses. Legacy `properties.info` updates keep separately streamed parts.
+
 ## iOS keyboard and editing lifetimes
 
 `apps/MobileApp.tsx` treats Capacitor keyboard hide and iOS native IME

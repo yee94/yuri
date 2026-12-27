@@ -210,7 +210,7 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
       }
 
       try {
-        if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin }))) {
+        if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin, privateBinding: options.privateBinding }))) {
           return noStoreJson({ error: 'Caller is not bound to this Host' }, 403);
         }
 
@@ -255,7 +255,7 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
                 '{sessionID, directory?} session-level archive (archivedAt metadata); not the task-view 「归档」',
               'unarchive-session': '{sessionID, directory?}',
               'move-session':
-                '{projectId: exact local project/workspace ID from list, sessionID?: defaults to current bound session, directory?: optional absolute directory inside the target project} moves the session to the target Yuri project or multi-directory workspace (updates OpenCode directory when needed, binds metadata.yuri.workspaceId, and syncs workspace instructions)',
+                '{projectId: exact local project/workspace ID from list, sessionID?: defaults to current bound session, directory?: optional absolute directory inside the target project} moves the session to the target Yuri project or multi-directory workspace (updates OpenCode directory when needed, binds metadata.yuri.workspaceId and refreshes the session index)',
               'remote-hosts': '{}',
               'remote-host-projects':
                 '{target: {hubId,hostId,instanceId} from remote-hosts} lists existing projects and multi-path workspaces already registered on that remote Host (returns remoteProjectId, path, paths?, label?, alreadyAdded, hubProjectId?)',

@@ -10,6 +10,7 @@
  */
 
 import type { ModelRef, Session } from "@/lib/opencode/v2-types"
+import { terminalForProvider } from "@/lib/opencode/terminal-model"
 
 import { getAllSyncSessions, getDirectoryState, getSyncChildStores } from "./sync-refs"
 
@@ -81,10 +82,11 @@ export function readSessionModelVariant(session: Session | null | undefined): st
 }
 
 export function toOfficialModelRef(desired: DesiredSendSelection): OfficialModelRef {
-  const variant = normalizeSelectionVariant(desired.variant)
+  const providerID = desired.providerID.trim()
+  const variant = terminalForProvider(providerID) === 'opencode' ? normalizeSelectionVariant(desired.variant) : undefined
   return {
     id: desired.modelID.trim(),
-    providerID: desired.providerID.trim(),
+    providerID,
     ...(variant ? { variant } : {}),
   }
 }
@@ -102,16 +104,22 @@ export function resolveSendSelection(
   directory: string | undefined,
   desired: DesiredSendSelection,
 ): ResolvedSendSelection {
-  const providerID = trimKey(desired.providerID)
-  const modelID = trimKey(desired.modelID)
-  if (!providerID || !modelID) {
-    return {
-      agent: trimKey(desired.agent),
-    }
-  }
-
   const sessions = getDirectoryState(directory)?.session ?? getAllSyncSessions()
   const session = sessions.find((candidate) => candidate.id === sessionId)
+  return resolveSessionSelection(session, desired)
+}
+
+export function resolveSessionSelection(session: Session | undefined, desired: DesiredSendSelection): ResolvedSendSelection {
+  const providerID = trimKey(desired.providerID)
+  const modelID = trimKey(desired.modelID)
+  const sessionProviderId = readSessionModelProviderId(session)
+  const external = terminalForProvider(providerID ?? sessionProviderId) !== 'opencode'
+  const desiredAgent = external ? undefined : trimKey(desired.agent)
+  const sessionAgent = trimKey(session?.agent)
+  const agentChanged = Boolean(desiredAgent) && sessionAgent !== desiredAgent
+  if (!providerID || !modelID) {
+    return { agent: agentChanged ? desiredAgent : undefined }
+  }
 
   const desiredModel = toOfficialModelRef({
     providerID,
@@ -119,7 +127,6 @@ export function resolveSendSelection(
     variant: desired.variant,
   })
   const sessionModelId = readSessionModelId(session)
-  const sessionProviderId = readSessionModelProviderId(session)
   const sessionVariant = readSessionModelVariant(session)
   const desiredVariant = normalizeSelectionVariant(desiredModel.variant)
 
@@ -129,10 +136,6 @@ export function resolveSendSelection(
     || sessionProviderId !== desiredModel.providerID
     || sessionModelId !== desiredModel.id
     || sessionVariant !== desiredVariant
-
-  const desiredAgent = trimKey(desired.agent)
-  const sessionAgent = trimKey(session?.agent)
-  const agentChanged = Boolean(desiredAgent) && sessionAgent !== desiredAgent
 
   return {
     model: modelChanged ? desiredModel : undefined,

@@ -221,6 +221,19 @@ describe('built-in OpenCode runtime', () => {
     expect((await broken.call('GET', '/api/session')).status).toBe(502);
     expect((await broken.json('GET', '/api/instances/opencode%3Abuiltin/probe')).ready).toBe(false);
   });
+
+  it('preserves injected server roles and stores terminal model sessions locally', async () => {
+    const gateway = await setup({
+      bootstrap: () => Effect.succeed({ fetch: async request => {
+        if (new URL(request.url).pathname === '/api/agent') return Response.json({ data: [{ id: 'build' }] });
+        return new Response(null, { status: 404 });
+      } }),
+    });
+    expect((await gateway.json('GET', '/api/agent')).data).toEqual([{ id: 'build' }]);
+    const model = { providerID: 'yuri-cli-codex', id: '__default__' };
+    const { data } = await gateway.json('POST', '/api/session', { agent: 'build', model });
+    expect((await gateway.json('GET', `/api/session/${data.id}`)).data).toMatchObject({ agent: 'build', model });
+  });
 });
 
 describe('built-in OpenCode contract', () => {

@@ -62,7 +62,9 @@ import { registerScriptRoutes } from './domains/scripts/routes.ts';
 import { createScriptGenerator } from './domains/scripts/generate.ts';
 import { runImportSession } from './domains/gui-customization/projects-import.ts';
 import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
-import { localProjects } from './domains/config/settings-store.ts';
+import { localProjects, projectRoots } from './domains/config/settings-store.ts';
+import { createPrivateSkillPlugins } from './domains/gui-customization/private-skills.ts';
+import { canonicalPluginDirectory, privateEngines } from './plugins/agent-registry.ts';
 import type { RegisterRemoteProjectInput } from './domains/remote-hosts/service.ts';
 import { registerProjectOrderConsumer, type SessionMetaSummary } from './domains/workspace/project-order-consumer.ts';
 import {
@@ -88,7 +90,6 @@ import {
   type RemoteDelegationRecord,
   type RemoteDelegationService,
 } from './domains/remote-delegation/index.ts';
-import { installYuriOpenCodeSkill } from './domains/gui-customization/session-skill.ts';
 import { loadOrCreateSkillBridgeSecret } from './domains/gui-customization/skill-caller.ts';
 import { httpError } from './domains/auth/http.ts';
 import { isNetworkExposedBindHost } from './domains/auth/security.ts';
@@ -147,7 +148,6 @@ import {
   type YuriPluginHostOptions,
   type YuriPluginHostService,
 } from './plugins/plugin-host.ts';
-import { defaultConfigLocations } from './plugins/config-files.ts';
 import { isLoopbackHostname } from './runtime/drivers/opencode-shared-service.ts';
 import {
   makeRuntimeSupervisorLive,
@@ -1159,14 +1159,6 @@ export async function startGatewayServer(
     console.warn('[gateway] legacy migration skipped due to error:', errorMessage(err));
   });
 
-  const openCodeEndpoint = options.runtimeOptions?.sharedService?.endpointUrl ?? config.opencodeUrl;
-  if (config.runtime !== 'test' && process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test' && !config.devMode &&
-      (!openCodeEndpoint || URL.canParse(openCodeEndpoint) && isLoopbackHostname(new URL(openCodeEndpoint).hostname))) {
-    await installYuriOpenCodeSkill(path.join(defaultConfigLocations().configDir, 'skills')).catch((error) => {
-      console.warn('[gateway] could not install the Yuri skill for OpenCode:', errorMessage(error));
-    });
-  }
-
   // Hoisted mutable refs to avoid any TDZ or startup ordering hazards
   let activeListener: ActiveListener | null = null;
   let runtimeSupervisorRef: RuntimeSupervisorService | null = null;
@@ -1255,8 +1247,12 @@ export async function startGatewayServer(
   const eventBusLayer = CanonicalEventBusLive.pipe(Layer.provide(baseLayer));
   const coreLayer = Layer.mergeAll(baseLayer, eventBusLayer);
 
-  const supervisorLayer = makeRuntimeSupervisorLive(options.runtimeOptions).pipe(Layer.provide(coreLayer));
-  const pluginHostLayer = makeYuriPluginHostLive(options.pluginHostOptions).pipe(
+  const pluginProjects = async () => [config.opencodeWorkspaceDir, ...localProjects(await workspaceRegRef!.settings.read()).flatMap(projectRoots)];
+  const supervisorLayer = makeRuntimeSupervisorLive({ ...options.runtimeOptions, pluginProjects }).pipe(Layer.provide(coreLayer));
+  const pluginHostLayer = makeYuriPluginHostLive({
+    ...options.pluginHostOptions,
+    projectRoots: pluginProjects,
+  }).pipe(
     Layer.provide(Layer.mergeAll(coreLayer, supervisorLayer)),
   );
 
@@ -2468,6 +2464,12 @@ export async function startGatewayServer(
     acquireTask: (hostId, opts) => workspaceReg.remoteHosts.acquireTask(hostId, opts),
     runLocalExec: (input, signal) => runHostExec(input, signal),
     localOpenCodeClient: () => openCodeClient() as unknown as LocalOpenCodeClientLike,
+    localEngines: (directory, signal, engine) => {
+      const url = new URL('http://opencode.internal/api/engines');
+      if (directory) url.searchParams.set('directory', directory);
+      if (engine) url.searchParams.set('engine', engine);
+      return builtinFetch(url, { signal });
+    },
     isDelegatedSession: async (sessionID) => {
       const session = await openCodeClient().session.get({ sessionID });
       return Boolean((session.metadata?.yuri as { delegatedFrom?: unknown } | undefined)?.delegatedFrom);
@@ -2498,17 +2500,7 @@ export async function startGatewayServer(
   const fleetAdapter: FleetSkillAdapter & { readonly formatFleetContext: () => Promise<string> } = {
     listFleet: async (opts) => {
       if (opts?.host) {
-        const node = await workspaceReg.remoteHosts.resolveHostNode(opts.host);
-        if (node.annotations.agentAccess === 'off') {
-          throw Object.assign(new Error('Host is disabled for agent access'), { code: 'host_access_denied', status: 403 });
-        }
-        const lease = node.id === 'self' ? undefined : await workspaceReg.remoteHosts.acquireTask(node.id, { instanceId: node.instanceId });
-        try {
-          const catalog = await readFleetCatalog(lease ? makeRemoteTaskOpenCodeClient(lease) : openCodeClient(), node.annotations.defaultWorkdir);
-          return { host: node, models: [...catalog.keys()], defaultModel: node.annotations.defaultModel };
-        } finally {
-          lease?.release();
-        }
+        return remoteDelegation.listModels(opts.host, opts.directory);
       }
       const snapshot = await workspaceReg.remoteHosts.getFleet();
       return {
@@ -2522,7 +2514,7 @@ export async function startGatewayServer(
     fileOnHost: remoteDelegation.fileOnHost,
     delegate: async (input, caller, signal) => {
       let model = caller.model;
-      if (!model && input.model === undefined && !input.delegationId && input.mode !== 'assistant') {
+      if (!model && !input.engine && input.model === undefined && !input.delegationId && input.mode !== 'assistant') {
         if (caller.parentKind === 'session') {
           const parent = await openCodeClient().session.get({ sessionID: caller.parentId }, { signal });
           if (parent.model) model = { providerID: parent.model.providerID, modelID: parent.model.id, variant: parent.model.variant };
@@ -2536,6 +2528,8 @@ export async function startGatewayServer(
           host: input.host,
           prompt: input.task,
           mode: input.mode,
+          engine: input.engine,
+          images: input.images,
           directory: input.directory,
           title: input.title,
           model: input.model,
@@ -2564,8 +2558,7 @@ export async function startGatewayServer(
   };
   fleetAdapterRef = fleetAdapter;
 
-  // Register built-in Yuri Session-Skills (`gui-customization` + `scheduled-tasks`) so both
-  // Assistants and OpenCode sessions receive bound host API helper commands.
+  // Yuri owns its helper routes. Shared OpenCode sessions must never receive private bindings.
   const skillAuthOptions = {
     getAuthHeaders: getSkillAuthHeaders,
     getClientIp: resolveSkillClientIp,
@@ -2596,7 +2589,7 @@ export async function startGatewayServer(
     },
   });
 
-  customizationInstallerRef = registerGuiCustomizationRoutes(router, {
+  const guiSkillOptions: Parameters<typeof registerGuiCustomizationRoutes>[1] = {
     yuriDataDir: config.dataDir,
     ...skillAuthOptions,
     createClient: () => openCodeClient() as unknown as SkillSessionClient,
@@ -2609,13 +2602,14 @@ export async function startGatewayServer(
     fleet: fleetAdapter,
     onImported: () => services.sessions.index.publishChange(),
     ...projectRegistry,
-  });
+  };
+  customizationInstallerRef = registerGuiCustomizationRoutes(router, guiSkillOptions);
 
   const scheduledTaskSessionSkill = createScheduledTaskSessionSkill({
     yuriDataDir: config.dataDir,
     scriptRunner: () => scriptRunnerRef,
   });
-  scheduledTaskSessionSkill.registerRoutes(router, {
+  const scheduledSkillOptions: Parameters<typeof scheduledTaskSessionSkill.registerRoutes>[1] = {
     ...skillAuthOptions,
     scheduledTasks: services.assistants.scheduledTasks,
     createClient: () => openCodeClient() as unknown as SkillSessionClient,
@@ -2634,117 +2628,24 @@ export async function startGatewayServer(
         ...(Array.isArray(project.paths) ? { paths: project.paths } : {}),
       }));
     },
-  });
-
-  // Attach built-in Yuri session skills (`yuri.scheduled-task` + `yuri.customization`) to newly
-  // created OpenCode sessions on managed non-builtin runtimes without altering upstream semantics.
-  router.post(
-    '/api/session',
-    (ctx) =>
-      Effect.tryPromise({
-        try: async () => {
-          const hostOrigin = getLocalHostOrigin();
-          const isBuiltin = services.config.opencodeMode === 'builtin';
-          if (!hostOrigin || isBuiltin) {
-            return Effect.runPromise(
-              services.supervisor.handleRuntimeRequest(
-                services.supervisor.defaultInstanceId(),
-                ctx.request,
-                ctx.url.pathname,
-              ),
-            );
-          }
-
-          let forwardRequest = ctx.request;
-          let rawBodyText = '';
-          let isDelegatedSession = false;
-          try {
-            rawBodyText = await ctx.request.text();
-            const parsed = rawBodyText.trim() ? (JSON.parse(rawBodyText) as unknown) : {};
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              const rec = parsed as Record<string, unknown>;
-              const prevMeta =
-                rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)
-                  ? (rec.metadata as Record<string, unknown>)
-                  : {};
-              const prevYuri =
-                prevMeta.yuri && typeof prevMeta.yuri === 'object' && !Array.isArray(prevMeta.yuri)
-                  ? (prevMeta.yuri as Record<string, unknown>)
-                  : {};
-              isDelegatedSession = Boolean(prevYuri.delegatedFrom);
-              const enriched = {
-                ...rec,
-                metadata: {
-                  ...prevMeta,
-                  yuri: {
-                    ...prevYuri,
-                    scheduledTaskSkill: { hostOrigin },
-                  },
-                },
-              };
-              const headers = new Headers(ctx.request.headers);
-              headers.delete('content-length');
-              headers.set('content-type', 'application/json');
-              forwardRequest = new Request(ctx.request.url, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(enriched),
-              });
-            } else {
-              forwardRequest = new Request(ctx.request.url, {
-                method: 'POST',
-                headers: ctx.request.headers,
-                body: rawBodyText,
-              });
-            }
-          } catch {
-            forwardRequest = new Request(ctx.request.url, {
-              method: 'POST',
-              headers: ctx.request.headers,
-              body: rawBodyText,
-            });
-          }
-
-          const upstreamRes = await Effect.runPromise(
-            services.supervisor.handleRuntimeRequest(
-              services.supervisor.defaultInstanceId(),
-              forwardRequest,
-              ctx.url.pathname,
-            ),
-          );
-          if (upstreamRes.ok) {
-            try {
-              const cloned = upstreamRes.clone();
-              const created = (await cloned.json().catch(() => null)) as
-                | { id?: string; data?: { id?: string } }
-                | null;
-              const sessionId = created?.data?.id ?? created?.id;
-              if (typeof sessionId === 'string' && sessionId) {
-                const fleetContextXml = !isDelegatedSession
-                  ? await workspaceReg.remoteHosts.formatFleetContext().catch(() => null)
-                  : null;
-                await scheduledTaskSessionSkill
-                  .attachToSession(openCodeClient() as unknown as SkillSessionClient, sessionId, {
-                    hostOrigin,
-                    authHeaders: getSkillAuthHeaders(),
-                    customizationSkill: customizationInstallerRef,
-                    hasRemoteConnections: Boolean(options.remoteConnectionsAdapter),
-                    hasFleet: !isDelegatedSession,
-                    fleetContextXml,
-                    skipPreflight: true,
-                  })
-                  .catch(() => {});
-              }
-            } catch {
-              // Best-effort instruction attachment; never break upstream session creation.
-            }
-          }
-          return upstreamRes;
-        },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      }),
-    RouteTier.YURI_DOMAINS,
-  );
+  };
+  scheduledTaskSessionSkill.registerRoutes(router, scheduledSkillOptions);
+  const agentPlugins = services.supervisor.agentPlugins;
+  if (agentPlugins) {
+    const builtins = await createPrivateSkillPlugins({
+      instanceID: agentPlugins.instanceID, gui: guiSkillOptions, scheduled: scheduledSkillOptions,
+      scheduledSkill: scheduledTaskSessionSkill, engines: privateEngines,
+      isPrivateSessionBound: async scope => {
+        if (scope.instanceID !== agentPlugins.instanceID || scope.signal.aborted) return false;
+        const response = await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(scope.sessionID)}`, { signal: scope.signal });
+        if (!response.ok) return false;
+        const session = (await response.json() as { data?: { id?: string; parentID?: string; location?: { directory?: string } } }).data;
+        return session?.id === scope.sessionID && !session.parentID && !!session.location?.directory &&
+          canonicalPluginDirectory(session.location.directory) === scope.directory;
+      },
+    });
+    for (const plugin of builtins) agentPlugins.register(plugin, 'builtin');
+  }
 
   // Wire Smart Summary AI into automatic & manual session title refresh.
   const { titles } = services.sessions.metadata;
@@ -2903,6 +2804,7 @@ export async function startGatewayServer(
   let stopped = false;
 
   // Prime the session index from local project roots + bounded history backfill.
+  agentPlugins?.ready();
   // Normal runtime boots non-blocking after the HTTP listener is ready so cold-start TTI is never delayed;
   // explicit legacyMigrationSources tests await completion for deterministic assertions.
   if (config.runtime !== 'test' || options.legacyMigrationSources) {

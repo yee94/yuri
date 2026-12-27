@@ -32,9 +32,31 @@ function run(entry: string, hostSource: string, steps: readonly string[], platfo
 for (const [name, steps] of Object.entries(newSessionUIScenarios)) {
   test(`native new-session page: ${name} (isolated fake Host and Storage)`, () => {
     run(newSessionUIEntry, newSessionUIHost, ['await app.waitFor("id:new-session-fixture-open");',
-      ...steps.map(step => step === 'await app.longPress("id:new-session-agent");' ? holdAgent : step)], name === 'modelAgentVariant' ? 'android' : 'macos');
+      ...steps.map(step => step === 'await app.longPress("id:new-session-agent");' ? holdAgent : step)], ['modelAgentVariant', 'agentLongPressRelease', 'favoritePreservesSelection'].includes(name) ? 'android' : 'macos');
   }, 95_000);
 }
+
+test('Android remote project picks the Codex terminal default and sends delegation', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-remote-new-remote-project");',
+    'await app.press("id:projects-remote-new-remote-project");',
+    'await app.waitFor("id:new-session-composer");',
+    holdAgent,
+    'await app.waitFor("id:agent-terminal-codex");',
+    'await app.press("id:agent-terminal-codex");',
+    'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
+    'await app.press("id:new-session-model");',
+    'await app.waitFor("id:model-yuri-cli-codex-__default__");',
+    'await app.press("id:model-yuri-cli-codex-__default__");',
+    'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
+    'await app.waitFor("text:Codex");',
+    'await app.type("id:new-session-composer", "/delegate claude-code,antigravity inspect");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:complete");',
+    'await app.press("id:new-session-production-audit");',
+    'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0 remote codex delegation");',
+  ], 'android');
+}, 95_000);
 
 test('production remote project picks the target model and agent and sends the first message on that machine', () => {
   run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
@@ -47,6 +69,7 @@ test('production remote project picks the target model and agent and sends the f
     'expect(app.shows("text:Claude fixture")).toBe(false);',
     'await app.press("id:model-remote-remote-model >> nth=0");',
     'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
+    'await app.waitUntil(() => app.enabled("id:new-session-agent"));',
     holdAgent,
     'await app.waitFor("id:model-agent-plan");',
     'await app.press("id:model-agent-plan");',
@@ -56,7 +79,7 @@ test('production remote project picks the target model and agent and sends the f
     'await app.waitFor("text:complete");',
     'await app.press("id:new-session-production-audit");',
     'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0 remote prompt selected model and agent");',
-  ]);
+  ], 'android');
 }, 95_000);
 
 test('production remote project renders one paged session list across members and worktrees', () => {
@@ -73,16 +96,22 @@ test('production remote project renders one paged session list across members an
     'expect(app.texts().filter(text => text.startsWith("Flat session"))).toEqual(["Flat session linked", "Flat session primary", "Flat session member", "Flat session linked-older", "Flat session older"]);',
     'await app.press("id:projects-remote-fewer-remote-project");',
     'expect(app.shows(row("older"))).toBe(false);',
-    'const worktreeMenus = ["Worktrees", "empty-branch · empty-checkout", "Cancel"];',
-    'app.onDialog(dialog => { const action = worktreeMenus.shift(); expect(dialog.buttons).toContain(action); return action; });',
     'await app.press("id:projects-remote-menu-remote-project");',
-    'await app.waitUntil(() => worktreeMenus.length === 0);',
-    'app.onDialog(() => "/fixture/member-directory");',
+    'await app.waitFor("id:native-action-sheet-option-worktrees >> text:Worktrees");',
+    'await app.press("id:native-action-sheet-option-worktrees");',
+    'await app.waitFor("id:native-action-sheet-option-/linked/empty-checkout >> text:empty-branch · empty-checkout");',
+    'await app.press("id:native-action-sheet-option-/linked/empty-checkout");',
+    'await app.waitFor("text:empty-branch");',
+    'await app.waitFor("id:native-action-sheet-option-delete");',
+    'await app.press("id:native-action-sheet-close");',
+    'await app.waitFor("id:native-action-sheet", { state: "gone" });',
     'await app.press("id:projects-remote-new-remote-project");',
+    'await app.waitFor("id:native-action-sheet-option-/fixture/member-directory");',
+    'await app.press("id:native-action-sheet-option-/fixture/member-directory");',
     'await app.waitFor("id:new-session-composer");',
     'await app.waitFor("id:new-session-remote-host");',
     'expect(app.accessibility("id:new-session-project")?.name).toContain("/fixture/member-directory");',
-  ]);
+  ], 'android');
 }, 95_000);
 
 test('production projects and session switcher follow PC project ordering on the connected Hub', () => {
@@ -151,7 +180,7 @@ test('production new-session project picker adds a brand new project and switche
     'await app.waitFor("id:new-session-remote-host");',
     'await app.press("id:new-session-model");',
     'await app.waitFor("text:Remote model only");',
-  ]);
+  ], 'android');
 }, 95_000);
 
 test('production model picker writes the existing session selection to the target machine', () => {
@@ -186,7 +215,7 @@ test('production Projects opens a local new-session page without POST and Back/r
     'await app.press("id:new-session-production-audit");',
     'await app.waitUntil(() => app.texts().some(value => value === "audit:2 writes:0 creates:0 prompts:0"));',
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected new-session|Invalid session|Invalid worktree/);',
-  ]);
+  ], 'android');
 }, 95_000);
 
 test('wide iPad remote project rows hide the Expand subsessions button to match PC', () => {

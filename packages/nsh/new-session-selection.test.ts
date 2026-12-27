@@ -1,9 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('nsh', () => ({ batch: <T>(work: () => T) => work(), untracked: <T>(work: () => T) => work(), signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); } }));
-vi.mock('./runtime', () => ({ request: vi.fn(), query: (directory: string) => `directory=${encodeURIComponent(directory)}` }));
+vi.mock('./runtime', () => ({ request: vi.fn(), query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, field: string) => `/api/session/${id}/${field}` }));
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => vi.resetModules());
 describe('new-session local picker catalog', () => {
+  it('scopes dynamic terminal catalogs to the Host and directory and falls back on 404', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    const send = vi.fn(async () => ({ data: [{ id: 'opencode' }, { id: 'acp-team', name: 'Team ACP', available: true, models: [{ id: 'vendor/native/model', name: 'Team Pro' }] }, { id: 'pi', available: false }] }));
+    const owner = createNewSessionCatalog('/a b', () => true, send, 'host-A', true);
+    await Promise.all([owner.loadTerminals(), owner.loadTerminals()]);
+    expect(send.mock.calls).toEqual([['/api/engines?directory=%2Fa%20b']]);
+    expect(owner.terminals().map(group => group.id)).toEqual(['acp-team', 'pi']);
+    expect(owner.terminalLabel('yuri-cli-acp-team', 'vendor/native/model')).toBe('Team ACP · Team Pro');
+    expect(owner.terminals()[1]?.available).toBe(false);
+    expect(createNewSessionCatalog('/a b', () => true, send, 'host-B').terminals()).toEqual([]);
+    const old = createNewSessionCatalog('/a b', () => true, async () => { throw Object.assign(new Error('missing'), { status: 404 }); }, 'host-A');
+    await old.loadTerminals(); expect(old.terminals()).toEqual([]);
+  });
+  it('publishes late remote primary agents after the parallel model read even with no providers', async () => {
+    const { createNewSessionCatalog } = await import('./new-session-selection');
+    const agents = deferred<unknown>();
+    const send = vi.fn(async (path: string) => path.startsWith('/api/agent?') ? agents.promise : path.includes('/providers?') ? { schemaVersion: 1, providers: [] } : {});
+    const catalog = createNewSessionCatalog('/repo', () => true, send, 'remote-instance', true);
+    const pending = catalog.load('agent');
+    await catalog.load('model');
+    agents.resolve({ data: [{ name: 'plan', mode: 'primary' }] });
+    await pending;
+    expect(catalog.agents().map(row => row.name)).toEqual(['plan']);
+    expect(catalog.providersReady()).toBe(true);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
   it('closed/controller construction does no requests; model picker uses only catalog/settings GETs', async () => {
     const { createNewSessionCatalog } = await import('./new-session-selection');
     const send = vi.fn(async (path: string) => path.includes('/providers?') ? { schemaVersion: 1, providers: [{ id: 'p', models: {} }] } : { recentModels: [] });

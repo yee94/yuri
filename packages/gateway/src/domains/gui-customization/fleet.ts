@@ -1,5 +1,7 @@
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { readBytes, route } from '../assistants/support.ts';
+import { isDelegationEngine, type DelegationEngine } from '../remote-delegation/types.ts';
+import { maxDelegationBody, validImages, type InlineImage } from '../remote-delegation/images.ts';
 import { fileTools, validHostFile, type FileTool, type HostFileInput } from '../remote-hosts/host-files.ts';
 import {
   authorizeSkillRequest,
@@ -25,7 +27,7 @@ export interface FleetSkillCaller {
 
 export interface FleetSkillAdapter {
   readonly fileOnHost: (tool: FileTool, input: HostFileInput, caller: FleetSkillCaller, signal?: AbortSignal) => Promise<unknown>;
-  readonly listFleet: (options?: { readonly host?: string }) => Promise<unknown>;
+  readonly listFleet: (options?: { readonly host?: string; readonly directory?: string }) => Promise<unknown>;
   readonly execOnHost: (
     input: {
       readonly host: string;
@@ -42,6 +44,8 @@ export interface FleetSkillAdapter {
       readonly host: string;
       readonly task: string;
       readonly mode?: 'coding-agent' | 'assistant';
+      readonly engine?: DelegationEngine;
+      readonly images?: readonly InlineImage[];
       readonly directory?: string;
       readonly title?: string;
       readonly model?: string | { readonly providerID: string; readonly modelID: string; readonly variant?: string };
@@ -90,7 +94,8 @@ function validInput(operation: string, input: unknown): boolean {
   if (tool) return validHostFile(tool, input);
 
   if (operation === 'fleet-list') {
-    const allowed = ['host'];
+    const allowed = ['host', 'directory'];
+    if (rec.directory !== undefined && (!rec.host || !isNonEmptyString(rec.directory, 4096))) return false;
     if (Object.keys(rec).some((k) => !allowed.includes(k))) return false;
     if (rec.host !== undefined && !isNonEmptyString(rec.host, 256)) return false;
     return true;
@@ -108,7 +113,9 @@ function validInput(operation: string, input: unknown): boolean {
   }
 
   if (operation === 'delegate') {
-    const allowed = ['host', 'task', 'mode', 'directory', 'title', 'model', 'assistantId', 'wait', 'delegationId', 'launchKey'];
+    const allowed = ['host', 'task', 'mode', 'engine', 'images', 'directory', 'title', 'model', 'assistantId', 'wait', 'delegationId', 'launchKey'];
+    if (rec.images !== undefined && !validImages(rec.images)) return false;
+    if (rec.engine !== undefined && (!isDelegationEngine(rec.engine) || rec.mode === 'assistant')) return false;
     if (Object.keys(rec).some((k) => !allowed.includes(k))) return false;
     if (!isNonEmptyString(rec.host, 256)) return false;
     if (!isNonEmptyString(rec.task, 32_000)) return false;
@@ -121,7 +128,7 @@ function validInput(operation: string, input: unknown): boolean {
     if (rec.launchKey !== undefined && !isNonEmptyString(rec.launchKey, 256)) return false;
     if (rec.model !== undefined) {
       if (typeof rec.model === 'string') {
-        if (!isNonEmptyString(rec.model, 256)) return false;
+        if (!isNonEmptyString(rec.model, 512)) return false;
       } else if (rec.model && typeof rec.model === 'object' && !Array.isArray(rec.model)) {
         const m = rec.model as Record<string, unknown>;
         if (!isNonEmptyString(m.providerID, 256) || !isNonEmptyString(m.modelID, 256)) return false;
@@ -182,7 +189,7 @@ export function registerFleetSkill(
 
       let rawBytes: Uint8Array;
       try {
-        rawBytes = await readBytes(ctx.request, MAX_BODY_BYTES);
+        rawBytes = await readBytes(ctx.request, maxDelegationBody);
       } catch {
         return noStoreJson({ code: 'payload_too_large', error: 'Request payload too large' }, 413);
       }
@@ -202,6 +209,9 @@ export function registerFleetSkill(
       const operation = typeof body.operation === 'string' ? body.operation : '';
       const input = (body.input === undefined ? {} : body.input) as Record<string, unknown>;
       const caller = parseSkillCaller(body);
+      if (rawBytes.length > MAX_BODY_BYTES && (operation !== 'delegate' || !Array.isArray(input?.images) || !input.images.length)) {
+        return noStoreJson({ code: 'payload_too_large', error: 'Fleet request too large' }, 413);
+      }
 
       if (!caller || !ALL_OPERATIONS.has(operation) || !validInput(operation, input)) {
         return noStoreJson({ code: 'invalid_input', error: 'Invalid fleet input' }, 400);
@@ -221,24 +231,25 @@ export function registerFleetSkill(
           return noStoreJson({
             supported: true,
             inputs: {
-              'fleet-list': '{host?: hostId|alias|name} lists visible machines. Specify host to discover its connected models and defaultModel override.',
+              'fleet-list': '{host?: hostId|alias|name, directory?: absolutePath} lists machines. Specify host to discover its terminals, availability, models and defaultModel in the target directory.',
               'host-read': '{host,path,cwd?,offset?,limit?} read text, 1-based lines',
               'host-write': '{host,path,cwd?,content} create or replace a UTF-8 file',
               'host-edit': '{host,path,cwd?,edits:[{oldText,newText}]} replace unique non-overlapping text',
               'host-grep': '{host,path,cwd?,pattern,include?,literal?,ignoreCase?} search by regex or literal and return matching lines',
               'host-exec': '{host: hostId|alias|name, command: string, cwd?: absolutePath, timeoutMs?: number} runs a non-interactive shell command on a machine with agentAccess="full"',
-              delegate: '{host: hostId|alias|name, task: string, mode?: "coding-agent"|"assistant", directory?: absolutePath, title?: string, model?: string|{providerID,modelID,variant?}, wait?: "async"|"sync", delegationId?: string, launchKey?: string} spawns or continues a remote subagent/A2A task; async returns immediately and wakes this session with the final report',
+              delegate: '{host: hostId|alias|name, task: string, mode?: "coding-agent"|"assistant", engine?: terminalId, images?: {mime,data}[], directory?: absolutePath, title?: string, model?: string|{providerID,modelID,variant?}, wait?: "async"|"sync", delegationId?: string, launchKey?: string} starts or continues a task. Select a terminal from fleet-list and pass its exact model ID or omit model for the CLI default. Images require caller-supplied Base64 (8 images, 8 MiB total).',
               'delegation-status': '{delegationId?: string, limit?: number} checks status and report of one delegation or lists recent delegations for this caller',
               'delegation-cancel': '{delegationId: string} requests cancellation of a running remote delegation',
             },
             completion:
-              'Use the returned id as delegationId. Async wakes the parent on a pending request, failure or completion. Sync returns on a block, timeout or completion. A coding agent inherits the parent model unless a host override is set. On mismatch use details.suggestions to select an explicit model and a fresh launchKey.',
+              'Use the returned id as delegationId. Async wakes the parent on a pending request, failure or completion. Sync returns on a block, timeout or completion. Without engine, a coding agent inherits the parent model unless a host override is set. On model mismatch use details.suggestions to select an explicit model and a fresh launchKey.',
           });
         }
 
         if (operation === 'fleet-list') {
           const data = await fleet.listFleet({
             ...(typeof input.host === 'string' ? { host: input.host } : {}),
+            ...(typeof input.directory === 'string' ? { directory: input.directory } : {}),
           });
           return noStoreJson(data);
         }
@@ -265,6 +276,8 @@ export function registerFleetSkill(
             {
               host: String(input.host),
               task: String(input.task),
+              ...(isDelegationEngine(input.engine) ? { engine: input.engine } : {}),
+              ...(input.images !== undefined ? { images: input.images as readonly InlineImage[] } : {}),
               ...(input.mode === 'coding-agent' || input.mode === 'assistant' ? { mode: input.mode } : {}),
               ...(typeof input.directory === 'string' ? { directory: input.directory } : {}),
               ...(typeof input.title === 'string' ? { title: input.title } : {}),

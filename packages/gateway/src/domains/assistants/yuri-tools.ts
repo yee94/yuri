@@ -1,5 +1,7 @@
 import { runRemoteProjectOperation, validRemoteProjectInput } from '../gui-customization/projects-remote.ts';
 import { fileTools, validHostFile } from '../remote-hosts/host-files.ts';
+import { isDelegationEngine } from '../remote-delegation/types.ts';
+import { imageMimes, maxImages, validImages } from '../remote-delegation/images.ts';
 import type { ContactToolDefinition, ContactToolGroup } from './harness-types.ts';
 import { executionTargetSchema } from './assign.ts';
 import { TOOL_DOMAINS } from './progressive-tools.ts';
@@ -62,14 +64,19 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
           type: 'object',
           additionalProperties: false,
           properties: {
-            host: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional hostId, alias, or exact name to filter.' },
+            host: { type: 'string', minLength: 1, maxLength: 256, description: 'Host ID, alias or exact name to discover its available terminals and models.' },
+            directory: { type: 'string', minLength: 1, maxLength: 4096, description: 'Target directory for the specified host.' },
           },
         },
         execute: async (_id: Loose, params: Loose, signal: Loose) => {
           signal?.throwIfAborted();
           try {
+            if (params?.directory !== undefined && (typeof params.host !== 'string' || !params.host.trim() || typeof params.directory !== 'string' || !params.directory.trim())) {
+              return result({ error: 'validation_error', message: 'Specify a host and target directory.' }, true);
+            }
             const data = await fleet.listFleet({
               ...(typeof params?.host === 'string' && params.host.trim() ? { host: params.host.trim() } : {}),
+              ...(params?.directory !== undefined ? { directory: params.directory } : {}),
             });
             return result(data);
           } catch (error: Loose) {
@@ -128,9 +135,14 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
             host: { type: 'string', minLength: 1, maxLength: 256, description: 'Target machine: "self", hostId, alias, or exact name.' },
             task: { type: 'string', minLength: 1, maxLength: 32000, description: 'Clear task prompt and expected report for the remote agent.' },
             mode: { type: 'string', enum: ['coding-agent', 'assistant'], description: 'Target runtime mode. Defaults to "coding-agent".' },
+            engine: { type: 'string', description: 'Coding-agent only. Choose an available terminal ID from fleet_list for this host and directory, including configured acp-* IDs. Omit model for the CLI default.' },
+            images: { type: 'array', maxItems: maxImages, description: 'Explicit caller-supplied Base64 images only, 8 MiB total. No paths or URLs.',
+              items: { type: 'object', additionalProperties: false, required: ['mime', 'data'], properties: {
+                mime: { type: 'string', enum: [...imageMimes] }, data: { type: 'string', minLength: 1 },
+              } } },
             directory: { type: 'string', minLength: 1, maxLength: 4096, description: 'Optional absolute working directory on the target machine.' },
             title: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional title for the remote session.' },
-            model: { type: 'string', minLength: 1, maxLength: 256, description: 'Coding agent inherits your model unless a host default is configured. To retry an unavailable model choose a suggested provider/model explicitly with a new launchKey.' },
+            model: { type: 'string', minLength: 1, maxLength: 512, description: 'Use the full model key from fleet_list or, with a CLI engine, its exact native model ID including any prefix. Omit both to inherit host default or parent model.' },
             assistantId: { type: 'string', minLength: 1, maxLength: 256 },
             wait: { type: 'string', enum: ['async', 'sync'], description: '"async" (default) returns immediately and reports back on completion; "sync" waits for completion in this tool call.' },
             delegationId: { type: 'string', minLength: 1, maxLength: 256, description: 'Existing delegationId to continue the same remote subagent session.' },
@@ -142,11 +154,19 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
           if (typeof params?.host !== 'string' || !params.host.trim() || typeof params?.task !== 'string' || !params.task.trim()) {
             return result({ error: 'validation_error', message: 'host and task are required.' }, true);
           }
+          if (params.engine !== undefined && (!isDelegationEngine(params.engine) || params.mode === 'assistant')) {
+            return result({ error: 'validation_error', message: 'Invalid coding-agent engine.' }, true);
+          }
+          if (params.images !== undefined && !validImages(params.images)) {
+            return result({ error: 'validation_error', message: 'Invalid inline images.' }, true);
+          }
           try {
             const data = await fleet.delegate(
               {
                 host: params.host.trim(),
                 task: params.task,
+                ...(params.engine !== undefined ? { engine: params.engine } : {}),
+                ...(params.images !== undefined ? { images: params.images } : {}),
                 ...(params.assistantId ? { assistantId: params.assistantId } : {}),
                 ...(params.mode === 'coding-agent' || params.mode === 'assistant' ? { mode: params.mode } : {}),
                 ...(typeof params.directory === 'string' && params.directory.trim() ? { directory: params.directory.trim() } : {}),

@@ -46,22 +46,35 @@ Use `host-exec` for lightweight, non-interactive checks or commands on machines 
 
 ## 3. Remote Subagent / A2A delegation (`delegate`)
 
-Use `delegate` when the task needs independent reasoning, multi-step editing, debugging, or long-running work on another machine.
+Use `delegate` for independent reasoning, multi-step editing, debugging, or long-running work on `self` or a connected machine.
 
 ```json
 {
   "host": "cpp-dev",
   "task": "Inspect the build failure in /workspace/svrkit and report the root cause and fix.",
   "mode": "coding-agent",
+  "engine": "codex",
   "directory": "/workspace/svrkit",
   "wait": "async"
 }
 ```
 
-For a new coding agent, omit `model` to inherit the parent model and variant. A configured host `defaultModel` overrides inheritance. Pass `model` as `providerID/modelID` or `{providerID, modelID, variant?}` for an explicit choice. Use `fleet-list` with `host` to see the target catalog. On `delegation_model_unavailable` or `delegation_model_required`, inspect `details.suggestions`, choose a suitable model on the Hub and re-delegate with a fresh `launchKey`. No automatic substitution occurs. A follow-up retains the worker's model unless explicitly changed. A named assistant uses its own configured model.
+Run `fleet-list` with `{"host":"cpp-dev","directory":"/workspace/svrkit"}` to discover the target's terminals and models. Use the same host and directory for delegation. Choose an entry from `engines` with `available: true`. Host-configured `acp-*` terminals can differ across machines. If a requested terminal is missing or unavailable, report that to the user. Older Hosts may expose only OpenCode models.
+
+For a CLI, pass `engine` and its exact native `model` ID, including any provider prefix. Omit `model` for the terminal's `__default__` entry. You can also pass a full key from `models`, such as `yuri-cli-codex/__default__`, without `engine`. CLI models take no variant. OpenCode roles remain independent of terminal selection.
+
+Retry a lost launch with the same host, model selection and `launchKey`. To continue a session, pass `delegationId` and omit `engine` and `model`. To switch terminals, supply the full target model key. To return to OpenCode, supply its original `providerID/modelID`. If the target cannot confirm the selection, check its gateway version and catalog before retrying.
+
+With both `engine` and `model` omitted, a new coding agent uses the host's `defaultModel` or inherits the parent model. For an explicit OpenCode selection, pass `providerID/modelID` or `{providerID, modelID, variant?}`. On `delegation_model_unavailable` or `delegation_model_required`, check `details.suggestions` against the requested terminal and retry with a fresh `launchKey`.
+
+### Image input and output
+
+For a new task or a follow-up, pass `images` as an array of `{ "mime": "image/png", "data": "<raw Base64>" }`. Only send images explicitly supplied for this delegation. Use PNG, JPEG, GIF or WebP, at most 8 images and 8 MiB total decoded per turn. Keep paths, URLs and data URI prefixes out of `images`. A follow-up sends only its own attachments. Retry a lost request with the same images and `launchKey`.
+
+Check `report.artifacts` even when `report.reply` is empty. For asynchronous work, call `delegation-status` with the returned `delegationId`. Use the record's `hostId` and pinned `target` to locate the output. For a coding session, read `/api/session/{remoteSessionId}/message/{messageID}` on that Host and select the zero-based `fileIndex` among `parts` of type `file`. For an assistant, use `remoteAssistantId`, `messageID` and `attachmentID` on the same Host. A true `report.artifactsUnavailable` means the message lookup failed. Check the target session before concluding that no image was returned.
 
 Key options:
-- `mode`: `"coding-agent"` (default, creates/continues an OpenCode session on the target machine) or `"assistant"` (messages the target machine's Yuri Assistant).
+- `mode` defaults to `"coding-agent"` and creates or continues a session on the target machine. Use `"assistant"` to message the target machine's Yuri Assistant and omit `engine` and `model`.
 - `directory`: optional absolute directory on the target machine. If omitted, falls back to the machine's `defaultWorkdir`, first registered remote project, or its home directory.
 - `wait`:
   - `"async"` returns a record with `id`, `status` and `remoteSessionId`. Use `id` as `delegationId`. The Hub wakes this session on completion, failure and new pending requests detected by native wait.

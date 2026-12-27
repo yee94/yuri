@@ -63,6 +63,8 @@ const bridgeBuild = Bun.spawnSync(
 );
 if (!bridgeBuild.success) process.exit(1);
 
+fs.copyFileSync(path.join(gatewayDir, 'src/plugins/agent-mcp-stdio.mjs'), path.join(outDir, 'agent-mcp-stdio.mjs'));
+
 // Copy built-in Yuri skill assets (`yuri` + `change-yuri`) into dist-gateway/.
 for (const subdir of ['skill', 'gui-skill']) {
   const skillSrcDir = path.join(gatewayDir, 'src/domains/gui-customization', subdir);

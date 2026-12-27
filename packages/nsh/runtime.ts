@@ -33,6 +33,7 @@ const unwrapRaw = (raw: (path: string, method?: string, body?: unknown) => Promi
 const COALESCEABLE_READ_PREFIXES = [
   '/api/config/catalog/providers',
   '/api/agent',
+  '/api/engines',
   '/api/session/active',
   '/api/config/settings',
   '/api/git/status',

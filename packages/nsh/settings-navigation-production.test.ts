@@ -80,7 +80,8 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     // Recent searches have their own store contract (search-recents.test.ts); keep this wire file-search only.
     './search-recents': { recentSearches: { items: () => [], refresh: async () => {}, record: async () => {}, remove: async () => {}, clear: async () => {} } },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
-    './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+    './android-glass/fusion': { createGlassFusion: () => ({ available: () => false, fill: () => null }), GlassFusionPlate: 'GlassFusionPlate' },
+    './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}), androidGlass: () => false },
     './mobile-press-motion': { mobilePressClass: () => '' },
     // Settings search never enables remote project results; the inert list keeps the local-only path under test.
     './projects-remote-list': { createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }) },

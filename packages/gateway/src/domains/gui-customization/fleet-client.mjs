@@ -75,12 +75,14 @@ async function main() {
 
     let input = {};
     if (operation !== 'describe') {
-      const maxBytes = 64 * 1024;
+      const maxBytes = operation === 'delegate' ? 12 * 1024 * 1024 : 64 * 1024;
       process.stdin.setEncoding('utf8');
       let text = '';
+      let received = 0;
       for await (const chunk of process.stdin) {
+        received += Buffer.byteLength(chunk);
+        if (received > maxBytes) throw new Error();
         text += chunk;
-        if (Buffer.byteLength(text) > maxBytes) throw new Error();
       }
       input = text.trim() ? JSON.parse(text) : {};
     }

@@ -1,6 +1,13 @@
 import type { GatewayRouter, RouteTier } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import type { FileTool, HostFileInput } from '../remote-hosts/host-files.ts';
+import { isEngine, type Engine } from '../../runtime/agent-turn.ts';
+import type { ImageArtifact, InlineImage } from './images.ts';
+
+export type DelegationEngine = 'opencode' | Engine;
+// A remote Host can advertise ACP terminals that are absent from the Hub's launch configuration.
+export const isDelegationEngine = (value: unknown): value is DelegationEngine => typeof value === 'string' &&
+  (value === 'opencode' || isEngine(value) || /^acp-[a-z][a-z0-9-]{0,47}$/.test(value));
 
 export type DelegationMode = 'coding-agent' | 'assistant';
 export type DelegationStatus = 'pending' | 'running' | 'waiting_input' | 'completed' | 'failed' | 'cancelled';
@@ -10,6 +17,8 @@ export type DelegationWaitMode = 'async' | 'sync';
 export const TERMINAL_DELEGATION_STATUSES: ReadonlyArray<DelegationStatus> = ['completed', 'failed', 'cancelled'];
 
 export interface DelegationReport {
+  readonly artifacts?: readonly ImageArtifact[];
+  readonly artifactsUnavailable?: boolean;
   readonly pendingRequest?: import('../remote-hosts/session-wait.ts').SessionWaitPendingRequest;
   readonly reply: string;
   readonly messageID?: string;
@@ -35,6 +44,7 @@ export interface RemoteDelegationRecord {
   readonly hostAlias?: string;
   readonly target?: RemoteDelegationTarget;
   readonly mode: DelegationMode;
+  readonly engine?: DelegationEngine;
   readonly directory?: string;
   readonly remoteSessionId?: string;
   readonly remoteAssistantId?: string;
@@ -60,10 +70,12 @@ export interface DelegationCaller {
 }
 
 export interface DelegateInput {
+  readonly images?: readonly InlineImage[];
   /** Host reference: `self`, a saved hostId, an alias or a name. Optional for follow-ups (`delegationId`). */
   readonly host?: string;
   readonly prompt: string;
   readonly mode?: DelegationMode;
+  readonly engine?: DelegationEngine;
   /** `async` (default) wakes the parent on settle; `sync` blocks until the delegation settles. */
   readonly wait?: DelegationWaitMode;
   readonly directory?: string;
@@ -166,6 +178,8 @@ type AnyAsyncFn = (...args: any[]) => Promise<any>;
 /** OpenCode v2 SDK subset used for `host === 'self'` delegation. */
 export interface LocalOpenCodeClientLike {
   readonly session: {
+    readonly message?: { readonly get: AnyAsyncFn };
+    readonly get?: AnyAsyncFn;
     readonly create: AnyAsyncFn;
     readonly prompt: AnyAsyncFn;
     readonly switchModel?: AnyAsyncFn;
@@ -185,6 +199,7 @@ export interface RemoteDelegationEvent {
 }
 
 export interface RemoteDelegationPorts {
+  readonly localEngines?: (directory?: string, signal?: AbortSignal, engine?: Engine) => Promise<unknown>;
   readonly observeSession?: (lease: RemoteTaskLeaseLike | undefined, sessionID: string, since: string | undefined, signal: AbortSignal) => Promise<import('../remote-hosts/session-wait.ts').SessionWaitSnapshot>;
   readonly catalog: (lease?: RemoteTaskLeaseLike, directory?: string, signal?: AbortSignal) => Promise<import('./models.ts').FleetCatalog>;
   readonly onWaitingInput?: (record: RemoteDelegationRecord) => Promise<void>;
@@ -211,6 +226,13 @@ export interface RemoteDelegationPorts {
 }
 
 export interface RemoteDelegationService {
+  listModels(host: string, directory?: string, signal?: AbortSignal): Promise<{
+    host: FleetHostNodeLike;
+    models: string[];
+    defaultModel?: string;
+    engines: import('./models.ts').FleetEngine[];
+    openCodeCatalogUnavailable?: boolean;
+  }>;
   delegate(input: DelegateInput, caller: DelegationCaller, signal?: AbortSignal): Promise<RemoteDelegationRecord>;
   execOnHost(input: HostExecRequestInput, caller: DelegationCaller, signal?: AbortSignal): Promise<HostExecResultLike>;
   fileOnHost(tool: FileTool, input: HostFileInput, caller: DelegationCaller, signal?: AbortSignal): Promise<unknown>;

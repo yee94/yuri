@@ -22,12 +22,21 @@ import type {
   RuntimeSessionHandle,
 } from '../core/types.ts';
 import { AcpRuntimeDriver, type AcpDriverOptions } from './drivers/acp.ts';
-import type { BuiltinCatalog, BuiltinHistoryReader, TurnExecutor } from './drivers/builtin-engine.ts';
+import { createBuiltinEngine, type BuiltinCatalog, type BuiltinHistoryReader, type TurnExecutor } from './drivers/builtin-engine.ts';
+import { routeLocalEngines } from './engine-routing.ts';
+import { createEngineCatalog } from './engine-catalog.ts';
+import { makeEngineExecutor, skillIDs } from './engine-executor.ts';
+import { modelEngine } from './agent-turn.ts';
+import { AgentRegistry, privateEngines } from '../plugins/agent-registry.ts';
+import { privateEngineAvailable } from '../plugins/agent-availability.ts';
+import type { BuiltinEngineOptions } from './drivers/builtin-engine.ts';
+import { createServiceTurns } from './drivers/service-turn.ts';
 import { BUILTIN_INSTANCE_ID, OpenCodeBuiltinDriver, type BuiltinServerBootstrap } from './drivers/opencode-builtin.ts';
 import { createLocalOpenCodeCatalog, createOpenCodeHistoryReader } from './drivers/opencode-local-state.ts';
 import { OpenCodeRemoteDriver, remoteEndpoint } from './drivers/opencode-remote.ts';
 import {
   OpenCodeSharedServiceDriver,
+  normalizeServiceEndpoint,
   SHARED_SERVICE_INSTANCE_ID,
   type OpenCodeSharedServiceDriverOptions,
   type SharedServiceEndpointInfo,
@@ -51,6 +60,7 @@ export interface RegisterInstanceInput {
 }
 
 export interface RuntimeSupervisorService {
+  readonly agentPlugins?: AgentRegistry;
   readonly registerDriver: (driver: TrackedRuntimeDriver) => Effect.Effect<void, GatewayError>;
   readonly registerInstance: (input: RegisterInstanceInput) => Effect.Effect<RuntimeInstance, GatewayError>;
   readonly unregisterInstance: (instanceId: string) => Effect.Effect<void, GatewayError>;
@@ -82,6 +92,7 @@ export class RuntimeSupervisor extends Context.Service<RuntimeSupervisor, Runtim
 ) {}
 
 export interface RuntimeSupervisorOptions {
+  readonly pluginProjects?: () => Promise<readonly string[]>;
   readonly bootstrap?: BuiltinServerBootstrap;
   readonly bundleModule?: string;
   readonly turnExecutor?: TurnExecutor;
@@ -162,6 +173,61 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
       let sharedServiceDriver: OpenCodeSharedServiceDriver | null = null;
       const defaultId =
         config.opencodeMode === 'shared-service' ? SHARED_SERVICE_INSTANCE_ID : BUILTIN_INSTANCE_ID;
+      const endpointUrl = options.sharedService?.endpointUrl ?? config.opencodeUrl;
+      const localEngines = config.opencodeMode !== 'shared-service' || !endpointUrl || Boolean(normalizeServiceEndpoint({ url: endpointUrl }));
+      const enginesResponse = createEngineCatalog(config.opencodeWorkspaceDir);
+      const agentPlugins = localEngines ? new AgentRegistry(
+        yield* sqlite.open(path.join(config.dataDir, 'agent-plugins.sqlite')).pipe(Effect.orDie), defaultId,
+        (directory, event) => {
+          const input = { type: 'yuri:agent-plugin-turn', instanceId: defaultId, sessionId: event.sessionID, directory,
+            properties: { ...event } };
+          if (bus.publishSync) bus.publishSync(input);
+          else Effect.runFork(bus.publish(input));
+        },
+      ) : undefined;
+      if (agentPlugins) {
+        if (options.pluginProjects) agentPlugins.beginStartup(options.pluginProjects);
+        yield* Effect.addFinalizer(() => Effect.sync(() => agentPlugins.close()));
+        agentPlugins.register({
+          id: 'yuri-delegate', name: 'Yuri Delegate', version: '1.0.0', engines: privateEngines,
+          methods: [{
+            id: 'delegate', access: 'external',
+            inputSchema: { type: 'object', additionalProperties: false, required: ['engine', 'task'], properties: {
+              engine: { type: 'string', enum: privateEngines }, task: { type: 'string', minLength: 1, maxLength: 6000 },
+            } },
+            execute: async (input, scope) => {
+              if (!scope.delegate) throw new Error('Delegation unavailable');
+              return scope.delegate(String(input.engine), String(input.task), scope.signal);
+            },
+          }],
+          tools: [{ name: 'yuri_delegate', description: 'Ask an isolated child agent to perform a task. Supply all required context in task. Review the returned answer.', method: 'delegate' }],
+        }, 'builtin');
+      }
+      const validatePrivateModel: BuiltinEngineOptions['validatePrivateModel'] = model =>
+        privateEngineAvailable(modelEngine(model) ?? 'opencode', model && `${model.providerID}/${model.id}`);
+      const pluginAdmission: BuiltinEngineOptions['pluginAdmission'] = (session, prompt, privateOpenCode) => {
+        const engine = modelEngine(session.model);
+        if (!agentPlugins || (!engine && !privateOpenCode)) return '';
+        return agentPlugins.revision(session.location.directory, engine ?? 'opencode', skillIDs(prompt));
+      };
+
+      const withLocalEngines = (driver: TrackedRuntimeDriver, filename: string) => Effect.gen(function* () {
+        const dbPath = path.join(config.dataDir, filename);
+        const db = yield* sqlite.open(dbPath).pipe(Effect.orDie);
+        for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+          if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+        }
+        const service = createServiceTurns(driver, () => tenants.get(defaultId)?.instance, bus);
+        const engine = yield* Effect.acquireRelease(
+          Effect.sync(() => createBuiltinEngine({
+            db, bus, instanceId: defaultId, version: config.opencodePinnedVersion,
+            directory: config.opencodeWorkspaceDir, pluginAdmission, validatePrivateModel,
+            turnExecutor: makeEngineExecutor(options.turnExecutor, undefined, service.execute, agentPlugins),
+          })),
+          local => Effect.promise(() => local.close()),
+        );
+        return routeLocalEngines(driver, engine, bus, db, service.isWorker);
+      });
 
       const readConfiguredOpenCodeBinary = (): string | undefined => {
         try {
@@ -181,7 +247,7 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
         const shared = yield* OpenCodeSharedServiceDriver.make({
           bus,
           serviceFile: options.sharedService?.serviceFile ?? config.opencodeServiceFile,
-          endpointUrl: options.sharedService?.endpointUrl ?? config.opencodeUrl,
+          endpointUrl,
           password: options.sharedService?.password ?? config.opencodePassword,
           command: options.sharedService?.command,
           resolveBinary: options.sharedService?.resolveBinary ?? readConfiguredOpenCodeBinary,
@@ -193,7 +259,11 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
           probeTimeoutMs: options.sharedService?.probeTimeoutMs,
           reconnectBackoffMs: options.sharedService?.reconnectBackoffMs,
         });
-        drivers.set('opencode-shared-service', shared);
+        if (localEngines) {
+          drivers.set(shared.kind, yield* withLocalEngines(shared, 'shared-agent-sessions.sqlite'));
+        } else {
+          drivers.set(shared.kind, shared);
+        }
         sharedServiceDriver = shared;
         tenants.set(SHARED_SERVICE_INSTANCE_ID, {
           instance: {
@@ -221,6 +291,7 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
         }
         const useLocalOpenCodeState =
           config.runtime !== 'test' && !options.catalog && !options.loadCatalog && !options.bootstrap;
+        const loadCatalog = options.loadCatalog ?? (useLocalOpenCodeState ? createLocalOpenCodeCatalog({ builtinDb: db }) : undefined);
         const builtin = yield* OpenCodeBuiltinDriver.make({
           bus,
           db,
@@ -229,14 +300,14 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
           disableOpenCodeNativeAutomations: config.disableOpenCodeNativeAutomations,
           bootstrap: options.bootstrap,
           bundleModule: options.bundleModule,
-          turnExecutor: options.turnExecutor,
+          pluginAdmission, validatePrivateModel, turnExecutor: makeEngineExecutor(options.turnExecutor, undefined, undefined, agentPlugins),
           catalog: options.catalog,
-          loadCatalog:
-            options.loadCatalog ?? (useLocalOpenCodeState ? createLocalOpenCodeCatalog({ builtinDb: db }) : undefined),
+          loadCatalog,
           historyReader:
             options.historyReader ?? (config.runtime !== 'test' ? createOpenCodeHistoryReader() : undefined),
         });
-        drivers.set('opencode-builtin', builtin);
+        const customServer = options.bootstrap || options.bundleModule || process.env.YURI_OPENCODE_SERVER_ENTRY?.trim();
+        drivers.set('opencode-builtin', customServer ? yield* withLocalEngines(builtin, 'builtin-agent-sessions.sqlite') : builtin);
         builtinDriver = builtin;
         tenants.set(BUILTIN_INSTANCE_ID, {
           instance: {
@@ -379,6 +450,27 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
         handleRuntimeRequest: (instanceId, request, strippedPath) =>
           Effect.gen(function* () {
             const { entry, driver } = yield* withDriver(instanceId);
+            if (request.method === 'POST' && (instanceId !== defaultId || !localEngines)) {
+              const route = strippedPath.split('?')[0];
+              if (route === '/api/session' || route === '/api/session/') {
+                const body = yield* Effect.promise(() => request.clone().json().catch(() => null));
+                if (body?.privateOpenCode === true) return Response.json({ error: 'Private session unavailable' }, { status: 403 });
+              }
+            }
+            if (request.method === 'GET' && /^\/api\/engines\/?(?:\?|$)/.test(strippedPath)) {
+              if (instanceId !== defaultId || !localEngines ||
+                  (entry.instance.scope.kind !== 'builtin' && entry.instance.scope.kind !== 'local')) {
+                return Response.json({ error: 'Not found' }, { status: 404 });
+              }
+              const url = new URL(request.url);
+              url.pathname = '/api/engines';
+              const query = strippedPath.indexOf('?');
+              if (query >= 0) url.search = strippedPath.slice(query);
+              return yield* Effect.tryPromise({
+                try: () => enginesResponse(new Request(url, request)),
+                catch: () => new GatewayHttpError({ status: 503, code: 'ENGINE_CATALOG_UNAVAILABLE', message: 'Engine catalog unavailable' }),
+              });
+            }
             const release = lease(entry);
             const response = yield* driver
               .handleRequest(entry.instance, request, strippedPath)
@@ -399,7 +491,7 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
             }
             return yield* Effect.fail(invalid('id', 'Only the local OpenCode instance can be restarted or reconnected'));
           }),
-        defaultInstanceId: () => defaultId,
+        agentPlugins, defaultInstanceId: () => defaultId,
         getDefaultEndpoint: () => sharedServiceDriver?.currentEndpoint() ?? null,
         isDefaultConnected: () =>
           sharedServiceDriver ? sharedServiceDriver.isConnected() : builtinDriver !== null,

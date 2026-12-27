@@ -107,6 +107,7 @@ import {
   NativeGoalRow,
 } from './chat-goal';
 import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
+import { NativeTerminalLogo } from './terminal-logo';
 import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { NativeChatQueue } from './chat-queue';
 import {
@@ -268,6 +269,8 @@ import {
   messageFrom,
   nameOf,
   record,
+  terminalName,
+  composerModelLabel,
   slashCommand,
   text,
   unwrap,
@@ -287,6 +290,8 @@ import {
 } from './desktop-file-preview';
 import { bindContactAttachmentRead, bindResourceRead } from './resources-request';
 import { assistantPath, native, query, sessionPath } from './runtime';
+import { sessionTerminalLabel } from './new-session-selection';
+import { stableCatalogScope } from './catalog-persistence';
 import type { TranscriptViewport } from './send-flight-plan';
 import {
   createSessionReplyMotion,
@@ -751,7 +756,9 @@ export function DesktopChat(props: DesktopChatProps) {
   let beforeOlderHistoryCommitRef: (() => Promise<(() => void) | undefined>) | undefined;
   let animateInboxDeliveryRef: ((item: Row) => void) | undefined;
   let clearAdmittedDispatchQuotesRef: ((admitted: readonly string[]) => void) | undefined;
+  let pendingAgentWrite: Promise<boolean> | undefined;
   const chat = createChat(props.target, {
+    pendingModelWrite: () => pendingAgentWrite,
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
     includeReasoning: nativeAppearance.showReasoningTraces,
@@ -1028,6 +1035,11 @@ export function DesktopChat(props: DesktopChatProps) {
     toastTimer.schedule(() => { if (mounted()) setUi('actionToast', null); }, ms);
   }
 
+  const engine = computed(() => {
+    const info = meta.modelInfo();
+    if (!session || !terminalName(info.providerId)) return undefined;
+    return sessionTerminalLabel(stableCatalogScope(app.connection(), props.target.remote), props.target.directory, info.providerId, info.modelId);
+  });
   const displayModelLabel = computed(() =>
     resolveModelDisplayName(meta.modelInfo().providerId, meta.modelInfo().modelId, meta.catalogModels()),
   );
@@ -2678,23 +2690,26 @@ export function DesktopChat(props: DesktopChatProps) {
     };
   });
 
-  const agentMutation = createMutation<string, unknown>({
+  const agentMutation = createMutation<string, boolean>({
     lane,
-    lockKey: nextAgent => nextAgent,
-    onMutate: nextAgent => {
-      applySavedSessionSelection({ agent: nextAgent });
-    },
-    mutationFn: (nextAgent, { request }) =>
-      request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', {
-        agent: nextAgent,
-      }),
-    onSuccess: () => {
-      void refreshSessionMeta();
+    mutationFn: async (nextAgent, operation) => {
+      await operation.request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: nextAgent });
+      if (operation.current()) applySavedSessionSelection({ agent: nextAgent });
+      return true;
     },
     onError: () => {
       void refreshSessionMeta();
+      showActionToast(t('assistants.composer.selectionSaveFailed'), 'error');
     },
   });
+
+  async function selectAgent(nextAgent: string) {
+    if (pendingAgentWrite || engine()) throw new Error(t('common.unavailable'));
+    pendingAgentWrite = agentMutation.mutateAsync(nextAgent).then(result => result === true);
+    try {
+      if (!await pendingAgentWrite) throw new Error(t('assistants.composer.selectionSaveFailed'));
+    } finally { pendingAgentWrite = undefined; }
+  }
 
   let thinkingMutationSeq = 0;
   const thinkingMutation = createMutation<{ providerId: string; modelId: string; next: string | undefined; seq: number }, unknown>({
@@ -2721,6 +2736,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   async function cycleThinkingVariant() {
+    if (engine()) return;
     if (!session || readOnlyPrompt()) return;
     let info = untracked(meta.modelInfo);
     if (!info.providerId || !info.modelId) return;
@@ -2747,7 +2763,7 @@ export function DesktopChat(props: DesktopChatProps) {
     }
     const providerId = info.providerId;
     const modelId = info.modelId;
-    if (next === null || !providerId || !modelId) return;
+    if (next === null || !providerId || !modelId || pendingAgentWrite || engine()) return;
     const seq = ++thinkingMutationSeq;
     await thinkingMutation.mutateAsync({ providerId, modelId, next, seq });
   }
@@ -2770,6 +2786,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   async function cycleFavoriteModel(delta: 1 | -1) {
+    if (engine()) return;
     const activeLane = lane.lane();
     if (!session || remote || readOnlyPrompt() || !activeLane?.current()) return;
     let preferences: Row | undefined;
@@ -2778,7 +2795,7 @@ export function DesktopChat(props: DesktopChatProps) {
     } catch {
       return;
     }
-    if (!preferences || !activeLane.current()) return;
+    if (!preferences || !activeLane.current() || pendingAgentWrite || engine()) return;
     const info = untracked(meta.modelInfo);
     const next = nextDesktopFavoriteModel(modelRefs(preferences.favoriteModels), { providerID: info.providerId, modelID: info.modelId }, delta);
     if (!next) return;
@@ -2791,7 +2808,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   async function cycleAgent(dir: 1 | -1) {
-    if (!session || readOnlyPrompt()) return;
+    if (!session || readOnlyPrompt() || pendingAgentWrite || engine()) return;
     const agents = meta.primaryAgents().length > 0 ? meta.primaryAgents() : ['build', 'plan'];
     if (agents.length <= 1) return;
     const currentAgent = meta.modelInfo().agentLabel || 'build';
@@ -2799,7 +2816,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const nextAgent = agents[((idx >= 0 ? idx : 0) + dir + agents.length) % agents.length];
     if (!nextAgent || nextAgent === currentAgent) return;
     agentLabelTimer.schedule(() => {}, AGENT_CYCLE_LABEL_HOLD_MS);
-    await agentMutation.mutateAsync(nextAgent);
+    try { await selectAgent(nextAgent); void refreshSessionMeta(); } catch { /* The mutation owns feedback and refresh. */ }
   }
 
   async function triggerCompactSession() {
@@ -4193,8 +4210,9 @@ export function DesktopChat(props: DesktopChatProps) {
                 ready: () => sessionMetaQuery.isReady() || !!meta.modelInfo().modelId,
                 loading: () => sessionMetaQuery.isLoading(),
                 reload: refreshSessionMeta,
-                onSaved: applySavedSessionSelection,
+                onSaved: body => { if (body.model) applySavedSessionSelection(body); },
               }}
+              onSelectAgent={selectAgent}
               onCycleAgent={dir => cycleAgent(dir)}
               onDone={() => {
                 closePicker(true);
@@ -5985,12 +6003,14 @@ export function DesktopChat(props: DesktopChatProps) {
                               hoverStyle={{ backgroundColor: p().hover }}
                               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                             >
-                              <NativeAgentAvatar name={meta.modelInfo().agentLabel || 'build'} size={20} />
+                              <If when={engine()} else={<NativeAgentAvatar name={meta.modelInfo().agentLabel || 'build'} size={20} />}>
+                                <NativeTerminalLogo engine={terminalName(meta.modelInfo().providerId)!} size={20} />
+                              </If>
                               <NativeAgentCycleLabel
                                 testID="desktop-composer-agent-cycle-label"
                                 agent={meta.modelInfo().agentLabel || 'build'}
                                 label={getAgentDisplayName([], meta.modelInfo().agentLabel || 'build') ?? ''}
-                                visible={agentLabelTimer.active()}
+                                visible={!engine() && agentLabelTimer.active()}
                               />
                             </View>
                           }
@@ -6004,7 +6024,7 @@ export function DesktopChat(props: DesktopChatProps) {
                             <View
                               testID="desktop-composer-model-button"
                               role="button"
-                              accessibilityLabel={t('chat.modelControls.selectModel')}
+                              accessibilityLabel={engine() || t('chat.modelControls.selectModel')}
                               style={{
                                 height: 28,
                                 paddingHorizontal: 10,
@@ -6022,7 +6042,7 @@ export function DesktopChat(props: DesktopChatProps) {
                               hoverStyle={{ backgroundColor: p().hover }}
                               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                             >
-                              <If when={!!meta.modelInfo().modelId}>
+                              <If when={!engine() && !!meta.modelInfo().modelId}>
                                 <NativeModelLogo
                                   modelID={meta.modelInfo().modelId}
                                   providerID={meta.modelInfo().providerId}
@@ -6042,9 +6062,9 @@ export function DesktopChat(props: DesktopChatProps) {
                                     textOverflow: 'ellipsis',
                                   }}
                                 >
-                                  {displayModelLabel() || t('chat.modelControls.model')}
+                                  {composerModelLabel(engine()) || displayModelLabel() || t('chat.modelControls.model')}
                                 </Text>
-                                <If when={!!compactVariantLabel(meta.modelInfo().variant)}>
+                                <If when={!engine() && !!compactVariantLabel(meta.modelInfo().variant)}>
                                   <Text
                                     testID="desktop-composer-model-variant"
                                     style={{ fontSize: 14, fontWeight: '400', color: p().mutedForeground, flexShrink: 0 }}

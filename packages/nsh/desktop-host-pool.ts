@@ -58,7 +58,7 @@ export type HostPoolConnectionSnapshot = ConnectionSnapshot & {
 export type HostRuntimeInstance = ActiveHostRuntime & Readonly<{
   acquire: () => () => void;
   ready: () => boolean;
-  createSession: (project: Project) => Promise<ChatTarget>;
+  createSession: (project: Project, model?: Session['model']) => Promise<ChatTarget>;
   attention: ReturnType<typeof createProjectsAttention>;
   refCount: () => number;
   disposed: () => boolean;
@@ -1010,10 +1010,10 @@ function createDesktopHostPool() {
       }
     }
 
-    async function createSession(project: Project): Promise<ChatTarget> {
+    async function createSession(project: Project, model?: Session['model']): Promise<ChatTarget> {
       const started = untracked(epochSig);
       const metadata = buildSessionWorkspaceMetadataPatch(project.id);
-      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', shake({ location: { directory: project.path }, metadata: metadata || undefined }))));
+      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', shake({ location: { directory: project.path }, model, metadata: metadata || undefined }))));
       if (disposed || started !== untracked(epochSig)) throw new Error('Connection changed');
       if (!text(value.id)) throw new Error('Server returned no session ID');
       return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };

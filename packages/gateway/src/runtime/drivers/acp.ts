@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { join } from 'node:path';
 import { Effect } from 'effect';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
@@ -12,6 +13,9 @@ import type {
   RuntimeSessionHandle,
 } from '../../core/types.ts';
 import { runtimeError, sessionEvents } from './shared.ts';
+import { buildSharedServiceEnv } from './opencode-shared-service.ts';
+import { resolveTerminalCommand } from './terminal-command.ts';
+import { privateAgentProcesses } from '../../plugins/private-agent.ts';
 
 export const ACP_CAPABILITIES: RuntimeCapabilities = Object.freeze({
   sessions: true,
@@ -34,13 +38,15 @@ export interface AcpTransport {
   readonly write: (line: string) => void;
   readonly onData: (listener: (chunk: string) => void) => void;
   readonly onClose: (listener: () => void) => void;
-  readonly close: () => void;
+  readonly close: (cancelled?: boolean) => void | Promise<void>;
 }
 
 export interface AcpCommand {
   readonly command: string;
   readonly args?: ReadonlyArray<string>;
   readonly env?: Readonly<Record<string, string>>;
+  /** Complete replacement. Never overlay the native profile or command.env. */
+  readonly isolatedEnv?: Readonly<Record<string, string>>;
 }
 
 export interface AcpDriverOptions {
@@ -56,14 +62,113 @@ export interface AcpDriverOptions {
 
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
 
-function spawnTransport(command: AcpCommand, cwd: string | undefined): AcpTransport {
-  const child = spawn(command.command, [...(command.args ?? [])], {
-    cwd,
-    env: { ...process.env, ...command.env },
-    stdio: ['pipe', 'pipe', 'ignore'],
-    windowsHide: true,
+// Give the protocol interrupt a chance to flush. Windows needs a live parent for /T.
+export const INTERRUPT_GRACE_MS = process.platform === 'win32' ? 0 : 100;
+
+export class AcpRequestError extends Error {
+  constructor(readonly code: unknown, message: string, readonly data: unknown) {
+    super(message);
+  }
+}
+
+function nativeAgentEnv(command: AcpCommand, windows: boolean) {
+  const env = { ...process.env, ...command.env };
+  // Apply the service's removals, keeping the configured CLI search path intact.
+  const keys = Object.keys(env);
+  const overrides = buildSharedServiceEnv(windows ? Object.fromEntries(keys.map(key => [key.toUpperCase(), env[key]])) : env);
+  for (const key of keys) {
+    const name = windows ? key.toUpperCase() : key;
+    if (Object.hasOwn(overrides, name) && overrides[name] === undefined) delete env[key];
+  }
+  return env;
+}
+
+// All stdio drivers own one CLI process tree. A leader can exit before its tools,
+// including tools which inherited stdout and would otherwise prevent `close`.
+export function spawnAgentProcess(command: AcpCommand, cwd: string | undefined) {
+  const windows = process.platform === 'win32';
+  const children = privateAgentProcesses(command.isolatedEnv);
+  // Node otherwise propagates the host coverage directory even with a replacement env.
+  const env = command.isolatedEnv === undefined ? nativeAgentEnv(command, windows)
+    : { NODE_V8_COVERAGE: '', ...command.isolatedEnv };
+  const launch = resolveTerminalCommand(command.command, command.args ?? [], env);
+  if (!launch) throw new Error('No supported terminal executable found');
+  const child = spawn(launch.command, launch.args, {
+    cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: !windows, shell: false,
   });
-  child.stdin.on('error', () => {});
+  const pid = child.pid;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closing = false;
+  let exited = false;
+  let tree: Promise<void> | undefined;
+  function killTree() {
+    if (!pid || pid <= 1 || tree) return;
+    if (!windows) {
+      try { process.kill(-pid, 'SIGKILL'); } catch { if (!exited) child.kill('SIGKILL'); }
+      return;
+    }
+    if (exited) return;
+    // taskkill needs the parent PID while it still exists.
+    tree = new Promise<void>(resolve => {
+      const killer = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'),
+        ['/F', '/T', '/PID', String(pid)], { env, stdio: 'ignore', windowsHide: true });
+      const fallback = () => { if (!exited) child.kill('SIGKILL'); };
+      const deadline = setTimeout(() => {
+        fallback();
+        killer.kill('SIGKILL');
+        resolve();
+      }, 3000);
+      killer.once('error', fallback);
+      killer.once('close', code => {
+        clearTimeout(deadline);
+        if (code !== 0) fallback();
+        resolve();
+      });
+    });
+  }
+  child.once('exit', () => {
+    exited = true;
+    clearTimeout(timer);
+    if (!windows) killTree();
+    // After the leader exits, taskkill /T cannot reliably find orphaned writers.
+    // Allow buffered frames to drain, then release any pipe held by a descendant
+    // outside our control. This deadline never applies to a running generation.
+    timer = setTimeout(() => {
+      child.stdout.destroy();
+      child.stdin.destroy();
+    }, 500);
+    timer.unref();
+  });
+  const closed = new Promise<void>(resolve => child.once('close', () => {
+    exited = true;
+    clearTimeout(timer);
+    resolve(tree);
+  }));
+  function close(cancelled = false) {
+    if (!exited && pid && (!closing || cancelled)) {
+      closing = true;
+      clearTimeout(timer);
+      if (cancelled) killTree();
+      else {
+        child.stdin.end();
+        timer = setTimeout(killTree, 1500);
+        timer.unref();
+      }
+    }
+    return closed;
+  }
+  if (children) {
+    const stop = () => close(true);
+    children.add(stop);
+    void closed.then(() => children.delete(stop));
+  }
+  return { child, close };
+}
+
+export function spawnTransport(command: AcpCommand, cwd: string | undefined): AcpTransport {
+  const { child, close } = spawnAgentProcess(command, cwd);
+  child.stdin.on('error', () => void close(true));
+  child.stdout.on('error', () => void close(true));
   child.stdout.setEncoding('utf8');
   return {
     write: (line) => {
@@ -76,9 +181,7 @@ function spawnTransport(command: AcpCommand, cwd: string | undefined): AcpTransp
       child.once('error', listener);
       child.once('close', listener);
     },
-    close: () => {
-      child.kill();
-    },
+    close,
   };
 }
 
@@ -94,12 +197,12 @@ interface PendingPermission {
 }
 
 interface AcpConnection {
-  readonly transport: AcpTransport;
   readonly sessions: Map<string, AcpSession>;
   readonly permissions: Map<string, PendingPermission>;
   readonly request: (method: string, params: unknown, timeoutMs?: number) => Promise<Record<string, unknown>>;
   readonly send: (message: Record<string, unknown>) => void;
-  initialized: Promise<unknown>;
+  initialized: Promise<Record<string, unknown>>;
+  readonly close: (error?: Error, cancelled?: boolean) => Promise<void>;
 }
 
 export class AcpRuntimeDriver implements AgentRuntimeDriver {
@@ -147,84 +250,15 @@ export class AcpRuntimeDriver implements AgentRuntimeDriver {
       transport = spawnTransport(command, instance.scope.directory);
     }
 
-    let nextId = 0;
-    let buffer = '';
-    const waiting = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void }>();
-    const send = (message: Record<string, unknown>) => transport.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
-    const connection: AcpConnection = {
+    const connection = connectAcp(
       transport,
-      send,
-      sessions: new Map(),
-      permissions: new Map(),
-      initialized: Promise.resolve(),
-      request: (method, params, timeoutMs) =>
-        new Promise((resolve, reject) => {
-          const id = ++nextId;
-          const timer = timeoutMs
-            ? setTimeout(() => {
-                waiting.delete(id);
-                reject(new Error(`ACP ${method} timed out`));
-              }, timeoutMs)
-            : null;
-          waiting.set(id, {
-            resolve: (value) => {
-              if (timer) clearTimeout(timer);
-              resolve(value);
-            },
-            reject: (error) => {
-              if (timer) clearTimeout(timer);
-              reject(error);
-            },
-          });
-          send({ id, method, params });
-        }),
-    };
-
-    transport.onData((chunk) => {
-      buffer += chunk;
-      let newline = buffer.indexOf('\n');
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf('\n');
-        if (!line) continue;
-        let message: unknown;
-        try {
-          message = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (!isRecord(message)) continue;
-        if (typeof message.method === 'string') {
-          this.receive(instance.id, connection, message.method, message);
-          continue;
-        }
-        const pending = typeof message.id === 'number' ? waiting.get(message.id) : undefined;
-        if (!pending) continue;
-        waiting.delete(message.id as number);
-        if (isRecord(message.error)) pending.reject(new Error(String(message.error.message ?? 'ACP request failed')));
-        else pending.resolve(isRecord(message.result) ? message.result : {});
-      }
-      if (buffer.length > MAX_LINE_BYTES) transport.close();
-    });
-
-    transport.onClose(() => {
-      if (this.connections.get(instance.id) === connection) this.connections.delete(instance.id);
-      for (const pending of waiting.values()) pending.reject(new Error('ACP agent exited'));
-      waiting.clear();
-      connection.permissions.clear();
-    });
-
-    this.connections.set(instance.id, connection);
-    connection.initialized = connection.request(
-      'initialize',
-      { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
-      this.options.requestTimeoutMs ?? 30_000,
+      (client, method, message) => this.receive(instance.id, client, method, message),
+      (client) => {
+        if (this.connections.get(instance.id) === client) this.connections.delete(instance.id);
+      },
+      this.options.requestTimeoutMs,
     );
-    connection.initialized.catch(() => {
-      if (this.connections.get(instance.id) === connection) this.connections.delete(instance.id);
-      transport.close();
-    });
+    this.connections.set(instance.id, connection);
     return connection;
   }
 
@@ -462,9 +496,106 @@ export class AcpRuntimeDriver implements AgentRuntimeDriver {
     });
 
   readonly shutdown = (instance: RuntimeInstance) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
       const connection = this.connections.get(instance.id);
       this.connections.delete(instance.id);
-      connection?.transport.close();
+      await connection?.close();
     });
+}
+
+export function connectAcp(
+  transport: AcpTransport,
+  receive: (connection: AcpConnection, method: string, message: Record<string, unknown>) => void,
+  onClose?: (connection: AcpConnection) => void,
+  timeout = 30_000,
+): AcpConnection {
+  let closed: Error | undefined;
+  let closing: Promise<void> | undefined;
+  function stop(error: Error) {
+    if (closed) return;
+    closed = error;
+    onClose?.(connection);
+    for (const pending of waiting.values()) pending.reject(error);
+    waiting.clear();
+    connection.permissions.clear();
+  }
+  let nextId = 0;
+  let buffer = '';
+  const waiting = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void }>();
+  const send = (message: Record<string, unknown>) => {
+    if (!closed) transport.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  };
+  const connection: AcpConnection = {
+    send,
+    sessions: new Map(),
+    permissions: new Map(),
+    initialized: Promise.resolve({}),
+    close: (error = new Error('ACP connection closed'), cancelled = false) => {
+      stop(error);
+      return closing ??= Promise.resolve(transport.close(cancelled));
+    },
+    request: (method, params, timeoutMs) =>
+      new Promise((resolve, reject) => {
+        if (closed) return reject(closed);
+        const id = ++nextId;
+        const timer = timeoutMs
+          ? setTimeout(() => {
+              waiting.delete(id);
+              reject(new Error(`ACP ${method} timed out`));
+            }, timeoutMs)
+          : null;
+        waiting.set(id, {
+          resolve: (value) => {
+            if (timer) clearTimeout(timer);
+            resolve(value);
+          },
+          reject: (error) => {
+            if (timer) clearTimeout(timer);
+            reject(error);
+          },
+        });
+        send({ id, method, params });
+      }),
+  };
+
+  transport.onData((chunk) => {
+    buffer += chunk;
+    let newline = buffer.indexOf('\n');
+    while (!closed && newline >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf('\n');
+      if (!line) continue;
+      let message: unknown;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isRecord(message)) continue;
+      if (typeof message.method === 'string') {
+        try {
+          receive(connection, message.method, message);
+        } catch (error) {
+          connection.close(error instanceof Error ? error : new Error('ACP event handler failed'));
+        }
+        continue;
+      }
+      const pending = typeof message.id === 'number' ? waiting.get(message.id) : undefined;
+      if (!pending) continue;
+      waiting.delete(message.id as number);
+      if (isRecord(message.error)) pending.reject(new AcpRequestError(message.error.code, String(message.error.message ?? 'ACP request failed'), message.error.data));
+      else pending.resolve(isRecord(message.result) ? message.result : {});
+    }
+    if (buffer.length > MAX_LINE_BYTES) connection.close();
+  });
+
+  transport.onClose(() => stop(new Error('ACP agent exited')));
+  connection.initialized = connection.request(
+    'initialize',
+    { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
+    timeout,
+  );
+  connection.initialized.catch(() => connection.close());
+  return connection;
 }

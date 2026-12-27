@@ -634,6 +634,20 @@ describe('opencodeClient prompt retry behavior', () => {
     expect(error instanceof Error ? error.message : String(error)).toContain('Failed to send message (400)');
   });
 
+  it.each(['steer', 'queue'] as const)('keeps a single delegation first in the %s prompt without changing the session', async (delivery) => {
+    healthFetchResults.push(Response.json({ id: 'msg_delegate', sessionID: 'ses_1' }));
+    await opencodeClient.sendMessage({
+      id: 'ses_1', messageId: 'msg_delegate', delivery, text: ' /\u2003delegate codex review\nline 2',
+      prefaceText: 'context', agent: 'build', switchAgent: 'build', providerID: 'other', modelID: 'other',
+      switchModel: { providerID: 'other', id: 'other' },
+    });
+    expect(healthFetchCalls).toHaveLength(1);
+    expect(String(healthFetchCalls[0][0])).toContain('/session/ses_1/prompt');
+    expect(readPromptRequestBody()).toEqual({
+      id: 'msg_delegate', delivery, text: '/delegate codex review\nline 2\ncontext', metadata: { client: { id: 'yuri' } },
+    });
+  });
+
   test('queue delivery does not POST session model switch before prompt', async () => {
     healthFetchResults.push(new Response(JSON.stringify({
       id: 'msg_q1',

@@ -6,7 +6,7 @@ import { draftStorage } from './draft-storage';
 import { draftKey, openDraft, sameAttachment } from './drafts';
 import { createScopeLane } from './kit/scope';
 import { createStore } from './kit/store';
-import { id, inboxFrom, nameOf, record, slashCommand, text, unwrap, type Attachment, type ChatTarget, type Project, type Row, type Submission } from './model';
+import { id, inboxFrom, nameOf, record, sessionCreationSelection, slashCommand, text, unwrap, type Attachment, type ChatTarget, type Project, type Row, type Submission } from './model';
 import type { PageOperation } from './page-operations';
 import type { RemoteProjectDraftTarget } from './projects-remote-catalog';
 import { native, query, sessionDraftHost, sessionPath } from './runtime';
@@ -248,8 +248,8 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
     };
     // A newly created session is idle. Apply the captured selection once, before
     // handing ownership to Chat; retries of an installed inbox never reapply it.
-    if (selection.model) { const { providerID, id, variant } = selection.model; await apply('model', `${sessionPath(target.id, 'model')}?${query(directory)}`, { model: { providerID, id, ...(variant ? { variant } : {}) } }); }
     if (selection.agent) await apply('agent', `${sessionPath(target.id, 'agent')}?${query(directory)}`, { agent: selection.agent });
+    if (selection.model) { const { providerID, id, variant } = selection.model; await apply('model', `${sessionPath(target.id, 'model')}?${query(directory)}`, { model: { providerID, id, ...(variant ? { variant } : {}) } }); }
     assertCurrent(captured);
     if (!selection.model && !selection.agent) return;
     const authority = record(unwrap(await captured.request(`/api/session/${encodeURIComponent(target.id)}?${query(directory)}`)));
@@ -312,7 +312,7 @@ export function openNativeNewSession(options: DraftLocation & { sessionMetadata?
           await durable.flush(); assertCurrent(captured);
           const expectedWorkspaceId = readSessionWorkspaceId({ metadata: sessionMetadata() }), workspaceContext = workspaceId ? buildWorkspacePromptContext({ ...project, label: project.name }, directory) : null;
           const sessionID = newSessionID();
-          value = await write({ version: 1, revision: value.revision, selection: value.selection, phase: 'creating', inputID: submission.id, sessionID, ...(expectedWorkspaceId ? { workspaceId: expectedWorkspaceId } : {}), ...(workspaceContext ? { workspaceContext } : {}) }, captured);
+          value = await write({ version: 1, revision: value.revision, selection: sessionCreationSelection(value.selection), phase: 'creating', inputID: submission.id, sessionID, ...(expectedWorkspaceId ? { workspaceId: expectedWorkspaceId } : {}), ...(workspaceContext ? { workspaceContext } : {}) }, captured);
           assertCurrent(captured); setState('knownCreated', null);
           const response = record(unwrap(await captured.request('/api/session', 'POST', createBody(sessionID, value.selection))));
           if (!text(response.id)) throw new Error('Server returned no session ID');

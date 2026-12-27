@@ -2,7 +2,7 @@ import { cleanup, effect, mount, signal, Text, untracked, View } from 'nsh';
 import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
 import { record, type ChatTarget, type Project } from './model';
 import { request } from './runtime';
-import { createChat, loadConnections, refresh } from './state';
+import { createChat, loadConnections, runtimeLifecycle, refresh } from './state';
 import { ProjectsHome } from './projects';
 import { NativeNewSessionPage } from './new-session-page';
 import { NativeAppearanceSync } from './appearance';
@@ -15,6 +15,7 @@ import { createPageOperations } from './page-operations';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ChatModels } from './chat-models';
 import { NativeSessionSwitcherPage } from './session-switcher';
+import { NativeActionSheetHost } from './native-action-menu';
 
 function RemoteHandoff(props: { handoff: NativeNewSessionPageHandoff; active: boolean }) {
   const target = props.handoff.receipt.target;
@@ -28,6 +29,11 @@ function RemoteHandoff(props: { handoff: NativeNewSessionPageHandoff; active: bo
   return <NavPage title={target.title}><Text>{status()}</Text><Text>{chat.error()}</Text><Text>{chat.sendAdmission()}</Text></NavPage>;
 }
 
+function SwitcherFixture(props: { active: boolean; close: () => void; unexpected: () => never }) {
+  runtimeLifecycle();
+  return <NativeSessionSwitcherPage active={props.active} onOpenChat={props.unexpected} onClose={props.close} />;
+}
+
 /** Real production pages in owned navigation; the out-of-band fake Host audit is test UI. */
 function Fixture() {
   // Own App exercises real Projects/NewSession pages without mounting the production startup roots.
@@ -39,13 +45,14 @@ function Fixture() {
   let inspections = 0;
   return <View class="flex-1 bg-background">
     <NativeAppearanceSync />
+    <NativeActionSheetHost />
     <If when={!!error()}><Text>{error()}</Text></If>
     <If when={ready()}><NavStack state={nav} class="flex-1">{route => route.kind === 'new'
       ? <NativeNewSessionPage project={route.project} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={nav.routes().at(-1) === route} onOpenChat={(_target, handoff) => nav.push({ kind: 'chat', handoff })} />
       : route.kind === 'chat' ? <RemoteHandoff handoff={route.handoff} active={nav.routes().at(-1) === route} />
       : route.kind === 'directory' ? <ProjectDirectoryPage onAdded={unexpected} onRemoteAdded={remote => nav.replace({ kind: 'new', remote })} />
       : route.kind === 'models' ? <ChatModels target={route.target} onDone={() => nav.pop()} />
-      : route.kind === 'switcher' ? <NativeSessionSwitcherPage active={nav.routes().at(-1) === route} onOpenChat={unexpected} onClose={() => nav.pop()} />
+      : route.kind === 'switcher' ? <SwitcherFixture active={nav.routes().at(-1) === route} unexpected={unexpected} close={() => nav.pop()} />
       : <NavPage title="Projects" headerBackTitle=""><ProjectsHome active={nav.routes().at(-1) === route} onNewSession={project => nav.push({ kind: 'new', project })}
         onOpenRemoteSession={(target, draft) => nav.push({ kind: 'models', target: { kind: 'session', id: target.sessionId, directory: target.directory, title: target.title, remote: draft?.remote, remoteProject: draft } })} onNewRemoteSession={remote => nav.push({ kind: 'new', remote })}
         onOpenChat={unexpected} onOpenProject={unexpected} onOpenFiles={unexpected} onOpenChanges={unexpected} onAddProject={() => nav.push({ kind: 'directory' })} onEditProject={unexpected} /></NavPage>

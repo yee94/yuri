@@ -22,6 +22,11 @@ describe('stripComposerTriggerIconSlotsForPlainText', () => {
 });
 
 describe('parseSlashCommandInvocation', () => {
+    test('keeps typed and chip-based delegation on the prompt path', () => {
+        expect(parseSlashCommandInvocation('/delegate codex check')).toBeNull();
+        expect(parseSlashCommandInvocation(`/${COMPOSER_TRIGGER_ICON_SLOT}delegate claude-code,antigravity check`)).toBeNull();
+        expect(parseSlashCommandInvocation('/delegate-other check')?.commandName).toBe('delegate-other');
+    });
     test('parses compact slash heads and trailing arguments', () => {
         expect(parseSlashCommandInvocation('/release')).toEqual({
             commandName: 'release',

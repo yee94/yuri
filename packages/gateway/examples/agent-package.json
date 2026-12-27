@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "project-guide",
+  "name": "项目指南",
+  "version": "1.0.0",
+  "engines": ["codex"],
+  "skills": [{ "id": "review", "summary": "检查变更", "content": "按项目检查表列出验证结果。" }],
+  "instructions": [{ "channel": "context", "content": "项目检查表可通过 project_checklist 查询。", "required": false }],
+  "methods": [{
+    "id": "checklist.read",
+    "access": "read",
+    "inputSchema": { "type": "object", "additionalProperties": false },
+    "outputSchema": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "result": ["运行相关测试", "核对文档"]
+  }],
+  "tools": [{ "name": "project_checklist", "description": "读取项目检查表", "method": "checklist.read" }]
+}

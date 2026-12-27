@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { FleetSkillAdapter, FleetSkillCaller } from '../../gui-customization/fleet.ts';
 import { HOST_EXEC_LIMITS } from '../../remote-hosts/host-exec.ts';
+import { isDelegationEngine } from '../../remote-delegation/types.ts';
+import { validImages } from '../../remote-delegation/images.ts';
 import { validHostFile, type FileTool } from '../../remote-hosts/host-files.ts';
 import { ScriptCallError, type JsonValue, type ScriptCallContext, type ScriptHandlerMap } from '../contract.ts';
 import { parseModelCandidate, type ModelRef } from './models.ts';
@@ -64,10 +66,12 @@ export function makeFleetHandlers(deps: FleetDeps): ScriptHandlerMap {
     'fleet.edit': fileHandler('edit'),
     'fleet.grep': fileHandler('grep'),
     'fleet.list': async (args, ctx) => {
-      requireArgCount(args, 0, 1, 'fleet.list({ host? }?)');
-      const opts = optionsArg(args[0], ['host'], 'fleet.list');
+      requireArgCount(args, 0, 1, 'fleet.list({ host?, directory? }?)');
+      const opts = optionsArg(args[0], ['host', 'directory'], 'fleet.list');
       const host = optionalToken(opts.host, 'host', 256);
-      return invoke(ctx, (fleet) => fleet.listFleet(host ? { host } : {}));
+      const directory = optionalToken(opts.directory, 'directory');
+      if (directory && !host) throw invalid('directory requires host.');
+      return invoke(ctx, (fleet) => fleet.listFleet(host ? { host, ...(directory ? { directory } : {}) } : {}));
     },
     'fleet.exec': async (args, ctx) => {
       requireArgCount(args, 1, 1, 'fleet.exec({ host, command, cwd?, timeoutMs?, maxOutputBytes? })');
@@ -88,18 +92,21 @@ export function makeFleetHandlers(deps: FleetDeps): ScriptHandlerMap {
     'fleet.delegate': async (args, ctx) => {
       requireArgCount(args, 1, 1, 'fleet.delegate({ host, task, ... })');
       const opts = optionsArg(args[0], [
-        'host', 'task', 'mode', 'directory', 'title', 'model', 'assistantId', 'wait', 'delegationId', 'launchKey',
+        'host', 'task', 'mode', 'engine', 'images', 'directory', 'title', 'model', 'assistantId', 'wait', 'delegationId', 'launchKey',
       ], 'fleet.delegate');
-      const { mode, wait } = opts;
+      const { mode, wait, engine, images } = opts;
+      if (images !== undefined && !validImages(images)) throw invalid('Invalid inline images.');
+      if (engine !== undefined && (!isDelegationEngine(engine) || mode === 'assistant')) throw invalid('Invalid coding-agent engine.');
       if (mode !== undefined && mode !== 'coding-agent' && mode !== 'assistant') throw invalid('Invalid delegation mode.');
       if (wait !== undefined && wait !== 'sync' && wait !== 'async') throw invalid('wait must be sync or async.');
       const input: Parameters<FleetSkillAdapter['delegate']>[0] = {
         host: requireToken(opts.host, 'host', 256),
         task: requireString(opts.task, 'task', 32000),
-        mode, wait: wait ?? 'sync',
+        mode, engine, images, wait: wait ?? 'sync',
         directory: optionalToken(opts.directory, 'directory'),
         title: optionalToken(opts.title, 'title', 256),
-        model: explicitModel(opts.model),
+        model: engine && engine !== 'opencode' && typeof opts.model === 'string'
+          ? requireToken(opts.model, 'model', 512) : explicitModel(opts.model),
         assistantId: optionalToken(opts.assistantId, 'assistantId', 256),
         delegationId: optionalToken(opts.delegationId, 'delegationId', 256),
         launchKey: optionalToken(opts.launchKey, 'launchKey', 256),
