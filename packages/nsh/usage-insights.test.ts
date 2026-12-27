@@ -54,7 +54,7 @@ import {
   type UsageQuotaSnapshot,
 } from './usage-insights-core';
 import { usageFixtureResult, usageResult, usageWindow } from './settings-usage-fixture-data';
-import { compactQuotaTitle, metrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
+import { compactQuotaTitle, defaultUsageMetric, metrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaLayout, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
 import { createProjectsOrderGesture } from './projects-order-gesture';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -877,6 +877,36 @@ describe('NSH usage-insights core & Settings entry', () => {
 
   it('fits one, two or three account cards according to available pane width', () => {
     expect([320, 703, 704, 1059, 1060].map(quotaCardWidth)).toEqual(['100%', '100%', '49%', '49%', '32.5%']);
+  });
+
+  it('opens on tokens only when spend is zero and tokens are present', () => {
+    expect(defaultUsageMetric({ costUsd: 0, totalTokens: 15200000 })).toBe('totalTokens');
+    expect(defaultUsageMetric({ costUsd: 1, totalTokens: 15200000 })).toBe('costUsd');
+    expect(defaultUsageMetric({ costUsd: 0, totalTokens: 0 })).toBe('costUsd');
+  });
+
+  it('packs measured cards in provider order and reflows on expansion, filtering and resize', () => {
+    const heights = new Map([120, 90, 450, 160, 180, 120, 90, 210, 390, 135, 190].map((h, i) => [String(i), h] as const));
+    const ids = [...heights.keys()];
+    expect(quotaLayout(ids, heights, 600)).toBeNull();
+    expect(quotaLayout([...ids, 'new'], heights, 1080)).toBeNull();
+    expect(quotaLayout(ids, heights, 1080)?.positions.get('3')).toEqual({ left: '33.75%', top: 102 });
+    heights.set('1', 500);
+    expect(quotaLayout(ids, heights, 1080)?.positions.get('3')).toEqual({ left: '0%', top: 132 });
+    for (const width of [750, 1080]) {
+      const order = ids.slice(1).reverse();
+      const { positions, height } = quotaLayout(order, heights, width)!;
+      const ends = new Map<string, number>();
+      let previous = 0;
+      for (const id of order) {
+        const { left, top } = positions.get(id)!;
+        expect(top).toBeGreaterThanOrEqual(previous);
+        expect(top).toBe((ends.get(left) ?? -12) + 12);
+        ends.set(left, top + heights.get(id)!);
+        previous = top;
+      }
+      expect(height).toBe(Math.max(...ends.values()));
+    }
   });
 
   it('wires Magpie manual refresh in desktop Services Popover and shared account grid', () => {

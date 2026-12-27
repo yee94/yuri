@@ -46,6 +46,7 @@ export function createUsageOrder(
     handleID?: string;
     label: string;
     width?: number | `${number}%`;
+    placement?: { top: number; left: `${number}%` };
     children: (handle: JSX.Element) => JSX.Element;
   }) {
     const id = props.id,
@@ -82,7 +83,10 @@ export function createUsageOrder(
         ref={(node) => {
           geometry.set(id, node);
         }}
-        style={{ width: props.width ?? '100%', zIndex: x() || y() ? 2 : 0, transform: [{ translateX: x() }, { translateY: y() }] }}
+        style={{
+          ...(props.placement ? { position: 'absolute' as const, ...props.placement } : {}),
+          width: props.width ?? '100%', zIndex: x() || y() ? 2 : 0, transform: [{ translateX: x() }, { translateY: y() }],
+        }}
       >
         {props.children(
           <If when={ids().length > 1}>

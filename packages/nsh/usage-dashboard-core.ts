@@ -24,6 +24,10 @@ export function quotaAccountSubtitle(result: ProviderResult, index: number, comp
 
 export const metrics = ['costUsd', 'totalTokens', 'sessions', 'turns'] as const;
 export type UsageMetric = (typeof metrics)[number];
+
+export function defaultUsageMetric(summary: Pick<UsageAnalyticsResponse['summary'], 'costUsd' | 'totalTokens'>): UsageMetric {
+  return summary.costUsd === 0 && summary.totalTokens > 0 ? 'totalTokens' : 'costUsd';
+}
 export const bucketValue = (bucket: UsageAnalyticsBucket, metric: UsageMetric) =>
   bucket[metric === 'costUsd' ? 'totalCostUsd' : metric];
 
@@ -44,6 +48,25 @@ export function sortedUsage<T extends Record<UsageMetric, number>>(rows: readonl
 type Entry = [string, UsageWindow];
 export function quotaCardWidth(width: number) {
   return width >= 1060 ? '32.5%' : width >= 704 ? '49%' : '100%';
+}
+
+// Assign in saved order. Reading card tops from top to bottom, then left to right, recovers that order.
+export function quotaLayout(ids: readonly string[], heights: ReadonlyMap<string, number>, width: number) {
+  const cardWidth = quotaCardWidth(width);
+  if (cardWidth === '100%') return null;
+  const columns = cardWidth === '49%' ? 2 : 3;
+  const stride = (100 - parseFloat(cardWidth)) / (columns - 1);
+  const bottoms = Array<number>(columns).fill(0);
+  const positions = new Map<string, { top: number; left: `${number}%` }>();
+  for (const id of ids) {
+    const height = heights.get(id);
+    if (!height) return null;
+    const top = Math.min(...bottoms);
+    const column = bottoms.indexOf(top);
+    positions.set(id, { top, left: `${column * stride}%` });
+    bottoms[column] = top + height + 12;
+  }
+  return { positions, height: Math.max(0, ...bottoms) - (ids.length ? 12 : 0) };
 }
 
 export function quotaRemaining(w: UsageWindow) {

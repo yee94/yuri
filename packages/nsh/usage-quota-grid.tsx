@@ -10,6 +10,7 @@ import {
   compactQuotaTitle,
   quotaAccountSubtitle,
   quotaCardWidth,
+  quotaLayout,
   quotaRemaining,
   quotaSummaries,
   quotaTone,
@@ -358,18 +359,31 @@ export function UsageQuotaGrid(props: GridProps) {
     true
   );
   const width = () => quotaCardWidth(props.width);
+  const heights = new Map<string, number>();
+  const revision = signal(0);
+  const layout = computed(() => {
+    if (mobile || width() === '100%') return null;
+    revision();
+    return quotaLayout(ids(), heights, props.width);
+  });
+  const measure = (id: string, height: number) => {
+    if (height <= 0 || heights.get(id) === height) return;
+    heights.set(id, height);
+    revision.set(revision() + 1);
+  };
   return (
     <View style={{ gap: 10 }}>
       <If when={s.usage().preferenceFailed}>
         <Text class="text-xs text-destructive">{t('settings.usage.page.state.preferenceUnconfirmed')}</Text>
       </If>
-      <View class="flex-row flex-wrap items-start" style={{ rowGap: mobile ? 8 : 12, columnGap: props.width >= 1060 ? 12 : 10 }}>
+      <View class="flex-row flex-wrap items-start" style={{ height: layout()?.height, rowGap: mobile ? 8 : 12, columnGap: props.width >= 1060 ? 12 : 10 }}>
         <Each of={props.cards()} key={(card) => card.id}>
           {(card) => (
-            <Item id={card().id} handleID={`${card().id}-0`} label={card().result.providerName} width={width()}>
+            <Item id={card().id} handleID={`${card().id}-0`} label={card().result.providerName} width={width()} placement={layout()?.positions.get(card().id)}>
               {(handle) => (
                 <View
                   testID={`${prefix()}-limit-card-${card().id}`}
+                  onLayout={mobile ? undefined : (e) => measure(card().id, e.bounds.size.height)}
                   class="bg-card border-border"
                   style={{
                     borderRadius: mobile ? 16 : 22,

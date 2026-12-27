@@ -64,6 +64,7 @@ import {
 import { NativeMessageText } from './message-text';
 import { id as generateId, list, nameOf, record, text, unwrap } from './model';
 import { NativeContentImage } from './native-image-preview';
+import { nativeImagePreviewFormatTime } from './native-image-preview-model';
 import { createChangesOwner, matchGitRelevantRuntimeEvent, workspaceChangesDirectories } from './chat-changes-owner';
 import {
   computeMultiRepoSectionLayouts,
@@ -273,6 +274,116 @@ function WorkbenchIconButton(props: {
     >
       {props.children}
     </Button>
+  );
+}
+
+function DesktopMediaPreview(props: {
+  video: boolean;
+  src: string;
+  name: string;
+  canOpenLocally: boolean;
+  revealLabel: string;
+  onOpen: () => void;
+  onReveal: () => void;
+  onCopy: () => void;
+  onError: () => void;
+}) {
+  const p = () => desktopPalette();
+  const expanded = signal(false);
+  const paused = signal(false);
+  const duration = signal(0);
+  const position = signal(0);
+  const dragging = signal<number | null>(null);
+  const time = () => dragging() ?? position();
+  const timeWidth = () => duration() >= 3600 ? 54 : 36;
+  const frameStyle = (): import('nsh').ViewStyle => {
+    if (props.video) return expanded() ? { flex: 1 } : { width: '100%', aspectRatio: 16 / 9, flexShrink: 1 };
+    return expanded() ? { height: 104 } : { position: 'absolute', width: 1, height: 1, opacity: 0 };
+  };
+  let player: import('nsh').VideoRef | null = null;
+  let trackWidth = 0;
+  const target = (x: number) => Math.min(1, Math.max(0, x / trackWidth)) * duration();
+  const togglePlayback = () => {
+    if (paused() && duration() > 0 && position() >= duration()) {
+      player?.seek(0);
+      position.set(0);
+    }
+    paused.set(!paused());
+  };
+  return (
+    <View style={{
+      width: '100%', maxHeight: '100%', gap: 6,
+      ...(props.video && expanded() ? { flex: 1 } : { maxWidth: props.video ? 420 : expanded() ? 520 : 360 }),
+    }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, gap: 2 }}>
+        <Icon name={props.video ? 'file-video' : 'file-music'} size={15} color={p().mutedForeground} />
+        <Text style={{ flex: 1, marginLeft: 5, color: p().foreground, fontSize: 13, fontWeight: '500', numberOfLines: 1, textOverflow: 'ellipsis' }}>
+          {props.name}
+        </Text>
+        <If when={props.canOpenLocally}>
+          <WorkbenchIconButton accessibilityLabel={t('filesView.binary.openSystemApp')} onPress={props.onOpen}>
+            <Icon name="external-link" size={14} color={p().mutedForeground} />
+          </WorkbenchIconButton>
+          <WorkbenchIconButton accessibilityLabel={props.revealLabel} onPress={props.onReveal}>
+            <Icon name="folder-open" size={14} color={p().mutedForeground} />
+          </WorkbenchIconButton>
+        </If>
+        <WorkbenchIconButton testID="desktop-file-copy-path" accessibilityLabel={t('sidebarFilesTree.menu.copyPath')} onPress={props.onCopy}>
+          <Icon name="file-copy" size={14} color={p().mutedForeground} />
+        </WorkbenchIconButton>
+        <WorkbenchIconButton testID={props.video ? 'desktop-video-expand' : 'desktop-audio-expand'} accessibilityLabel={t(expanded() ? 'inlineComment.actions.showLess' : 'inlineComment.actions.showMore')} onPress={() => expanded.set(!expanded())}>
+          <Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={16} color={p().mutedForeground} />
+        </WorkbenchIconButton>
+      </View>
+      <View style={{ ...frameStyle(), borderRadius: 14, overflow: 'hidden', backgroundColor: p().elevated }}>
+        <Video
+          testID="desktop-file-media-preview"
+          ref={node => { player = node; }}
+          src={props.src}
+          controls={expanded()}
+          paused={paused()}
+          style={{ flex: 1, width: '100%', objectFit: 'contain' }}
+          onLoad={e => { if (Number.isFinite(e.duration)) duration.set(e.duration); }}
+          onProgress={e => {
+            if (Number.isFinite(e.duration) && e.duration > 0) duration.set(e.duration);
+            if (Number.isFinite(e.currentTime)) position.set(e.currentTime);
+          }}
+          onEnd={() => { position.set(duration()); paused.set(true); }}
+          onError={props.onError}
+        />
+      </View>
+      <If when={!expanded()}>
+        <View style={{ height: 44, borderRadius: 22, backgroundColor: p().elevated, flexDirection: 'row', alignItems: 'center', paddingLeft: 7, paddingRight: 14, gap: 7 }}>
+          <WorkbenchIconButton testID={props.video ? 'desktop-video-toggle' : 'desktop-audio-toggle'} size={30} radius={15} accessibilityLabel={t(paused() ? 'chat.ttsPlayer.play' : 'chat.ttsPlayer.pause')} onPress={togglePlayback}>
+            <Icon name={paused() ? 'play' : 'pause'} size={18} color={p().foreground} />
+          </WorkbenchIconButton>
+          <Text style={{ width: timeWidth(), fontSize: 11, fontVariant: ['tabular-nums'], color: p().foreground, textAlign: 'center' }}>{nativeImagePreviewFormatTime(time())}</Text>
+          <View
+            testID={props.video ? 'desktop-video-track' : 'desktop-audio-track'}
+            accessibilityLabel={t('chat.ttsPlayer.progress')}
+            style={{ flex: 1, height: 32, justifyContent: 'center' }}
+            onLayout={e => { trackWidth = e.bounds.size.width; }}
+            onStartShouldSetResponder={() => duration() > 0 && trackWidth > 0}
+            onResponderGrant={e => { dragging.set(target(e.locationX)); return true; }}
+            onResponderMove={e => dragging.set(target(e.locationX))}
+            onResponderTerminate={() => dragging.set(null)}
+            onResponderRelease={e => {
+              const seconds = target(e.locationX);
+              player?.seek(seconds);
+              position.set(seconds);
+              dragging.set(null);
+            }}
+          >
+            <View style={{ height: 4, borderRadius: 2, backgroundColor: p().selection, pointerEvents: 'none' }}>
+              <View style={{ height: 4, borderRadius: 2, backgroundColor: p().foreground, width: `${duration() > 0 ? Math.min(1, Math.max(0, time() / duration())) * 100 : 0}%` }}>
+                <View style={{ position: 'absolute', right: -4, top: -2, width: 8, height: 8, borderRadius: 4, backgroundColor: p().foreground }} />
+              </View>
+            </View>
+          </View>
+          <Text style={{ width: timeWidth(), fontSize: 11, fontVariant: ['tabular-nums'], color: p().mutedForeground, textAlign: 'center' }}>{nativeImagePreviewFormatTime(duration())}</Text>
+        </View>
+      </If>
+    </View>
   );
 }
 
@@ -2072,25 +2183,19 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
         <If when={!loading() && isMedia() && !st.resourceError() && !!st.resourceContent()?.mediaUrl}>
           <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
-            <If when={previewKind() === 'audio'}>
-              <Text style={{ color: p().foreground, fontSize: 14, numberOfLines: 1, textOverflow: 'ellipsis' }}>{nameOf(props.tab.path)}</Text>
-            </If>
             <If when={props.active() && desktopState.contextPanelOpen() && desktopState.activeMainTab() === 'chat'}>
-              <Video
-                testID="desktop-file-media-preview"
+              <DesktopMediaPreview
+                video={previewKind() === 'video'}
                 src={st.resourceContent()?.mediaUrl ?? ''}
-                controls={true}
-                style={{ width: '100%', ...(previewKind() === 'audio' ? { height: 96 } : { flex: 1 }), objectFit: 'contain' }}
+                name={nameOf(props.tab.path)}
+                canOpenLocally={canOpenLocally()}
+                revealLabel={revealLabel()}
+                onOpen={openFileExternally}
+                onReveal={revealFile}
+                onCopy={copyFilePath}
                 onError={() => setSt('resourceError', true)}
               />
             </If>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <If when={canOpenLocally()}>
-                <Button onPress={openFileExternally}><Text style={{ color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text></Button>
-                <Button onPress={revealFile}><Text style={{ color: p().foreground }}>{revealLabel()}</Text></Button>
-              </If>
-              <Button onPress={copyFilePath}><Text style={{ color: p().foreground }}>{t('sidebarFilesTree.menu.copyPath')}</Text></Button>
-            </View>
           </View>
         </If>
 

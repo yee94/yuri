@@ -12,7 +12,7 @@ import type {
   UsageAnalyticsProjectRow,
   UsageAnalyticsProviderRow,
 } from '../ui/src/types/usageAnalytics';
-import { bucketValue, metrics, previousValues, sortedUsage, type UsageMetric } from './usage-dashboard-core';
+import { bucketValue, defaultUsageMetric, metrics, previousValues, sortedUsage, type UsageMetric } from './usage-dashboard-core';
 import {
   formatInsightsCompact,
   formatInsightsCurrency,
@@ -148,7 +148,8 @@ function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide
   );
 }
 
-function Trend(props: { owner: Owner; data: Data; metric: UsageMetric }) {
+function Trend(props: { owner: Owner; data: Data; metric: UsageMetric; tall: boolean }) {
+  const plotHeight = () => props.tall ? 254 : platform.desktop ? 162 : 122;
   const compare = signal(true),
     cursor = signal(-1),
     width = signal(0);
@@ -224,7 +225,7 @@ function Trend(props: { owner: Owner; data: Data; metric: UsageMetric }) {
       </View>
       <View
         testID="usage-insights-spend-plot"
-        style={{ height: platform.desktop ? 162 : 122 }}
+        style={{ height: plotHeight() }}
         onLayout={(e) => width.set(e.bounds.size.width)}
         onMouseMove={(e) => point(e.position.x)}
         onMouseLeave={() => cursor.set(-1)}
@@ -253,7 +254,7 @@ function Trend(props: { owner: Owner; data: Data; metric: UsageMetric }) {
               position: 'absolute',
               pointerEvents: 'none',
               left: Math.max(0, (width() * active()) / Math.max(1, values().length - 1) - 5),
-              top: (platform.desktop ? 152 : 112) * (1 - (values()[active()] ?? 0) / peak()),
+              top: (plotHeight() - 10) * (1 - (values()[active()] ?? 0) / peak()),
               width: 10,
               height: 10,
               borderRadius: 5,
@@ -471,8 +472,10 @@ function Rankings(props: { owner: Owner; data: Data; metric: UsageMetric; projec
 }
 
 export function UsageDashboard(props: { owner: Owner; data: Data; width: number }) {
-  const metric = signal<UsageMetric>('costUsd');
+  const selection = signal<UsageMetric | null>(null);
+  const metric = computed(() => selection() ?? (platform.desktop ? defaultUsageMetric(props.data().summary) : 'costUsd'));
   const split = () => props.width >= 900;
+  const stackRanks = () => platform.desktop && split() && props.data().providers.length <= 3;
   return (
     <View class="gap-3" testID="usage-insights-hero">
       <View class="flex-row flex-wrap justify-between" style={{ rowGap: 10 }}>
@@ -484,18 +487,23 @@ export function UsageDashboard(props: { owner: Owner; data: Data; width: number 
               metric={m()}
               wide={props.width >= 690}
               selected={metric() === m()}
-              choose={() => metric.set(m())}
+              choose={() => selection.set(m())}
             />
           )}
         </Each>
       </View>
       <View style={{ flexDirection: split() ? 'row' : 'column', gap: 14, alignItems: 'flex-start' }}>
-        <View style={{ width: split() ? '51%' : '100%' }}>
+        <View style={{ gap: 14, width: split() ? '51%' : '100%' }}>
           <Rankings owner={props.owner} data={props.data} metric={metric()} />
+          <If when={stackRanks()}>
+            <Rankings projects owner={props.owner} data={props.data} metric={metric()} />
+          </If>
         </View>
         <View style={{ gap: 14, flex: split() ? 1 : undefined, width: split() ? undefined : '100%', minWidth: 0 }}>
-          <Trend owner={props.owner} data={props.data} metric={metric()} />
-          <Rankings projects owner={props.owner} data={props.data} metric={metric()} />
+          <Trend owner={props.owner} data={props.data} metric={metric()} tall={stackRanks() && props.data().providers.length + props.data().projects.length >= 4} />
+          <If when={!stackRanks()}>
+            <Rankings projects owner={props.owner} data={props.data} metric={metric()} />
+          </If>
         </View>
       </View>
     </View>
