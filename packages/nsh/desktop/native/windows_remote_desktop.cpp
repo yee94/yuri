@@ -984,7 +984,7 @@ public:
         inject_key_event(false, vk_code, 0, false);
     }
 
-    void inject_key_event(bool down, uint16_t vk_code, uint8_t /*modifiers*/, bool /*repeat*/) {
+    void inject_key_event(bool down, uint16_t vk_code, uint8_t modifiers, bool /*repeat*/) {
         std::lock_guard<std::mutex> lock(input_mu_);
         INPUT inp{};
         inp.type = INPUT_KEYBOARD;
@@ -995,7 +995,19 @@ public:
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
         inp.ki.dwFlags = flags;
-        SendInput(1, &inp, sizeof(INPUT));
+        // Some viewers report Cmd/Ctrl only in the shortcut's modifier mask.
+        if (down && (modifiers & 2) && (vk_code == 'C' || vk_code == 'X' || vk_code == 'V') &&
+            !held_vks_.count(VK_LCONTROL) && !held_vks_.count(VK_RCONTROL) && !held_vks_.count(VK_CONTROL)) {
+            INPUT chord[3]{};
+            chord[0].type = INPUT_KEYBOARD;
+            chord[0].ki.wVk = VK_LCONTROL;
+            chord[1] = inp;
+            chord[2] = chord[0];
+            chord[2].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(3, chord, sizeof(INPUT));
+        } else {
+            SendInput(1, &inp, sizeof(INPUT));
+        }
         if (down) held_vks_.insert(vk_code);
         else held_vks_.erase(vk_code);
     }
@@ -1753,6 +1765,110 @@ uint8_t *yuri_rd_local_ipv4_addrs(size_t *out_len) {
     return copy;
 }
 
+uint64_t yuri_rd_clipboard_revision() { return GetClipboardSequenceNumber(); }
+
+// A non-null owner is required after EmptyClipboard. Create it on this worker.
+static bool publish_clipboard(UINT format, HGLOBAL data, HGLOBAL png = nullptr) {
+    HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    bool ok = false;
+    if (owner && OpenClipboard(owner)) {
+        ok = EmptyClipboard() && SetClipboardData(format, data);
+        if (ok && png && SetClipboardData(RegisterClipboardFormatW(L"PNG"), png)) png = nullptr;
+        CloseClipboard();
+    }
+    if (owner) DestroyWindow(owner);
+    if (!ok) GlobalFree(data);
+    if (png) GlobalFree(png);
+    return ok;
+}
+
+struct ClipboardWic {
+    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ComPtr<IWICImagingFactory> factory;
+    ClipboardWic() {
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    }
+    ~ClipboardWic() {
+        factory.Reset();
+        if (SUCCEEDED(init)) CoUninitialize();
+    }
+};
+
+uint8_t *yuri_rd_clipboard_png(size_t *out_len) {
+    constexpr size_t limit = 8 * 1024 * 1024;
+    if (!IsClipboardFormatAvailable(CF_BITMAP) && !IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG"))) return nullptr;
+    ClipboardWic wic;
+    if (!wic.factory || !OpenClipboard(nullptr)) return nullptr;
+    HANDLE raw = GetClipboardData(RegisterClipboardFormatW(L"PNG"));
+    if (raw && GlobalSize(raw) > 0 && GlobalSize(raw) <= limit) {
+        size_t size = GlobalSize(raw);
+        if (auto *bytes = GlobalLock(raw)) {
+            auto *copy = static_cast<uint8_t *>(std::malloc(size));
+            if (copy) std::memcpy(copy, bytes, size);
+            GlobalUnlock(raw);
+            CloseClipboard();
+            *out_len = size;
+            return copy;
+        }
+    }
+    auto bitmap = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+    ComPtr<IWICBitmap> source;
+    if (bitmap) wic.factory->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, &source);
+    CloseClipboard();
+    UINT w = 0, h = 0;
+    if (!source || FAILED(source->GetSize(&w, &h)) || uint64_t(w) * h > 32000000) return nullptr;
+    ComPtr<IStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    STATSTG stat{};
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+        FAILED(wic.factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
+        FAILED(frame->WriteSource(source.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit()) ||
+        FAILED(stream->Stat(&stat, STATFLAG_NONAME)) || !stat.cbSize.QuadPart || stat.cbSize.QuadPart > limit ||
+        FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) return nullptr;
+    *out_len = stat.cbSize.LowPart;
+    auto *copy = static_cast<uint8_t *>(std::malloc(*out_len));
+    if (!copy || stream->Read(copy, stat.cbSize.LowPart, nullptr) != S_OK) {
+        std::free(copy);
+        return nullptr;
+    }
+    return copy;
+}
+
+bool yuri_rd_clipboard_set_png(const uint8_t *bytes, size_t len) {
+    ClipboardWic wic;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> conv;
+    UINT w = 0, h = 0;
+    if (!wic.factory || FAILED(wic.factory->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(const_cast<BYTE *>(bytes), static_cast<DWORD>(len))) ||
+        FAILED(wic.factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h)) || !w || !h || uint64_t(w) * h > 32000000 ||
+        FAILED(wic.factory->CreateFormatConverter(&conv)) ||
+        FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
+    HGLOBAL dib = GlobalAlloc(GHND, sizeof(BITMAPINFOHEADER) + w * h * 4);
+    auto *header = static_cast<BITMAPINFOHEADER *>(GlobalLock(dib));
+    if (!header) { GlobalFree(dib); return false; }
+    header->biSize = sizeof(*header);
+    header->biWidth = static_cast<LONG>(w);
+    header->biHeight = -static_cast<LONG>(h);
+    header->biPlanes = 1;
+    header->biBitCount = 32;
+    HRESULT hr = conv->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE *>(header + 1));
+    GlobalUnlock(dib);
+    if (FAILED(hr)) { GlobalFree(dib); return false; }
+    HGLOBAL png = GlobalAlloc(GHND, len);
+    if (auto *dst = GlobalLock(png)) {
+        std::memcpy(dst, bytes, len);
+        GlobalUnlock(png);
+    } else { GlobalFree(png); png = nullptr; }
+    return publish_clipboard(CF_DIB, dib, png);
+}
+
 uint8_t *yuri_rd_clipboard_get(size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!OpenClipboard(nullptr)) return nullptr;
@@ -1761,10 +1877,13 @@ uint8_t *yuri_rd_clipboard_get(size_t *out_len) {
     if (data) {
         auto *wide = static_cast<const wchar_t *>(GlobalLock(data));
         if (wide) {
-            int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-            if (needed > 1) {
-                utf8.resize(static_cast<size_t>(needed - 1));
-                WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8.data(), needed - 1, nullptr, nullptr);
+            size_t count = wcsnlen(wide, GlobalSize(data) / sizeof(wchar_t));
+            if (count && count <= YURI_RD_MAX_CLIPBOARD_BYTES) {
+                int needed = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(count), nullptr, 0, nullptr, nullptr);
+                if (needed > 0 && static_cast<size_t>(needed) <= YURI_RD_MAX_CLIPBOARD_BYTES) {
+                    utf8.resize(needed);
+                    WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(count), utf8.data(), needed, nullptr, nullptr);
+                }
             }
             GlobalUnlock(data);
         }
@@ -1779,29 +1898,21 @@ uint8_t *yuri_rd_clipboard_get(size_t *out_len) {
     return copy;
 }
 
-void yuri_rd_clipboard_set(const uint8_t *utf8, size_t len) {
-    if (!utf8 || len > YURI_RD_MAX_CLIPBOARD_BYTES) return;
+bool yuri_rd_clipboard_set(const uint8_t *utf8, size_t len) {
+    if (!utf8 || len > YURI_RD_MAX_CLIPBOARD_BYTES) return false;
     int wlen = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char *>(utf8), static_cast<int>(len), nullptr, 0);
-    if (wlen <= 0) return;
+    if (wlen <= 0) return false;
     HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, static_cast<size_t>(wlen + 1) * sizeof(wchar_t));
-    if (!hmem) return;
+    if (!hmem) return false;
     auto *dst = static_cast<wchar_t *>(GlobalLock(hmem));
     if (!dst) {
         GlobalFree(hmem);
-        return;
+        return false;
     }
     MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char *>(utf8), static_cast<int>(len), dst, wlen);
     dst[wlen] = L'\0';
     GlobalUnlock(hmem);
-    if (OpenClipboard(nullptr)) {
-        EmptyClipboard();
-        if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
-            GlobalFree(hmem);
-        }
-        CloseClipboard();
-    } else {
-        GlobalFree(hmem);
-    }
+    return publish_clipboard(CF_UNICODETEXT, hmem);
 }
 
 void yuri_rd_free_bytes(void *ptr) {

@@ -41,7 +41,15 @@ static void releaseAssertion(IOPMAssertionID identifier) {
 #define AXIsProcessTrusted() trusted
 #define CGDisplayIsActive(display) awake
 #define CGDisplayIsAsleep(display) (!awake)
-#define CGEventPost(tap, event) ((void)posts++)
+static int clickStates[4], clicks;
+static void recordPost(CGEventRef event) {
+    posts++;
+    if (CGEventGetType(event) == kCGEventLeftMouseDown || CGEventGetType(event) == kCGEventLeftMouseUp) {
+        assert(clicks < 4);
+        clickStates[clicks++] = (int)CGEventGetIntegerValueField(event, kCGMouseEventClickState);
+    }
+}
+#define CGEventPost(tap, event) recordPost(event)
 #define IOPMAssertionCreateWithName(type, level, name, id) (*(id) = sleepID, kIOReturnSuccess)
 #define IOPMAssertionDeclareUserActivity declareActivity
 #define IOPMAssertionRelease releaseAssertion
@@ -86,6 +94,21 @@ int main(void) {
         awake = NO;
         blankScreen(session);
         assert(awake && wakes == 1 && posts == 2);
+        for (int i = 0; i < 2; i++) {
+            [session injectPointerAction:1 x:0.5 y:0.5 button:0 modifiers:0];
+            [session injectPointerAction:2 x:0.5 y:0.5 button:0 modifiers:0];
+        }
+        dispatch_sync(session->_inputQueue, ^{});
+        assert(clicks == 4 && clickStates[0] == 1 && clickStates[1] == 1);
+        assert(clickStates[2] == 2 && clickStates[3] == 2);
+        clicks = 0;
+        dispatch_sync(session->_inputQueue, ^{ session->_lastClickTime -= [NSEvent doubleClickInterval] + 1; });
+        [session injectPointerAction:1 x:0.5 y:0.5 button:0 modifiers:0];
+        [session injectPointerAction:2 x:0.5 y:0.5 button:0 modifiers:0];
+        [session injectPointerAction:3 x:0.5 y:0.5 button:0 modifiers:0];
+        dispatch_sync(session->_inputQueue, ^{});
+        assert(clicks == 4 && clickStates[0] == 1 && clickStates[1] == 1);
+        assert(clickStates[2] == 2 && clickStates[3] == 2);
         yuri_rd_session_stop(handle);
         assert(sleepReleases == 2 && wakeReleases == 2);
     }

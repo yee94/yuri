@@ -1,6 +1,5 @@
 import {
   cleanup,
-  Clipboard,
   effect,
   host,
   Image,
@@ -205,7 +204,6 @@ export function DesktopRemoteDesktopWindowBody(props: {
   let primary: { id: number; x: number; y: number } | undefined;
   let viewport: DesktopViewport = { width: 1280, height: 800, remoteWidth: 1920, remoteHeight: 1080 };
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-  let clipboardTimer: ReturnType<typeof setTimeout> | undefined;
   let lastResizeKey = '';
 
   const framePatch = () => {
@@ -246,9 +244,6 @@ export function DesktopRemoteDesktopWindowBody(props: {
       scale: initialViewport.scale,
     },
     onOwnerChange: nextOwner => setUi({ owner: nextOwner, ...(nextOwner ? {} : { videoActive: false }) }),
-    onClipboard: text => {
-      void Clipboard.writeText(text).catch(() => {});
-    },
     changed: value => {
       if (value.frame) {
         updateRemoteSize(value.frame.width, value.frame.height);
@@ -321,7 +316,6 @@ export function DesktopRemoteDesktopWindowBody(props: {
 
   cleanup(() => {
     clearTimeout(resizeTimer);
-    clearTimeout(clipboardTimer);
     session.dispose();
   });
 
@@ -432,20 +426,6 @@ export function DesktopRemoteDesktopWindowBody(props: {
     const swap = swapModifiers();
     const code = swap ? swapCtrlCmdCode(rawCode) : rawCode;
     const modifiers = encodeModifiers(e.modifiers, swap);
-    const remotePrimary = remotePlatform() === 'windows' ? MOD_CTRL : MOD_META;
-    const isPrimaryOnly = (modifiers & remotePrimary) !== 0 && (modifiers & MOD_ALT) === 0;
-
-    if (action === 'down' && !e.repeat && isPrimaryOnly && code === 'KeyV') {
-      void Clipboard.readText()
-        .then(text => (text ? session.syncClipboard('set', text) : false))
-        .catch(() => false)
-        .finally(() => {
-          if (alive() && live()) {
-            void session.send({ type: 'keyEvent', action: 'down', code, modifiers, repeat: false });
-          }
-        });
-      return;
-    }
 
     void session.send({
       type: 'keyEvent',
@@ -454,25 +434,12 @@ export function DesktopRemoteDesktopWindowBody(props: {
       modifiers,
       repeat: e.repeat,
     });
-
-    if (action === 'up' && isPrimaryOnly && (code === 'KeyC' || code === 'KeyX')) {
-      clearTimeout(clipboardTimer);
-      clipboardTimer = setTimeout(() => {
-        clipboardTimer = undefined;
-        if (alive() && live()) void session.syncClipboard('get');
-      }, 120);
-    }
   };
 
   const handleSyncClipboard = () => {
     if (!live() || ui.clipboardBusy()) return;
     setUi('clipboardBusy', true);
-    void Clipboard.readText()
-      .then(async text => {
-        if (text) await session.syncClipboard('set', text);
-        else await session.syncClipboard('get');
-      })
-      .catch(() => session.syncClipboard('get'))
+    void session.syncClipboard('sync')
       .finally(() => {
         if (alive()) setUi('clipboardBusy', false);
       });

@@ -39,7 +39,7 @@ const REMOTE_DESKTOP_CLIENT_PLATFORMS = new Set(['macos', 'windows', 'ios', 'and
 const REMOTE_DESKTOP_CURSOR_MODES = new Set(['host', 'local']);
 const REMOTE_DESKTOP_QUALITY_PRESETS = new Set(['auto', 'high', 'saver']);
 const KEY_EVENT_ACTIONS = new Set(['down', 'up']);
-const CLIPBOARD_ACTIONS = new Set(['set', 'get']);
+const CLIPBOARD_ACTIONS = new Set(['set', 'get', 'chunk']);
 const W3C_KEY_CODES = new Set([
   'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ',
   'KeyK', 'KeyL', 'KeyM', 'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT',
@@ -102,9 +102,10 @@ export type RemoteDesktopClientMessage =
   | { type: 'cursorMode'; mode: RemoteDesktopCursorMode }
   | { type: 'quality'; preset: RemoteDesktopQualityPreset }
   | { type: 'keyframe' }
-  | { type: 'keyEvent'; action: 'down' | 'up'; code: string; modifiers?: number; repeat?: boolean }
+  | { type: 'keyEvent'; action: 'down' | 'up'; code: string; modifiers?: number; repeat?: boolean; copyId?: number }
+  | { type: 'clipboard'; action: 'chunk'; id: number; offset: number; total: number; png: boolean; paste: number; data: string }
   | { type: 'clipboard'; action: 'set'; text: string }
-  | { type: 'clipboard'; action: 'get' };
+  | { type: 'clipboard'; action: 'get'; id?: number };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -325,10 +326,27 @@ export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClien
         if (typeof parsed.repeat !== 'boolean') return null;
         msg.repeat = parsed.repeat;
       }
+      if (parsed.copyId !== undefined) {
+        const id = integerInRange(parsed.copyId, 1, Number.MAX_SAFE_INTEGER);
+        if (id === null || msg.action !== 'down' || !['KeyC', 'KeyX'].includes(msg.code)) return null;
+        msg.copyId = id;
+      }
       return msg;
     }
     case 'clipboard': {
       if (typeof parsed.action !== 'string' || !CLIPBOARD_ACTIONS.has(parsed.action)) return null;
+      if (parsed.action === 'chunk') {
+        const { png, data } = parsed;
+        const id = integerInRange(parsed.id, 1, Number.MAX_SAFE_INTEGER);
+        const total = integerInRange(parsed.total, 1, png ? 8 * 1024 * 1024 : MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES);
+        const paste = integerInRange(parsed.paste, 0, 9);
+        if (id === null || total === null || paste === null || ![0, 2, 3, 8, 9].includes(paste)) return null;
+        const offset = integerInRange(parsed.offset, 0, total - 1);
+        const chunk = 48 * 1024;
+        if (offset === null || offset % chunk || typeof png !== 'boolean' || typeof data !== 'string' ||
+          data.length !== Math.ceil(Math.min(chunk, total - offset) / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
+        return { type: 'clipboard', action: 'chunk', id, total, offset, png, paste, data };
+      }
       if (parsed.action === 'set') {
         if (typeof parsed.text !== 'string' || Buffer.byteLength(parsed.text, 'utf8') > MAX_REMOTE_DESKTOP_CLIPBOARD_BYTES) {
           return null;
@@ -340,7 +358,9 @@ export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClien
           return null;
         }
       }
-      return { type: 'clipboard', action: 'get' };
+      if (parsed.id === undefined) return { type: 'clipboard', action: 'get' };
+      const id = integerInRange(parsed.id, 1, Number.MAX_SAFE_INTEGER);
+      return id === null ? null : { type: 'clipboard', action: 'get', id };
     }
     default:
       return null;

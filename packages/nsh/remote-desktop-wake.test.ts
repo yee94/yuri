@@ -23,3 +23,7 @@ test.skipIf(process.platform !== 'darwin')('macOS wakes before capture and on sl
 test.skipIf(process.platform !== 'darwin')('macOS privacy curtain preserves local exit controls and follows Reduce Motion', () => {
   runMacProbe('privacy-curtain.m');
 }, 30_000);
+
+test.skipIf(process.platform !== 'darwin')('macOS remote desktop round trips text, PNG and TIFF on an isolated pasteboard', () => {
+  runMacProbe('clipboard.m');
+}, 30_000);

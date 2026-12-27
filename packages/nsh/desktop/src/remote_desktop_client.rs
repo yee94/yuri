@@ -601,7 +601,7 @@ impl RemoteDesktopClientManager {
         let action = args
             .get("action")
             .and_then(Value::as_str)
-            .filter(|a| matches!(*a, "set" | "get"))
+            .filter(|a| matches!(*a, "set" | "get" | "sync"))
             .ok_or("invalid_message")?;
         let mut msg = json!({ "type": "clipboard", "action": action });
         if action == "set" {
@@ -872,6 +872,7 @@ async fn race_direct_lan_upgrade(
 
 #[derive(Default)]
 struct LiveMeta {
+    clipboard: crate::remote_desktop::clipboard::Viewer,
     video: VideoSequence,
     codec: Option<String>,
     transport: String,
@@ -967,6 +968,7 @@ async fn run_viewer_session(
     loop {
         meta.transport = "tunnel".to_owned();
         meta.video = VideoSequence::default();
+        meta.clipboard = Default::default();
         emit_state(&host, &owner, "connecting", last_error.as_deref(), &meta);
 
         // 1) Probe GET /api/remote-desktop
@@ -1112,6 +1114,12 @@ async fn run_viewer_session(
 
         loop {
             tokio::select! {
+                _ = async { tokio::time::sleep_until(meta.clipboard.legacy_get.unwrap()).await }, if meta.clipboard.legacy_get.is_some() => {
+                    meta.clipboard.legacy_get = None;
+                    if is_live && !meta.video.stalled() {
+                        let _ = send_json_out(&ws, &direct_out_tx, &json!({"type":"clipboard", "action":"get"}));
+                    }
+                }
                 _ = heartbeat.tick() => {
                     if is_live && meta.video.stalled() {
                         is_live = false;
@@ -1142,7 +1150,14 @@ async fn run_viewer_session(
                             if (!is_live || meta.video.stalled()) && matches!(val["type"].as_str(), Some("pointer" | "scroll" | "key" | "keyEvent" | "text" | "clipboard")) {
                                 continue;
                             }
-                            let _ = send_json_out(&ws, &direct_out_tx, &val);
+                            if matches!(val["type"].as_str(), Some("keyEvent" | "clipboard")) {
+                                let windows = meta.platform.as_deref() == Some("windows");
+                                meta.clipboard.send(val, windows, |frame| {
+                                    send_json_out(&ws, &direct_out_tx, frame).is_ok()
+                                });
+                            } else {
+                                let _ = send_json_out(&ws, &direct_out_tx, &val);
+                            }
                         }
                         ClientCommand::SetZoom(zoomed) => {
                             desired_zoom = zoomed;
@@ -1359,6 +1374,7 @@ fn handle_server_text(
             );
         }
         "ready" => {
+            meta.clipboard.enabled = obj["clipboardChunks"] == true;
             if let Some(w) = obj.get("width").and_then(Value::as_u64) {
                 meta.width = Some(w as u32);
             }
@@ -1475,16 +1491,7 @@ fn handle_server_text(
             );
         }
         "clipboard" => {
-            if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                let _ = host.send(
-                    "remoteDesktop.event",
-                    json!({
-                        "owner": owner,
-                        "type": "clipboard",
-                        "text": text,
-                    }),
-                );
-            }
+            if is_live { meta.clipboard.receive(&obj); }
         }
         "pong" => {
             if let Some(ts) = obj.get("ts").and_then(Value::as_u64) {

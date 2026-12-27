@@ -662,21 +662,63 @@ uint8_t *yuri_rd_local_ipv4_addrs(size_t *out_len) {
     return copy;
 }
 
+static void yuri_rd_pasteboard(void (^work)(NSPasteboard *)) {
+    if ([NSThread isMainThread]) work([NSPasteboard generalPasteboard]);
+    else dispatch_sync(dispatch_get_main_queue(), ^{ work([NSPasteboard generalPasteboard]); });
+}
+
+uint64_t yuri_rd_clipboard_revision(void) {
+    __block NSInteger revision = 0;
+    yuri_rd_pasteboard(^(NSPasteboard *pb) { revision = pb.changeCount; });
+    return (uint64_t)revision;
+}
+
+uint8_t *yuri_rd_clipboard_png(size_t *out_len) {
+    @autoreleasepool {
+        __block NSData *png = nil, *tiff = nil;
+        yuri_rd_pasteboard(^(NSPasteboard *pb) {
+            png = [pb dataForType:NSPasteboardTypePNG];
+            if (!png) tiff = [pb dataForType:NSPasteboardTypeTIFF];
+        });
+        if (!png && tiff) {
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:tiff];
+            png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        }
+        if (!png.length || png.length > 8 * 1024 * 1024) return NULL;
+        uint8_t *copy = malloc(png.length);
+        if (!copy) return NULL;
+        memcpy(copy, png.bytes, png.length);
+        *out_len = png.length;
+        return copy;
+    }
+}
+
+bool yuri_rd_clipboard_set_png(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        NSData *png = [NSData dataWithBytes:bytes length:len];
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:png];
+        if (!rep) return false;
+        NSData *tiff = rep.TIFFRepresentation;
+        __block BOOL ok = NO;
+        yuri_rd_pasteboard(^(NSPasteboard *pb) {
+            [pb clearContents];
+            ok = [pb setData:png forType:NSPasteboardTypePNG];
+            if (ok && tiff) [pb setData:tiff forType:NSPasteboardTypeTIFF];
+        });
+        return ok;
+    }
+}
+
 uint8_t *yuri_rd_clipboard_get(size_t *out_len) {
     if (out_len) *out_len = 0;
     @autoreleasepool {
         __block NSString *str = nil;
-        if ([NSThread isMainThread]) {
-            str = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
-        } else {
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                str = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
-            });
-        }
+        yuri_rd_pasteboard(^(NSPasteboard *pb) { str = [pb stringForType:NSPasteboardTypeString]; });
         if (!str || str.length == 0) return NULL;
         NSData *utf8 = [str dataUsingEncoding:NSUTF8StringEncoding];
         if (!utf8 || utf8.length == 0) return NULL;
-        size_t len = utf8.length > YURI_RD_MAX_CLIPBOARD_BYTES ? YURI_RD_MAX_CLIPBOARD_BYTES : utf8.length;
+        if (utf8.length > YURI_RD_MAX_CLIPBOARD_BYTES) return NULL;
+        size_t len = utf8.length;
         uint8_t *copy = (uint8_t *)malloc(len);
         if (!copy) return NULL;
         memcpy(copy, utf8.bytes, len);
@@ -685,16 +727,17 @@ uint8_t *yuri_rd_clipboard_get(size_t *out_len) {
     }
 }
 
-void yuri_rd_clipboard_set(const uint8_t *utf8, size_t len) {
-    if (!utf8 || len > YURI_RD_MAX_CLIPBOARD_BYTES) return;
+bool yuri_rd_clipboard_set(const uint8_t *utf8, size_t len) {
+    if (!utf8 || len > YURI_RD_MAX_CLIPBOARD_BYTES) return false;
     @autoreleasepool {
         NSString *str = [[NSString alloc] initWithBytes:utf8 length:len encoding:NSUTF8StringEncoding];
-        if (!str) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!str) return false;
+        __block BOOL ok = NO;
+        yuri_rd_pasteboard(^(NSPasteboard *pb) {
             [pb clearContents];
-            [pb setString:str forType:NSPasteboardTypeString];
+            ok = [pb setString:str forType:NSPasteboardTypeString];
         });
+        return ok;
     }
 }
 
@@ -2795,6 +2838,16 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     }
 }
 
+- (void)beginLeftClick:(uint8_t)modifiers {
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    double dist = hypot(_cursorPoint.x - _lastClickPoint.x, _cursorPoint.y - _lastClickPoint.y);
+    _clickCount = dist <= 5.0 && now - _lastClickTime < [NSEvent doubleClickInterval]
+        ? MIN(_clickCount + 1, 3) : 1;
+    _lastClickTime = now;
+    _lastClickPoint = _cursorPoint;
+    [self postMouseType:kCGEventLeftMouseDown button:kCGMouseButtonLeft clicks:_clickCount modifiers:modifiers];
+}
+
 - (void)injectPointerAction:(uint32_t)action x:(double)x y:(double)y button:(uint8_t)button modifiers:(uint8_t)modifiers {
     if (!isfinite(x) || !isfinite(y) || x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) return;
     dispatch_async(_inputQueue, ^{
@@ -2807,6 +2860,10 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         double maxW = fmax(0.0, bounds.size.width - 1.0);
         double maxH = fmax(0.0, bounds.size.height - 1.0);
         self->_cursorPoint = CGPointMake(bounds.origin.x + x * maxW, bounds.origin.y + y * maxH);
+        if (button != 0 || action == 4 || (self->_leftHeld &&
+            hypot(self->_cursorPoint.x - self->_lastClickPoint.x, self->_cursorPoint.y - self->_lastClickPoint.y) > 5.0)) {
+            self->_lastClickTime = 0;
+        }
 
         switch (action) {
             case 0: { // move
@@ -2835,7 +2892,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
                     [self postMouseType:kCGEventRightMouseDown button:kCGMouseButtonRight clicks:1 modifiers:modifiers];
                     self->_rightHeld = YES;
                 } else {
-                    [self postMouseType:kCGEventLeftMouseDown button:kCGMouseButtonLeft clicks:1 modifiers:modifiers];
+                    [self beginLeftClick:modifiers];
                     self->_leftHeld = YES;
                 }
                 break;
@@ -2853,7 +2910,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
                     }
                 } else {
                     if (self->_leftHeld) {
-                        [self postMouseType:kCGEventLeftMouseUp button:kCGMouseButtonLeft clicks:1 modifiers:modifiers];
+                        [self postMouseType:kCGEventLeftMouseUp button:kCGMouseButtonLeft clicks:self->_clickCount modifiers:modifiers];
                         self->_leftHeld = NO;
                     }
                 }
@@ -2875,17 +2932,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
                         [self postMouseType:kCGEventLeftMouseUp button:kCGMouseButtonLeft clicks:1 modifiers:0];
                         self->_leftHeld = NO;
                     }
-                    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
-                    double dist = hypot(self->_cursorPoint.x - self->_lastClickPoint.x,
-                                        self->_cursorPoint.y - self->_lastClickPoint.y);
-                    if (dist <= 5.0 && (now - self->_lastClickTime) < [NSEvent doubleClickInterval]) {
-                        self->_clickCount = self->_clickCount < 3 ? (self->_clickCount + 1) : 3;
-                    } else {
-                        self->_clickCount = 1;
-                    }
-                    self->_lastClickTime = now;
-                    self->_lastClickPoint = self->_cursorPoint;
-                    [self postMouseType:kCGEventLeftMouseDown button:kCGMouseButtonLeft clicks:self->_clickCount modifiers:modifiers];
+                    [self beginLeftClick:modifiers];
                     usleep(30000);
                     [self postMouseType:kCGEventLeftMouseUp button:kCGMouseButtonLeft clicks:self->_clickCount modifiers:modifiers];
                 }

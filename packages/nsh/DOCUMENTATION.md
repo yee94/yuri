@@ -622,6 +622,8 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - macOS 宿主在会话认证和屏幕录制、辅助功能权限检查通过后，先请求点亮显示器，再开始采集。共享期间阻止显示器空闲休眠。若采集报告黑屏或输入到达时发现显示器已休眠，宿主再次请求亮屏，丢弃当时的鼠标或键盘事件，避免误操作。结束会话时释放两类电源断言。唤醒显示器不会解锁系统。
 - NSH 桌面宿主（macOS & Windows）内置原生远程桌面服务端（`desktop/native/macos_remote_desktop.m`、`desktop/native/windows_remote_desktop.cpp`、`desktop/src/remote_desktop.rs`）：每次会话始终优先分配独立虚拟显示器并收敛全部桌面窗口到该虚拟屏（macOS 默认 `curtain` 屏保接管模式：通过 `CGVirtualDisplay` 创建会话级 HiDPI 虚拟屏并用 Session 级镜像汇聚全部窗口/全屏 Space/菜单栏/Dock，同时在本机叠加带 SVG 插画与「退出远程控制」按钮的全屏隐私屏保且经 `SCContentFilter` 从远端画面中排除，本机 `CGEventTap` 支持按钮点击或双按 `Esc`/`⌃⌥Esc` 随时退出并发送 `local_disconnected` 终止码；亦支持 `blackout` 软断开物理屏与 `extend` 扩展屏模式，断开或异常退出自动恢复原多屏布局；Windows 有 VDD 驱动时通过 CCD `SetDisplayConfig` 仅启用虚拟屏汇聚全部窗口并在断连恢复原拓扑，缺失时回落物理屏分辨率匹配并自动恢复；手机端与 Android 小屏自动归一化至舒适可读桌面分辨率）；支持硬件 H.264（macOS `VideoToolbox` / Windows `Media Foundation`）编码与 JPEG 降级，以及完整键鼠/滚轮/剪贴板注入。通过一次性 32 字节票据认证的 loopback 二进制 TCP 通道（支持 `0x01` JSON / `0x02` JPEG / `0x03` `"YR"` 视频帧，上限 1 MiB）连接 `local-server.mjs`，再由 `packages/gateway/src/domains/ops/remote-desktop.ts` 提供 `GET /api/remote-desktop` 与 `/api/remote-desktop/ws`。设置入口位于桌面「设置 → 远程实例 → 远程桌面」（`desktop-remote-desktop-section.tsx`，支持 macOS 与 Windows，可切换接管模式）。
 
+PC 主控端在原生输入队列处理复制、剪切和粘贴。复制或剪切时，被控端最多等待 2 秒检查剪贴板变化，主控端只接收本次请求的结果，本机已复制新内容时丢弃回包。粘贴时先完整写入剪贴板，再注入按键。两端支持 `clipboardChunks` 时传 UTF-8 文本（64 KiB）和 PNG（8 MiB，最多 3200 万像素，单边不超过 16384），旧被控端沿用文本协议。工具栏同步按钮优先发送本机内容，无可用内容时请求远端。macOS 被控端对分开发送的按下和抬起、整次点按共用系统双击间隔与位置判定。
+
 ### 远程桌面的画面更新与设备入口
 
 - macOS 的 `curtain` 隐私屏保使用官网同款 Yuri 头像和 `desktop/native/remote_control.svg`。Core Animation 让光波从远处的头像沿弧线传到近处的显示器，随后屏幕亮起、指针点选。动画仅在本机显示，不读取远端画面或指针位置。开启「减少动态效果」后立即改为静态图。单按 Esc 的退出提示随双按时限一起失效。

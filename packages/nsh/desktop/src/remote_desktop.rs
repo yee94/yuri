@@ -25,6 +25,7 @@ const MAX_JSON_FRAME_BYTES: usize = 96 * 1024;
 const MAX_JPEG_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_VIDEO_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_CLIPBOARD_BYTES: usize = 65_536;
+pub(crate) mod clipboard;
 const TICKET_BYTES: usize = 32;
 const TICKET_TTL: Duration = Duration::from_secs(15);
 
@@ -890,7 +891,7 @@ mod platform_rd {
         fn yuri_rd_request_permission(kind: u32);
         fn yuri_rd_local_ipv4_addrs(out_len: *mut usize) -> *mut u8;
         fn yuri_rd_clipboard_get(out_len: *mut usize) -> *mut u8;
-        fn yuri_rd_clipboard_set(utf8: *const u8, len: usize);
+        fn yuri_rd_clipboard_set(utf8: *const u8, len: usize) -> bool;
         fn yuri_rd_free_bytes(ptr: *mut c_void);
 
         fn yuri_rd_session_start(
@@ -1038,14 +1039,12 @@ mod platform_rd {
         Some(text)
     }
 
-    pub fn clipboard_set(text: &str) {
+    pub fn clipboard_set(text: &str) -> bool {
         let bytes = text.as_bytes();
         if bytes.len() > super::MAX_CLIPBOARD_BYTES {
-            return;
+            return false;
         }
-        unsafe {
-            yuri_rd_clipboard_set(bytes.as_ptr(), bytes.len());
-        }
+        unsafe { yuri_rd_clipboard_set(bytes.as_ptr(), bytes.len()) }
     }
 
     struct CallbackContext {
@@ -1425,7 +1424,7 @@ mod platform_rd {
         None
     }
 
-    pub fn clipboard_set(_text: &str) {}
+    pub fn clipboard_set(_text: &str) -> bool { false }
 
     pub struct NativeCaptureSession;
 
@@ -2102,7 +2101,11 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
         }
     };
 
+    let mut board = clipboard::Host::default();
+    let mut copy_tick = tokio::time::interval(Duration::from_millis(40));
+    copy_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let handle_client_json = |val: Value,
+                                  board: &mut clipboard::Host,
                                   native_session: &platform_rd::NativeCaptureSession,
                                   is_v2: &mut bool,
                                   current_device_kind: &mut DeviceKind,
@@ -2282,6 +2285,12 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         .map(|m| (m & 31) as u8)
                         .unwrap_or(0);
                     let repeat = val.get("repeat").and_then(Value::as_bool).unwrap_or(false);
+                    if is_down && !repeat && matches!(val["code"].as_str(), Some("KeyC" | "KeyX"))
+                        && modifiers & !1 == if cfg!(windows) { 2 } else { 8 }
+                        && let Some(id) = val["copyId"].as_u64()
+                    {
+                        board.pending = Some((id, clipboard::revision(), Instant::now()));
+                    }
                     native_session.inject_key_event(is_down, keycode, modifiers, repeat);
                 }
             }
@@ -2291,7 +2300,16 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                 }
             }
             "clipboard" => {
+                board.pending = None;
                 match val.get("action").and_then(Value::as_str) {
+                    Some("chunk") => {
+                        if let Some((content, paste)) = board.rx.accept(&val)
+                            && content.write() && paste != 0
+                            && let Some(code) = w3c_code_for_host("KeyV")
+                        {
+                            native_session.inject_key_event(true, code, paste, false);
+                        }
+                    }
                     Some("set") => {
                         if let Some(text) = val.get("text").and_then(Value::as_str)
                             && text.len() <= MAX_CLIPBOARD_BYTES
@@ -2299,8 +2317,15 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                             platform_rd::clipboard_set(text);
                         }
                     }
+                    Some("get") if val["id"].is_u64() => {
+                        if let Some(content) = clipboard::Content::read() {
+                            for frame in content.frames(val["id"].as_u64().unwrap(), 0) {
+                                send_control_json(out_tx, direct_out_tx, &frame);
+                            }
+                        }
+                    }
                     Some("get") => {
-                        let text = platform_rd::clipboard_get().unwrap_or_default();
+                        let Some(text) = platform_rd::clipboard_get() else { return; };
                         send_control_json(
                             out_tx,
                             direct_out_tx,
@@ -2320,6 +2345,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
     for msg in queued_initial_msgs.drain(..) {
         handle_client_json(
             msg,
+            &mut board,
             &native_session,
             &mut is_v2,
             &mut current_device_kind,
@@ -2336,6 +2362,13 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
             break;
         }
         tokio::select! {
+            _ = copy_tick.tick(), if board.pending.is_some() => {
+                if let Some((id, content)) = board.poll_copy() {
+                    for frame in content.frames(id, 0) {
+                        send_control_json(&out_tx, &direct_out_tx, &frame);
+                    }
+                }
+            }
             changed = cancel_rx.changed() => {
                 if changed.is_err() || *cancel_rx.borrow() {
                     send_control_json(&out_tx, &direct_out_tx, &json!({ "type": "error", "code": "disabled" }));
@@ -2388,6 +2421,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
                             handle_client_json(
                                 val,
+                                &mut board,
                                 &native_session,
                                 &mut is_v2,
                                 &mut current_device_kind,
@@ -2432,6 +2466,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                             &direct_out_tx,
                             &json!({
                                 "type": "ready",
+                                "clipboardChunks": true,
                                 "width": width,
                                 "height": height,
                                 "logicalWidth": logical_width,
@@ -2497,6 +2532,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         let was_v2 = is_v2;
                         handle_client_json(
                             val,
+                            &mut board,
                             &native_session,
                             &mut is_v2,
                             &mut current_device_kind,

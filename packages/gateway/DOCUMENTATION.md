@@ -102,6 +102,10 @@ For local OpenCode runtimes that omit the GUI feature on active legacy plugins, 
 
 The Hub allows GET for public voice settings and an ASR plugin's client driver, and POST for speech tickets, transcription and synthesis. These requests use the selected instance and check the supplied scope generation. Voice configuration writes, plugin configuration and plugin reload remain unavailable through the remote proxy.
 
+### Remote desktop clipboard
+
+Desktop hosts advertise `clipboardChunks` in `ready`. A copy or cut key-down can carry `copyId`. The host returns clipboard chunks with that ID after a clipboard change. A manual `clipboard/get` can also carry `id`. Each `clipboard/chunk` carries a positive `id`, byte `offset` and `total`, `png` flag, base64 `data` (48 KiB decoded except the final chunk), and `paste` (zero for sync only, otherwise the paste shortcut modifiers). The receiver requires a contiguous transfer before writing or injecting paste. UTF-8 is limited to 64 KiB and PNG to 8 MiB. Legacy `set` and `get` remain text-only.
+
 ### Remote desktop video flow
 
 `ops/remote-desktop-video.ts` applies the same 256 KiB socket backlog threshold to H.264 and HEVC at the viewer WebSocket and at the Relay sender. The tunnel accepts at most three pending video messages per desktop stream and finishes any started fragment sequence. On overflow it discards obsolete queued messages and requests a keyframe when the writer drains. Control, JPEG and other WebSocket streams keep their own delivery rules. A video message is still limited to 1 MiB.

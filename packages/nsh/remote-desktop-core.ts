@@ -399,7 +399,7 @@ export function createRemoteDesktopSession(options: {
         return false;
       }
     },
-    async syncClipboard(action: 'set' | 'get', text?: string): Promise<boolean> {
+    async syncClipboard(action: 'set' | 'get' | 'sync', text?: string): Promise<boolean> {
       const id = owner;
       if (!id || !current(id) || state.phase !== 'live') return false;
       if (action === 'set' && (typeof text !== 'string' || utf8ByteLength(text) > maxClipboardUtf8Bytes)) return false;

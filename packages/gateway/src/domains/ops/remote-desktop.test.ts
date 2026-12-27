@@ -313,6 +313,14 @@ describe('remote desktop protocol parser & auth policy', () => {
     ).toBeNull();
 
     // clipboard set & get
+    const part = { type: 'clipboard', action: 'chunk', id: 7, offset: 0, total: 80000, png: true, paste: 8, data: 'A'.repeat(65536) };
+    const copy = { type: 'keyEvent', action: 'down', code: 'KeyC', modifiers: 8, copyId: 7 };
+    for (const msg of [part, copy, { type: 'clipboard', action: 'get', id: 7 }]) {
+      expect(parseRemoteDesktopClientMessage(JSON.stringify(msg))).toEqual(msg);
+    }
+    for (const delta of [{ total: 8388609 }, { png: false }, { offset: 1 }, { data: 'bad' }, { paste: 4 }]) {
+      expect(parseRemoteDesktopClientMessage(JSON.stringify({ ...part, ...delta }))).toBeNull();
+    }
     expect(
       parseRemoteDesktopClientMessage(JSON.stringify({ type: 'clipboard', action: 'set', text: 'hello 世界' })),
     ).toEqual({ type: 'clipboard', action: 'set', text: 'hello 世界' });
@@ -612,6 +620,7 @@ describe('createRemoteDesktopService', () => {
     const receivedInputs: unknown[] = [];
     const sessionClosed = vi.fn();
     const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+    const chunk = { type: 'clipboard', action: 'chunk', id: 1, total: 49152, offset: 0, png: true, data: 'A'.repeat(65536), paste: 0 };
 
     const adapter: RemoteDesktopAdapter = {
       supported: true,
@@ -622,6 +631,7 @@ describe('createRemoteDesktopService', () => {
         return {
           handle(msg: unknown) {
             receivedInputs.push(msg);
+            if ((msg as { type?: string })?.type === 'clipboard') opts.send(chunk);
             if ((msg as { type?: string })?.type === 'fallback') {
               opts.send({ type: 'transport', transport: 'tunnel' });
               opts.send(fakeJpeg);
@@ -681,6 +691,7 @@ describe('createRemoteDesktopService', () => {
             events.push(parsed);
             if (parsed.type === 'ready') {
               ws.send(JSON.stringify({ type: 'view', zoomed: false }));
+              ws.send(JSON.stringify(chunk));
               ws.send(JSON.stringify({ type: 'fallback' }));
             }
           } else {
@@ -713,11 +724,13 @@ describe('createRemoteDesktopService', () => {
 
       expect(receivedInputs).toEqual([
         { type: 'view', zoomed: false },
+        chunk,
         { type: 'fallback' },
         { type: 'ack' },
         { type: 'pointer', action: 'click', x: 0.5, y: 0.5 },
       ]);
       expect(events).toContainEqual({ type: 'transport', transport: 'tunnel' });
+      expect(events).toContainEqual(chunk);
       expect(events).toContainEqual({ type: 'pong' });
 
       // 3) Revoking the paired client via HTTP API immediately tears down the live remote desktop WS
