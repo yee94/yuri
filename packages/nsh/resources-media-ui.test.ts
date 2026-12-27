@@ -94,7 +94,7 @@ test.skipIf(!enabled)('production media button requires native decoder capabilit
     'await app.waitFor("id:resource-preview-unavailable");',
     'expect(app.shows("id:resource-media-preview")).toBe(false);',
     'expect(js().previewCalls).toBe(1);',
-    'expect(app.enabled("label:Save")).toBe(true);',
+    'expect(app.enabled("id:resource-save")).toBe(true);',
     'await app.press("id:media-open-audio");',
     'await app.waitFor("id:resource-media-preview");',
     'expect(js().kind).toBe("audio");',

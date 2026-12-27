@@ -20,10 +20,8 @@ describe('desktop-file-preview classification', () => {
     '/Users/dev/build/YuriNative.app/',
     '/Users/dev/build/YuriNative.APP',
     '/Users/dev/Downloads/Yuri-0.5.0.dmg',
-    '/Users/dev/Videos/demo.mp4',
-    '/Users/dev/Videos/capture.MOV',
-    '/Users/dev/Videos/clip.webm',
-    '/Users/dev/Audio/voice.mp3',
+    '/Users/dev/Videos/clip.mkv',
+    '/Users/dev/Audio/list.m3u8',
     '/Users/dev/Dist/Yuri.pkg',
     '/Users/dev/Dist/archive.zip',
     '/Users/dev/Dist/YuriSetup.exe',
@@ -33,6 +31,18 @@ describe('desktop-file-preview classification', () => {
   ])('classifies %s as system-open so desktop skips content loading', filePath => {
     expect(isDesktopSystemOpenPath(filePath)).toBe(true);
     expect(classifyDesktopFilePreviewKind(filePath)).toBe('system-open');
+  });
+
+  it.each([
+    ['/repo/123456789.mp3', 'audio'],
+    ['C:\\Music\\voice.MP3', 'audio'],
+    ['/repo/demo.mp4', 'video'],
+    ['/repo/demo.MP4?raw=1', 'video'],
+    ['/repo/capture.MOV', 'video'],
+    ['/repo/clip.webm', 'video'],
+  ])('routes %s to native %s preview before binary inspection', (filePath, kind) => {
+    expect(isDesktopSystemOpenPath(filePath)).toBe(false);
+    expect(classifyDesktopFilePreviewKind(filePath)).toBe(kind);
   });
 
   it.each([

@@ -4,7 +4,7 @@ import type { RemoteRuntimeTarget } from './runtime';
 import type { RuntimeScope } from './runtime-scope';
 import type { ScopeLaneRequest } from './kit';
 
-export type DesktopFilePreviewKind = 'image' | 'system-open' | 'inspect';
+export type DesktopFilePreviewKind = 'image' | 'audio' | 'video' | 'system-open' | 'inspect';
 
 export type DesktopLoadedFile =
   | { kind: 'text'; content: string }
@@ -130,30 +130,13 @@ const SYSTEM_OPEN_EXTS = new Set([
   'ear',
   'whl',
   'egg',
-  // Video & audio (aligns with Electron BinaryFileFallback: open with system app, no eager preload)
-  'mp4',
-  'm4v',
-  'webm',
-  'mov',
+  // Containers outside the shared native media preview formats
   'avi',
   'mkv',
   'flv',
   'wmv',
-  'ogv',
   'm2ts',
   '3gp',
-  'mp3',
-  'm4a',
-  'aac',
-  'wav',
-  'wave',
-  'aif',
-  'aiff',
-  'caf',
-  'flac',
-  'oga',
-  'ogg',
-  'opus',
   'wma',
   'mid',
   'midi',
@@ -202,19 +185,16 @@ function normalizedExtension(filePath: string): string {
 }
 
 export function isDesktopSystemOpenPath(filePath: string): boolean {
-  if (!filePath.trim()) return false;
-  const ext = normalizedExtension(filePath);
-  if (ext && SYSTEM_OPEN_EXTS.has(ext)) return true;
-  const kind = resourceKind(filePath.replace(/\/+$/, ''));
-  return kind === 'pdf' || kind === 'video' || kind === 'audio' || kind === 'binary';
+  return classifyDesktopFilePreviewKind(filePath) === 'system-open';
 }
 
 export function classifyDesktopFilePreviewKind(filePath: string): DesktopFilePreviewKind {
   if (!filePath.trim()) return 'inspect';
-  const trimmed = filePath.replace(/\/+$/, '');
-  const kind = resourceKind(trimmed);
+  const ext = normalizedExtension(filePath);
+  const kind = resourceKind(`file.${ext}`);
   if (kind === 'image' || kind === 'svg') return 'image';
-  if (isDesktopSystemOpenPath(trimmed)) return 'system-open';
+  if (kind === 'audio' || kind === 'video') return kind;
+  if (kind === 'pdf' || kind === 'binary' || SYSTEM_OPEN_EXTS.has(ext)) return 'system-open';
   return 'inspect';
 }
 

@@ -825,7 +825,12 @@ describe('NSH usage-insights core & Settings entry', () => {
     const mobile = readFileSync(path.join(root, 'usage-insights.tsx'), 'utf8');
     const settings = readFileSync(path.join(root, 'settings-usage.tsx'), 'utf8');
     expect(mobile).toMatch(/<NativeSelect\s+testID="usage-insights-select-currency"/);
-    expect(mobile).toMatch(/<NativeSelect[^>]*usage-insights-select-\$\{k\(\)\}/);
+    const sheet = mobile.slice(mobile.indexOf('function UsageFilterSheet'), mobile.indexOf('const SEGMENTS'));
+    expect(sheet).toContain('<NativeSheet');
+    expect(sheet).toContain("items={['provider','project'] as const}");
+    expect(sheet).not.toMatch(/currency|USD|CNY/i);
+    expect(mobile.match(/<NativeSelect\b/g)).toHaveLength(1);
+    expect(mobile).toMatch(/<If when=\{s.segment\(\) === 'overview'\}>\{headerAction\(root, \{ testID: 'usage-insights-filters'/);
     expect(settings).toContain('<SettingsSelectRow mobileSheet testID="usage-refresh-interval"');
     expect(settings).not.toMatch(/usage-(low-threshold|display-mode|predictions|magpie-manual)/);
   });

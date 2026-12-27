@@ -115,7 +115,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': 'Hide details',
     'usageInsights.heatmap.yearView': 'Year',
     'usageInsights.heatmap.zoomView': 'Zoom',
-    'usageInsights.filters.title': 'Currency & filters',
+    'usageInsights.filters.title': 'Filters',
     'usageInsights.actions.showTotal': 'Show total',
   },
   'zh-CN': {
@@ -234,7 +234,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': '收起明细',
     'usageInsights.heatmap.yearView': '全览',
     'usageInsights.heatmap.zoomView': '放大',
-    'usageInsights.filters.title': '币种与筛选',
+    'usageInsights.filters.title': '筛选',
     'usageInsights.actions.showTotal': '返回汇总',
   },
   'zh-TW': {
@@ -353,7 +353,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': '收起明細',
     'usageInsights.heatmap.yearView': '全覽',
     'usageInsights.heatmap.zoomView': '放大',
-    'usageInsights.filters.title': '幣別與篩選',
+    'usageInsights.filters.title': '篩選',
     'usageInsights.actions.showTotal': '返回總覽',
   },
   ja: {
@@ -472,7 +472,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': '内訳を閉じる',
     'usageInsights.heatmap.yearView': '年間',
     'usageInsights.heatmap.zoomView': '拡大',
-    'usageInsights.filters.title': '通貨と絞り込み',
+    'usageInsights.filters.title': '絞り込み',
     'usageInsights.actions.showTotal': '合計に戻る',
   },
   ko: {
@@ -591,7 +591,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': '상세 접기',
     'usageInsights.heatmap.yearView': '연간',
     'usageInsights.heatmap.zoomView': '확대',
-    'usageInsights.filters.title': '통화 및 필터',
+    'usageInsights.filters.title': '필터',
     'usageInsights.actions.showTotal': '전체 보기',
   },
   fr: {
@@ -710,7 +710,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': 'Masquer le détail',
     'usageInsights.heatmap.yearView': 'Année',
     'usageInsights.heatmap.zoomView': 'Zoom',
-    'usageInsights.filters.title': 'Devise et filtres',
+    'usageInsights.filters.title': 'Filtres',
     'usageInsights.actions.showTotal': 'Voir le total',
   },
   es: {
@@ -829,7 +829,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': 'Ocultar detalle',
     'usageInsights.heatmap.yearView': 'Año',
     'usageInsights.heatmap.zoomView': 'Ampliar',
-    'usageInsights.filters.title': 'Moneda y filtros',
+    'usageInsights.filters.title': 'Filtros',
     'usageInsights.actions.showTotal': 'Ver total',
   },
   'pt-BR': {
@@ -948,7 +948,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': 'Ocultar detalhes',
     'usageInsights.heatmap.yearView': 'Ano',
     'usageInsights.heatmap.zoomView': 'Ampliar',
-    'usageInsights.filters.title': 'Moeda e filtros',
+    'usageInsights.filters.title': 'Filtros',
     'usageInsights.actions.showTotal': 'Ver total',
   },
   pl: {
@@ -1067,7 +1067,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': 'Ukryj szczegóły',
     'usageInsights.heatmap.yearView': 'Rok',
     'usageInsights.heatmap.zoomView': 'Powiększ',
-    'usageInsights.filters.title': 'Waluta i filtry',
+    'usageInsights.filters.title': 'Filtry',
     'usageInsights.actions.showTotal': 'Pokaż sumę',
   },
   uk: {
@@ -1186,7 +1186,7 @@ export const usageInsightsMessages = {
     'usageInsights.tokens.hideDetails': 'Сховати деталі',
     'usageInsights.heatmap.yearView': 'Рік',
     'usageInsights.heatmap.zoomView': 'Збільшити',
-    'usageInsights.filters.title': 'Валюта та фільтри',
+    'usageInsights.filters.title': 'Фільтри',
     'usageInsights.actions.showTotal': 'Показати разом',
   },
 } as const;

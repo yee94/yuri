@@ -25,38 +25,10 @@ type Owner = ReturnType<typeof createUsageInsightsController>;
 type Data = () => UsageAnalyticsResponse;
 type Context = Parameters<Parameters<typeof Canvas>[0]['draw']>[0];
 const dashboard = {
-  costUsd: {
-    fill: '#7138ff',
-    ink: '#ffffff',
-    line: '#986aff',
-    title: 'usageInsights.metrics.cost',
-    icon: 'bar-chart-2',
-    delta: 'costDeltaPct',
-  },
-  totalTokens: {
-    fill: '#00e3a2',
-    ink: '#002e21',
-    line: '#00bd8b',
-    title: 'usageInsights.metrics.tokens',
-    icon: 'stack',
-    delta: 'tokensDeltaPct',
-  },
-  sessions: {
-    fill: '#ff541f',
-    ink: '#ffffff',
-    line: '#ff6027',
-    title: 'usageInsights.metrics.sessions',
-    icon: 'chat-3',
-    delta: 'sessionsDeltaPct',
-  },
-  turns: {
-    fill: '#0073ff',
-    ink: '#ffffff',
-    line: '#258aff',
-    title: 'usageInsights.metrics.turns',
-    icon: 'chat-thread',
-    delta: 'turnsDeltaPct',
-  },
+  costUsd: { title: 'usageInsights.metrics.cost', icon: 'bar-chart-2', delta: 'costDeltaPct' },
+  totalTokens: { title: 'usageInsights.metrics.tokens', icon: 'stack', delta: 'tokensDeltaPct' },
+  sessions: { title: 'usageInsights.metrics.sessions', icon: 'chat-3', delta: 'sessionsDeltaPct' },
+  turns: { title: 'usageInsights.metrics.turns', icon: 'chat-thread', delta: 'turnsDeltaPct' },
 } as const;
 const dark = () => colorScheme() === 'dark';
 const panel = (): ViewStyle => ({
@@ -113,9 +85,14 @@ function curve(
   cx.restore();
 }
 
+const trendInk = () => dark() ? '#98b8ec' : '#476b9e';
+
 function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide: boolean; selected: boolean; choose: () => void }) {
   const m = props.metric,
     style = dashboard[m];
+  const ink = () => token(props.selected ? 'background' : 'foreground');
+  const secondary = () => props.selected ? ink() : token('muted-foreground');
+  const line = () => props.selected ? (dark() ? '#365781' : '#adccff') : (dark() ? '#95a1b2' : '#8292a7');
   const delta = computed(() => formatInsightsDelta(props.data().previousPeriod?.[style.delta]));
   const values = computed(() => props.data().buckets.map((b) => bucketValue(b, m)));
   const value = () => format(props.data().summary[m], m, props.owner);
@@ -126,22 +103,25 @@ function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide
       onPress={props.choose}
       style={{
         width: props.wide ? '24%' : '48.6%',
-        borderRadius: 21,
-        backgroundColor: style.fill,
-        paddingTop: props.wide ? 17 : 13,
+        borderRadius: platform.desktop ? 21 : 17,
+        backgroundColor: token(props.selected ? 'foreground' : 'card'),
+        borderWidth: 0.5,
+        borderColor: token(props.selected ? 'foreground' : 'border'),
+        paddingTop: props.wide ? 17 : 12,
+        paddingBottom: props.wide ? 13 : 9,
         overflow: 'hidden',
-        gap: 6,
+        gap: platform.desktop ? 6 : 4,
       }}
     >
       <View class="flex-row items-center justify-between" style={{ paddingHorizontal: 13, gap: 4 }}>
         <View class="flex-row items-center min-w-0" style={{ gap: 4, flexShrink: 1 }}>
-          <Icon name={style.icon} size={15} color={style.ink} />
-          <Text style={{ fontSize: 12, color: style.ink, fontWeight: '600', flexShrink: 1 }}>{t(style.title)}</Text>
+          <Icon name={style.icon} size={14} color={secondary()} />
+          <Text style={{ fontSize: 12, color: secondary(), fontWeight: '500', flexShrink: 1 }}>{t(style.title)}</Text>
         </View>
         <If when={delta()}>
           {(d) => (
-            <View style={{ paddingHorizontal: 6, paddingVertical: 3, backgroundColor: 'rgba(0,0,0,0.12)', borderRadius: 14 }}>
-              <Text style={{ ...digits, color: style.ink, fontSize: 10 }}>{d()}</Text>
+            <View>
+              <Text style={{ ...digits, color: secondary(), opacity: props.selected ? 0.8 : 1, fontSize: 11 }}>{d()}</Text>
             </View>
           )}
         </If>
@@ -150,7 +130,7 @@ function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide
         testID={m === 'costUsd' ? (platform.desktop ? 'desktop-usage-hero-spend' : 'usage-insights-hero-spend') : undefined}
         style={{
           ...digits,
-          color: style.ink,
+          color: ink(),
           paddingHorizontal: 13,
           minWidth: 0,
           fontSize: Math.min(props.wide ? 36 : 28, (props.wide ? 250 : 190) / Math.max(1, value().length)),
@@ -161,25 +141,9 @@ function MetricTile(props: { owner: Owner; data: Data; metric: UsageMetric; wide
       </Text>
       <Canvas
         accessible={false}
-        style={{ height: props.wide ? 39 : 30, width: '100%' }}
-        draw={(cx, { width, height }) => curve(cx, values(), width, height, Math.max(1, ...values()), style.ink, true)}
+        style={{ height: props.wide ? 32 : 23, marginHorizontal: 14, marginTop: 2 }}
+        draw={(cx, { width, height }) => curve(cx, values(), width, height, Math.max(0.0001, ...values()), line(), true)}
       />
-      <If when={props.selected}>
-        <View
-          accessible={false}
-          style={{
-            position: 'absolute',
-            top: 4,
-            left: 4,
-            right: 4,
-            bottom: 4,
-            borderRadius: 17,
-            borderWidth: 1.5,
-            borderColor: 'rgba(255,255,255,0.68)',
-            pointerEvents: 'none',
-          }}
-        />
-      </If>
     </Button>
   );
 }
@@ -280,7 +244,7 @@ function Trend(props: { owner: Owner; data: Data; metric: UsageMetric }) {
               cx.stroke();
             }
             if (compare()) curve(cx, previous(), w, h, peak(), token('muted-foreground'), false, true);
-            curve(cx, values(), w, h, peak(), dashboard[props.metric].line, false);
+            curve(cx, values(), w, h, peak(), trendInk(), false);
           }}
         />
         <If when={active() >= 0}>
@@ -294,7 +258,7 @@ function Trend(props: { owner: Owner; data: Data; metric: UsageMetric }) {
               height: 10,
               borderRadius: 5,
               backgroundColor: token('card'),
-              borderColor: dashboard[props.metric].line,
+              borderColor: trendInk(),
               borderWidth: 3,
             }}
           />

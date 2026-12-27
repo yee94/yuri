@@ -23,7 +23,7 @@ use crate::resources::{
     CachedDesktopImage, DesktopImageCache, MAX_LEASES, RESOURCE_BINARY_LIMIT, RESOURCE_TEXT_LIMIT,
     ResourceLease, attach_desktop_media_url, build_resource_content, classify_resource_kind,
     encode_uri_component, file_uri_from_host_path, is_immutable_prompt_attachment,
-    materialize_lease, remote_headers_and_prefix, remove_lease_files, resource_leases_root,
+    materialize_lease, new_resource_lease, remote_headers_and_prefix, remove_lease_files, resource_leases_root,
     sanitize_file_name, sha256_hex, validate_resource_path,
 };
 use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_tokens};
@@ -4183,6 +4183,51 @@ pub fn register(
                     };
 
                 let initial_kind = classify_resource_kind(&file_path, &stat_mime, stat_is_binary, false);
+                if matches!(initial_kind, "audio" | "video") && stat_size > RESOURCE_BINARY_LIMIT as u64 {
+                    // A cancelled read must also discard a partially downloaded lease.
+                    struct PendingMedia(Option<std::path::PathBuf>);
+                    impl Drop for PendingMedia {
+                        fn drop(&mut self) {
+                            if let Some(dir) = self.0.take() {
+                                let _ = std::fs::remove_dir_all(dir);
+                            }
+                        }
+                    }
+                    let (lease_id, lease) = new_resource_lease(&conn.id, &file_path);
+                    let dir = resource_leases_root().join(&lease_id);
+                    let mut builder = std::fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::DirBuilderExt;
+                        builder.mode(0o700);
+                    }
+                    if builder.recursive(true).create(&dir).is_err() {
+                        call.reject("lease_write_failed");
+                        return;
+                    }
+                    let mut pending = PendingMedia(Some(dir));
+                    match stream_host_file_to_path(&conn, tunnel, &raw_route, base_headers, lease.path.clone()).await {
+                        Ok(size) if size == stat_size => {}
+                        Ok(_) => { call.reject("download_file_changed"); return; }
+                        Err(e) => { call.reject(e); return; }
+                    }
+                    let mut content = json!({
+                        "kind": initial_kind, "preview": "avkit", "lease": lease_id, "size": stat_size,
+                        "stat": {"size": stat_size, "mtimeMs": stat_mtime, "isBinary": stat_is_binary}
+                    });
+                    attach_desktop_media_url(&mut content, &lease.path);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Err(e) = guard.store.verify_scope(expected, false) {
+                            call.reject(e);
+                            return;
+                        }
+                        guard.insert_resource_lease(lease_id, lease);
+                        pending.0 = None;
+                    }
+                    call.resolve(content);
+                    return;
+                }
                 let max_bytes = if initial_kind == "text" {
                     RESOURCE_TEXT_LIMIT as u64
                 } else {

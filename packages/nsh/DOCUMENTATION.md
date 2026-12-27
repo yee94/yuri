@@ -678,6 +678,7 @@ GUI 插件实时热更新与跨端统一白名单加载：Gateway 的 `/api/yuri
 
 ### 音视频资源
 
+- NSH 桌面文件页按 `resourceKind` 将 MP3、MP4 等交给原生 `Video` 控件，聊天附件和链接复用会话媒体画廊。播放器只读 `${dataDir}/resource-leases` 下的临时文件。超过 25 MiB 的 Host 音视频复用下载通道写入私有目录，大小核对成功后才交给播放器，取消或失败时清理。切走文件页卸载播放器，关闭文件或切换 Host 时释放临时文件。
 - 项目文件、会话文件链接和附件复用 `ResourcePreview` 与原生播放器。图片与 PDF 继续使用各自的预览。聊天文件半浮层在 iOS 通过自身的原生呈现锚点打开播放器、保存或分享窗口。
 - 聊天 Markdown 正文中的 MP4、MP3 等文件链接可打开媒体预览。独立 Markdown 文件里的相对媒体链接以该文件所在目录为基准，公开 HTTP(S) 媒体与 Base64 内嵌媒体也复用原生播放器。
 - 大于 25 MiB 的 Host 音视频从已有 `/api/fs/raw` 路由分段读取。Swift `RuntimeBridge` 和 Android `HostLease` 注入当前授权，直连和 Relay 共用同一个请求入口。每段最多 1 MiB，校验 206、偏移、总长、实际字节数和 ETag。换 Host、关闭预览或进后台会停止相关读取和播放。

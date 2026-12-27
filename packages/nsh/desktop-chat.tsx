@@ -3431,7 +3431,10 @@ export function DesktopChat(props: DesktopChatProps) {
   function openAssistantFilePreview(filePath: string, directory: string) {
     const resolved = resolveResourcePath(filePath, directory);
     const title = nameOf(resolved) || resolved;
-    if (isDesktopSystemOpenPath(resolved)) {
+    const kind = resourceKind(resolved);
+    const media = kind === 'audio' || kind === 'video';
+    if (media && sessionGallery.openLink(resolved, kind, resolved)) return;
+    if (media || isDesktopSystemOpenPath(resolved)) {
       previewAbort?.abort();
       previewAbort = null;
       replaceAssistantPreview({
@@ -3442,7 +3445,6 @@ export function DesktopChat(props: DesktopChatProps) {
       });
       return;
     }
-    const kind = resourceKind(resolved);
     const isImage = kind === 'image' || kind === 'svg';
     beginAssistantPreview(title, isImage ? 'image' : 'text', async (activeLane, isStillCurrent) => {
       if (isImage) {
@@ -3623,7 +3625,7 @@ export function DesktopChat(props: DesktopChatProps) {
       return;
     } else if (link.kind === 'file') {
       const kind = resourceKind(link.path);
-      if (kind === 'image' && sessionGallery.openLink(href, 'image', link.path)) return;
+      if ((kind === 'image' || kind === 'audio' || kind === 'video') && sessionGallery.openLink(href, kind, link.path)) return;
       openDesktopFile(link.path, props.target.directory, link.line);
       return;
     }

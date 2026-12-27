@@ -1,5 +1,5 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
-import { batch, cleanup, Clipboard, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, Clipboard, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, untracked, Video, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import { token } from './appearance-colors';
 import {
   Button,
@@ -967,7 +967,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   // Renew the lane in place so reconnecting cannot discard an unsaved editor buffer.
   const lane = createScopeLane({ requireLifecycleActive: false, get remote() { return props.tab.remote; } });
   const previewKind = computed(() => classifyDesktopFilePreviewKind(props.tab.path));
-  const isMediaImage = computed(() => previewKind() === 'image');
+  const isMedia = computed(() => previewKind() === 'audio' || previewKind() === 'video');
+  const isNativeResource = computed(() => previewKind() === 'image' || isMedia());
   const isKnownSystemOpen = computed(() => previewKind() === 'system-open');
   const canOpenLocally = computed(() =>
     isDesktopLocalMachineConnection(app.connection(), props.tab.remote ?? desktopState.activeChat()?.remote),
@@ -979,9 +980,9 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     downloading: boolean;
     pluginPhase: DesktopGuiPluginPhase | 'idle';
     pluginViewMode: 'preview' | 'source';
-    imageLoading: boolean;
-    imageError: boolean;
-    imageContent: ResourceContent | null;
+    resourceLoading: boolean;
+    resourceError: boolean;
+    resourceContent: ResourceContent | null;
   }>({
     content: '',
     original: '',
@@ -989,61 +990,69 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     downloading: false,
     pluginPhase: 'idle',
     pluginViewMode: 'preview',
-    imageLoading: false,
-    imageError: false,
-    imageContent: null,
+    resourceLoading: false,
+    resourceError: false,
+    resourceContent: null,
   });
   const alive = createActive(undefined, false);
 
-  let heldImageLease: string | undefined;
-  let imageLoadRevision = 0;
-  function releaseImageLease(lease: string | undefined) {
+  let heldResourceLease: string | undefined;
+  let pendingRead: string | undefined;
+  let resourceLoadRevision = 0;
+  function releaseResourceLease(lease: string | undefined) {
     if (!lease) return;
     void native('resources.close', { lease })
       .catch(() => {})
       .then(() => native('resources.release', { lease }))
       .catch(() => {});
   }
-  function clearImagePreview() {
-    imageLoadRevision += 1;
-    if (heldImageLease) {
-      releaseImageLease(heldImageLease);
-      heldImageLease = undefined;
+  function clearResourcePreview() {
+    resourceLoadRevision += 1;
+    if (pendingRead) void native('resources.cancel', { requestId: pendingRead }).catch(() => {});
+    pendingRead = undefined;
+    if (heldResourceLease) {
+      releaseResourceLease(heldResourceLease);
+      heldResourceLease = undefined;
     }
-    setSt({ imageContent: null, imageLoading: false, imageError: false });
+    setSt({ resourceContent: null, resourceLoading: false, resourceError: false });
   }
-  async function loadImagePreview() {
+  async function loadResourcePreview() {
     const filePath = props.tab.path;
     const activeLane = lane.lane();
     if (!filePath || !activeLane?.scope || !activeLane.current()) {
-      setSt({ imageLoading: false, imageError: true });
+      setSt({ resourceLoading: false, resourceError: true });
       return;
     }
-    const rev = ++imageLoadRevision;
-    setSt({ imageLoading: true, imageError: false });
+    const rev = ++resourceLoadRevision;
+    const requestId = generateId();
+    pendingRead = requestId;
+    setSt({ resourceLoading: true, resourceError: false });
     try {
       const remote = props.tab.remote ? { target: props.tab.remote, directory: props.tab.directory } : undefined;
-      const content = (await bindResourceRead(activeLane.scope, native, remote)(filePath, generateId())) as ResourceContent;
-      if (rev !== imageLoadRevision || !activeLane.current()) {
-        releaseImageLease(content?.lease);
+      const read = bindResourceRead(activeLane.scope, isMedia() ? (name, body) => native(name, body, { timeout: 0 }) : native, remote);
+      const content = (await read(filePath, requestId)) as ResourceContent;
+      if (rev !== resourceLoadRevision || !activeLane.current()) {
+        releaseResourceLease(content?.lease);
         return;
       }
-      if (!content?.thumbnail) {
-        releaseImageLease(content?.lease);
-        setSt({ imageLoading: false, imageError: true });
+      if (isMedia() ? !content?.mediaUrl : !content?.thumbnail) {
+        releaseResourceLease(content?.lease);
+        setSt({ resourceLoading: false, resourceError: true });
         return;
       }
-      const prev = heldImageLease;
-      heldImageLease = content.lease;
-      setSt({ imageContent: content, imageLoading: false, imageError: false });
-      if (prev && prev !== content.lease) releaseImageLease(prev);
+      const prev = heldResourceLease;
+      heldResourceLease = content.lease;
+      setSt({ resourceContent: content, resourceLoading: false, resourceError: false });
+      if (prev && prev !== content.lease) releaseResourceLease(prev);
     } catch {
-      if (rev === imageLoadRevision) {
-        setSt({ imageLoading: false, imageError: true });
+      if (rev === resourceLoadRevision) {
+        setSt({ resourceLoading: false, resourceError: true });
       }
+    } finally {
+      if (pendingRead === requestId) pendingRead = undefined;
     }
   }
-  cleanup(clearImagePreview);
+  cleanup(clearResourcePreview);
 
   const whitelistHost = computed(() => {
     const scope = lane.lane()?.scope;
@@ -1115,24 +1124,25 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   effect(() => {
     const path = props.tab.path;
     const directory = props.tab.directory ?? '';
-    const imageMode = isMediaImage();
+    const resourceMode = isNativeResource();
+    const deferMedia = isMedia() && !props.active();
     const activeLane = lane.lane();
     const resetKey = JSON.stringify([
       path,
       directory,
-      imageMode,
+      resourceMode,
       activeLane?.generation ?? 0,
       activeLane?.scope?.hostID ?? '',
       activeLane?.scope?.lease ?? '',
     ]);
     if (resetKey === lastFileResetKey) return;
-    lastFileResetKey = resetKey;
+    lastFileResetKey = deferMedia ? '' : resetKey;
     lastSyncedBaseline = undefined;
     contentRevision += 1;
     untracked(() => {
       setSt({ pluginPhase: 'idle', pluginViewMode: 'preview' });
-      clearImagePreview();
-      if (path && imageMode) void loadImagePreview();
+      clearResourcePreview();
+      if (path && resourceMode && !deferMedia) void loadResourcePreview();
     });
   });
 
@@ -1171,15 +1181,15 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     },
   });
 
-  const dirty = computed(() => !isMediaImage() && !isSystemOpen() && st.content() !== st.original());
+  const dirty = computed(() => !isNativeResource() && !isSystemOpen() && st.content() !== st.original());
   const loading = () =>
-    isMediaImage()
-      ? st.imageLoading()
+    isNativeResource()
+      ? st.resourceLoading()
       : isKnownSystemOpen()
         ? false
         : fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
   const saving = () => saveMutation.isPending();
-  const isMarkdown = () => !isMediaImage() && !isSystemOpen() && /\.(md|markdown)$/i.test(props.tab.path);
+  const isMarkdown = () => !isNativeResource() && !isSystemOpen() && /\.(md|markdown)$/i.test(props.tab.path);
   const revealLabel = () => t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder');
   const revealFile = () => {
     if (!props.tab.path || !untracked(canOpenLocally)) return;
@@ -1247,17 +1257,17 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   };
   const canDownloadText = () =>
     !loading() &&
-    !isMediaImage() &&
+    !isNativeResource() &&
     !isSystemOpen() &&
     !fileQuery.error() &&
     fileQuery.isReady() &&
     fileQuery.data()?.kind === 'text';
-  const canDownloadImage = () =>
-    isMediaImage() && !loading() && !st.imageError() && !!st.imageContent()?.lease;
-  const canDownloadFile = () => canDownloadText() || canDownloadImage();
+  const canDownloadResource = () =>
+    isNativeResource() && !loading() && !st.resourceError() && !!st.resourceContent()?.lease;
+  const canDownloadFile = () => canDownloadText() || canDownloadResource();
   const downloadFile = async () => {
     if (untracked(st.downloading) || !untracked(canDownloadFile)) return;
-    const lease = untracked(canDownloadImage) ? untracked(st.imageContent)?.lease : undefined;
+    const lease = untracked(canDownloadResource) ? untracked(st.resourceContent)?.lease : undefined;
     const target = lease
       ? ({ kind: 'lease', lease } as const)
       : ({ kind: 'text', filePath: props.tab.path, content: untracked(st.content) } as const);
@@ -2060,15 +2070,39 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           <WorkbenchCenterState text={t('common.loading')} />
         </If>
 
-        <If when={!loading() && isMediaImage()}>
+        <If when={!loading() && isMedia() && !st.resourceError() && !!st.resourceContent()?.mediaUrl}>
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
+            <If when={previewKind() === 'audio'}>
+              <Text style={{ color: p().foreground, fontSize: 14, numberOfLines: 1, textOverflow: 'ellipsis' }}>{nameOf(props.tab.path)}</Text>
+            </If>
+            <If when={props.active() && desktopState.contextPanelOpen() && desktopState.activeMainTab() === 'chat'}>
+              <Video
+                testID="desktop-file-media-preview"
+                src={st.resourceContent()?.mediaUrl ?? ''}
+                controls={true}
+                style={{ width: '100%', ...(previewKind() === 'audio' ? { height: 96 } : { flex: 1 }), objectFit: 'contain' }}
+                onError={() => setSt('resourceError', true)}
+              />
+            </If>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <If when={canOpenLocally()}>
+                <Button onPress={openFileExternally}><Text style={{ color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text></Button>
+                <Button onPress={revealFile}><Text style={{ color: p().foreground }}>{revealLabel()}</Text></Button>
+              </If>
+              <Button onPress={copyFilePath}><Text style={{ color: p().foreground }}>{t('sidebarFilesTree.menu.copyPath')}</Text></Button>
+            </View>
+          </View>
+        </If>
+
+        <If when={!loading() && previewKind() === 'image'}>
           <If
-            when={!st.imageError() && !!st.imageContent()?.thumbnail}
+            when={!st.resourceError() && !!st.resourceContent()?.thumbnail}
             else={() => (
               <DesktopFilePreviewError
                 testID="desktop-image-preview-error"
                 message={t('chat.fileAttachment.image.loadFailed')}
                 retryLabel={t('chat.questionDelegate.retry')}
-                onRetry={() => { void loadImagePreview(); }}
+                onRetry={() => { void loadResourcePreview(); }}
                 secondaryLabel={canOpenLocally() ? t('filesView.binary.openSystemApp') : undefined}
                 onSecondary={canOpenLocally() ? openFileExternally : undefined}
               />
@@ -2077,19 +2111,19 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             <Scroll style={{ flex: 1 }} contentStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
               <NativeContentImage
                 testID="desktop-file-image-preview"
-                src={st.imageContent()?.thumbnail ?? ''}
+                src={st.resourceContent()?.thumbnail ?? ''}
                 label={nameOf(props.tab.path)}
-                width={st.imageContent()?.width}
-                height={st.imageContent()?.height}
+                width={st.resourceContent()?.width}
+                height={st.resourceContent()?.height}
                 frameWidth={Math.max(240, Math.min(windowSize().width - 120, 720))}
                 frameHeight={Math.max(200, Math.min(windowSize().height - 200, 520))}
                 thumbnailPosition="center"
                 radius={8}
               />
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <If when={!!st.imageContent()?.width && !!st.imageContent()?.height}>
+                <If when={!!st.resourceContent()?.width && !!st.resourceContent()?.height}>
                   <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                    {`${st.imageContent()?.width} × ${st.imageContent()?.height}`}
+                    {`${st.resourceContent()?.width} × ${st.resourceContent()?.height}`}
                   </Text>
                 </If>
                 <If when={canOpenLocally()}>
@@ -2133,12 +2167,12 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           </If>
         </If>
 
-        <If when={!loading() && isSystemOpen()}>
+        <If when={!loading() && (isSystemOpen() || (isMedia() && st.resourceError()))}>
           <DesktopFileNonPreviewable
             testID="desktop-file-system-open-fallback"
             badge={canOpenLocally() ? 'external' : 'download'}
             title={nameOf(props.tab.path)}
-            description={t(canOpenLocally() ? 'filesView.binary.desktopDescription' : 'filesView.binary.description')}
+            description={t(isMedia() ? 'filesView.error.previewUnavailable' : canOpenLocally() ? 'filesView.binary.desktopDescription' : 'filesView.binary.description')}
             primaryLabel={
               canOpenLocally()
                 ? t('filesView.binary.openSystemApp')
@@ -2156,7 +2190,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           />
         </If>
 
-        <If when={!loading() && !isMediaImage() && !isSystemOpen() && !!fileQuery.error()}>
+        <If when={!loading() && !isNativeResource() && !isSystemOpen() && !!fileQuery.error()}>
           <DesktopFilePreviewError
             testID="desktop-file-preview-error"
             message={fileQuery.error()?.trim() || t('filesView.error.readFileFailed')}
@@ -2165,7 +2199,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           />
         </If>
 
-        <If when={!loading() && !isMediaImage() && !isSystemOpen() && !fileQuery.error()}>
+        <If when={!loading() && !isNativeResource() && !isSystemOpen() && !fileQuery.error()}>
           <If
             when={st.previewMarkdown() && isMarkdown()}
             else={() => (

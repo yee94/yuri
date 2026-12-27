@@ -344,16 +344,21 @@ pub(crate) fn materialize_lease(
     path: &str,
     bytes: &[u8],
 ) -> Result<(String, ResourceLease), String> {
+    let (lease_id, lease) = new_resource_lease(host_id, path);
+    write_atomic_private(&lease.path, bytes)?;
+    Ok((lease_id, lease))
+}
+
+pub(crate) fn new_resource_lease(host_id: &str, path: &str) -> (String, ResourceLease) {
     let lease_id = random_uuid();
     let file_name = sanitize_file_name(path);
     let dir = resource_leases_root().join(&lease_id);
     let file_path = dir.join(&file_name);
-    write_atomic_private(&file_path, bytes)?;
     let created_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    Ok((
+    (
         lease_id,
         ResourceLease {
             host_id: host_id.to_owned(),
@@ -361,7 +366,7 @@ pub(crate) fn materialize_lease(
             file_name,
             created_ms,
         },
-    ))
+    )
 }
 
 pub(crate) fn remove_lease_files(lease: &ResourceLease) {
@@ -1019,6 +1024,34 @@ impl DesktopImageCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_media_urls_are_readable_only_inside_the_lease_root() {
+        use nsh_core::access::{Access, MediaFiles, TrustedPaths};
+        let manifest: Value = serde_json::from_str(include_str!("../../nsh.json")).unwrap();
+        let access = Access {
+            declared: nsh_engine::Capabilities::from_json(&manifest["capabilities"]).unwrap(),
+            granted: None,
+        };
+        let data = std::env::temp_dir().join(random_uuid());
+        let files = MediaFiles::new(&access, Some(&data), &TrustedPaths::default(), true);
+        let dir = data.join("resource-leases/preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, kind) in [("123456789.mp3", "audio"), ("sample 1.MP4", "video")] {
+            let path = dir.join(name);
+            std::fs::write(&path, [0]).unwrap();
+            let mut content = build_resource_content(name, "application/octet-stream", &[0], "preview", None).unwrap();
+            attach_desktop_media_url(&mut content, &path);
+            assert_eq!(content["kind"], kind);
+            let url = content["mediaUrl"].as_str().unwrap();
+            assert!(access.media_url(url, None, Some(&files)).is_some());
+        }
+        let outside = data.join("outside.mp3");
+        std::fs::write(&outside, [0]).unwrap();
+        let url = file_uri_from_host_path(outside.to_str().unwrap()).unwrap();
+        assert!(access.media_url(&url, None, Some(&files)).is_none());
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn classifies_resource_kinds_matching_model() {

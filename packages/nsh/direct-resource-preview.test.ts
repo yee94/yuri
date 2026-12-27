@@ -201,7 +201,8 @@ describe('DirectResourcePreview contract', () => {
     h.dispose();
   });
 
-  it('reads MP4 and launches resources.present directly without sheet, then releases lease when finished', async () => {
+  it.each([['mp3', 'audio'], ['mp4', 'video']])('opens %s directly and releases the playback lease on close', async (ext, kind) => {
+    const path = `/work/123456789.${ext}`;
     const h = createDirectHarness();
     h.setHoldPresent(true);
     const onClose = vi.fn();
@@ -211,7 +212,7 @@ describe('DirectResourcePreview contract', () => {
     const node = h.mount({
       kind: 'file',
       directory: '/work',
-      path: '/work/v6-interactive-glass-tiers.mp4',
+      path,
       expectedHost: scope(),
       active: true,
       onClose,
@@ -222,12 +223,12 @@ describe('DirectResourcePreview contract', () => {
     expect(node).toBeNull();
     h.runEffects();
     expect(h.native).toHaveBeenCalledWith('resources.read', {
-      path: '/work/v6-interactive-glass-tiers.mp4',
+      path,
       requestId: 'req-1',
       expectedHost: scope(),
     });
 
-    h.resolveRead({ kind: 'video', preview: 'avkit', lease: 'vid-lease-1', size: 1024 });
+    h.resolveRead({ kind, preview: 'avkit', lease: 'vid-lease-1', size: 1024 });
     await flush();
 
     expect(h.native).toHaveBeenCalledWith('resources.present', {

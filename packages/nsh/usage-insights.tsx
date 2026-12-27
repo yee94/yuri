@@ -2,7 +2,7 @@ import { UsageDashboard } from './usage-dashboard';
 import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
-import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { androidGlass, androidGlassFinish, androidGlassSelectionFill, androidHeaderBlur } from './glass-surface';
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
@@ -21,7 +21,7 @@ import { createOuterHeaderCollapse, hasNativeOuterHeaderEdge, OuterHeader, Outer
 import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 import { mobileTabHeader, mobileTabHeaderMotion } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColorInput } from '../ui/src/lib/usage/seriesColors';
-import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
+import type { UsageAnalyticsBucket, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { SettingsPageActions, SettingsSheetLoading, settingsPageContent } from './settings-controls';
 import {
@@ -242,32 +242,50 @@ function YearHeatmap(props: { cells: () => UsageAnalyticsHeatmapCell[]; activeDa
   </View>;
 }
 
-/** Currency and scope live in one sheet so the page keeps a single range control in view. */
-function UsageFilterSheet(props: {
-  open: () => boolean; onClose: () => void; currency: () => UsageAnalyticsCurrency; onCurrency: (c: UsageAnalyticsCurrency) => void;
-  providers: () => Array<{ id: string; label: string }>; provider: () => string | null; onProvider: (p: string | null) => void;
-  projects: () => Array<{ dir: string; label: string }>; project: () => string | null; onProject: (p: string | null) => void;
-}) {
-  const iconBox = (name: 'stack' | 'folder-3') => <View class="items-center justify-center" style={{ width: 26, height: 26, borderRadius: 8, backgroundColor: u().fill2 }}><Icon name={name} size={14} color={u().l2} /></View>;
-  const optionRow = (label: string, selected: boolean, first: boolean, leading: JSX.Element, onPress: () => void) => (
-    <Button class="flex-row items-center" accessibilityState={{ selected }} style={{ minHeight: 46, paddingHorizontal: 14, gap: 11, borderTopWidth: first ? 0 : 0.5, borderTopColor: u().sep }} onPress={onPress}>{leading}<Text style={txt(15, u().l1, { flex: 1, ...ONE_LINE })}>{label}</Text><If when={selected}><Icon name="check" size={17} color={u().accent} /></If></Button>
-  );
-  const section = <T extends { label: string }>(title: string, allLabel: string, items: () => T[], keyOf: (x: T) => string, current: () => string | null, onSelect: (v: string | null) => void, leadingOf: (x: T) => JSX.Element) => (
-    <View style={{ gap: 8 }}>
-      <Text style={txt(13, u().l2, { paddingHorizontal: 4, fontWeight: '600' })}>{title}</Text>
-      <View style={{ borderRadius: 14, backgroundColor: u().card, overflow: 'hidden' }}>
-        {optionRow(allLabel, !current(), true, iconBox('stack'), () => onSelect(null))}
-        <Each of={items()} key={keyOf}>{(item) => optionRow(item().label, current() === keyOf(item()), false, leadingOf(item()), () => onSelect(keyOf(item())))}</Each>
+function UsageFilterSheet(props: { open: boolean; onClose: () => void; owner: ReturnType<typeof createUsageInsightsController> }) {
+  const s = props.owner.store;
+  const section = signal<'provider' | 'project'>('provider');
+  const byProvider = () => section() === 'provider';
+  const selected = () => byProvider() ? s.provider() : s.project();
+  const options = computed(() => {
+    const filters = s.analytics()?.availableFilters;
+    const entries = byProvider() ? filters?.providers.map(p => ({ id: p.id, label: p.label }))
+      : filters?.projects.map(p => ({ id: p.dir, label: p.label }));
+    return [{ id: '', label: t(byProvider() ? 'usageInsights.filters.allProviders' : 'usageInsights.filters.allProjects') }, ...(entries ?? [])];
+  });
+  const select = (value: string) => {
+    if (byProvider()) props.owner.setProvider(value || null);
+    else props.owner.setProject(value || null);
+    props.onClose();
+  };
+  return <NativeSheet open={props.open} accessibilityLabel={t('usageInsights.filters.title')} closeOnSwipe detents={[0.6, 1]}
+    popupClass="bg-background" onOpenChange={e => { if (!e.open) props.onClose(); }}>
+    <View class="flex-1 gap-3 px-4">
+      <View class="flex-row items-center justify-between">
+        <Text class="text-lg font-semibold text-foreground">{t('usageInsights.filters.title')}</Text>
+        <Button testID="usage-filter-reset" class="px-2 py-2 disabled:opacity-40" disabled={!s.provider() && !s.model() && !s.project()}
+          onPress={() => { props.owner.resetFilters(); props.onClose(); }}>
+          <Text class="text-sm text-muted-foreground">{t('usageInsights.filters.reset')}</Text>
+        </Button>
       </View>
+      <PillGroup items={['provider','project'] as const} value={section} stretch height={32}
+        label={key => t(GROUP_KEYS[key])} testID={key => `usage-filter-tab-${key}`} onChange={key => section.set(key)} />
+      <Each of={[section()]} key={key => key}>{() =>
+        <Scroll testID="usage-insights-filter-sheet" class="flex-1" contentStyle={{ paddingBottom: 36 }}>
+          <Each of={options()} key={item => item.id}>{item => {
+            const checked = () => item().id === (selected() ?? '');
+            return <Button class="flex-row items-center gap-3 rounded-xl px-3 active:bg-accent" style={{minHeight:48, backgroundColor:checked()?u().fill:undefined}}
+              accessibilityState={{selected:checked()}} onPress={() => select(item().id)}>
+              <If when={byProvider() && !!item().id} else={<View class="items-center justify-center" style={{width:26}}><Icon name={item().id?'folder-3':'stack'} size={18}/></View>}>
+                <UsageBrandTile providerID={item().id} size={26} dark={isDark()} ink={u().l1} border={u().cardBd}/>
+              </If>
+              <Text class="flex-1 text-sm text-foreground" style={{numberOfLines:2}}>{item().label}</Text>
+              <If when={checked()}><Icon name="check" size={18}/></If>
+            </Button>;
+          }}</Each>
+        </Scroll>
+      }</Each>
     </View>
-  );
-  return <NativeSheet open={props.open()} accessibilityLabel={t('usageInsights.filters.title')} closeOnSwipe detents={[0.6, 1]} popupClass="bg-background" onOpenChange={(e) => { if (!e.open) props.onClose(); }}>
-    <Scroll testID="usage-insights-filter-sheet" class="flex-1" contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 36, gap: 20 }}>
-      <Text style={txt(18, u().l1, { fontWeight: '700' })}>{t('usageInsights.filters.title')}</Text>
-      <View style={{ gap: 8 }}><Text style={txt(13, u().l2, { paddingHorizontal: 4, fontWeight: '600' })}>{t('usageInsights.filters.currency')}</Text><PillGroup items={['USD', 'CNY'] as const} value={props.currency} label={(c) => (c === 'USD' ? 'USD $' : 'CNY ¥')} testID={(c) => `usage-insights-currency-${c}`} onChange={props.onCurrency} stretch /></View>
-      {section(t('usageInsights.groupBy.provider'), t('usageInsights.filters.allProviders'), props.providers, (x) => x.id, props.provider, props.onProvider, (x) => <UsageBrandTile providerID={x.id} size={26} dark={isDark()} ink={u().l1} border={u().cardBd} />)}
-      <If when={props.projects().length > 0}>{section(t('usageInsights.groupBy.project'), t('usageInsights.filters.allProjects'), props.projects, (x) => x.dir, props.project, props.onProject, () => iconBox('folder-3'))}</If>
-    </Scroll>
   </NativeSheet>;
 }
 
@@ -383,7 +401,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       : <Button testID={opts.testID} accessibilityLabel={opts.label} class={opts.disabled !== undefined ? `${navActionClass()} disabled:opacity-40` : navActionClass()} disabled={opts.disabled} onPress={opts.onPress}>{opts.icon}</Button>;
   const renderActions = (root: boolean) => <>
     <If when={s.segment() === 'limits'}>{headerAction(root, { testID: 'usage-insights-refresh', label: t('usageInsights.actions.refresh'), disabled: refreshDisabled(), onPress: refreshQuota, icon: <View class={quotaRefreshing() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name={quotaRefreshing() ? 'loader-4' : 'refresh'} size={18} /></View> })}</If>
-    {headerAction(root, { testID: 'usage-insights-filters', label: t('usageInsights.filters.title'), onPress: () => setUi('filtersOpen', true), icon: <View><Icon name="equalizer-2" size={18} /><If when={Boolean(s.provider() || s.model() || s.project())}><View accessible={false} style={{ position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().accent }} /></If></View> })}
+    <If when={s.segment() === 'overview'}>{headerAction(root, { testID: 'usage-insights-filters', label: t('usageInsights.filters.title'), onPress: () => setUi('filtersOpen', true), icon: <View><Icon name="equalizer-2" size={18} /><If when={Boolean(s.provider() || s.model() || s.project())}><View accessible={false} style={{ position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().accent }} /></If></View> })}</If>
     {headerAction(root, { testID: 'usage-insights-settings', label: t('usageInsights.actions.settings'), onPress: openUsageSettings, icon: <Icon name="settings-3" size={18} /> })}
   </>;
   const segmentBar = (pane?: UsageInsightsSegment) => {
@@ -418,7 +436,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage && !androidHeaderBlur()} scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : 'usage-insights-limits-scroll'} scrollRevision={`${s.segment()}:${Math.round(ui.pagerWidth())}:${ui.pagerSettleSeq()}`} edgeExtraHeight={segTopPadding() + 38}>{renderActions(true)}</OuterHeader>
     </If>
 
-    <UsageFilterSheet open={ui.filtersOpen} onClose={() => setUi('filtersOpen', false)} currency={s.currency} onCurrency={setUsageDisplayCurrency} providers={() => s.analytics()?.availableFilters.providers ?? []} provider={s.provider} onProvider={(p) => owner.setProvider(p)} projects={() => s.analytics()?.availableFilters.projects ?? []} project={s.project} onProject={(p) => owner.setProject(p)} />
+    <UsageFilterSheet open={ui.filtersOpen() && s.segment() === 'overview'} owner={owner} onClose={() => setUi('filtersOpen', false)} />
 
     <If when={!androidUsage}><View style={{ zIndex: 2, paddingTop: segTopPadding(), paddingBottom: segBottomPadding(), paddingHorizontal: wide() ? 26 : 14, pointerEvents: 'box-none' }}>
       <If when={!(isRootTab() && hasNativeOuterHeaderEdge())}><View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} /></If>
@@ -452,37 +470,10 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               <NativeSelect testID="usage-insights-select-currency" accessibilityLabel={t('usageInsights.filters.currency')}
                 value={s.currency()} items={[{ value: 'CNY', title: 'CNY ¥' }, { value: 'USD', title: 'USD $' }]}
                 onChange={({ value }) => { if (value === 'CNY' || value === 'USD') setUsageDisplayCurrency(value); }}
-                trigger={<View class="flex-row items-center gap-1 rounded-xl bg-muted px-3 py-2">
-                  <Text class="text-xs text-foreground">{s.currency() === 'CNY' ? 'CNY ¥' : 'USD $'}</Text>
+                trigger={<View class="flex-row items-center gap-1 px-1 py-2">
+                  <Text class="text-xs font-medium text-muted-foreground">{s.currency()}</Text>
                   <Icon name="arrow-down-s" size={14}/>
                 </View>}/>
-            </View>
-            <View class="flex-row gap-2">
-              <Each of={['provider','project'] as const} key={k=>k}>{k=>{
-                const provider = k() === 'provider';
-                const selected = provider ? s.provider : s.project;
-                const all = () => t(provider ? 'usageInsights.filters.allProviders' : 'usageInsights.filters.allProjects');
-                const items = computed(() => {
-                  const options = s.analytics()?.availableFilters;
-                  const choices = provider ? options?.providers.map(p => ({ value: p.id, title: p.label }))
-                    : options?.projects.map(p => ({ value: p.dir, title: p.label }));
-                  return [{ value: '', title: all() }, ...(choices ?? [])];
-                });
-                const brand = (id: string, size: number) => <UsageBrandTile providerID={id} size={size} dark={isDark()} ink={u().l1} border={u().cardBd}/>;
-                return <NativeSelect class="flex-1 min-w-0" testID={`usage-insights-select-${k()}`}
-                  accessibilityLabel={t(provider ? 'usageInsights.filters.provider' : 'usageInsights.filters.project')}
-                  value={selected() ?? ''} items={items()} onChange={({value}) => (provider ? owner.setProvider : owner.setProject)(value || null)}
-                  trigger={<View class="flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2">
-                    <If when={provider ? selected() : null}>{id => brand(id(), 20)}</If>
-                    <Text class="flex-1 text-xs text-foreground" style={ONE_LINE}>{activeFilters().find(x=>x.key===k())?.label ?? all()}</Text>
-                    <Icon name="arrow-down-s" size={14}/>
-                  </View>}
-                  renderItem={item => <View class="flex-1 flex-row items-center gap-2">
-                    <If when={provider ? item.value : null} else={<Icon name={item.value ? 'folder-3' : 'stack'} size={18}/>}>{id => brand(id(), 24)}</If>
-                    <Text class="flex-1 text-foreground">{item.title}</Text>
-                    <If when={item.value === (selected() ?? '')}><Icon name="check" size={18}/></If>
-                  </View>}/>;
-              }}</Each>
             </View>
             <UsageDashboard owner={owner} data={()=>s.analytics()!} width={ui.pagerWidth()-28}/>
             <Button class="flex-row items-center gap-2 self-start py-1" accessibilityState={{expanded:ui.breakdownOpen()}} onPress={()=>setUi('breakdownOpen',!ui.breakdownOpen())}><Text class="text-sm text-muted-foreground">{t('usageInsights.cards.breakdown')}</Text><Icon name={ui.breakdownOpen()?'arrow-up-s':'arrow-down-s'} size={15}/></Button>

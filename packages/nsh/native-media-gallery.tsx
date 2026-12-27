@@ -110,15 +110,17 @@ async function readGallerySource(
   source: NativeAttachmentSource,
   scope: RuntimeScope,
   requestId: string,
+  desktopMedia = false,
 ): Promise<ResourceContent> {
+  const read = desktopMedia ? (name: string, body: Record<string, unknown>) => native(name, body, { timeout: 0 }) : native;
   if (source.kind === 'contact') {
     return (await bindContactAttachmentRead(scope, native)(source.file, requestId)) as ResourceContent;
   }
   if (source.kind === 'file') {
-    return (await bindResourceRead(scope, native)(source.path, requestId)) as ResourceContent;
+    return (await bindResourceRead(scope, read)(source.path, requestId)) as ResourceContent;
   }
   if (source.kind === 'inlineMedia' || source.kind === 'publicMedia' || source.kind === 'remoteMedia') {
-    return (await native<ResourceContent>('resources.read', { source, requestId, expectedHost: scope })) as ResourceContent;
+    return (await read('resources.read', { source, requestId, expectedHost: scope })) as ResourceContent;
   }
   throw new Error('unsupported_gallery_source');
 }
@@ -303,7 +305,12 @@ function SessionLazyVideoSlide(props: {
     setSt({ loading: true, failed: false });
     const reqId = generateId();
     requestId = reqId;
-    void scheduleResourceRead(alive, () => readGallerySource(props.entry.source, props.scope, reqId)).then(
+    const source = props.entry.source;
+    const desktopFile = platform.desktop && (source.kind === 'file' || source.kind === 'remoteMedia');
+    const read = desktopFile
+      ? readGallerySource(source, props.scope, reqId, true)
+      : scheduleResourceRead(alive, () => readGallerySource(source, props.scope, reqId));
+    void read.then(
       result => {
         if (requestId === reqId) requestId = undefined;
         if (!alive()) {

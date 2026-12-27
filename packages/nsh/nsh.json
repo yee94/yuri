@@ -15,6 +15,7 @@
     "clipboard": true,
     "picker": true,
     "share": true,
+    "fs": { "read": ["${dataDir}/resource-leases"] },
     "openUrl": { "schemes": ["https", "http", "mailto"] },
     "webview": { "hosts": ["127.0.0.1", "localhost"], "runtimeOrigin": true },
     "network": { "http": [{ "host": "*", "schemes": ["https"], "methods": ["GET"] }] },
