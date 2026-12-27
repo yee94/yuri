@@ -1,4 +1,4 @@
-import { UsageDashboard } from './usage-dashboard';
+import { UsageDashboard, UsageProjectIcon } from './usage-dashboard';
 import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
@@ -276,7 +276,9 @@ function UsageFilterSheet(props: { open: boolean; onClose: () => void; owner: Re
             const checked = () => item().id === (selected() ?? '');
             return <Button class="flex-row items-center gap-3 rounded-xl px-3 active:bg-accent" style={{minHeight:48, backgroundColor:checked()?u().fill:undefined}}
               accessibilityState={{selected:checked()}} onPress={() => select(item().id)}>
-              <If when={byProvider() && !!item().id} else={<View class="items-center justify-center" style={{width:26}}><Icon name={item().id?'folder-3':'stack'} size={18}/></View>}>
+              <If when={byProvider() && !!item().id} else={<View class="items-center justify-center" style={{width:26}}>
+                <If when={!!item().id} else={<Icon name="stack" size={18}/>}><UsageProjectIcon directory={item().id} active={props.open} size={20} color={u().l2}/></If>
+              </View>}>
                 <UsageBrandTile providerID={item().id} size={26} dark={isDark()} ink={u().l1} border={u().cardBd}/>
               </If>
               <Text class="flex-1 text-sm text-foreground" style={{numberOfLines:2}}>{item().label}</Text>
@@ -475,7 +477,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                   <Icon name="arrow-down-s" size={14}/>
                 </View>}/>
             </View>
-            <UsageDashboard owner={owner} data={()=>s.analytics()!} width={ui.pagerWidth()-28}/>
+            <UsageDashboard owner={owner} data={()=>s.analytics()!} width={ui.pagerWidth()-28} active={pageActive() && s.segment()==='overview' && lane.current()}/>
             <Button class="flex-row items-center gap-2 self-start py-1" accessibilityState={{expanded:ui.breakdownOpen()}} onPress={()=>setUi('breakdownOpen',!ui.breakdownOpen())}><Text class="text-sm text-muted-foreground">{t('usageInsights.cards.breakdown')}</Text><Icon name={ui.breakdownOpen()?'arrow-up-s':'arrow-down-s'} size={15}/></Button>
             <If when={ui.breakdownOpen()}>
             <View style={{ ...cardSurface(22), padding: 16, gap: 14 }}>
@@ -524,7 +526,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
                   <Each of={breakdownRows()} key={r => r.key}>{(row, index) => {
                     const grad = () => gradientForRow(row());
                     return <Button class="flex-row items-center" disabled={row().disabled} accessibilityState={{ selected: row().selected }} style={{ paddingVertical: 11, gap: 12, borderTopWidth: index() === 0 ? 0 : 0.5, borderTopColor: u().sep, opacity: breakdownRows().some((r) => r.selected) && !row().selected ? 0.4 : 1 }} onPress={() => row().onPress()}>
-                      <If when={row().providerId} else={<View class="items-center justify-center" style={{ width: 36, height: 36, borderRadius: 11, flexShrink: 0, backgroundImage: linear(grad(), '145deg') }}><Icon name="folder-3" size={16} color="#ffffff" /></View>}>{(pid) => <UsageBrandTile providerID={pid()} size={36} dark={isDark()} ink={u().l1} border={u().cardBd} />}</If>
+                      <If when={row().providerId} else={<View class="items-center justify-center" style={{ width: 36, height: 36, flexShrink: 0 }}>
+                        <UsageProjectIcon directory={row().key} active={pageActive() && s.segment()==='overview' && lane.current()} size={24} color={grad()[0]}/>
+                      </View>}>{(pid) => <UsageBrandTile providerID={pid()} size={36} dark={isDark()} ink={u().l1} border={u().cardBd} />}</If>
                       <View class="flex-1 min-w-0" style={{ gap: 6 }}>
                         <View class="flex-row items-center justify-between" style={{ gap: 8 }}><Text style={txt(15, u().l1, { flexShrink: 1, fontWeight: '600', ...ONE_LINE })}>{row().label}</Text><Text style={txt(15, u().l1, { flexShrink: 0, fontWeight: '700', ...TABULAR })}>{formatCost(row().costUsd)}</Text></View>
                         <View class="flex-row items-center" style={{ gap: 10 }}><View style={{ flex: 1, height: 5, borderRadius: 99, backgroundColor: u().fill2, overflow: 'hidden' }}><View style={{ height: '100%', width: `${Math.max(4, Math.round(row().share * 100 * ui.entranceProgress()))}%`, borderRadius: 99, backgroundImage: linear(grad(), '90deg') }} /></View><Text style={txt(11.5, u().l2, { flexShrink: 0, ...TABULAR })}>{formatInsightsShare(row().share)} · {formatInsightsCompact(row().tokens)}</Text></View>

@@ -5,6 +5,11 @@ import { colorScheme, token } from './appearance-colors';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { UsageBrandTile } from './usage-brand-mark';
+import { app } from './state';
+import { NativeProjectIcon } from './projects-icon';
+import { configuredProjectIcon } from './projects-presentation';
+import { resolveProjectByDirectoryPath } from './desktop-draft-target';
+import { isMultiPathWorkspace } from '../ui/src/lib/workspacePaths';
 import { resolveUsageSeriesSwatch } from '../ui/src/lib/usage/seriesColors';
 import type {
   UsageAnalyticsResponse,
@@ -290,7 +295,15 @@ function Trend(props: { owner: Owner; data: Data; metric: UsageMetric; tall: boo
   );
 }
 
-function Rankings(props: { owner: Owner; data: Data; metric: UsageMetric; projects?: boolean }) {
+export function UsageProjectIcon(props: { directory: string; active: boolean; size: number; color?: string }) {
+  const project = computed(() => resolveProjectByDirectoryPath(app.projects(), props.directory)?.project);
+  const glyph = () => configuredProjectIcon(project()?.icon) ??
+    (project() ? isMultiPathWorkspace(project()) ? 'folders' : 'code-box' : 'folder-3');
+  return <NativeProjectIcon project={project()} active={props.active} size={props.size}
+    fallback={<Icon name={glyph()} size={props.size} color={props.color} />} />;
+}
+
+function Rankings(props: { owner: Owner; data: Data; metric: UsageMetric; projects?: boolean; active?: boolean }) {
   const selectedProvider = signal<string | null>(null),
     s = props.owner.store;
   let scopedForDetail = false;
@@ -409,7 +422,7 @@ function Rankings(props: { owner: Owner; data: Data; metric: UsageMetric; projec
                   {i() + 1}
                 </Text>
               </If>
-              <If when={r().provider} else={<Icon name="folder-3" color={r().gradient[0]} size={24} />}>
+              <If when={r().provider} else={<UsageProjectIcon directory={r().key} active={!!props.active} color={r().gradient[0]} size={24} />}>
                 {(id) => (
                   <UsageBrandTile providerID={id()} size={32} dark={dark()} ink={token('foreground')} border={token('border')} />
                 )}
@@ -471,7 +484,7 @@ function Rankings(props: { owner: Owner; data: Data; metric: UsageMetric; projec
   );
 }
 
-export function UsageDashboard(props: { owner: Owner; data: Data; width: number }) {
+export function UsageDashboard(props: { owner: Owner; data: Data; width: number; active: boolean }) {
   const selection = signal<UsageMetric | null>(null);
   const metric = computed(() => selection() ?? (platform.desktop ? defaultUsageMetric(props.data().summary) : 'costUsd'));
   const split = () => props.width >= 900;
@@ -496,13 +509,13 @@ export function UsageDashboard(props: { owner: Owner; data: Data; width: number 
         <View style={{ gap: 14, width: split() ? '51%' : '100%' }}>
           <Rankings owner={props.owner} data={props.data} metric={metric()} />
           <If when={stackRanks()}>
-            <Rankings projects owner={props.owner} data={props.data} metric={metric()} />
+            <Rankings projects active={props.active} owner={props.owner} data={props.data} metric={metric()} />
           </If>
         </View>
         <View style={{ gap: 14, flex: split() ? 1 : undefined, width: split() ? undefined : '100%', minWidth: 0 }}>
           <Trend owner={props.owner} data={props.data} metric={metric()} tall={stackRanks() && props.data().providers.length + props.data().projects.length >= 4} />
           <If when={!stackRanks()}>
-            <Rankings projects owner={props.owner} data={props.data} metric={metric()} />
+            <Rankings projects active={props.active} owner={props.owner} data={props.data} metric={metric()} />
           </If>
         </View>
       </View>

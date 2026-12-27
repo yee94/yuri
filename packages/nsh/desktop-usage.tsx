@@ -1,4 +1,4 @@
-import { UsageDashboard } from './usage-dashboard';
+import { UsageDashboard, UsageProjectIcon } from './usage-dashboard';
 import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
@@ -502,6 +502,7 @@ function AppleFilterSelect(props: {
                   onPress={() => { props.onSelect(item().value); setPop('open', false); }}
                 >
                   <If when={props.testID==='desktop-usage-filter-provider' && !!item().value}><UsageBrandTile providerID={item().value} size={22} dark={isDark()} ink={u().l1} border={u().cardBd}/></If>
+                  <If when={props.testID==='desktop-usage-filter-project' && !!item().value}><UsageProjectIcon directory={item().value} active={pop.open()} size={20} color={u().l2}/></If>
                   <Text style={txt(12.5, selected() ? u().accentText : u().l1, { flex: 1, fontWeight: selected() ? '600' : '400', ...ELLIPSIS })}>
                     {item().label}
                   </Text>
@@ -1831,7 +1832,7 @@ export function DesktopUsageView() {
               {/* Main Analytics Stack */}
               <If when={Boolean(s.analytics()) && s.analytics()!.meta.emptyReason !== 'no_opencode_db'}>
                 <View style={{ gap: 14 }}>
-                  <UsageDashboard owner={owner} data={() => s.analytics()!} width={limitsCardWidth()} />
+                  <UsageDashboard owner={owner} data={() => s.analytics()!} width={limitsCardWidth()} active={pageActive() && lane.current()} />
                   <Button class="flex-row items-center gap-2 self-start py-2" accessibilityState={{expanded:breakdownOpen()}} onPress={()=>breakdownOpen.set(!breakdownOpen())}>
                     <Text class="text-sm text-muted-foreground">{t('usageInsights.cards.breakdown')}</Text><Icon name={breakdownOpen()?'arrow-up-s':'arrow-down-s'} size={15}/>
                   </Button>

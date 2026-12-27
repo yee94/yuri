@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -130,6 +130,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       };
       return {
         call(name, input) {
+          if (${options?.projectArtwork === true} && name === 'resources.read' && input.source?.kind === 'projectIcon') {
+            if (input.source.projectID !== 'proj_1' || input.source.updatedAt !== 43) throw new Error('Wrong usage project icon');
+            return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPZkAAAAASUVORK5CYII=';
+          }
           if (${options?.dictation === true}) {
             if (remoteEnabled && name === 'resources.read' && input.source?.kind === 'projectIcon') {
               const source = input.source;
@@ -353,7 +357,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             }
             if (input.method === 'PUT' && Array.isArray(input.body?.recentSearches)) recentSearches = [...input.body.recentSearches];
             body = { recentSearches: [...recentSearches], ...${JSON.stringify(options?.leaderKey ? { shortcutOverrides: { leader_key: options.leaderKey } } : {})}, projects: [
-              { id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' },
+              { id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri', ...(${options?.projectArtwork === true} ? { iconImage: { updatedAt: 43, mime: 'image/png', source: 'custom' } } : {}) },
               ...(pinnedSessions ? [{ id: 'proj_2', name: 'Tools Workspace', path: '/workspace/tools' }] : []),
             ], ...(mixedTaskOrder ? { hubProjectLayout, projectOrderActivity } : {}) };
           } else if (p === '/api/agent' || p === '/api/agent?location%5Bdirectory%5D=%2Fworkspace%2Fyuri') {
@@ -1624,6 +1628,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-footer-usage");
       await app.waitFor("id:desktop-usage-view");
       await app.waitFor("id:desktop-usage-hero-spend");
+      await app.waitFor("id:usage-rank-project-0 >> id:native-project-image");
       await app.waitFor("$42.25");
       await app.waitFor("Anthropic");
       await app.press("id:usage-rank-provider-0");
@@ -1675,7 +1680,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-palette-item-msg:ses_desk_1:msg_1");
       await app.waitFor("id:desktop-command-palette", { state: "gone" });
       await app.waitFor("id:desktop-chat-transcript");
-    `, { platform: 'macos' });
+    `, { platform: 'macos', projectArtwork: true });
   }, 60_000);
 
   test('reopens the command palette on the previous search and replays synced recent searches', () => {

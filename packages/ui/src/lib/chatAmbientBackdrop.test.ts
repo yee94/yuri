@@ -93,6 +93,32 @@ describe('chatAmbientBackdrop', () => {
     expect(scenesWithoutGlow).toBeGreaterThanOrEqual(4);
   });
 
+  it('keeps valley clouds clear of both ridges throughout their drift at the smallest scale', () => {
+    const range = CHAT_AMBIENT_BACKDROP_PROFILES['mist-peaks'].elements.find(el => el.id === 'mountain-range')!;
+    const { width, height } = resolveChatAmbientElementDimensions(range.size!, 320, 360, true);
+    const scale = Math.min(width / 560, height / 176);
+    const beads = (key: string) => {
+      const svg = buildChatAmbientArtworkSvg('mist-peaks', key, true);
+      return Array.from(svg.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)"/g), m => ({ x: +m[1]!, y: +m[2]! }));
+    };
+    const mist = range.parts.find(part => part.id === 'valley-mist')!;
+    const clouds = beads(mist.artworkKey);
+    for (const ridge of range.parts.filter(part => part !== mist)) {
+      const peaks = beads(ridge.artworkKey);
+      const travel = (part: typeof mist) => Math.max(0, ...[part.idle, part.loading].flatMap(track =>
+        track?.keyframes.map(frame => Math.abs(frame.translateX ?? 0)) ?? []));
+      const drift = (travel(mist) + travel(ridge)) / scale;
+      let clearance = Infinity;
+      for (const cloud of clouds) {
+        for (const peak of peaks) {
+          const dx = Math.max(0, Math.abs(cloud.x - peak.x) - drift);
+          clearance = Math.min(clearance, Math.hypot(dx, cloud.y - peak.y));
+        }
+      }
+      expect(clearance).toBeGreaterThanOrEqual(12); // Two bead diameters between centers.
+    }
+  });
+
   it('scales responsive element dimensions smoothly across desktop resize and mobile bounds', () => {
     const whaleSize = CHAT_AMBIENT_BACKDROP_PROFILES['whale-deep'].elements.find(
       el => el.role === 'hero',
