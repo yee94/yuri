@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { context, host, platform, safeArea, split, Text, token, View, type JSX, type NativeComponentRef } from 'nsh';
+import { context, host, platform, safeArea, split, Text, token, View, windowSize, type JSX, type NativeComponentRef } from 'nsh';
 import { Button, NavPage as BaseNavPage, type NavPageProps } from 'nsh/base';
 import { androidChatHeaderLayout } from './chat-header-layout';
 import { NativeChatBackButton } from './chat-chrome-native';
@@ -244,12 +244,26 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
   }
   if (!hasFixedNavigationBack()) return <BaseNavPage {...baseProps} />;
   const fixed = () => !!props.fixedBack || (props.headerVisible !== false && props.headerBackVisible !== false && !props.headerLeft);
+  const legacyTitleWidth = () => {
+    const width = typeof windowSize === 'function' ? windowSize().width : 0;
+    if (width <= 0) return 0;
+    const edge = Math.max(16, safeArea().left, safeArea().right);
+    const hasTrailing = Boolean(props.headerRight || props.ios?.headerRightItems?.length || props.ios?.headerRightSymbol || props.ios?.headerRightSystemItem);
+    return Math.max(0, width - 2 * (edge + (hasTrailing ? 96 : 56)));
+  };
+  const legacyTitle = () =>
+    fixed() &&
+    host.params.fixedNavigationBackReservesLeading !== true &&
+    props.headerVisible !== false &&
+    !props.headerTitle &&
+    Boolean(props.title) &&
+    legacyTitleWidth() > 0;
   let button: NativeComponentRef | undefined;
   const back = () => {
     if (props.fixedBack) { if (!props.fixedBack.disabled) props.fixedBack.onPress(); return; }
     const shouldPop = props.popOnBack !== false; props.onBackPress?.(); if (shouldPop) button?.command('pop');
   };
-  return <BaseNavPage {...baseProps} headerBackVisible={fixed() ? false : props.headerBackVisible} headerLeft={props.fixedBack ? undefined : props.headerLeft}>
+  return <BaseNavPage {...baseProps} headerBackVisible={fixed() ? false : props.headerBackVisible} headerLeft={props.fixedBack ? undefined : props.headerLeft} headerTitle={legacyTitle() ? <View style={{ maxWidth: legacyTitleWidth(), alignItems: 'center', justifyContent: 'center' }}><Text testID="navigation-header-title" class="font-semibold text-foreground text-center" style={{ fontSize: 17, numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.title}</Text></View> : props.headerTitle}>
     <If when={fixed()}><NativeChatBackButton identifier={props.fixedBack?.id ?? 'navigation-back'} label={props.fixedBack?.label ?? t('header.actions.backAria')} standalone={props.fixedBack?.standalone ?? false} disabled={props.fixedBack?.disabled ?? false} ref={v => { button = v; }} progress={0} duration={0} onPress={back} style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
     {props.children}
   </BaseNavPage>;

@@ -472,7 +472,7 @@ import CryptoKit
         }
     }
     @discardableResult func receive(_ url: URL) -> Bool {
-        if url.scheme == "yuri-nsh" { loadViewIfNeeded(); return iosPush?.receiveActivity(url) == true }
+        if url.scheme?.lowercased() == "yuri-nsh" { loadViewIfNeeded(); return iosPush?.receiveActivity(url) == true }
         guard let scheme = url.scheme?.lowercased(), ["yuri", "openchamber", "openchambery"].contains(scheme), url.absoluteString.count <= 16384 else { return false }
         pendingLink = url
         confirmLinkIfReady()
@@ -486,6 +486,7 @@ import CryptoKit
     func resumeRuntime() {
         guard shutdownTask == nil else { return }
         bridge?.setForeground(true); terminal?.setForeground(true)
+        iosPush?.resumeForeground()
         authorizationCacheCleanup?.requestSweep()
         Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
     }

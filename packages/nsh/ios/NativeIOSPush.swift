@@ -154,9 +154,14 @@ import UserNotifications
         return false
     }
 
+    func resumeForeground() {
+        guard destination != nil else { return }
+        app?.send("notification.external.available", [:])
+    }
+
     func receiveActivity(_ url: URL) -> Bool {
-        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme == "yuri-nsh",
-              parts.host == "activity", parts.fragment == nil, parts.user == nil, parts.password == nil, parts.port == nil,
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme?.lowercased() == "yuri-nsh",
+              parts.host?.lowercased() == "activity", parts.fragment == nil, parts.user == nil, parts.password == nil, parts.port == nil,
               let query = parts.queryItems, query.count == 1, query[0].name == "binding", let binding = query[0].value else { return false }
         return queue(binding, "session", String(parts.path.dropFirst()))
     }

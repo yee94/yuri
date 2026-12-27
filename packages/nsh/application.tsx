@@ -501,6 +501,8 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   cleanup(host.on('notification.status', () => { void requestNotificationOnboarding(); }));
 
   const iosLiveActivity = installIosLiveActivity(target => {
+    projectChangesSource.set(null);
+    appDirectResource.set(null);
     if (target.kind === 'session') openChat({ ...target.session, kind: 'session' });
     else if (target.kind === 'assistant') { const bot = app.bots().find(i => i.id === target.id); if (bot) openChat(assistantChatTarget(bot)); }
     else { const item = app.tasks().find(i => record(i.task).id === target.id); if (item) nav.push({ kind: 'task', item }); }

@@ -5,6 +5,7 @@ import NativeShell
     static func install(on surface: NshAppView) {
         surface.register(component: "yuri.chat.backButton") { ChatBackButtonOwner(context: $0) }
         surface.params["fixedNavigationBack"] = true
+        surface.params["fixedNavigationBackReservesLeading"] = true
     }
 }
 
@@ -34,6 +35,8 @@ import NativeShell
     private var disabled = false
     private var topInset: CGFloat = 0
     private var topConstraint: NSLayoutConstraint?
+    private var leadingSpacer: UIBarButtonItem?
+    private var leftItemsObservation: NSKeyValueObservation?
     var view: UIView { anchor }
 
     init(context: NshComponentContext) {
@@ -97,6 +100,7 @@ import NativeShell
             appearance.willMove(toParent: nil)
             appearance.view.removeFromSuperview()
             appearance.removeFromParent()
+            clearLeadingSpacer()
             screen = nil
             transitioning = false
             overlay.alpha = 0
@@ -122,6 +126,10 @@ import NativeShell
             overlay.heightAnchor.constraint(equalToConstant: 44),
         ])
         button.tintColor = navigation.navigationBar.tintColor
+        leftItemsObservation = owner.navigationItem.observe(\.leftBarButtonItems, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.syncLeadingSpacer() }
+        }
+        syncLeadingSpacer()
         applyCollapse(animated: false)
         show(navigation.topViewController === owner)
     }
@@ -151,7 +159,54 @@ import NativeShell
         visible = shown && (standalone || screen?.navigationController?.viewControllers.first !== screen)
         overlay.alpha = visible ? 1 : 0
         if visible, let host = overlay.superview { host.bringSubviewToFront(overlay) }
+        syncLeadingSpacer()
         applyCollapse(animated: false)
+    }
+
+    private func makeLeadingSpacer() -> UIBarButtonItem {
+        // UIKit 26 adds 8 pt of platter padding around custom bar items, matching the 44 pt fixed back button.
+        let width: CGFloat
+        if #available(iOS 26, *) { width = 36 } else { width = 44 }
+        let spacer = UIView(frame: CGRect(x: 0, y: 0, width: width, height: 44))
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.isUserInteractionEnabled = false
+        spacer.isAccessibilityElement = false
+        spacer.accessibilityElementsHidden = true
+        NSLayoutConstraint.activate([
+            spacer.widthAnchor.constraint(equalToConstant: width),
+            spacer.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        let item = UIBarButtonItem(customView: spacer)
+        item.isEnabled = false
+        item.isAccessibilityElement = false
+        if #available(iOS 26, *) {
+            item.hidesSharedBackground = true
+        }
+        return item
+    }
+
+    private func syncLeadingSpacer() {
+        guard let screen, let navigation = screen.navigationController else { return }
+        let reserves = standalone || navigation.viewControllers.first !== screen
+        let item = screen.navigationItem
+        if reserves {
+            if item.leftBarButtonItems?.isEmpty != false {
+                let spacer = leadingSpacer ?? makeLeadingSpacer()
+                leadingSpacer = spacer
+                item.leftBarButtonItem = spacer
+            }
+        } else if let spacer = leadingSpacer, item.leftBarButtonItems == [spacer] {
+            item.leftBarButtonItems = nil
+        }
+    }
+
+    private func clearLeadingSpacer() {
+        leftItemsObservation?.invalidate()
+        leftItemsObservation = nil
+        if let screen, let spacer = leadingSpacer, screen.navigationItem.leftBarButtonItems == [spacer] {
+            screen.navigationItem.leftBarButtonItems = nil
+        }
+        leadingSpacer = nil
     }
 
     private func applyCollapse(animated: Bool) {

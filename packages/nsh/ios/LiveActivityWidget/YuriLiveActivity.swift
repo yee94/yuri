@@ -247,7 +247,7 @@ private struct LiveActivitySessionRow: View {
     }
 
     var body: some View {
-        if row.sessionID.isEmpty || row.sessionID == "live" {
+        if row.sessionID.isEmpty || row.sessionID == "live" || row.sessionID.hasPrefix("live.") {
             rowBody
         } else {
             Link(destination: liveActivityURL(scope: scope, sessionID: row.sessionID)) {
@@ -305,7 +305,7 @@ private struct LiveActivityLockScreenView: View {
     }
 
     private var deepLinkSessionID: String {
-        rows.first(where: { $0.status.isWorking })?.sessionID ?? context.attributes.sessionID
+        rows.first(where: { $0.status.isWorking })?.sessionID ?? rows.first?.sessionID ?? context.attributes.sessionID
     }
 
     var body: some View {
@@ -353,7 +353,8 @@ private func liveActivityURL(scope: String, sessionID: String) -> URL {
     url.scheme = "yuri-nsh"
     url.host = "activity"
     url.path = "/\(sessionID)"
-    url.queryItems = [URLQueryItem(name: "binding", value: String(scope.dropFirst("live.".count))) ]
+    let binding = scope.hasPrefix("live.") ? String(scope.dropFirst("live.".count)) : ""
+    url.queryItems = [URLQueryItem(name: "binding", value: binding)]
     return url.url!
     #else
     return WidgetDeepLink.session(sessionID)

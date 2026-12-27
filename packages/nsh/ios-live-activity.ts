@@ -58,44 +58,114 @@ export function installIosLiveActivity(open: (target: ExternalDestination) => vo
     }).catch(() => {});
   };
 
-  let opening = false, newerTap = false;
+  let opening = false, queued = false, retryPending = false;
+  let lastScopeKey: string | null = null;
+  let lastCatalog: ReturnType<typeof app.notificationCatalog> | null = null;
+  let lastOnline = false;
+  let lastSessions: ReturnType<typeof app.sessions> | null = null;
+
+  const scheduleRecover = () => {
+    if (!alive() || lifecycle() !== 'active' || !nativeNotificationScope()) return;
+    if (opening) { queued = true; return; }
+    void recover();
+  };
+
+  async function resolveSession(
+    targetId: string,
+    request: ReturnType<typeof captureHostRequest>,
+    current: () => boolean,
+  ): Promise<Session | null> {
+    const matches = app.sessions().filter(i => i.id === targetId && Boolean(i.directory));
+    if (matches.length === 1) return matches[0]!;
+    const fetched = record(unwrap(await request(`/api/session/${encodeURIComponent(targetId)}`)));
+    if (!current()) return null;
+    const dir = text(fetched.directory) || text(record(fetched.location).directory);
+    if (fetched.id !== targetId || !dir) return null;
+    return { id: targetId, directory: dir, title: text(fetched.title), parentID: text(fetched.parentID) || undefined, updated: 0 };
+  }
+
+  async function ensureCatalogDomain(
+    domain: 'bots' | 'tasks',
+    scope: NonNullable<ReturnType<typeof nativeNotificationScope>>,
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (app.notificationCatalog().domains[domain] === 'complete') return true;
+    try {
+      await awaitNotificationCatalogReady(scope, current);
+    } catch (error) {
+      if (!(error instanceof Error && error.message === 'notification_catalog_incomplete')) throw error;
+    }
+    return current() && app.notificationCatalog().domains[domain] === 'complete';
+  }
+
   async function recover() {
-    const scope = nativeNotificationScope();
-    if (!scope || opening || !alive()) return;
-    const current = () => alive() && sameNotificationScope(nativeNotificationScope(), scope);
+    const scope = nativeNotificationScope(), lease = app.runtimeScope()?.lease;
+    if (!scope || !lease || opening || !alive() || lifecycle() !== 'active') return;
+    const current = () => alive() && lifecycle() === 'active' && sameNotificationScope(nativeNotificationScope(), scope) && app.runtimeScope()?.lease === lease;
     opening = true;
     try {
       const request = captureHostRequest(), target = record(await native('notification.external.peek'));
-      if (!notificationIdentifier(target.id) || typeof target.receipt !== 'string' || !['session', 'assistant', 'schedule'].includes(String(target.kind))) return;
-      await awaitNotificationCatalogReady(scope, current);
-      if (!current()) return;
+      if (!notificationIdentifier(target.id) || typeof target.receipt !== 'string' || !['session', 'assistant', 'schedule'].includes(String(target.kind))) {
+        retryPending = false;
+        return;
+      }
+      retryPending = true;
       let destination: ExternalDestination;
       if (target.kind === 'session') {
-        const matches = app.sessions().filter(i => i.id === target.id);
-        if (matches.length > 1) return;
-        let session = matches[0];
-        if (!session) {
-          const id = record(unwrap(await request(`/api/session/${encodeURIComponent(target.id)}`))), dir = text(id.directory) || text(record(id.location).directory);
-          if (id.id !== target.id || !dir) return;
-          session = { id: target.id, directory: dir, title: text(id.title), parentID: text(id.parentID) || undefined, updated: 0 };
-        }
+        const session = await resolveSession(target.id, request, current);
+        if (!current() || !session) return;
         destination = { kind: 'session', session };
+      } else if (target.kind === 'assistant') {
+        if (!await ensureCatalogDomain('bots', scope, current)) return;
+        if (app.bots().filter(i => i.id === target.id).length !== 1) return;
+        destination = { kind: 'assistant', id: target.id };
       } else {
-        if (target.kind === 'assistant' && app.bots().filter(i => i.id === target.id).length !== 1) return;
-        if (target.kind === 'schedule') { const m = app.tasks().filter(i => record(i.task).id === target.id); if (m.length !== 1 || m[0].projectId !== target.projectID) return; }
-        destination = { kind: target.kind as 'assistant' | 'schedule', id: target.id };
+        if (!await ensureCatalogDomain('tasks', scope, current)) return;
+        const m = app.tasks().filter(i => record(i.task).id === target.id);
+        if (m.length !== 1 || m[0].projectId !== target.projectID) return;
+        destination = { kind: 'schedule', id: target.id };
       }
-      if (current() && await native<boolean>('notification.external.take', { receipt: target.receipt }) && current()) open(destination);
-    } catch { /* The OS intent stays pending until the current catalog can resolve it. */ }
-    finally { opening = false; if (newerTap) { newerTap = false; void recover(); } }
+      if (current() && await native<boolean>('notification.external.take', { receipt: target.receipt }) && current()) {
+        retryPending = false;
+        open(destination);
+      }
+    } catch { /* The OS intent stays pending until the current scope or catalog can resolve it. */ }
+    finally { opening = false; if (queued) { queued = false; void recover(); } }
   }
 
   if (isIOS) {
     effect(() => { const key = JSON.stringify([epoch(), app.connection()?.id]), update = () => blocking.set(projectsAttention.snapshot(key).blockingByDirectory); cleanup(projectsAttention.observe(key, update)); untracked(update); });
     effect(() => { const active = lifecycle() === 'active'; app.connection(); app.runtimeScope(); app.sessions(); sessionWork(); blocking(); if (!active) supported = undefined; untracked(evaluate); });
   }
-  effect(() => { nativeNotificationScope(); app.notificationCatalog(); untracked(() => { void recover(); }); });
-  cleanup(host.on('notification.external.available', () => { if (opening) newerTap = true; else void recover(); }));
+  effect(() => {
+    const active = lifecycle() === 'active';
+    const scope = nativeNotificationScope();
+    const lease = app.runtimeScope()?.lease;
+    const scopeKey = active && scope && lease ? `${scope.hostID}:${scope.generation}:${lease}` : null;
+    const catalog = app.notificationCatalog();
+    const online = app.online();
+    const sessions = app.sessions();
+    untracked(() => {
+      const scopeChanged = scopeKey !== lastScopeKey;
+      const becameOnline = online && !lastOnline;
+      const sessionsChanged = sessions !== lastSessions;
+      const catalogProgressed = lastCatalog !== catalog && (
+        catalog.complete ||
+        (catalog.domains.bots === 'complete' && lastCatalog?.domains.bots !== 'complete') ||
+        (catalog.domains.tasks === 'complete' && lastCatalog?.domains.tasks !== 'complete') ||
+        (catalog.domains.sessions === 'complete' && lastCatalog?.domains.sessions !== 'complete')
+      );
+      lastScopeKey = scopeKey;
+      lastOnline = online;
+      lastSessions = sessions;
+      lastCatalog = catalog;
+      if (!active || !scope || !lease) return;
+      if (scopeChanged || (retryPending && (catalogProgressed || becameOnline || sessionsChanged))) {
+        scheduleRecover();
+      }
+    });
+  });
+  cleanup(host.on('notification.external.available', () => { scheduleRecover(); }));
 
   return {
     onEvent(raw: RuntimeEvent) {

@@ -11,12 +11,14 @@ const source = ts.transpileModule(readFileSync(new URL('./navigation-page.tsx', 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
 }).outputText;
 
-function load(os = 'ios', installed = true, options?: { safeTop?: number; inSheet?: boolean; hostCall?: ReturnType<typeof vi.fn>; desktop?: boolean }) {
+function load(os = 'ios', installed = true, options?: { safeTop?: number; inSheet?: boolean; hostCall?: ReturnType<typeof vi.fn>; desktop?: boolean; reservesLeading?: boolean; windowWidth?: number }) {
   const hostCall = options?.hostCall ?? vi.fn(async () => true);
   const haptic = vi.fn();
   const safeTop = options?.safeTop ?? 24;
   const inSheet = options?.inSheet ?? false;
   const isDesktop = options?.desktop ?? false;
+  const reservesLeading = options?.reservesLeading ?? installed;
+  const windowWidth = options?.windowWidth ?? 402;
   function createContext<T>(initial: T) {
     let current = initial;
     const read = Object.assign(() => current, {
@@ -35,8 +37,9 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
         Object.fromEntries(Object.entries(props).filter(([key]) => !keys.includes(key))),
       ],
       platform: { os, desktop: isDesktop, version: os === 'ios' ? '26.5' : '35' },
-      host: { params: { fixedNavigationBack: installed, desktop: isDesktop }, call: hostCall },
+      host: { params: { fixedNavigationBack: installed, fixedNavigationBackReservesLeading: reservesLeading, desktop: isDesktop }, call: hostCall },
       safeArea: () => ({ top: safeTop, bottom: 0, left: 0, right: 0 }),
+      windowSize: () => ({ width: windowWidth, height: 874 }),
       token: (name: string) => `token(${name})`,
       Text: 'Text',
       View: 'View',
@@ -266,4 +269,36 @@ test('Embedded NavPage renders an inline header with topInset on iOS and resets 
       expect((insetReset.props.value as () => number)()).toBe(0);
     }
   }
+});
+
+test('iOS fixed back relies on native leading reservation on updated hosts and guards centered title width on legacy OTA hosts', () => {
+  const updated = load('ios', true, { reservesLeading: true, windowWidth: 402 }).exports.NavPage({
+    title: 'Yuri 每日 Issue 评审与修复',
+    headerRight: { type: 'Actions' } as never,
+  }) as unknown as Node;
+  expect(updated.props.headerTitle).toBeUndefined();
+  expect(updated.props.title).toBe('Yuri 每日 Issue 评审与修复');
+
+  const legacyWithActions = load('ios', true, { reservesLeading: false, windowWidth: 402 }).exports.NavPage({
+    title: 'Yuri 每日 Issue 评审与修复',
+    headerRight: { type: 'Actions' } as never,
+  }) as unknown as Node;
+  const legacyTitle = legacyWithActions.props.headerTitle as Node;
+  expect(legacyTitle.type).toBe('View');
+  expect(legacyTitle.props.style).toMatchObject({ maxWidth: 402 - 2 * (16 + 96) });
+  const titleText = legacyTitle.children[0] as Node;
+  expect(titleText.props.testID).toBe('navigation-header-title');
+  expect(titleText.children).toEqual(['Yuri 每日 Issue 评审与修复']);
+
+  const legacyWithoutActions = load('ios', true, { reservesLeading: false, windowWidth: 402 }).exports.NavPage({
+    title: 'Yuri 每日 Issue 评审与修复',
+  }) as unknown as Node;
+  expect((legacyWithoutActions.props.headerTitle as Node).props.style).toMatchObject({ maxWidth: 402 - 2 * (16 + 56) });
+
+  const customTitle = { type: 'CustomTitle' } as never;
+  const legacyCustom = load('ios', true, { reservesLeading: false, windowWidth: 402 }).exports.NavPage({
+    title: 'Ignored',
+    headerTitle: customTitle,
+  }) as unknown as Node;
+  expect(legacyCustom.props.headerTitle).toBe(customTitle);
 });
