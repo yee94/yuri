@@ -497,6 +497,7 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
       require(id: string) {
         if (id === 'nsh') return nshStub;
         if (id === './glass-surface') return { hasMacGlass: () => options.os === 'macos' };
+        if (id === './chrome-decorations-catalog') return { activeChromeRim: () => undefined };
         if (id === '../ui/src/lib/theme/baseTextColors') return { withBaseTextFloor: (c: string) => c };
         if (id === './appearance') return { nativeAgentPaletteTokens: () => ({}), nativeAppearance: { current: () => null } };
         throw new Error(`Unexpected desktop-theme import: ${id}`);

@@ -46,7 +46,10 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding), nativeChatTextStyle: () => ({ fontSize: 13 }) },
     './projects-presentation': { worktreeFormLayout },
     './native-density': { nativeSheetSpacing },
-    './glass-surface': { androidFloatingSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {}, androidFlatSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {} },
+    './glass-surface': {
+      androidFloatingSurface: (fill: string) => ({ backgroundColor: fill, glassEffect: 'regular' }),
+      androidFlatSurface: (fill: string) => ({ backgroundColor: fill, glassEffect: 'none', backdropFilter: 'none' }),
+    },
     './desktop-theme': { DESKTOP_GLASS_POPOVER_FADE_STYLE: { opacity: 0 }, DESKTOP_GLASS_POPOVER_TRANSITION: { transitionProperty: 'opacity', transitionDuration: '120ms', transitionTimingFunction: 'ease-out' }, desktopGlassActiveFill: () => 'active', desktopGlassHoverFill: () => 'hover', desktopGlassInsetFill: () => 'inset', desktopGlassPopoverStyle: () => ({}), stripDesktopSurfaceClasses: (value?: string | null) => value ?? undefined },
   };
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-select.tsx');
@@ -82,9 +85,11 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
 }
 
 describe('NativeSelect production callbacks without engine', () => {
-  it('puts the Android material on the popup and leaves its list transparent', () => {
+  it('keeps Android selection sheets opaque on glass devices and leaves the inner list transparent', () => {
     const picker = mount({ listClass: 'bg-card' }, 100, 'android');
-    expect(picker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backgroundColor: 'background' }));
+    expect(Object.assign({}, ...picker.find('Sheet').props.popupStyle as object[])).toMatchObject({
+      backgroundColor: 'background', glassEffect: 'none', backdropFilter: 'none',
+    });
     expect(picker.find('List').props.style).toContainEqual({ backgroundColor: 'transparent' });
     const sheetPicker = mount({ listHeader: 'header' }, 100, 'android');
     expect(sheetPicker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backgroundColor: 'background' }));

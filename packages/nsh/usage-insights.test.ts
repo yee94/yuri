@@ -54,7 +54,7 @@ import {
   type UsageQuotaSnapshot,
 } from './usage-insights-core';
 import { usageFixtureResult, usageResult, usageWindow } from './settings-usage-fixture-data';
-import { metrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
+import { compactQuotaTitle, metrics, previousValues, quotaAccountSubtitle, quotaCardWidth, quotaRemaining, quotaSummaries, quotaTone, sortedUsage } from './usage-dashboard-core';
 import { createProjectsOrderGesture } from './projects-order-gesture';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -129,6 +129,21 @@ function makeAnalytics(costUsd = 14.25): UsageAnalyticsResponse {
 }
 
 describe('NSH usage-insights core & Settings entry', () => {
+  it('keeps the account alias visible above the fold without losing the full source or UUID in details', () => {
+    const result = usageFixtureResult();
+    result.source = 'magpie';
+    result.providerName = 'Qoder CN · Remote Magpie · Magpie';
+    const account = result.usage!.accounts![0]!;
+    account.user = '12345678-1234-1234-1234-123456789abc';
+    account.name = '123****4567';
+    expect(compactQuotaTitle(result)).toBe('Qoder CN');
+    expect(quotaAccountSubtitle(result, 0, true)).toEqual({ identity: account.name, extra: 'Pro' });
+    expect(quotaAccountSubtitle(result, 0).identity).toBe(account.user);
+    account.user = 'studio@example.com';
+    expect(quotaAccountSubtitle(result, 0, true).identity).toBe(account.user);
+    result.providerName = 'Qoder CN · Magpie (Studio)';
+    expect(compactQuotaTitle(result)).toBe(result.providerName);
+  });
   it('prioritizes the current account and separates alias and plan', () => {
     const result = usageFixtureResult();
     expect(quotaAccountSubtitle(result, 0)).toEqual({ identity: 'fixture-user', extra: 'First account · Pro' });
@@ -811,9 +826,8 @@ describe('NSH usage-insights core & Settings entry', () => {
     const settings = readFileSync(path.join(root, 'settings-usage.tsx'), 'utf8');
     expect(mobile).toMatch(/<NativeSelect\s+testID="usage-insights-select-currency"/);
     expect(mobile).toMatch(/<NativeSelect[^>]*usage-insights-select-\$\{k\(\)\}/);
-    for (const field of ['low-threshold', 'refresh-interval', 'display-mode']) {
-      expect(settings).toContain(`<SettingsSelectRow mobileSheet testID="usage-${field}"`);
-    }
+    expect(settings).toContain('<SettingsSelectRow mobileSheet testID="usage-refresh-interval"');
+    expect(settings).not.toMatch(/usage-(low-threshold|display-mode|predictions|magpie-manual)/);
   });
 
   it('keeps hero spend untruncated and wires drag-to-scrub on NSH spend bar and heatmap charts', () => {

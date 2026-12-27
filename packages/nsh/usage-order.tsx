@@ -1,15 +1,45 @@
-import { cleanup, effect, signal, untracked, View, type JSX } from 'nsh';
+import { cleanup, effect, signal, untracked, View, type JSX, type ScrollRef, type ScrollEvent } from 'nsh';
 import { createProjectsOrderGesture, type ProjectsOrderGeometry } from './projects-order-gesture';
 import { Icon } from './Icon';
 import { t } from './i18n';
+
+export function createUsageOrderScroll(top = () => 0, bottom = () => 0) {
+  let node: ScrollRef | undefined, offset = 0, maximum = 0;
+  let follow: (() => void) | undefined;
+  return {
+    dragging: signal(false),
+    ref: (ref: ScrollRef) => { node = ref; },
+    follow(listener: () => void) {
+      follow = listener;
+      return () => { if (follow === listener) follow = undefined; };
+    },
+    onScroll(e: ScrollEvent) {
+      const previous = offset;
+      offset = Math.max(0, e.offset.y);
+      maximum = Math.max(0, e.contentSize.height - e.size.height);
+      if (previous !== offset) follow?.();
+    },
+    async viewport() {
+      const frame = await node?.measure();
+      if (!frame) return null;
+      maximum = 0;
+      const inset = top();
+      return { top: frame.pagePosition.y + inset, height: frame.bounds.size.height - inset - bottom() };
+    },
+    offset: () => offset,
+    max: () => maximum,
+    scrollTo: (y: number) => node?.scrollTo({ y, animated: false }),
+  };
+}
 
 export function createUsageOrder(
   ids: () => string[],
   enabled: () => boolean,
   save: (from: string, to: string) => void,
-  grid = false,
-  dragging = signal(false)
+  scroll: ReturnType<typeof createUsageOrderScroll>,
+  grid = false
 ) {
+  const { dragging } = scroll;
   const geometry: ProjectsOrderGeometry = new Map();
   function Item(props: {
     id: string;
@@ -26,6 +56,7 @@ export function createUsageOrder(
       ids,
       geometry,
       grid,
+      scroll,
       current: enabled,
       generation: () => 0,
       offset: (value) => y.set(value),

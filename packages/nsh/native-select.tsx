@@ -8,7 +8,7 @@ import { t } from './i18n';
 import { createSelectKeyboard } from './select-keyboard';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
-import { androidFloatingSurface, androidGlass } from './glass-surface';
+import { androidFlatSurface, androidGlass } from './glass-surface';
 import { AndroidSettingsMenu } from './android-settings-menu';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
@@ -185,7 +185,7 @@ function StandardSelect(props: NativeSelectProps) {
   return <View class={props.class} style={props.style}>
     <View testID={props.testID} role="combobox" disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? undefined} accessibilityDescribedBy={props.accessibilityDescribedBy ?? undefined} accessibilityState={{ expanded: requested(), disabled: props.disabled }} focusStyle={props.focusStyle} hoverStyle={props.hoverStyle} onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onPress={() => { if (!props.disabled) changeOpen(!opened(), 'triggerPress'); }}>{props.trigger}</View>
     <If when={props.cleanable && value() != null}><Button disabled={props.disabled} class={props.clearButtonClass ?? undefined} style={props.clearButtonStyle} accessibilityLabel={props.clearButtonAccessibilityLabel ?? t('mobile.sessions.clearSearchAria')} onPress={() => select(null)}>{props.clearButton ?? <Icon name="close" size={16} />}</Button></If>
-    <NativeSheet open={requested()} accessibilityLabel={props.accessibilityLabel} closeOnSwipe onOpen={() => { ready.set(true); props.onOpen?.(); }} onClose={() => { ready.set(false); props.onClose?.(); }} onCancel={props.onCancel} onOpenChange={e => changeOpen(e.open, e.reason)} popupClass={props.popupClass ?? 'bg-background'} popupStyle={[android ? { ...androidFloatingSurface(token('background')), height: androidHeight() } : undefined, props.popupStyle, { paddingBottom: 0 }]} backdropClass={props.backdropClass} backdropStyle={props.backdropStyle}>
+    <NativeSheet open={requested()} accessibilityLabel={props.accessibilityLabel} closeOnSwipe onOpen={() => { ready.set(true); props.onOpen?.(); }} onClose={() => { ready.set(false); props.onClose?.(); }} onCancel={props.onCancel} onOpenChange={e => changeOpen(e.open, e.reason)} popupClass={props.popupClass ?? 'bg-background'} popupStyle={[android ? { ...androidFlatSurface(token('background')), height: androidHeight() } : undefined, props.popupStyle, { paddingBottom: 0 }]} backdropClass={props.backdropClass} backdropStyle={props.backdropStyle}>
       <NativeSelectContent props={props} value={value} presented={() => requested() || ready()} active={() => requested() && ready()} select={select} />
     </NativeSheet>
   </View>;

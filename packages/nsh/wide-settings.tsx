@@ -786,7 +786,7 @@ export function WideSettingsView(props: WideSettingsPageProps) {
                                 {...innerCallbacks}
                                 page={activePage()}
                                 directory={resolvedDirectory()}
-                                target={activePage() === 'usage' && activeRoute().target === 'usage.magpie' ? activeRoute().target : undefined}
+                                target={activePage() === 'usage' && activeRoute().target === 'usage.auto-refresh' ? activeRoute().target : undefined}
                                 selectedEntity={masterSelectedEntity()}
                                 retention={retentionController()}
                                 operationToken={scope.lane()}

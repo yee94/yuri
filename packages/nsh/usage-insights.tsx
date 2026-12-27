@@ -1,7 +1,8 @@
 import { UsageDashboard } from './usage-dashboard';
+import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
-import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { androidGlass, androidGlassFinish, androidGlassSelectionFill, androidHeaderBlur } from './glass-surface';
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
@@ -401,10 +402,11 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </View>
     </View>;
   };
-  const dragging = signal(false);
+  const orderScroll = createUsageOrderScroll(topChromeHeight, () => isRootTab() ? props.bottomInset ?? 0 : 0);
+  const { dragging } = orderScroll;
   const tabPane = (tab: UsageInsightsSegment, testID: string, gap: () => number, onScrollY: (y: number) => void, children: JSX.Element) => (
     <View style={{ width: ui.pagerWidth() > 0 ? ui.pagerWidth() : undefined, flex: ui.pagerWidth() > 0 ? undefined : 1, height: '100%' }}>
-      <Scroll scrollable={!dragging()} testID={testID} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
+      <Scroll scrollable={!dragging()} testID={testID} ref={node => { if (tab === 'limits') orderScroll.ref(node); }} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { if (tab === 'limits') orderScroll.onScroll(e); onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
         {androidUsage ? segmentBar(tab) : null}
         <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', gap: gap(), ...entranceStyle() }}>{children}</View>
       </Scroll>
@@ -566,7 +568,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           <If when={s.quotaCards().length > 0 && visibleQuotaCards().length === 0}><View class="items-center justify-center" style={{ ...cardSurface(wide() ? 16 : 26), paddingVertical: 40, paddingHorizontal: 24 }}><Text style={txt(12, u().l2)}>{t('usageInsights.limits.filterEmpty')}</Text></View></If>
 
           {/* Quota cards follow the saved header usage order. */}
-          <UsageQuotaGrid dragging={dragging} owner={owner} cards={visibleQuotaCards} width={ui.pagerWidth()-28} active={pageActive() && s.segment()==='limits' && lane.current()} refresh={target=>{void refreshMagpieItem(target);}}/>
+          <UsageQuotaGrid orderScroll={orderScroll} owner={owner} cards={visibleQuotaCards} width={ui.pagerWidth()-28} active={pageActive() && s.segment()==='limits' && lane.current()} refresh={target=>{void refreshMagpieItem(target);}}/>
         </>)}
       </View>
     </Scroll>

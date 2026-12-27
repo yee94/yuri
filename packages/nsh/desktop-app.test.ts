@@ -989,7 +989,13 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               },
             };
           } else if (p.startsWith('/api/quota/magpie')) {
-            body = { results: [], sources: [] };
+            body = { sources: [{ id: 'qa', identified: true, results: [{
+              providerId: 'magpie:qa:agy', providerName: 'Antigravity · Magpie', source: 'magpie', sourceId: 'qa',
+              ok: true, configured: true, fetchedAt: Date.now(), usage: { windows: {}, accounts: ['first', 'second'].map(id => ({
+                id, name: id, user: id + '@example.com', plan: 'Pro', manualRefresh: true,
+                windows: { weekly: { usedPercent: 25, remainingPercent: 75, windowSeconds: 604800 } },
+              })) },
+            }] }] };
           } else if (p.startsWith('/api/quota/')) {
             const id = decodeURIComponent(p.slice('/api/quota/'.length).split('?')[0]);
             body = { providerId: id, providerName: id, ok: true, configured: false, fetchedAt: Date.now(), usage: null };
@@ -1635,6 +1641,12 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-usage-limit-card-claude");
       await app.waitFor("id:desktop-usage-limit-card-codex");
       await app.waitFor("demo@example.com");
+      await app.waitFor("id:desktop-usage-limit-card-magpie:qa:agy");
+      await app.waitFor("first@example.com");
+      await app.waitFor("second@example.com");
+      expect(app.shows("id:desktop-usage-limit-card-magpie:qa:agy-second")).toBe(false);
+      await app.press("id:desktop-usage-limit-expand-magpie:qa:agy-second");
+      await app.press("id:desktop-usage-limit-expand-magpie:qa:agy-second");
       await app.press("id:desktop-usage-limits-mode-usage");
       await app.press("id:desktop-usage-limit-expand-claude");
       await app.waitFor("claude-opus-4");

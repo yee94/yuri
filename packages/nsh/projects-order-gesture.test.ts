@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { createHost } from './projects-order-host.js';
+import { createProjectsOrderGesture } from './projects-order-gesture';
 import { createProjectsScopeVM } from './tests/projects-scope-vm';
 import { nativeLayoutDensity } from './native-density';
 import { projectArchiveRailColors, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry } from './projects-presentation';
@@ -41,13 +42,12 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
     createSessionTitleGeneratingSignal: () => () => false,
     sessionWork: () => ({ running: new Set() }),
   };
-  // Load the same import-free gesture implementation used by production, when present.
-  const helperPath = path.join(root, 'projects-order-gesture.ts');
-  try {
-    const exports = {};
-    vm.runInNewContext(ts.transpileModule(readFileSync(helperPath, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports });
-    Object.assign(globals, exports);
-  } catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure; }
+  Object.assign(globals, {
+    createProjectsOrderGesture, supportsAnchoredActionMenu: () => false, rowSelected: () => undefined,
+    NativeActionMenuButton: 'NativeActionMenuButton', ProjectsSidebarUnreadDot: 'ProjectsSidebarUnreadDot',
+    ProjectsSidebarTrailingStatus: 'ProjectsSidebarTrailingStatus',
+    ProjectsRenameSheet: 'ProjectsRenameSheet',
+  });
   const compiled = ts.transpileModule(`${declaration.getText(parsed)}\nresult = ${name};`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
   const context = vm.createContext({ ...globals, result: undefined }); vm.runInContext(compiled, context);
   const props = { project: { path: '/repo' }, tree: rows[0], row: rows[0], rows: () => rows, scope: '/repo', geometry: refs, scroll, onOrderGesture: audit, active: () => current, home: name === 'SessionRow',
@@ -70,6 +70,47 @@ const impact = vi.fn();
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
 describe('production Projects drag closures', () => {
+  it('follows a held finger across multiple screens, pauses in the middle and drops at the scrolled position', async () => {
+    vi.useFakeTimers();
+    try {
+      const ids = Array.from({ length: 12 }, (_, i) => String(i));
+      let offset = 800, follow: (() => void) | undefined;
+      const commit = vi.fn(), transform = vi.fn();
+      const drag = createProjectsOrderGesture({
+        id: '11', ids: () => ids, grid: true, current: () => true, generation: () => 0,
+        geometry: new Map(ids.map((id, i) => [id, { measure: async () => ({
+          pagePosition: { x: 0, y: 100 + i * 100 - offset }, bounds: { size: { height: 100, width: 300 } },
+        }) }])),
+        scroll: {
+          viewport: async () => ({ top: 100, height: 400 }), offset: () => offset, max: () => 800,
+          scrollTo(y) { offset = y; follow?.(); },
+          follow(listener) { follow = listener; return () => { follow = undefined; }; },
+        },
+        offset: transform, claim: () => () => {}, commit,
+      });
+      const touch = (pageY: number) => ({ identifier: 1, pageX: 90, pageY, touches: [{identifier: 1}] });
+      drag.handlers.onTouchStartCapture(touch(425));
+      drag.handlers.onResponderGrant();
+      drag.handlers.onResponderMove(touch(110));
+      await vi.advanceTimersByTimeAsync(160);
+      expect(offset).toBeLessThan(650);
+      drag.handlers.onResponderMove(touch(300));
+      const paused = offset;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(offset).toBe(paused);
+      drag.handlers.onResponderMove(touch(100));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(offset).toBe(0);
+      expect(transform).toHaveBeenLastCalledWith(-1100);
+      expect(commit).not.toHaveBeenCalled();
+      drag.handlers.onResponderRelease({ ...touch(100), touches: [] });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(commit.mock.calls).toEqual([['0']]);
+      expect(follow).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('claims the actual Detail handle before Scroll/Back compete, returns native grant true and releases on a tap', () => {
     const f = fixture('WorktreeRow');
     expect(f.handle?.props.onTouchStartCapture).toBeTypeOf('function');

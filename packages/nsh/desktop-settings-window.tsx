@@ -894,7 +894,7 @@ function DesktopSettingsMasterDetailLayout(props: {
                 <SettingsPage
                   page={page()}
                   directory={resolvedDirectory()}
-                  target={page() === 'usage' && props.route().target === 'usage.magpie' ? props.route().target : undefined}
+                  target={page() === 'usage' && props.route().target === 'usage.auto-refresh' ? props.route().target : undefined}
                   selectedEntity={masterSelectedEntity()}
                   retention={retentionController()}
                   active

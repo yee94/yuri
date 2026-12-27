@@ -440,8 +440,8 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
       laneCurrent: true,
       './usage-dashboard': { UsageDashboard: 'UsageDashboard' },
       './native-select': { NativeSelect: 'NativeSelect' },
-      './usage-dashboard-core': { quotaSummaries: () => [], quotaCardWidth: () => '100%', quotaAccountSubtitle: () => ({ identity: '', extra: '' }) },
-      './usage-order': { createUsageOrder: () => ({ Item: ({children}: {children: (handle: null) => Node}) => children(null) }) },
+      './usage-dashboard-core': { compactQuotaTitle: () => 'OpenAI', quotaSummaries: () => [], quotaCardWidth: () => '100%', quotaAccountSubtitle: () => ({ identity: '', extra: '' }) },
+      './usage-order': { createUsageOrderScroll: () => ({ dragging: () => false }), createUsageOrder: () => ({ Item: ({children}: {children: (handle: null) => Node}) => children(null) }) },
       './usage-ring-core': {},
       '../ui/src/lib/quota/magpieRefresh': { isMagpieTargetRefreshing: () => !!refreshingItems['src1\0openai\0'] },
       nsh: {

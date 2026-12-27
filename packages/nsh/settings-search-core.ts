@@ -92,7 +92,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch ssh 实例 服务器 切换 连接'],
     ['instances', 'instances.add', 'mobile.instances.addTitle', 'add pairing QR link 配对 扫码 链接'],
     ['usage', 'usage.header-menu', 'settings.usage.page.options.showInHeader', 'usage quota header menu visibility 用量 额度 顶栏 显隐', 'settings.usage.page.options.showInHeaderTooltip'],
-    ['usage', 'usage.display-mode', 'settings.usage.sidebar.field.display', 'usage remaining used percent 用量 剩余 已用'],
+    ['usage', 'usage.auto-refresh', 'settings.usage.sidebar.field.autoRefresh', 'usage quota auto refresh interval 用量 额度 自动刷新 刷新间隔'],
 
     // AI & Models
     ['summary-ai', 'sessions.default-model', 'settings.yuri.defaults.field.defaultModel', 'default model 模型 provider 默认'],

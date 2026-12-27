@@ -1,4 +1,5 @@
 import { UsageDashboard } from './usage-dashboard';
+import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
 import {
@@ -1369,7 +1370,7 @@ export function DesktopUsageView() {
     activeIndex: null as number | null,
   });
   const breakdownOpen = signal(false);
-  const dragging = signal(false);
+  const orderScroll = createUsageOrderScroll(), { dragging } = orderScroll;
   const revealTimer = createTimeout();
   const toastTimer = createTimeout();
   let scroll!: ScrollRef;
@@ -1694,7 +1695,8 @@ export function DesktopUsageView() {
       {/* Main Scroll Body */}
       <Scroll
         scrollable={!dragging()}
-        ref={r => { scroll = r; }}
+        ref={r => { scroll = r; orderScroll.ref(r); }}
+        onScroll={orderScroll.onScroll} scrollEventThrottle={16}
         testID="desktop-usage-scroll"
         style={{ flex: 1 }}
         contentStyle={{ paddingHorizontal: 26, paddingTop: 4, paddingBottom: 36, alignItems: 'center' }}
@@ -2006,7 +2008,7 @@ export function DesktopUsageView() {
                 </View>
               </If>
 
-              <UsageQuotaGrid dragging={dragging} owner={owner} cards={visibleQuotaCards} width={limitsCardWidth()} active={pageActive() && lane.current()} refresh={target=>{ void handleRefreshMagpieItem(target); }}/>
+              <UsageQuotaGrid orderScroll={orderScroll} owner={owner} cards={visibleQuotaCards} width={limitsCardWidth()} active={pageActive() && lane.current()} refresh={target=>{ void handleRefreshMagpieItem(target); }}/>
             </View>
           </If>
         </View>

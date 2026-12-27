@@ -1,13 +1,22 @@
 import type { UsageAnalyticsBucket, UsageAnalyticsResponse } from '../ui/src/types/usageAnalytics';
 import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
 
-export function quotaAccountSubtitle(result: ProviderResult, index: number) {
+export function compactQuotaTitle(result: ProviderResult) {
+  if (result.source !== 'magpie') return result.providerName;
+  return result.providerName.replace(/(?:\s*·\s*Remote Magpie)?\s*·\s*Magpie$/i, '').trim() || result.providerName;
+}
+
+export function quotaAccountSubtitle(result: ProviderResult, index: number, compact = false) {
   const usage = result.usage;
   const account = usage?.accounts?.[index];
   if (!account) return { identity: usage?.accounts?.length ? '' : usage?.accountLabel?.trim() ?? '', extra: '' };
   const user = account.user?.trim();
   const name = account.name?.trim();
   const plan = account.plan?.trim();
+  if (compact && user && name && name !== user && name !== plan && name !== compactQuotaTitle(result) &&
+      /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(user)) {
+    return { identity: name, extra: plan ?? '' };
+  }
   const labels = [user, name, plan].filter((label): label is string => !!label && label !== result.providerName);
   const [identity = '', ...extra] = [...new Set(labels)];
   return { identity, extra: extra.join(' · ') };

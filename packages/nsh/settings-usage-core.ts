@@ -1,5 +1,6 @@
 import { isEmpty, shake, unique } from 'radashi';
 import { strictRecord } from './model';
+import { compactQuotaTitle } from './usage-dashboard-core';
 import type { ProviderResult, QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { QUOTA_PROVIDERS, quotaProviders } from '../ui/src/lib/quota/providers';
 import { getAllModelFamilies, getDisplayModelName, getDefaultModels, groupModelsByFamilyWithGetter, sortModelFamilies } from '../ui/src/lib/quota/model-families';
@@ -96,8 +97,22 @@ type UsageIntent = { order: { from: string; to: string } | null } | { model: str
 type UsageDependencies = { send: SettingsRequest; current: () => boolean; changed?: (value: UsageState) => void; directory?: string; providers?: readonly QuotaProviderId[]; selectedProviderId?: string | null; defaultsEnabled?: boolean; displayClock?: boolean; onSelectedProvider?: (provider: QuotaProviderId) => void; initialResults?: ProviderResult[]; quotaCache?: HostUsageQuotaCache | null; now?: () => number };
 
 const stringList = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined;
-export function orderedUsageProviders(settings: UsageSettings | null, results: ProviderResult[]) {
+function orderedUsageProviders(settings: UsageSettings | null, results: ProviderResult[]) {
   return quotaProviders(results, stringList(settings?.usageProviderOrder));
+}
+
+export function usageProviderSections(settings: UsageSettings | null, results: ProviderResult[]) {
+  const enabled = new Set(usageHeaderProviders(settings ?? {}, results));
+  const byId = new Map(results.map(r => [r.providerId, r]));
+  const services = orderedUsageProviders(settings, results);
+  const visible: typeof services = [], inactive: Array<typeof services[number] & { configured: boolean }> = [];
+  for (const service of services) {
+    const result = byId.get(service.id);
+    const row = result?.source === 'magpie' ? { ...service, name: compactQuotaTitle(result) } : service;
+    if (result?.configured && enabled.has(service.id)) visible.push(row);
+    else inactive.push({ ...row, configured: !!result?.configured });
+  }
+  return { visible, inactive };
 }
 
 /** Rebase a drop on the latest Host order, retaining temporarily unavailable services. */

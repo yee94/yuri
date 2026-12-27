@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { usageAccountRows, usageModelPatch, usageValueLabel, usageModelGroups, usageModelSelection, createSettingsUsage, usageResultFrom, usageHeaderProviders } from './settings-usage-core';
+import { usageAccountRows, usageModelPatch, usageValueLabel, usageModelGroups, usageModelSelection, createSettingsUsage, usageResultFrom, usageHeaderProviders, usageProviderSections } from './settings-usage-core';
 import { usageWindow, usageResult, usageFixtureResult } from './settings-usage-fixture-data';
 import { usageQuotaBinding } from './settings-usage-quota-source.mjs';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
@@ -33,6 +33,17 @@ function fixture() {
 async function open(value: ReturnType<typeof fixture>) { value.owner.setActive(true); await value.owner.refresh(); }
 
 describe('Native Usage real Web contracts', () => {
+  it('keeps visible services first in saved order and retains disabled and unconfigured entries', () => {
+    const remote = usageResult({ source: 'magpie', providerId: 'magpie:qa:cursor', providerName: 'Cursor · Remote Magpie · Magpie' });
+    const results = [usageResult(), usageResult({providerId: 'claude'}), usageResult({providerId: 'codex', configured: false}), remote];
+    const settings = { usageProviderOrder: ['codex', 'claude', remote.providerId, 'google'], usageDropdownProviders: ['google', 'codex'] };
+    const sections = usageProviderSections(settings, results);
+    expect(sections.visible.map(p => p.id)).toEqual([remote.providerId, 'google']);
+    expect(sections.visible[0]?.name).toBe('Cursor');
+    expect(sections.inactive.slice(0, 2).map(p => [p.id, p.configured])).toEqual([['codex', false], ['claude', true]]);
+    expect(usageProviderSections({ ...settings, magpieHiddenProviders: [remote.providerId] }, results).visible.map(p => p.id)).toEqual(['google']);
+    expect(usageProviderSections({ ...settings, usageDropdownProviders: ['google', 'claude'] }, results).visible.map(p => p.id)).toEqual(['claude', remote.providerId, 'google']);
+  });
   it('rebases a provider drop on the Host, reconciles a lost ACK and persists the alert preference', async () => {
     const f = fixture(); await open(f);
     f.updateSettings({...f.settings(), usageProviderOrder:['codex','unavailable','google']});

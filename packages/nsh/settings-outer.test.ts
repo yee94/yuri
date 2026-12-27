@@ -417,16 +417,13 @@ test('Settings root search and navigation use mobile geometry and restore the li
   ]);
 }, 45_000);
 
-test('Settings search shows the localized description and opens the permanent Usage anchor without a provider', () => {
+test('Settings search opens Usage refresh preferences without a provider', () => {
   nativeTest([
-    'await app.type("id:settings-search", "magpie");',
-    'await app.waitFor("id:settings-search-usage.magpie");',
-    'expect(app.accessibility("id:settings-search-usage.magpie").label).toBe("Additional Magpie URL");',
-    'expect(app.texts().filter(text => text === "Usage")).toHaveLength(1);',
-    'expect(app.texts().some(text => text.startsWith("Magpie on this server is detected automatically."))).toBe(true);',
+    'await app.type("id:settings-search", "usage auto refresh");',
+    'await app.waitFor("id:settings-search-usage.auto-refresh");',
     'await app.keyboard.press("enter");',
-    'await app.waitFor("id:settings-target-usage.magpie");',
-    'expect(app.shows("id:usage-magpie-manual")).toBe(true);',
+    'await app.waitFor("id:settings-target-usage.auto-refresh");',
+    'expect(app.shows("id:usage-auto-refresh")).toBe(true);',
   ]);
 }, 45_000);
 

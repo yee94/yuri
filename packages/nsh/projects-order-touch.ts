@@ -9,6 +9,14 @@ type Touch = {
 type Frame = { id: string; x: number; y: number; width: number; height: number };
 export type ProjectsSessionGeometry = Map<string, { measure(): Promise<{ pagePosition: { x: number; y: number }; bounds: { size: { width: number; height: number } } } | null> }>;
 export type ProjectsOrderScroll = { viewport(): Promise<{ top: number; height: number } | null>; offset(): number; max(): number; scrollTo(y: number): void; claim(): (() => void) | null };
+
+export function orderEdgeSpeed(top: number, height: number, y: number, backward: boolean, forward: boolean) {
+  const threshold = height * .2, bottom = top + height;
+  if (height <= 0) return 0;
+  if (backward && y < top + threshold) return -32 * Math.min(1, (top + threshold - y) / threshold);
+  if (forward && y > bottom - threshold) return 32 * Math.min(1, (y - bottom + threshold) / threshold);
+  return 0;
+}
 export type ProjectsSessionDragProjection = { id: string; over: string; x: number; y: number; width: number; height: number; shifts: ReadonlyMap<string, number> };
 
 export const sessionDragHandlers = (drag: ReturnType<typeof createProjectsSessionDrag> | undefined, key: string, beforeStart?: () => void) => ({
@@ -222,9 +230,9 @@ export function createProjectsSessionDrag(options: {
     if (!v.frames || !v.viewport) return;
     if (allowPartial) void measureMissing(v);
     project(v);
-    const { top, height } = v.viewport, thr = height * .2, bottom = top + height, off = options.scroll.offset();
+    const { top, height } = v.viewport, off = options.scroll.offset();
     if (v.pendingScroll !== undefined && Math.abs(v.pendingScroll - off) < .5) v.pendingScroll = undefined;
-    const speed = v.backward && v.latestY <= top + thr && off > 0 ? -32 * Math.min(1, (top + thr - v.latestY) / thr) : v.forward && v.latestY >= bottom - thr && off < options.scroll.max() ? 32 * Math.min(1, (v.latestY - bottom + thr) / thr) : 0;
+    const speed = orderEdgeSpeed(top, height, v.latestY, v.backward && off > 0, v.forward && off < options.scroll.max());
     if (speed && (v.pendingScroll === undefined || Math.abs(v.pendingScroll - off) < .5)) {
       const next = Math.max(0, Math.min(options.scroll.max(), off + speed));
       if (next !== off) { v.pendingScroll = next; options.scroll.scrollTo(next); }
