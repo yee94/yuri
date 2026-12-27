@@ -64,6 +64,33 @@ describe('extractMarkdownMediaFromText', () => {
 });
 
 describe('collectSessionMediaEntries', () => {
+  it('keeps path-only Read images on their remote machine in the gallery', () => {
+    const remote = { hubId: 'hub', hostId: 'remote', instanceId: 'peer', scopeGeneration: 'first' };
+    const reply = makeMessage('message', 'assistant', [{ id: 'read', type: 'tool', name: 'read',
+      state: { status: 'completed', input: { filePath: '../screens/result.jpg' } } }]);
+    const items = collectSessionMediaEntries([makeRow([reply])], { ...target, remote }, 'hub');
+    expect(items.map(item => item.source)).toMatchObject([
+      { kind: 'remoteMedia', path: '/workspace/screens/result.jpg', directory: '/workspace/screens', target: remote },
+    ]);
+  });
+
+  it('indexes HTML and Markdown images in reply order on the same peer, excluding literal code', () => {
+    const remote = { hubId: 'hub', hostId: 'remote', instanceId: 'peer', scopeGeneration: 'first' };
+    const reply = makeMessage('message', 'assistant', [{ id: 'part', type: 'text', text: [
+      '## 实际运行效果', '', '<img src="../counter-vip/verification/vip-avatars-entry.jpg" width="360" />',
+      '', '![avatars](avatars.jpg)', '', "<IMG alt='Second' src='second.jpg'>",
+      '`<img src="inline.png">`', '```html', '<img src="example.png">', '```',
+      '<img data-src="wrong.png">', '<img src="https://other.example/private.png">',
+    ].join('\n') }]);
+    const items = collectSessionMediaEntries([makeRow([reply])], { ...target, remote }, 'hub', 'https://host.example');
+    expect(items.map(item => item.source)).toMatchObject([
+      { kind: 'remoteMedia', path: '/workspace/counter-vip/verification/vip-avatars-entry.jpg', target: remote },
+      { kind: 'remoteMedia', path: '/workspace/repo/avatars.jpg', target: remote },
+      { kind: 'remoteMedia', path: '/workspace/repo/second.jpg', target: remote },
+    ]);
+    expect(items[2]?.label).toBe('Second');
+  });
+
   it('keeps the original remote authority for both images in a Markdown table', () => {
     const remote = { hubId: 'hub', hostId: 'remote', instanceId: 'peer', scopeGeneration: 'first' };
     const reply = makeMessage('message', 'assistant', [{ id: 'part', type: 'text',

@@ -2,7 +2,7 @@ import { token } from './appearance-colors';
 import type { TextViewStyles } from 'nsh/base';
 import { nativeChatTextStyle, nativeCodeTextViewStyles } from './appearance';
 
-export const nativeRemoteTranscriptMarkdownOptions = { links: false, html: false };
+export const nativeSkillMarkdownOptions = { links: false, html: false };
 
 /** Host `style` for assistant Markdown TextViews: keeps live text color so NSH host `SetStyle` never reverts `styles.root.color` to the mount-time theme. */
 export function nativeAssistantMarkdownTextStyle(base = nativeChatTextStyle('markdown')): ReturnType<typeof nativeChatTextStyle> {

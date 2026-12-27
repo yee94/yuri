@@ -89,12 +89,24 @@ function maskMarkdownCode(markdown: string): string {
  * Extracts Markdown images (`![alt](url)`) and video links (`[label](url)`) in document order.
  */
 export function extractMarkdownMediaFromText(markdown: string): ExtractedMarkdownMedia[] {
-  if (!markdown || (!markdown.includes('](') && !markdown.includes('!['))) return [];
+  if (!markdown || (!markdown.includes('](') && !/<img\s/i.test(markdown))) return [];
   const masked = maskMarkdownCode(markdown);
   const results: ExtractedMarkdownMedia[] = [];
-  const re = /(!)?\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+  const re = /(!)?\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)|<img\s(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(masked)) !== null) {
+    if (match[0][0] === '<') {
+      if (masked[match.index - 1] === '\\') continue;
+      let url = '', alt = '';
+      for (const attr of match[0].matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+        const name = attr[1]!.toLowerCase();
+        const value = (attr[2] ?? attr[3] ?? attr[4] ?? '').trim();
+        if (name === 'src') url = value;
+        if (name === 'alt') alt = value;
+      }
+      if (url && !/^[#?]/.test(url)) results.push({ kind: 'image', url, alt });
+      continue;
+    }
     const isImageSyntax = match[1] === '!';
     const alt = (match[2] ?? '').trim();
     const url = (match[3] ?? match[4] ?? '').trim();
@@ -224,7 +236,7 @@ export function collectSessionMediaEntries(
           const source: NativeAttachmentSource = embedded
             ? { kind: 'direct', src: embedded }
             : target.remote
-              ? { kind: 'unavailable' }
+              ? nativeAttachmentSource({ url: imgPath, mime: 'image/*' }, target, hostID, origin)
               : { kind: 'file', path: imgPath };
           if (source.kind === 'unavailable') continue;
           const key = sessionReadImageMediaKey(part.key);

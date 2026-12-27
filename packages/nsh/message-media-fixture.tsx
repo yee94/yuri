@@ -26,6 +26,9 @@ const remoteUser = messageFrom({ id: 'remote-user', type: 'user', content: [
 const remoteTask = messageFrom({ id: 'remote-task', type: 'assistant', finish: 'stop', content: [
   { id: 'task', type: 'tool', name: 'task', state: { status: 'completed', metadata: { sessionId: 'child' }, output: 'Remote task output\n\n![remote-task-file](/work/my%20image.png)' } },
 ] })!;
+const remoteHtml = messageFrom({ id: 'remote-html', type: 'assistant', finish: 'stop', content: [
+  { id: 'html', type: 'text', text: '## 实际运行效果\n\n<img src="../counter-vip/verification/vip-avatars-entry.jpg" width="360" />' },
+] })!;
 const linkScope = { hostID: 'synthetic-media', lease: 'renewed-authority' };
 const linkSession = { kind: 'session' as const, id: 'link-session', title: '', directory: '/work' };
 const linkBot = { ...linkSession, kind: 'assistant' as const, id: 'link-bot' };
@@ -77,6 +80,7 @@ function LinkFixture() {
 function Fixture() {
   const source = signal(message(true)), active = signal(true), opened = signal(''), revision = signal(0), reads = signal(0);
   const contact = signal(false), remote = signal(false), tool = signal(false), remoteCalls = signal(0);
+  const html = signal(false), streaming = signal(false);
   const links = signal(false), markdownFile = signal(false), brokenInline = signal(false), mediaPresented = signal('');
   const readImage = signal<'embedded' | 'remote' | 'path' | null>(null), imageLeaseCount = signal('0/0');
   const imageLeases = new Set<string>();
@@ -92,7 +96,7 @@ function Fixture() {
       const src = request.source;
       if (name === 'resources.read' && !request.path && request.expectedHost?.lease === linkScope.lease && src?.kind === 'remoteFile'
           && src.target?.hubId === 'hub' && src.target.hostId === 'peer' && src.target.instanceId === 'remote-instance'
-          && ((src.directory === '/work' && src.path === '/work/my image.png') || (src.directory === '/sibling/verification' && src.path === '/sibling/verification/preview.jpg'))) {
+          && ((src.directory === '/work' && ['/work/my image.png', '/work/private.png'].includes(src.path)) || (src.directory === '/sibling/verification' && src.path === '/sibling/verification/preview.jpg') || (src.directory === '/counter-vip/verification' && src.path === '/counter-vip/verification/vip-avatars-entry.jpg'))) {
         fileReads.set(fileReads() + 1);
         return { kind: 'image', lease: `fixture-remote:${fileReads()}`, thumbnail: pixel, width: 120, height: 80 } as T;
       }
@@ -154,7 +158,7 @@ function Fixture() {
   const materializer = createActivityMaterializer({ current: active, message: () => source(), changed: () => revision.set(revision() + 1),
     read: async () => { reads.set(reads() + 1); return message(false); }, apply: (full, expected) => { if (source() !== expected) return false; source.set(full); return true; } });
   const rows = computed(() => nativeBodyRows([source()]));
-  const remoteRow = computed(() => nativeBodyRows(tool() ? [remoteUser, remoteTask] : [remoteUser]).at(-1)!);
+  const remoteRow = computed(() => nativeBodyRows(html() ? [remoteHtml] : tool() ? [remoteUser, remoteTask] : [remoteUser]).at(-1)!);
   return <View class="flex-1 bg-background p-4" style={{ paddingTop: 64 }}>
     <Button testID="media-dark" onPress={() => setColorScheme('dark')}><Text class="text-foreground">Dark</Text></Button>
     <Button testID="media-contact" onPress={() => { setColorScheme('dark'); contact.set(true); }}><Text class="text-foreground">Contact</Text></Button>
@@ -165,6 +169,7 @@ function Fixture() {
       </View></If>
     </If>
     <Button testID="media-remote" onPress={() => { app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' }); remote.set(true); }}><Text>Remote</Text></Button>
+    <Button testID="media-remote-html" onPress={() => { app.runtimeScope.set(linkScope); html.set(true); remote.set(true); }}><Text>Remote HTML</Text></Button>
     <Button testID="media-links" onPress={() => { app.runtimeScope.set(linkScope); links.set(true); }}><Text class="text-foreground">Links</Text></Button>
     <Button testID="media-markdown-file" onPress={() => { app.runtimeScope.set(linkScope); markdownFile.set(true); }}><Text class="text-foreground">Markdown file</Text></Button>
     <Button testID="media-broken-inline" onPress={() => { app.runtimeScope.set(linkScope); brokenInline.set(true); }}><Text class="text-foreground">Broken inline image</Text></Button>
@@ -190,7 +195,8 @@ function Fixture() {
     </If>}>
       <Text>{`remote-calls:${remoteCalls()}`}</Text><Text>{`opened:${opened()}`}</Text><Text>{`remote-reads:${fileReads()}`}</Text>
       <Button testID="media-remote-tool" onPress={() => tool.set(true)}><Text>Remote tool</Text></Button>
-      <NativeTranscriptBody row={remoteRow()} target={remoteTarget} current={active} activityChoice
+      <If when={html()}><Button testID="media-stream-toggle" onPress={() => streaming.set(!streaming())}><Text>{streaming() ? 'Streaming' : 'Settled'}</Text></Button></If>
+      <NativeTranscriptBody row={remoteRow()} target={remoteTarget} current={active} activityChoice streaming={streaming()}
         renderCard={() => <Text>Local card mounted</Text>} onOpenLink={() => opened.set('link')} onOpenSkill={() => opened.set('skill')}
         onOpenAttachment={() => opened.set('attachment')} onOpenChat={() => opened.set('child')}
         onOpenFile={() => opened.set('file')} childExecuting={() => { throw new Error('Unexpected local child lookup'); }} />

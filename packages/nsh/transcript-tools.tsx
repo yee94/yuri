@@ -20,7 +20,7 @@ import { androidMotionInFlight } from './glass-surface';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
-import { nativeAssistantMarkdownTextStyle, nativeRemoteTranscriptMarkdownOptions, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeAssistantMarkdownTextStyle, nativeSkillMarkdownOptions, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { NativeAttachmentCard } from './attachment-card';
 import { NativeImagePreview } from './native-image-preview';
 import { navigationIconActionClass } from './navigation-actions';
@@ -234,7 +234,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
             <If when={!navigation() && !question() && !details().todos.length && !details().task && Object.keys(details().input).length > 0}><Text class="italic" style={{ color: token('muted-foreground'), ...rowStyle(), opacity: .7 }}>{typeof details().input.content === 'string' ? text(details().input.content) : formatToolInput(details().input, details().name)}</Text></If>
             <If when={!!details().streamingInput}><RawToolText value={details().streamingInput} /></If>
             <Each of={details().summary}>{entry => <View class="flex-row items-center gap-1.5"><Icon name={toolIconSpec(entry().tool || 'tool').name} size={14} color={palette()?.icon} /><Text style={{ ...rowStyle(), color: token('muted-foreground') }}>{toolDisplayName(entry().tool || 'tool')}</Text><Text class="flex-1 min-w-0" style={{ color: token('muted-foreground'), ...rowStyle(), numberOfLines: 1, textOverflow: isPathToolName(entry().tool || '') ? 'ellipsis-middle' : 'ellipsis' }}>{entry().state?.title}</Text></View>}</Each>
-            <If when={!!details().output && !question() && !details().todos.length}><If when={details().task || isWebMarkdownToolName(details().name)} else={<RawToolText value={details().output} />}><TextView markdown={details().output} selectable links={props.target.remote || props.onOpenLink ? 'report' : 'open'} options={props.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!props.onOpenLink } : undefined} onLinkPress={event => { if (current()) props.onOpenLink?.(event.url); }} style={nativeAssistantMarkdownTextStyle(rowStyle())} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} /></If></If>
+            <If when={!!details().output && !question() && !details().todos.length}><If when={details().task || isWebMarkdownToolName(details().name)} else={<RawToolText value={details().output} />}><TextView markdown={details().output} selectable links={props.target.remote || props.onOpenLink ? 'report' : 'open'} options={props.target.remote && !props.onOpenLink ? { links: false } : undefined} onLinkPress={event => { if (current()) props.onOpenLink?.(event.url); }} style={nativeAssistantMarkdownTextStyle(rowStyle())} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} renderImage={image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} />} /></If></If>
             <If when={!details().slim && !details().output && details().status === 'completed'}><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t('chat.toolPart.noOutputProduced')}</Text></If>
           </Scroll>
         </If>
@@ -255,7 +255,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
           <If when={details().slim && ui.toolMaterializeFailed() && !!props.materializeTool}><Button testID="tool-skill-retry" class={fileActionClass} onPress={() => void triggerToolMaterialize()}><Text class="text-foreground">{t('chat.activity.outputRetry')}</Text></Button></If>
           <If when={!ui.toolMaterializing() && !!directFile()}><Button class={fileActionClass} onPress={() => { const path = directFile(); if (path) { setUi('skillOpen', false); navigate(() => props.onOpenFile?.(path, props.target)); } }}><Text class="text-foreground">{directFile()?.split('/').at(-1)}</Text></Button></If>
         </View>}>
-          <TextView testID="tool-skill-markdown" markdown={skillPreview()?.markdown ?? ''} selectable links="report" options={nativeRemoteTranscriptMarkdownOptions} style={nativeAssistantMarkdownTextStyle()} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} codeBlockActions={[{ id: 'copy' }]} />
+          <TextView testID="tool-skill-markdown" markdown={skillPreview()?.markdown ?? ''} selectable links="report" options={nativeSkillMarkdownOptions} style={nativeAssistantMarkdownTextStyle()} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} codeBlockActions={[{ id: 'copy' }]} />
         </If>
       </Scroll>
     </NativeSheet></If>

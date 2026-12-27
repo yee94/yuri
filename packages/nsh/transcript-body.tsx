@@ -14,7 +14,7 @@ import { NativeAutoReadBody, type NativeAutoRead } from './native-auto-read';
 import { contactParts, nativeBodyPlan, nativeMessageEntry, nativeMessageRole, type NativeBodyNode, type NativeBodyPart, type NativeBodyRow } from './transcript-body-model';
 import { PROCESS_TOOL_COUNT_ORDER } from '../ui/src/components/chat/message/parts/processToolGrouping';
 import { formatActivityDuration } from '../ui/src/components/chat/message/parts/formatActivityDuration';
-import { nativeRemoteTranscriptMarkdownOptions, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { isRestartNotice, resolveAssistantErrorPresentation } from '../ui/src/components/chat/message/assistantErrorPresentation';
 import { isSessionCompactionCard, type SessionCompactionPart } from '../ui/src/sync/session-compaction';
 import { getReasoningSummary, initialReasoningExpansion, reconcileReasoningExpansion, type ReasoningExpansionState } from '../ui/src/components/chat/message/parts/reasoningPresentation';
@@ -122,10 +122,8 @@ function DisclosureReveal(props: { class?: string; style?: ViewStyle; children?:
 const CODE_BLOCK_ACTIONS = [{ id: 'copy' }];
 const MD_OPTIONS_STREAMING = { preserveLineBreaks: true, streaming: true };
 const MD_OPTIONS_STATIC = { preserveLineBreaks: true, streaming: false };
-const MD_OPTIONS_REMOTE_LINKS_STREAMING = { ...MD_OPTIONS_STREAMING, ...nativeRemoteTranscriptMarkdownOptions, links: true };
-const MD_OPTIONS_REMOTE_LINKS_STATIC = { ...MD_OPTIONS_STATIC, ...nativeRemoteTranscriptMarkdownOptions, links: true };
-const MD_OPTIONS_REMOTE_NOLINKS_STREAMING = { ...MD_OPTIONS_STREAMING, ...nativeRemoteTranscriptMarkdownOptions };
-const MD_OPTIONS_REMOTE_NOLINKS_STATIC = { ...MD_OPTIONS_STATIC, ...nativeRemoteTranscriptMarkdownOptions };
+const MD_OPTIONS_NOLINKS_STREAMING = { ...MD_OPTIONS_STREAMING, links: false };
+const MD_OPTIONS_NOLINKS_STATIC = { ...MD_OPTIONS_STATIC, links: false };
 
 function isSimpleContactPlainText(raw: string): boolean {
   const trimmed = raw.trim();
@@ -191,10 +189,7 @@ const imageGalleryOrder = (body: BodyProps, part: NativeBodyPart, subIndex = 0) 
 };
 const markdownLinks = (body: BodyProps) => body.target.remote || body.onOpenLink ? 'report' : 'open';
 const markdownOptions = (body: BodyProps, streaming = body.streaming === true) => {
-  if (body.target.remote) {
-    if (body.onOpenLink) return streaming ? MD_OPTIONS_REMOTE_LINKS_STREAMING : MD_OPTIONS_REMOTE_LINKS_STATIC;
-    return streaming ? MD_OPTIONS_REMOTE_NOLINKS_STREAMING : MD_OPTIONS_REMOTE_NOLINKS_STATIC;
-  }
+  if (body.target.remote && !body.onOpenLink) return streaming ? MD_OPTIONS_NOLINKS_STREAMING : MD_OPTIONS_NOLINKS_STATIC;
   return streaming ? MD_OPTIONS_STREAMING : MD_OPTIONS_STATIC;
 };
 const openMarkdownLink = (body: BodyProps, href: string) => { body.onOpenLink?.(href); };

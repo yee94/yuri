@@ -130,13 +130,37 @@ it('renders slim attachments and Bot Markdown media through the production messa
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 120_000);
 
+it('renders a remote assistant HTML image through the peer resource reader instead of displaying markup', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx'], {
+    cwd: directory, encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:media-remote-html");',
+      'await app.waitFor("text:实际运行效果");',
+      'expect(app.texts().join(" ")).not.toContain("<img");',
+      'await app.waitFor("id:attachment-image");',
+      'await app.waitFor("text:remote-reads:1");',
+      'await app.press("id:media-stream-toggle");',
+      'await app.waitFor("text:Streaming");',
+      'expect(app.texts().join(" ")).not.toContain("<img");',
+      'await app.waitFor("id:attachment-image");',
+      'await app.press("id:media-stream-toggle");',
+      'await app.waitFor("text:Settled");',
+      'await app.press("id:attachment-image");',
+      'await app.waitFor("id:image-preview-image");',
+      'expect(app.texts()).toContain("remote-calls:0");',
+    ].join('\n'),
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 70_000);
+
 it('renders remote body and task media with a live synthetic Hub scope and zero local bridge calls', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx'], {
     cwd: directory, encoding: 'utf8', timeout: 60_000,
     input: [
       'await app.press("id:media-remote");',
-      'await app.waitFor("text:remote-reads:2");',
+      'await app.waitFor("text:remote-reads:3");',
       'expect(app.shows("id:attachment-file-open")).toBe(false);',
       'expect(app.shows("id:attachment-image")).toBe(true);',
       'expect(app.shows("text:Local card mounted")).toBe(false);',
@@ -148,7 +172,7 @@ it('renders remote body and task media with a live synthetic Hub scope and zero 
       'await app.waitFor("text:opened:child");',
       'await app.press("id:tool-details-task");',
       'await app.waitFor("text:Remote task output");',
-      'await app.waitFor("text:remote-reads:3");',
+      'await app.waitFor("text:remote-reads:4");',
       'expect(app.texts()).toContain("opened:child");',
       'expect(app.texts()).toContain("remote-calls:0");',
     ].join('\n'),

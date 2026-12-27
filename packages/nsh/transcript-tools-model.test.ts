@@ -452,7 +452,7 @@ describe('production native tool projection', () => {
         if (id === './Icon') return { Icon: 'Icon' };
         if (id === './file-type-icon') return { NativeFileTypeIcon: 'NativeFileTypeIcon' };
         if (id === './appearance') return { nativeChatTextStyle: () => ({ fontSize: 13, lineHeight: 20 }), nativeToolPaletteTokens: () => undefined, nativeToolRailStyle: () => ({}) };
-        if (id === './transcript-body-markdown') return { nativeRemoteTranscriptMarkdownOptions: {}, nativeTranscriptMarkdownStyles: () => ({}) };
+        if (id === './transcript-body-markdown') return { nativeSkillMarkdownOptions: {}, nativeTranscriptMarkdownStyles: () => ({}) };
         if (id === './attachment-card') return { NativeAttachmentCard: 'NativeAttachmentCard' };
         if (id === './native-image-preview') return { NativeImagePreview: 'NativeImagePreview' };
         if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
