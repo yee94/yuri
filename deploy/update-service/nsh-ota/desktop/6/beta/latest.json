@@ -1,34 +1,34 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.9-beta.3",
+  "version": "0.4.9-beta.4",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.3/Yuri-0.4.9-beta.3-mac-arm64.tar.gz",
-      "sha256": "3eed662ee28635dfe015f0aa45454468342b32fa68ee0a8c5e091300de57e576",
-      "size": 119293228,
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.4/Yuri-0.4.9-beta.4-mac-arm64.tar.gz",
+      "sha256": "16406824cb57195c0bed6d572763a45a907626c4c281bf9b886649e299040448",
+      "size": 119292921,
       "deltas": [
         {
-          "from": "0.4.9-beta.2",
-          "base": "570c11ad40908e9d08dfe09912c3d7e05393d8c58145755420c4cf54020991f4",
-          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.3/Yuri-0.4.9-beta.3-macos-aarch64.from-0.4.9-beta.2.patch",
-          "sha256": "176a1effc26a855e6a281e8709e80efc52b5fcb11b64ce71e8b7718f43f238b0",
-          "size": 4430898,
-          "result": "de2cb4c67c2df74f73b000402716e50d5da4c3dad05d55880bc5b9dd73abfc44"
+          "from": "0.4.9-beta.3",
+          "base": "335253728bd0e8258c249f701b2d0e5ebcfd9f6cfa05210d2f673061ca30982a",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.4/Yuri-0.4.9-beta.4-macos-aarch64.from-0.4.9-beta.3.patch",
+          "sha256": "6cdf101683c75c90e9d2644a1536036ce6439f7673b91bb7767ceae7aa88d311",
+          "size": 297756,
+          "result": "dba175434f7c9320c02296badb514eb0b82aea86a66e55f25e0c014d2e7936a4"
         }
       ]
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.3/Yuri-0.4.9-beta.3-win-x64.zip",
-      "sha256": "55f479cd016d1b948334868f493d0eedbd5adcc935f80a3ed6c605123c18a2ab",
-      "size": 142457852,
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.4/Yuri-0.4.9-beta.4-win-x64.zip",
+      "sha256": "2d7a9751d847675a4949e860a6ddb9bbfa5635ca125fbd17f9c5ba7e23ff54de",
+      "size": 142457703,
       "deltas": [
         {
-          "from": "0.4.9-beta.2",
-          "base": "a7e30313dd3aa18ea4e3bf6da68405a146c7aa99e7cc16c18331de424ff8d977",
-          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.3/Yuri-0.4.9-beta.3-windows-x86_64.from-0.4.9-beta.2.patch",
-          "sha256": "b1f1c3e30f41e294487f66fced4a7b66883dac3e82f9adc01d47ceaa66830d88",
-          "size": 1999035,
-          "result": "215beee3b2003a282beb5021031800ef7e790f3a34975c8feca1d6efe8041236"
+          "from": "0.4.9-beta.3",
+          "base": "d650ee234fa8ce9205799f797d423d45a039be1f406ab4974871cff5f1e0cbe9",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.4/Yuri-0.4.9-beta.4-windows-x86_64.from-0.4.9-beta.3.patch",
+          "sha256": "68604ca82394814462a5f06ea36cb0383f217ba1eaff5227b2a84c5384a2ab5e",
+          "size": 216742,
+          "result": "951d0d47598076c827a8c1c94044ea0c2debc40cebe179b7383981d7e104089e"
         }
       ]
     }
