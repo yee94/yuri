@@ -2899,6 +2899,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor('Live running task');
       await app.press('id:desktop-sidebar-view-tasks');
       const indicator = 'id:desktop-task-running-elapsed';
+      const unread = 'id:desktop-task-unread-dot-ses_desk_run';
       const stream = { key: 'global:desktop-fixture', expectedHost: { hostID: 'desktop-fixture', lease: 'desktop-lease' } };
       const frame = type => JSON.stringify({ payload: { type: 'yuri:session-work', properties: {
         type, properties: { sessionID: 'ses_desk_run' },
@@ -2906,10 +2907,13 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(indicator);
       await app.host.send('runtime.event', { ...stream, data: frame('session.execution.succeeded') });
       await app.waitFor(indicator, { state: 'gone' });
+      await app.waitFor(unread);
       await app.host.send('runtime.events', { ...stream, items: [frame('session.execution.started')] });
       await app.waitFor(indicator);
+      expect(app.shows(unread)).toBe(false);
       await app.host.send('runtime.event', { ...stream, data: frame('session.execution.succeeded') });
       await app.waitFor(indicator, { state: 'gone' });
+      await app.waitFor(unread);
     `, { platform: 'macos' });
   }, 60_000);
 

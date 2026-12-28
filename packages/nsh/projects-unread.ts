@@ -21,7 +21,7 @@ function snapshotFrom(value: unknown): UnreadSnapshot {
 export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; isViewed?: (id: string) => boolean; initialCounts?: Readonly<Record<string, number>>; initialScheduled?: Readonly<Record<string, string>>; publish: (counts: Readonly<Record<string, number>>, scheduled: Readonly<Record<string, string>>) => void; onWriteFailure?: (error: unknown) => void }, showScheduled = true) {
   let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, counts: Readonly<Record<string, number>> = input.initialCounts ? { ...input.initialCounts } : {}, flight: Promise<void> | undefined, refreshAgain = false;
   let expiry: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
-  const pendingOpens = new Set<string>(), bridge = new Map<string, { count: number; revision: number; expiresAt: number }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
+  const pendingOpens = new Set<string>(), bridge = new Map<string, { count: number; revision: number; expiresAt: number; checked?: boolean }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
   const isViewed = (id: string) => input.isViewed ? input.isViewed(id) : input.viewed() === id;
   const current = () => !disposed && input.current();
   const count = (id: string) => {
@@ -59,9 +59,22 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
   }
   function updateBridge() {
     clearTimeout(expiry); expiry = undefined; if (legacy || disposed) return;
-    const now = Date.now(); let nextExpiry = Infinity;
-    for (const [id, e] of bridge) if (e.expiresAt <= now || (snapshot?.sessions.get(id)?.revision ?? 0) > e.revision) bridge.delete(id); else nextExpiry = Math.min(nextExpiry, e.expiresAt);
-    if (Number.isFinite(nextExpiry)) expiry = setTimeout(() => { expiry = undefined; if (current()) { updateBridge(); project(); } }, nextExpiry - now);
+    const now = Date.now(); let next = Infinity;
+    for (const [id, e] of bridge) {
+      if (e.expiresAt <= now || (snapshot?.sessions.get(id)?.revision ?? 0) > e.revision) bridge.delete(id);
+      else next = Math.min(next, e.checked ? e.expiresAt : e.expiresAt - bridgeMs / 2);
+    }
+    if (Number.isFinite(next)) expiry = setTimeout(() => {
+      expiry = undefined;
+      if (!current()) return;
+      // If a revision tip was lost, verify all outstanding markers together before they expire.
+      let verify = false;
+      for (const e of bridge.values()) if (!e.checked) { e.checked = true; verify = true; }
+      const size = bridge.size;
+      updateBridge();
+      if (size !== bridge.size) project();
+      if (verify) void refresh();
+    }, Math.max(0, next - now));
   }
   function adopt(next: UnreadSnapshot) {
     if (!current() || (snapshot && next.revision < snapshot.revision)) return;

@@ -250,6 +250,27 @@ it('keeps live completion visible until the Host commits and a stale read cannot
   } finally { f.cleanup.forEach(dispose => dispose()); }
 });
 
+it('retains actual unread past the temporary marker when Relay loses only the unread revision', async () => {
+  vi.useFakeTimers();
+  const row = { directory: '/repo', revision: 1, unreadCount: 1, hasError: false, manual: false };
+  const unread = vi.fn().mockReturnValueOnce({ revision: 0, sessions: {} }).mockReturnValue({ revision: 1, sessions: { root: row } });
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    vm.runInContext("app.sessions.set([{id:'root', directory:'/repo'}, {id:'other', directory:'/repo'}]);", f.context);
+    await vi.advanceTimersByTimeAsync(1);
+    for (const sessionID of ['root', 'other']) f.emit('session.execution.succeeded', { sessionID });
+    const counts = () => f.attention.snapshot(key).unseenBySession;
+    expect(counts()).toEqual({ root: 1, other: 1 });
+    const history: number[] = [];
+    const stop = f.attention.observe(key, () => history.push(counts().root ?? 0));
+    await vi.advanceTimersByTimeAsync(60_000);
+    stop();
+    expect(counts()).toEqual({ root: 1 });
+    expect(history).not.toContain(0);
+    expect(unread).toHaveBeenCalledTimes(2);
+  } finally { f.cleanup.forEach(dispose => dispose()); vi.useRealTimers(); }
+});
+
 it('stores manual unread on the Host and restores its marker when acknowledging fails', async () => {
   const entry = { directory: '/repo', revision: 1, unreadCount: 1, manual: true, hasError: false };
   const unread = vi.fn((method: string, body: unknown) => {

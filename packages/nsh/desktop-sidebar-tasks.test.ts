@@ -30,6 +30,7 @@ const env = vi.hoisted(() => {
 });
 
 vi.mock('nsh', () => env.nsh);
+vi.mock('./chrome-decorations-catalog', () => ({ activeChromeRim: () => undefined }));
 vi.mock('./glass-surface', () => ({ hasMacGlass: () => false }));
 vi.mock('./appearance', () => ({
   nativeAgentPaletteTokens: () => ({}),

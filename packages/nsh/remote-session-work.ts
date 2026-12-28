@@ -1,6 +1,6 @@
 import { signal } from 'nsh';
 import { eventFrom, sessionWorkLifecycleEvent, text } from './model';
-import { bindRemoteRequest, observeRemoteEvents } from './runtime';
+import { bindRemoteRequest, invalidateActiveSessionRead, observeRemoteEvents } from './runtime';
 import type { RemoteRuntimeTarget, RuntimeScope } from './runtime-scope';
 import { createSessionWork, emptySessionWork } from './session-work';
 
@@ -14,6 +14,7 @@ function openPeerWork(scope: RuntimeScope, remote: RemoteRuntimeTarget) {
   let live = true;
   const work = createSessionWork({
     current: () => live, request: bindRemoteRequest(scope, remote), publish: snapshot.set, chatOwnsStatusReads: true,
+    invalidateActiveRead: () => invalidateActiveSessionRead(scope, remote),
   });
   const stop = observeRemoteEvents(scope, remote, {
     onConnected: work.enableLiveEvents,

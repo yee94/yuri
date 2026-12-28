@@ -40,7 +40,7 @@ const helpers = createUsageQuotaHelpers({
 });
 const statusColors = { safe: '#45de6b', warning: '#ffc73d', critical: '#ff545f' };
 const mobile = !platform.desktop;
-const ringSize = mobile ? 52 : 74;
+const ringSize = 52;
 type Entry = [string, UsageWindow];
 type Mode = 'remaining' | 'usage';
 type Owner = ReturnType<typeof createUsageInsightsController>;
@@ -72,6 +72,40 @@ function Balance(props: { item: ReturnType<typeof quotaSummaries>[number]; mode:
     return pool && !name.startsWith(pool) ? `${pool} · ${name}` : name;
   };
   const reset = computed(() => clock(main()));
+  if (!mobile) {
+    return <View style={{ gap: 5 }}>
+      <View class="flex-row items-center gap-2">
+        <Text class="flex-1 min-w-0 text-xs text-foreground" style={{ fontWeight: '500' }}>{title()}</Text>
+        <If when={v() !== null}>
+          <Text class="text-sm font-semibold text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{v()}%</Text>
+        </If>
+      </View>
+      <If when={v() !== null}>
+        <Progress value={v()!} accessibilityLabel={title()} trackClass="h-1.5 rounded-full bg-border" indicatorClass="h-full rounded-full" indicatorStyle={{ backgroundColor: tone(main()) }} />
+      </If>
+      <If when={!!main().valueLabel || v() === null}>
+        <Text class="text-xs text-muted-foreground">{main().valueLabel || '—'}</Text>
+      </If>
+      <If when={!!reset() || !!props.item.secondary}>
+        <View class="flex-row flex-wrap items-center justify-between" style={{ columnGap: 8, rowGap: 3 }}>
+          <If when={!!reset()}>
+            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('settings.usage.page.window.resets', { time: reset() })}</Text>
+          </If>
+          <If when={props.item.secondary}>{entry => {
+            const w = () => entry()[1];
+            const value = computed(() => percent(w(), props.mode));
+            return <View class="flex-row items-center gap-1 min-w-0" style={{ maxWidth: '100%' }}>
+              <Text class="text-muted-foreground" style={{ fontSize: 11, flexShrink: 1 }}>{windowName(entry()).replace(/^.* · /, '')}</Text>
+              <If when={value() !== null}>
+                <View style={{ width: 36 }}><Progress value={value()!} accessibilityLabel={windowName(entry())} trackClass="h-1 rounded-full bg-border" indicatorClass="h-full rounded-full" indicatorStyle={{ backgroundColor: tone(w()) }} /></View>
+              </If>
+              <Text class="text-foreground" style={{ fontSize: 11, fontVariant: ['tabular-nums'] }}>{value() !== null ? `${value()}%` : w().valueLabel}</Text>
+            </View>;
+          }}</If>
+        </View>
+      </If>
+    </View>;
+  }
   const src = computed(() =>
     usageRingSvgDataUri({
       percent: v() ?? 0,
@@ -82,7 +116,7 @@ function Balance(props: { item: ReturnType<typeof quotaSummaries>[number]; mode:
     })
   );
   return (
-    <View class="flex-row items-center" style={{ gap: mobile ? 9 : 12 }}>
+    <View class="flex-row items-center" style={{ gap: 9 }}>
       <If when={v() !== null}>
         <View
           accessible
@@ -98,7 +132,7 @@ function Balance(props: { item: ReturnType<typeof quotaSummaries>[number]; mode:
               position: 'absolute',
               fontWeight: '700',
               fontVariant: ['tabular-nums'],
-              fontSize: mobile ? 12 : 17,
+              fontSize: 12,
               color: colorScheme() === 'dark' ? tone(main()) : token('foreground'),
             }}
           >
@@ -106,12 +140,12 @@ function Balance(props: { item: ReturnType<typeof quotaSummaries>[number]; mode:
           </Text>
         </View>
       </If>
-      <View class="flex-1 min-w-0" style={{ gap: mobile ? 1 : 4 }}>
-        <Text class="text-sm font-semibold text-foreground" style={mobile ? { fontSize: 13 } : undefined}>
+      <View class="flex-1 min-w-0" style={{ gap: 1 }}>
+        <Text class="text-sm font-semibold text-foreground" style={{ fontSize: 13 }}>
           {title()}
         </Text>
         <If when={!!main().valueLabel || v() === null}>
-          <Text class="text-sm text-foreground" style={mobile ? { fontSize: 12 } : undefined}>
+          <Text class="text-sm text-foreground" style={{ fontSize: 12 }}>
             {main().valueLabel || '—'}
           </Text>
         </If>
@@ -182,7 +216,7 @@ function Detail(props: { entry: Entry; mode: Mode; now: number }) {
     return [label, remaining, status].filter(Boolean).join(' · ');
   });
   return (
-    <View class="gap-1 border-t border-border pt-2">
+    <View class={mobile ? 'gap-1 border-t border-border pt-2' : 'gap-1 pt-1'}>
       <View class="flex-row justify-between gap-2">
         <Text class="flex-1 text-xs text-foreground">{windowName(props.entry)}</Text>
         <Text class="text-xs font-semibold text-foreground" style={{ maxWidth: '55%' }}>
@@ -200,7 +234,7 @@ function Brand(props: { card: QuotaCard }) {
   return (
     <UsageBrandTile
       providerID={props.card.result.upstreamProviderId || props.card.id}
-      size={mobile ? 28 : 34}
+      size={28}
       dark={colorScheme() === 'dark'}
       ink={token('foreground')}
       border={token('border')}
@@ -230,7 +264,7 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
     formatTimeForLocale(row()?.readAt || result().fetchedAt, nativeTimeFormat() ?? 'auto', intlLocale(), { fallback: '' });
   const suffix = () => `${card().id}${props.index === 0 ? '' : `-${row()?.id}`}`;
   const details = () => windows().length + models().length;
-  const compact = () => mobile && !expanded() && details() > 0;
+  const compact = () => !expanded() && details() > 0;
   const subtitle = computed(() => quotaAccountSubtitle(result(), props.index, compact()));
   const freshness = computed(() =>
     [row()?.stale ? t('usageInsights.cached') : '', updated() ? t('usageInsights.status.updatedAt', { time: updated() }) : '']
@@ -239,18 +273,19 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
   );
   return (
     <View
-      class="border-border"
-      style={{ borderTopWidth: props.index ? 0.5 : 0, paddingTop: props.index ? 9 : 0, gap: grouped() ? 7 : mobile ? 8 : 14 }}
+      class={mobile ? 'border-border' : 'bg-card'}
+      style={mobile ? { borderTopWidth: props.index ? 0.5 : 0, paddingTop: props.index ? 9 : 0, gap: grouped() ? 7 : 8 }
+        : { padding: 13, borderRadius: 12, gap: 11 }}
     >
       <View class="flex-row items-center gap-2">
-        <If when={!grouped()}>
+        <If when={mobile && !grouped()}>
           <Brand card={card()} />
         </If>
         <View class="flex-1 min-w-0" style={{ gap: mobile ? 1 : 4 }}>
-          <If when={!grouped()}>
+          <If when={mobile && !grouped()}>
             <Text
               class="text-base font-semibold text-foreground"
-              style={mobile ? { fontSize: 14, numberOfLines: compact() ? 1 : undefined } : { numberOfLines: 2 }}
+              style={{ fontSize: 14, numberOfLines: compact() ? 1 : undefined }}
             >
               {compact() ? compactQuotaTitle(result()) : result().providerName}
             </Text>
@@ -258,11 +293,11 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
           <If when={!!subtitle().identity}>
             <Text
               testID={`${prefix()}-limit-account-${suffix()}`}
-              class={grouped() ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'}
+              class={!mobile || grouped() ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'}
               style={
                 mobile
                   ? { fontSize: grouped() ? 13 : 12, numberOfLines: compact() && !grouped() ? 1 : undefined, textOverflow: 'ellipsis' }
-                  : undefined
+                  : { fontSize: 13, fontWeight: '500', numberOfLines: compact() ? 1 : undefined, textOverflow: 'ellipsis' }
               }
             >
               {subtitle().identity}
@@ -270,7 +305,7 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
             </Text>
           </If>
           <If when={grouped() || !mobile || !details()}>
-            <Text class="text-xs text-muted-foreground">
+            <Text class="text-xs text-muted-foreground" style={mobile ? undefined : { fontSize: 11 }}>
               {[(grouped() || !mobile) && subtitle().extra, freshness()].filter(Boolean).join(' · ')}
             </Text>
           </If>
@@ -283,7 +318,7 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
               accessibilityLabel={t('usageInsights.actions.refreshProvider', {
                 provider: subtitle().identity || result().providerName,
               })}
-              class="size-8 rounded-full items-center justify-center bg-muted"
+              class={mobile ? 'size-8 rounded-full items-center justify-center bg-muted' : 'size-6 rounded-md items-center justify-center hover:bg-accent'}
               onPress={() => props.grid.refresh(targetValue())}
             >
               <View class={busy() && props.grid.active && !reduceMotion() ? 'animate-spin' : undefined}>
@@ -293,6 +328,13 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
           )}
         </If>
         {props.handle}
+        <If when={!mobile && details() > 0}>
+          <Button testID={`${prefix()}-limit-expand-${suffix()}`} accessibilityState={{ expanded: expanded() }}
+            class="flex-row items-center gap-1 px-1 h-6 rounded-md hover:bg-accent" onPress={() => expanded.set(!expanded())}>
+            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('usageInsights.details')} {details()}</Text>
+            <Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={13} color={token('muted-foreground')} />
+          </Button>
+        </If>
       </View>
       <If when={!!row()?.error || (!result().ok && !row()?.account)}>
         <Text class="text-xs text-destructive">{t('usageInsights.limits.fetchFailed')}</Text>
@@ -309,24 +351,27 @@ function Account(props: { card: QuotaCard; index: number; handle?: JSX.Element; 
         {(item) => <Balance item={item()} mode={s.limitsDisplayMode()} />}
       </Each>
       <If when={details() > 0}>
-        <Button
-          testID={`${prefix()}-limit-expand-${suffix()}`}
-          accessibilityState={{ expanded: expanded() }}
-          class={grouped() ? 'flex-row items-center gap-2' : 'flex-row items-center gap-2 border-t border-border'}
-          style={mobile ? { minHeight: 31, paddingTop: 3 } : { paddingTop: 8 }}
-          onPress={() => expanded.set(!expanded())}
-        >
-          <Text class="flex-1 text-xs text-muted-foreground">
-            {t('usageInsights.details')} · {details()}
-          </Text>
-          <If when={mobile && !grouped()}>
-            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-              {freshness()}
+        <If when={mobile}>
+          <Button
+            testID={`${prefix()}-limit-expand-${suffix()}`}
+            accessibilityState={{ expanded: expanded() }}
+            class={grouped() ? 'flex-row items-center gap-2' : 'flex-row items-center gap-2 border-t border-border'}
+            style={{ minHeight: 31, paddingTop: 3 }}
+            onPress={() => expanded.set(!expanded())}
+          >
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {t('usageInsights.details')} · {details()}
             </Text>
-          </If>
-          <Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={15} />
-        </Button>
+            <If when={!grouped()}>
+              <Text class="text-muted-foreground" style={{ fontSize: 11 }}>{freshness()}</Text>
+            </If>
+            <Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={15} />
+          </Button>
+        </If>
         <If when={expanded()}>
+          <If when={!mobile && result().providerName !== compactQuotaTitle(result())}>
+            <Text class="text-xs text-muted-foreground">{result().providerName}</Text>
+          </If>
           <Each of={windows()} key={(entry) => entry[0]}>
             {(entry) => <Detail entry={entry()} mode={s.limitsDisplayMode()} now={s.usage().now} />}
           </Each>
@@ -384,24 +429,22 @@ export function UsageQuotaGrid(props: GridProps) {
                 <View
                   testID={`${prefix()}-limit-card-${card().id}`}
                   onLayout={mobile ? undefined : (e) => measure(card().id, e.bounds.size.height)}
-                  class="bg-card border-border"
-                  style={{
-                    borderRadius: mobile ? 16 : 22,
-                    padding: mobile ? 12 : 16,
-                    paddingBottom: mobile ? 7 : 16,
-                    borderWidth: 0.5,
-                    gap: 6,
-                  }}
+                  class={mobile ? 'bg-card border-border' : 'bg-muted'}
+                  style={mobile ? { borderRadius: 16, padding: 12, paddingBottom: 7, borderWidth: 0.5, gap: 6 }
+                    : { borderRadius: 18, padding: 8, gap: 8 }}
                 >
-                  <If when={card().rows.length > 1} else={<Account card={card()} index={0} grid={props} handle={handle} />}>
-                    <View class="flex-row items-center gap-2">
+                  <If when={!mobile || card().rows.length > 1} else={<Account card={card()} index={0} grid={props} handle={handle} />}>
+                    <View class="flex-row items-center gap-2" style={mobile ? undefined : { paddingLeft: 5, paddingTop: 2 }}>
                       <Brand card={card()} />
                       <Text class="flex-1 text-sm font-semibold text-foreground">{compactQuotaTitle(card().result)}</Text>
+                      <If when={!mobile && card().rows.length > 1}><Text class="text-xs text-muted-foreground">{card().rows.length}</Text></If>
                       {handle}
                     </View>
-                    <Each of={card().rows} key={(row) => row.id}>
-                      {(_, index) => <Account card={card()} index={index()} grid={props} />}
-                    </Each>
+                    <If when={card().rows.length > 0} else={<Account card={card()} index={0} grid={props} />}>
+                      <Each of={card().rows} key={(row) => row.id}>
+                        {(_, index) => <Account card={card()} index={index()} grid={props} />}
+                      </Each>
+                    </If>
                   </If>
                 </View>
               )}

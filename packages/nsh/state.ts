@@ -11,7 +11,7 @@ const isDesktopLifecycle = () => {
   }
 };
 const runtimeForeground = () => (isDesktopLifecycle() ? true : lifecycle() === 'active');
-import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, connections, native, observeRemoteEvents, query, sessionDraftHost, sessionPath, type ConnectionSnapshot, type NativeMessageStreamTransport, type RemoteRuntimeTarget } from './runtime';
+import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, connections, invalidateActiveSessionRead, native, observeRemoteEvents, query, sessionDraftHost, sessionPath, type ConnectionSnapshot, type NativeMessageStreamTransport, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
@@ -130,6 +130,7 @@ export type ActiveHostRuntime = Readonly<{
   botsEnabled: Accessor<boolean>;
   tasks: Accessor<Row[]>;
   sessionWork: Accessor<SessionWorkSnapshot>;
+  readChatActive?: (scope: RuntimeScope) => Promise<ReadonlySet<string>> | undefined;
   sessionIndexCheckouts: Accessor<ReadonlyMap<string, SessionCheckout>>;
   sessionIndexDirectories?: Accessor<ReadonlyMap<string, SessionIndexDirectoryPagination>>;
   sessionIndexPins: Accessor<readonly string[]>;
@@ -781,7 +782,7 @@ export function runtimeLifecycle() {
     const captured = generation;
     let alive = true, transportOpened = false;
     const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, singletonApp.runtimeScope()) && !switching && runtimeForeground();
-    const work = createSessionWork({ current, request: bindRequest(scope), publish: v => singletonSessionWork.set(v), previous: untracked(singletonSessionWork) });
+    const work = createSessionWork({ current, request: bindRequest(scope), invalidateActiveRead: () => invalidateActiveSessionRead(scope), publish: v => singletonSessionWork.set(v), previous: untracked(singletonSessionWork) });
     effect(() => { const sessions = singletonApp.sessions(); untracked(() => work.setCatalog(sessions)); });
     void work.refresh();
     // A mounted home can keep displaying its snapshot while the stream opens.
@@ -2021,7 +2022,8 @@ export function createChat(target: ChatTarget, dependencies: {
     const sessionStatusRead = !older && isSession && selected.includes('status') ? apply(async () => {
       try {
         const peer = peerWork && untracked(peerWork);
-        const value = peer ? (await peer.readActive(request)).has(target.id) : activeFrom(await request('/api/session/active'), target.id);
+        const active = remote ? peer?.readActive(request) : lane.scope && boundRuntime?.readChatActive?.(lane.scope);
+        const value = active ? (await active).has(target.id) : activeFrom(await request('/api/session/active'), target.id);
         if (valid() && statusAtStart === liveRevision) { idleConfirmed = !value; pub.busy.set(value); if (!value) pub.retry.set(null); else if (cacheKey) invalidateHistoryValidation(); }
       } catch (failure) { if (valid() && statusAtStart === liveRevision) { idleConfirmed = false; if (cacheKey) invalidateHistoryValidation(); } throw failure; }
     }) : Promise.resolve();

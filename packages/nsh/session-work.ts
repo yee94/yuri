@@ -20,14 +20,25 @@ export const shellFrom = (value: unknown, directory: string): Shell | undefined 
 };
 
 /** One owner per foreground Host lease. Its projection serves navigation, never send or queue admission. */
-export function createSessionWork(input: { current: () => boolean; request: (path: string) => Promise<unknown>; publish: (snapshot: Snapshot) => void; previous?: Snapshot; chatOwnsStatusReads?: boolean }) {
+export function createSessionWork(input: {
+  current: () => boolean;
+  request: (path: string) => Promise<unknown>;
+  invalidateActiveRead?: () => void;
+  onMissedCompletion?: () => void;
+  publish: (snapshot: Snapshot) => void;
+  previous?: Snapshot;
+  chatOwnsStatusReads?: boolean;
+}) {
   let last = input.previous ?? emptySessionWork, catalog = new Map<string, Identity>();
   const executing = new Set(last.executing), executionStartedAt = new Map(last.executionStartedAt), identities = new Map(last.identities);
   const inventory = new Map(last.shells.map(s => [s.id, s])), boundaries = new Map<string, number | null>();
   const boundaryFlights = new Map<string, { dirty: boolean }>(), identityFlights = new Set<string>(), retryIdentityAt = new Map<string, number>(), ended = new Set<string>();
-  let activeRead: Map<string, boolean> | undefined, shellRead: Set<string> | undefined, clearedLocations: Set<string> | undefined;
+  const activeReads = new Set<Map<string, boolean>>();
+  let activeSequence = 0, refreshingActive = false;
+  let shellRead: Set<string> | undefined, clearedLocations: Set<string> | undefined;
   let activeRefreshPending = false, queued = false, liveEvents = false, loadedActive = false, identitiesDirty = false;
   let recheckTimer: ReturnType<typeof setTimeout> | undefined, recheckDue = 0, lastRecheckAt = -Infinity, activeCheckPending = false;
+  let activeRetries = 0;
   const acceptStatus = createSessionStatusEventFence();
   const identity = (id: string) => identities.get(id) ?? catalog.get(id);
   const hasShellOwner = (id: string) => [...inventory.values()].some(s => s.sessionID === id);
@@ -59,9 +70,9 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
       lastRecheckAt = Date.now();
       // Product events apply immediately. These reads repair gaps without
       // reloading the project catalog or each session's transcript.
-      if (!activeRead && (activeCheckPending || executing.size)) {
+      if (!refreshingActive && (activeCheckPending || executing.size)) {
         activeCheckPending = false;
-        void refreshActive();
+        void refreshActive('verify');
       }
       if (last.shells.length && !shellRead) void refreshShells(new Set(last.shells.map(s => s.directory)));
       // A slow read may predate the hint. Keep one follow-up without invalidating that read.
@@ -70,6 +81,8 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   function requestActiveCheck() {
+    input.invalidateActiveRead?.();
+    activeRetries = 0;
     activeCheckPending = true;
     scheduleRecheck(indexRecheckMs);
   }
@@ -139,28 +152,46 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     identitiesDirty = true; schedule();
   }
 
-  async function readActive(request = input.request) {
-    const touched = activeRead = new Map<string, boolean>();
+  async function readActive(request = input.request, reason: 'sync' | 'verify' = 'verify') {
+    const sequence = ++activeSequence, touched = new Map<string, boolean>();
+    activeReads.add(touched);
     try {
       const data = unwrap(await request('/api/session/active'));
       if (!data || typeof data !== 'object' || Array.isArray(data) || Object.values(data).some(r => record(r).type !== 'running')) throw new Error('Invalid active membership');
       const next = new Set(Object.keys(data));
       for (const [id, busy] of touched) busy ? next.add(id) : next.delete(id);
-      if (input.current() && activeRead === touched && !activeRefreshPending) {
-        executing.clear(); next.forEach(id => executing.add(id));
-        for (const id of executionStartedAt.keys()) if (!next.has(id)) executionStartedAt.delete(id);
-        loadedActive = true; schedule();
+      if (input.current() && sequence === activeSequence && !activeRefreshPending) {
+        const changed = !sameSet(executing, next);
+        if (changed) {
+          // Bootstrap and reconnect already synchronize unread alongside the active snapshot.
+          const missedCompletion = reason === 'verify' && input.onMissedCompletion &&
+            [...executing].some(id => !next.has(id) && !identity(id)?.parentID);
+          executing.clear(); next.forEach(id => executing.add(id));
+          for (const id of executionStartedAt.keys()) if (!next.has(id)) executionStartedAt.delete(id);
+          if (missedCompletion) input.onMissedCompletion?.();
+        }
+        if (changed || !loadedActive) { loadedActive = true; schedule(); }
       }
       return next;
-    } finally { if (activeRead === touched) activeRead = undefined; }
+    } finally { activeReads.delete(touched); }
   }
 
-  async function refreshActive() {
-    if (activeRead) { activeRefreshPending = true; return; }
+  async function refreshActive(reason: 'sync' | 'verify') {
+    if (refreshingActive) { activeRefreshPending = true; return; }
     while (input.current()) {
+      refreshingActive = true;
       activeRefreshPending = false;
-      try { await readActive(); } catch { /* Keep the last live membership until the Host can confirm a replacement. */ }
+      try { await readActive(input.request, reason); } catch (error) {
+        // A missed first start has no running member to drive the regular safety check.
+        const status = record(error).status;
+        const transient = typeof status !== 'number' || status === 408 || status === 429 || (status >= 500 && status !== 501);
+        if (transient && !activeRefreshPending && !activeCheckPending && !executing.size && activeRetries < 2 && input.current()) {
+          activeCheckPending = true;
+          scheduleRecheck(minRecheckGapMs * 2 ** activeRetries++);
+        }
+      } finally { refreshingActive = false; }
       if (!activeRefreshPending) return;
+      reason = 'sync';
     }
   }
 
@@ -192,7 +223,14 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   return {
     setCatalog(sessions: readonly Identity[]) { catalog = new Map(sessions.map(r => [r.id, r])); for (const r of sessions) if (r.parentID) remember(r, r.directory); schedule(); },
     enableLiveEvents() { if (!liveEvents) { liveEvents = true; schedule(); } },
-    readActive, refresh: () => Promise.all([refreshActive(), refreshShells()]), dispose: cancelRecheck,
+    readActive,
+    refresh() {
+      input.invalidateActiveRead?.();
+      activeRetries = 0;
+      activeCheckPending = false;
+      return Promise.all([refreshActive('sync'), refreshShells()]);
+    },
+    dispose: cancelRecheck,
     verifyChatStatus(event: RuntimeEvent) {
       // Chat and product streams have independent clocks. A mismatch is a hint, not a write.
       const busy = eventBusy(event), id = eventSessionID(event);
@@ -207,8 +245,9 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
       const busy = eventBusy(event), id = eventSessionID(event);
       if (id && busy !== undefined && (event.type.startsWith('session.') || event.type === 'yuri:session-status')) {
         if (!acceptStatus(id, event)) return;
+        input.invalidateActiveRead?.();
         const created = workTimestamp(event.created), prev = executionStartedAt.get(id);
-        activeRead?.set(id, busy);
+        for (const touched of activeReads) touched.set(id, busy);
         if (event.type === 'session.execution.started' && created !== undefined && created !== prev) { executionStartedAt.set(id, created); schedule(); }
         else if (!busy && prev !== undefined) { executionStartedAt.delete(id); schedule(); }
         if (executing.has(id) !== busy) { busy ? executing.add(id) : executing.delete(id); schedule(); }

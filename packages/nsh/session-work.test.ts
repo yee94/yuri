@@ -166,6 +166,32 @@ test('an index change repairs a missed first start, coalesces bursts and returns
   } finally { vi.useRealTimers(); }
 });
 
+test('a failed first work check recovers a missed start without another tip or an idle poll loop', async () => {
+  vi.useFakeTimers();
+  const active = vi.fn().mockResolvedValueOnce({})
+    .mockRejectedValueOnce(Object.assign(new Error('Temporary outage'), { status: 503 }))
+    .mockResolvedValueOnce({ root: { type: 'running' } })
+    .mockRejectedValue(new Error('Offline'));
+  let state = emptySessionWork;
+  const owner = createSessionWork({ current: () => true, request: async path => path === '/api/session/active' ? active() : [], publish: next => { state = next; } });
+  try {
+    owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+    await owner.refresh();
+    const hint = () => owner.event({ key: 'global', type: 'yuri:session-index-changed', directory: '', body: {} });
+    hint(); await vi.advanceTimersByTimeAsync(800);
+    expect(active).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(state.running.has('root')).toBe(true);
+    owner.event({ key: 'global', type: 'session.execution.succeeded', directory: '/project', body: { sessionID: 'root' } });
+    hint(); await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.running.size).toBe(0);
+    expect(active).toHaveBeenCalledTimes(6);
+    hint(); await vi.advanceTimersByTimeAsync(800);
+    owner.dispose(); await vi.advanceTimersByTimeAsync(30_000);
+    expect(active).toHaveBeenCalledTimes(7);
+  } finally { owner.dispose(); vi.useRealTimers(); }
+});
+
 test('index hints during a slow active read keep one follow-up without starving the current snapshot', async () => {
   vi.useFakeTimers();
   try {

@@ -25,7 +25,7 @@ import {
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
 import { onPermissionAutoAcceptEvent } from './permission-auto-accept';
 import { onQuestionDelegateEvent } from './question-delegate-store';
-import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
+import { bindRemoteRequest, bindRequest, invalidateActiveSessionRead, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, mergeDirectoryPagedSessions, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
 import { sessionIndexPath } from './session-index-read';
@@ -1078,6 +1078,8 @@ function createDesktopHostPool() {
       const work = createSessionWork({
         current,
         request: bindRequest(scope),
+        invalidateActiveRead: () => invalidateActiveSessionRead(scope),
+        onMissedCompletion: () => { if (activeAttentionScope) activeAttention?.refreshUnread(activeAttentionScope); },
         publish: v => sessionWorkSig.set(v),
         previous: untracked(sessionWorkSig),
       });
@@ -1471,6 +1473,7 @@ function createDesktopHostPool() {
       botsEnabled: botsEnabledSig as Signal<boolean>,
       tasks: tasksSig as Signal<Row[]>,
       sessionWork: sessionWorkSig as Signal<SessionWorkSnapshot>,
+      readChatActive: scope => sameRuntimeScope(scope, untracked(runtimeScopeSig)) ? activeWork?.readActive() : undefined,
       sessionIndexCheckouts: sessionIndexCheckoutsSig as Signal<ReadonlyMap<string, SessionCheckout>>,
       sessionIndexDirectories: sessionIndexDirectoriesSig as Signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>,
       sessionIndexPins: sessionIndexPinsSig as Signal<readonly string[]>,

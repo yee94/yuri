@@ -818,6 +818,144 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     } finally { wire.release(); releaseSSH(); releaseLocal(); }
   });
 
+  it('keeps Relay starts and completions newer than an active request shared by other chats', async () => {
+    const mock = createMultiHostMock();
+    const id = 'relay-window', expectedHost = { hostID: id, lease: 'relay-lease' };
+    mock.conns.set(id, { ...localConn, id, transport: 'relay', url: 'https://relay.invalid' });
+    mock.leases.set(id, expectedHost);
+    const active = '/api/session/active';
+    let reads = 0, hold = false, finish!: () => void;
+    let running = 'finishing';
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === active) {
+        reads++;
+        const data = { [running]: { type: 'running' } };
+        if (hold) await new Promise<void>(resolve => { finish = resolve; });
+        return { status: 200, body: { data } };
+      }
+      return mock.handler(name, body);
+    });
+    const relay = desktopHostPool.getOrCreate(id), release = relay.acquire();
+    try {
+      await flushMicrotasks(40);
+      expect([...relay.sessionWork().running]).toEqual(['finishing']);
+      hold = true;
+      const before = reads;
+      const chats = [relay.captureHostRequest()(active), relay.captureHostRequest()(active)];
+      expect(reads - before).toBe(1);
+      hold = false;
+      running = 'starting';
+      const work = (sessionID: string, type: string) => JSON.stringify({
+        type: 'yuri:session-work', properties: { type, created: 123, properties: { sessionID } },
+      });
+      hoisted.rt.host.emit('runtime.events', { key: `global:${id}`, expectedHost, items: [
+        work('finishing', 'session.execution.succeeded'), work('starting', 'session.execution.started'),
+        JSON.stringify({ type: 'yuri:session-index-changed' }),
+      ] });
+      await vi.advanceTimersByTimeAsync(800);
+      expect([...relay.sessionWork().running]).toEqual(['starting']);
+      finish(); await Promise.all(chats); await flushMicrotasks(40);
+      expect([...relay.sessionWork().running]).toEqual(['starting']);
+      expect(relay.sessionWork().runStartedAt.get('starting')).toBe(123);
+    } finally { release(); }
+  });
+
+  it.each(['yuri:session-index-changed', 'reconnected'])('recovers missed work on %s without joining the pre-gap chat request', async type => {
+    const mock = createMultiHostMock();
+    const id = 'relay-gap', expectedHost = { hostID: id, lease: 'relay-lease' };
+    mock.conns.set(id, { ...localConn, id, transport: 'relay', url: 'https://relay.invalid' });
+    mock.leases.set(id, expectedHost);
+    let reads = 0, resolveOld!: () => void;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/session/active') {
+        const started = ++reads > 2;
+        if (reads === 2) await new Promise<void>(resolve => { resolveOld = resolve; });
+        return { status: 200, body: { data: started ? { recovered: { type: 'running' } } : {} } };
+      }
+      return mock.handler(name, body);
+    });
+    const relay = desktopHostPool.getOrCreate(id), release = relay.acquire();
+    try {
+      await flushMicrotasks(40);
+      const old = relay.captureHostRequest()('/api/session/active');
+      const payload = type === 'reconnected' ? { type } : { data: JSON.stringify({ type }) };
+      hoisted.rt.host.emit('runtime.event', { key: `global:${id}`, expectedHost, ...payload });
+      await vi.advanceTimersByTimeAsync(800);
+      resolveOld(); await old; await flushMicrotasks(40);
+      expect([...relay.sessionWork().running]).toEqual(['recovered']);
+      expect(reads).toBe(3);
+    } finally { release(); }
+  });
+
+  it('uses the foreground Relay chat status poll to recover silent background starts, finishes and unread', async () => {
+    const mock = createMultiHostMock();
+    const id = 'relay-silent';
+    mock.conns.set(id, { ...localConn, id, transport: 'relay', url: 'https://relay.invalid' });
+    mock.leases.set(id, { hostID: id, lease: 'relay-lease' });
+    let running = false, completed = false, reads = 0, unreadReads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/session/active') {
+        reads++;
+        return { status: 200, body: { data: running ? { background: { type: 'running' } } : {} } };
+      }
+      if (name === 'runtime.request' && body.path === '/api/yuri/session-unread') {
+        unreadReads++;
+        const row = { directory: '/other', unreadCount: 1, manual: false, hasError: false, revision: 1 };
+        return { status: 200, body: { revision: completed ? 1 : 0, sessions: completed ? { background: row } : {} } };
+      }
+      return mock.handler(name, body);
+    });
+    const relay = desktopHostPool.getOrCreate(id), release = relay.acquire();
+    await flushMicrotasks(40);
+    const chat = runWithHostRuntime(relay, () => createChat({ kind: 'session', id: 'visible', title: 'Viewing', directory: '/repo' }));
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      const initialReads = reads, initialUnread = unreadReads;
+      running = true;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(chat.busy()).toBe(false);
+      expect([...relay.sessionWork().running]).toEqual(['background']);
+      running = false; completed = true;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(relay.sessionWork().running.size).toBe(0);
+      const key = JSON.stringify([relay.epoch(), id]);
+      expect(relay.attention.snapshot(key).unseenBySession).toEqual({ background: 1 });
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(reads - initialReads).toBe(5);
+      expect(unreadReads - initialUnread).toBe(1);
+    } finally { chat.active.set(false); release(); }
+  });
+
+  it('shares a single unread snapshot across Relay windows when reconnect also discovers a completion', async () => {
+    const mock = createMultiHostMock();
+    const id = 'relay-reconnected', expectedHost = { hostID: id, lease: 'relay-lease' };
+    mock.conns.set(id, { ...localConn, id, transport: 'relay', url: 'https://relay.invalid' });
+    mock.leases.set(id, expectedHost);
+    let finished = false, unreadReads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/session/active') {
+        return { status: 200, body: { data: finished ? {} : { s: { type: 'running' } } } };
+      }
+      if (name === 'runtime.request' && body.path === '/api/yuri/session-unread') {
+        unreadReads++;
+        const s = { directory: '/repo', unreadCount: 1, manual: false, hasError: false, revision: 1 };
+        return { status: 200, body: { revision: finished ? 1 : 0, sessions: finished ? { s } : {} } };
+      }
+      return mock.handler(name, body);
+    });
+    const relay = desktopHostPool.getOrCreate(id), first = relay.acquire(), second = relay.acquire();
+    try {
+      await flushMicrotasks(40);
+      expect(unreadReads).toBe(1);
+      finished = true;
+      hoisted.rt.host.emit('runtime.event', { key: `global:${id}`, expectedHost, type: 'reconnected' });
+      await flushMicrotasks(40);
+      expect(relay.sessionWork().running.size).toBe(0);
+      expect(relay.attention.snapshot(JSON.stringify([relay.epoch(), id])).unseenBySession).toEqual({ s: 1 });
+      expect(unreadReads).toBe(2);
+    } finally { first(); second(); }
+  });
+
   it('tracks Relay window work across bootstrap, single and batched root events with local focused', async () => {
     const mock = createMultiHostMock();
     const id = 'relay-1';

@@ -52,6 +52,16 @@ function isCoalesceableReadPath(path: string): boolean {
   return COALESCEABLE_READ_PREFIXES.includes(pathname);
 }
 
+function readPrefix(scope: RuntimeScope, target?: RemoteRuntimeTarget) {
+  const host = `${scope.hostID}\0${scope.lease}\0`;
+  return target ? `remote\0${host}${target.hubId}\0${target.hostId}\0${target.instanceId}\0${target.scopeGeneration ?? ''}\0` : host;
+}
+
+/** Existing callers still finish. Later status checks must not join a pre-event snapshot. */
+export function invalidateActiveSessionRead(scope: RuntimeScope | null, target?: RemoteRuntimeTarget) {
+  if (scope && inFlightSafeReads.size) inFlightSafeReads.delete(`${readPrefix(scope, target)}/api/session/active`);
+}
+
 /** Capture once at owner creation; every continuation keeps this same immutable lease. */
 export function bindRawRequest(scope: RuntimeScope | null) {
   const expectedHost = runtimeScopeFrom(scope);
@@ -65,7 +75,7 @@ export function bindRawRequest(scope: RuntimeScope | null) {
       else if (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) timeout = 45_000;
     }
     if (verb === 'GET' && expectedHost && body === undefined && isCoalesceableReadPath(path)) {
-      const key = `${expectedHost.hostID}\0${expectedHost.lease}\0${path}`;
+      const key = readPrefix(expectedHost) + path;
       const existing = inFlightSafeReads.get(key);
       if (existing) return existing;
       const flight = callRaw('runtime.request', { path, method: verb, expectedHost }, timeout);
@@ -82,9 +92,7 @@ export const bindRequest = (scope: RuntimeScope | null) => unwrapRaw(bindRawRequ
 export function bindRemoteRawRequest(scope: RuntimeScope | null, target: RemoteRuntimeTarget) {
   const expectedHost = runtimeScopeFrom(scope), { hubId, hostId, instanceId, scopeGeneration } = target;
   const remoteTarget = Object.freeze({ hubId, hostId, instanceId, ...(scopeGeneration === undefined ? {} : { scopeGeneration }) });
-  const remotePrefix = expectedHost
-    ? `remote\0${expectedHost.hostID}\0${expectedHost.lease}\0${hubId}\0${hostId}\0${instanceId}\0${scopeGeneration ?? ''}\0`
-    : '';
+  const remotePrefix = expectedHost ? readPrefix(expectedHost, remoteTarget) : '';
   return async (path: string, method = 'GET', body?: unknown): Promise<RawNativeResponse> => {
     if (!expectedHost) throw new Error('scope_required');
     const verb = method.toUpperCase();

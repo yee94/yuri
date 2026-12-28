@@ -97,6 +97,7 @@ export function createProjectsAttentionSource(input: { attention: ReturnType<typ
   const refresh = (k: string) => { if (input.request && activeScope === k) void input.attention.refreshBlocking(k, input.request, isCurrent(k)); };
   const refreshUnread = (k: string) => { if (input.syncUnread && input.request && activeScope === k) input.attention.refreshUnread(k, input.request, isCurrent(k), input.onUnreadWriteFailure); };
   return {
+    refreshUnread,
     setActive(key: string | undefined, active: boolean) { const next = active ? key : undefined; if (activeScope === next) return; if (activeScope) input.attention.pauseBlocking(activeScope); activeScope = next; if (next) { refresh(next); refreshUnread(next); } },
     accept(key: string, event: RuntimeEvent) {
       if (!isProjectsAttentionEvent(event) || (input.request && activeScope !== key)) return;
