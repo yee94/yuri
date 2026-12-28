@@ -270,7 +270,8 @@ if (process.platform === 'darwin') {
   mkdirSync(resourcesNsh, { recursive: true });
 
   cpSync(builtBin, path.join(macosDir, bundleName));
-  cpSync(fileURLToPath(new URL('./macos-app.icns', import.meta.url)), path.join(contents, 'Resources', 'icon.icns'));
+  cpSync(fileURLToPath(new URL('./macos-app-light.icns', import.meta.url)), path.join(contents, 'Resources', 'icon.icns'));
+  cpSync(fileURLToPath(new URL('./macos-app.icns', import.meta.url)), path.join(contents, 'Resources', 'icon-dark.icns'));
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, resourcesNsh);
   }

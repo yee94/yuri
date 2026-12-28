@@ -4923,6 +4923,14 @@ pub fn register(
     }
 
     // ---- Appearance, metadata, diagnostics, schedule, notifications, camera, speech ----
+    #[cfg(target_os = "macos")]
+    host.handle("desktop.appIcon", |call| {
+        let Some(dark) = call.data().get("dark").and_then(Value::as_bool) else {
+            return call.reject("invalid_icon_appearance");
+        };
+        crate::app_icon::macos::set_dark(dark);
+        call.resolve(json!(null));
+    });
     {
         let appearance_rev = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let rev_reset = Arc::clone(&appearance_rev);

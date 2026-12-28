@@ -1,33 +1,45 @@
-//! Fallback icon for the standalone macOS development host. Packaged apps
-//! leave the bundle icon to AppKit so it can apply the system appearance.
+//! The focused workspace owns the process-wide Dock icon.
 
 #[cfg(target_os = "macos")]
-mod macos {
-    use std::path::PathBuf;
+pub(crate) mod macos {
+    use std::cell::Cell;
 
     use dispatch2::DispatchQueue;
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSString;
 
-    fn bundle_icon_path() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-        let contents = exe.parent()?.parent()?;
-        if contents.join("Info.plist").is_file() {
-            return None;
-        }
-        let icon = contents.join("Resources").join("icon.icns");
-        icon.is_file().then_some(icon)
+    thread_local! {
+        static APPLIED: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
-    fn apply() {
+    fn apply(dark: bool) {
+        let previous = APPLIED.get();
+        if previous == Some(dark) {
+            return;
+        }
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let Some(path) = bundle_icon_path() else {
-            log::debug!("using the system-provided app icon");
+        let Ok(exe) = std::env::current_exe() else {
             return;
         };
+        let Some(contents) = exe.parent().and_then(|dir| dir.parent()) else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        if !dark && contents.join("Info.plist").is_file() {
+            if previous == Some(true) {
+                // SAFETY: on the main thread, nil restores the original bundle icon.
+                unsafe { app.setApplicationIconImage(None) };
+            }
+            APPLIED.set(Some(false));
+            return;
+        }
+        let path =
+            contents
+                .join("Resources")
+                .join(if dark { "icon-dark.icns" } else { "icon.icns" });
         let image = NSImage::initWithContentsOfFile(
             NSImage::alloc(),
             &NSString::from_str(&path.to_string_lossy()),
@@ -37,17 +49,18 @@ mod macos {
             return;
         };
         // SAFETY: called on the main thread with a valid, retained NSImage.
-        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+        APPLIED.set(Some(dark));
     }
 
-    pub fn install() {
-        DispatchQueue::main().exec_async(apply);
+    pub fn set_dark(dark: bool) {
+        DispatchQueue::main().exec_async(move || apply(dark));
     }
 }
 
 #[cfg(target_os = "macos")]
 pub fn install() {
-    macos::install();
+    macos::set_dark(false);
 }
 
 #[cfg(not(target_os = "macos"))]

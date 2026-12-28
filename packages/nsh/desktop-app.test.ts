@@ -136,6 +136,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       };
       return {
         call(name, input) {
+          if (name === 'desktop.appIcon') {
+            console.log('dock-appearance:' + input.dark);
+            return null;
+          }
           if (${options?.projectArtwork === true} && name === 'resources.read' && input.source?.kind === 'projectIcon') {
             if (input.source.projectID !== 'proj_1' || input.source.updatedAt !== 43) throw new Error('Wrong usage project icon');
             return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPZkAAAAASUVORK5CYII=';
@@ -1160,6 +1164,7 @@ test("steps", async () => {
       if (!snapshot) throw new Error('Missing draft write trace from the first desktop process');
       writeFileSync(draftFile, decodeURIComponent(snapshot));
     }
+    return result.stdout + result.stderr;
   } finally {
     rmSync(temp, { recursive: true, force: true });
     if (macTestDir) rmSync(macTestDir, { recursive: true, force: true });
@@ -1168,7 +1173,7 @@ test("steps", async () => {
 
 describe('Yuri NSH Desktop PC client', () => {
   test('switches from a saved light palette to the default dark palette in General settings', () => {
-    runDesktopSmoke(`
+    const trace = runDesktopSmoke(`
       const key = 'desktop-appearance-v1.main.desktop-fixture-transport';
       const restored = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
         platform: 'macos', width: 1280, height: 800, network: 'live',
@@ -1184,8 +1189,11 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(restored.viewStyle('id:desktop-app-root').backgroundColor).toBe('#1a1a1aff');
       await restored.press('id:settings-general-theme-mode-system');
       await restored.waitUntil(() => saved().useSystemTheme === true);
+      await restored.setColorScheme('light');
+      await restored.waitUntil(() => restored.viewStyle('id:desktop-app-root').backgroundColor !== '#1a1a1aff');
       expect(saved().lightThemeId).toBe('jetbrains-light');
     `, { platform: 'macos', localConnection: true });
+    expect(trace).toMatch(/dock-appearance:false[\s\S]*dock-appearance:true[\s\S]*dock-appearance:false/);
   }, 30000);
 
   test('outgoing image captions and About controls follow the window palette', () => {

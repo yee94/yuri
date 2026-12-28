@@ -684,7 +684,15 @@ function YuriDesktopShell(props: {
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const winState = useDesktopWindowState();
-  nativeAppearance.desktop?.()?.mount();
+  const appearance = nativeAppearance.desktop?.();
+  appearance?.mount();
+  if (appearance && isDesktopAvailable && platform.os === 'macos') {
+    effect(() => {
+      const owner = focusedWindow()?.id ?? getFocusedDesktopWindowId() ?? 'main';
+      if (owner !== props.windowId) return;
+      void native('desktop.appIcon', { dark: appearance.scheme() === 'dark' }).catch(() => {});
+    });
+  }
   const activeChatKey = computed(() => {
     const chat = desktopState.activeChat();
     return chat ? desktopChatSessionKey(chat) : '';

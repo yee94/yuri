@@ -87,7 +87,7 @@ macOS 和 Windows 正式包复用 Linux 的 `runtimeOnly` 依赖过滤，排除 
 
 桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.11.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
 
-macOS 桌面构建将 `scripts/macos-app.icns`（由 `assets/brand/yuri/yuri-b-icon-dark-1024.png` 生成）打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。打包后的应用由 macOS 渲染图标，避免手动覆盖 `NSApplication.applicationIconImage` 后丢失 Dock 的系统外观。`desktop:dev` 直接运行未打包的宿主时，启动脚本将同一图标复制到 `desktop/target/Resources/icon.icns`，由 `desktop/src/app_icon.rs` 加载。
+macOS 正式版和开发版分别在 `Contents/Resources` 和 `desktop/target/Resources` 放置两套图标。`scripts/macos-app-light.icns` 打包为默认的 `icon.icns`，`scripts/macos-app.icns` 打包为 `icon-dark.icns`，对应仓库 `assets/brand/yuri/yuri-b-icon-{light,dark}-1024.png`。访达和未启动时使用白底图标。运行时，`desktop-application.tsx` 将聚焦工作区的实际浅深色通过 `desktop.appIcon` 同步到 Dock。切回浅色时，正式版恢复 `Info.plist` 声明的默认图标，开发版直接加载白底资源。
 
 Windows 构建使用 Windows SDK 的 `rc.exe`（可通过 `RC` 指定路径）将 `scripts/windows-installer.ico` 嵌入主程序，图标组编号为 `1`，供资源管理器、窗口和托盘读取。打包时同一文件复制到 `nsh/icon.ico`，供系统通知使用。
 

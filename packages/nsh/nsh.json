@@ -153,6 +153,7 @@
       "desktop.getInstalledApps",
       "desktop.dictationCursor",
       "desktop.githubStar",
+      "desktop.appIcon",
       "desktop.saveFile",
       "desktop.downloadFile",
       "desktop.viewExport.capabilities",

@@ -58,7 +58,8 @@ if (process.platform === 'darwin') {
   // app_icon.rs looks for ../Resources/icon.icns relative to the host executable.
   const resources = path.resolve(path.dirname(hostBin), '..', 'Resources');
   mkdirSync(resources, { recursive: true });
-  copyFileSync(new URL('./macos-app.icns', import.meta.url), path.join(resources, 'icon.icns'));
+  copyFileSync(new URL('./macos-app-light.icns', import.meta.url), path.join(resources, 'icon.icns'));
+  copyFileSync(new URL('./macos-app.icns', import.meta.url), path.join(resources, 'icon-dark.icns'));
 }
 
 const devServer = spawn(nshBin, ['dev', 'App.tsx', '--server-only', '--release', '--host', '127.0.0.1', '--port', port], {
