@@ -1964,6 +1964,135 @@ export function resolveChatAmbientElementDimensions(
   return { width, height };
 }
 
+function parsePercentOrigin(
+  origin: string | undefined,
+  width: number,
+  height: number,
+): readonly [number, number] {
+  if (!origin) return [width / 2, height / 2];
+  const parts = origin.trim().split(/\s+/);
+  if (parts.length !== 2) return [width / 2, height / 2];
+  const parseAxis = (raw: string, size: number): number => {
+    if (!raw.endsWith('%')) return size / 2;
+    const pct = Number.parseFloat(raw);
+    return Number.isFinite(pct) ? (pct / 100) * size : size / 2;
+  };
+  return [parseAxis(parts[0]!, width), parseAxis(parts[1]!, height)];
+}
+
+function transformRectByKeyframe(
+  rect: Readonly<{ minX: number; maxX: number; minY: number; maxY: number }>,
+  kf: ChatAmbientMotionKeyframe,
+  ox: number,
+  oy: number,
+): { minX: number; maxX: number; minY: number; maxY: number } {
+  const rad = ((kf.rotate ?? 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const sx = kf.scaleX ?? kf.scale ?? 1;
+  const sy = kf.scaleY ?? kf.scale ?? 1;
+  const tx = kf.translateX ?? 0;
+  const ty = kf.translateY ?? 0;
+  const corners = [
+    [rect.minX, rect.minY],
+    [rect.maxX, rect.minY],
+    [rect.minX, rect.maxY],
+    [rect.maxX, rect.maxY],
+  ] as const;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of corners) {
+    const dx = (x - ox) * sx;
+    const dy = (y - oy) * sy;
+    const rx = ox + dx * cos - dy * sin + tx;
+    const ry = oy + dx * sin + dy * cos + ty;
+    if (rx < minX) minX = rx;
+    if (rx > maxX) maxX = rx;
+    if (ry < minY) minY = ry;
+    if (ry > maxY) maxY = ry;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+/**
+ * Compute symmetric safe bleed padding `(x, y)` around an anchored scene
+ * element's `(width, height)` artwork box so Android `ViewGroup` clipping and
+ * HWUI alpha-layer bounds never crop any frame of `rigMotion` or child `part`
+ * transforms (while keeping the underlying SVG rasterization size unchanged).
+ */
+export function resolveChatAmbientMotionPadding(
+  element: ChatAmbientSceneElement,
+  width: number,
+  height: number,
+): Readonly<{ x: number; y: number }> {
+  if (element.anchor === 'fill' || width <= 0 || height <= 0) {
+    return { x: 0, y: 0 };
+  }
+  const baseRect = { minX: 0, maxX: width, minY: 0, maxY: height };
+  const rigKeyframes: readonly ChatAmbientMotionKeyframe[] = element.rigMotion
+    ? [{}, ...element.rigMotion.idle.keyframes, ...element.rigMotion.loading.keyframes]
+    : [{}];
+  const [rigOx, rigOy] = parsePercentOrigin(element.rigMotion?.transformOrigin, width, height);
+
+  let maxOverX = 0;
+  let maxOverY = 0;
+
+  for (const part of element.parts) {
+    const partKeyframes: readonly ChatAmbientMotionKeyframe[] =
+      part.idle || part.loading
+        ? [{}, ...(part.idle?.keyframes ?? []), ...(part.loading?.keyframes ?? [])]
+        : [{}];
+    const [partOx, partOy] = parsePercentOrigin(part.transformOrigin, width, height);
+    for (const pk of partKeyframes) {
+      const afterPart = transformRectByKeyframe(baseRect, pk, partOx, partOy);
+      for (const rk of rigKeyframes) {
+        const afterRig = transformRectByKeyframe(afterPart, rk, rigOx, rigOy);
+        maxOverX = Math.max(maxOverX, -afterRig.minX, afterRig.maxX - width);
+        maxOverY = Math.max(maxOverY, -afterRig.minY, afterRig.maxY - height);
+      }
+    }
+  }
+
+  return {
+    x: maxOverX > 0 ? Math.ceil(maxOverX + 2) : 0,
+    y: maxOverY > 0 ? Math.ceil(maxOverY + 2) : 0,
+  };
+}
+
+/**
+ * Remap a percentage `transformOrigin` authored in the `(width, height)` artwork
+ * box into the padded `(width + 2 * padX, height + 2 * padY)` container space so
+ * articulated hinges (whale fluke/fin, telescope axle, wind-chime cord, bamboo
+ * roots) stay pixel-locked.
+ */
+export function remapChatAmbientTransformOrigin(
+  origin: string | undefined,
+  width: number,
+  height: number,
+  padX: number,
+  padY: number,
+): string | undefined {
+  if (!origin || (padX === 0 && padY === 0)) return origin;
+  const parts = origin.trim().split(/\s+/);
+  if (parts.length !== 2) return origin;
+  const parsePct = (raw: string): number | null => {
+    if (!raw.endsWith('%')) return null;
+    const value = Number.parseFloat(raw);
+    return Number.isFinite(value) ? value / 100 : null;
+  };
+  const px = parsePct(parts[0]!);
+  const py = parsePct(parts[1]!);
+  if (px === null || py === null) return origin;
+  const totalW = width + padX * 2;
+  const totalH = height + padY * 2;
+  if (totalW <= 0 || totalH <= 0) return origin;
+  const nextX = ((padX + width * px) / totalW) * 100;
+  const nextY = ((padY + height * py) / totalH) * 100;
+  return `${Number(nextX.toFixed(2))}% ${Number(nextY.toFixed(2))}%`;
+}
+
 /**
  * Build raw SVG string for any `bead:<name>`, `light:<name>`, or `glint:<name>` key.
  */

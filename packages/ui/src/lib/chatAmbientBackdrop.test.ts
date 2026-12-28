@@ -7,8 +7,10 @@ import {
   chatAmbientBackdropSeedFromKey,
   isChatAmbientBackdropId,
   pickChatAmbientBackdropId,
+  remapChatAmbientTransformOrigin,
   resolveChatAmbientBackdropPresentation,
   resolveChatAmbientElementDimensions,
+  resolveChatAmbientMotionPadding,
   scoreChatAmbientBackdrops,
   shouldRealignChatAmbientBackdropForModel,
 } from './chatAmbientBackdrop';
@@ -318,6 +320,124 @@ describe('chatAmbientBackdrop', () => {
     expect(tubeCoords.size).toBeGreaterThan(60);
     for (const coord of tubeCoords) {
       expect(standCoords.has(coord)).toBe(false);
+    }
+  });
+
+  it('computes motion padding that encloses every idle/loading transform across all 6 scenes and preserves remapped hinge pivots', () => {
+    const viewports = [
+      { width: 320, height: 640, mobile: true },
+      { width: 360, height: 780, mobile: true },
+      { width: 390, height: 844, mobile: true },
+      { width: 820, height: 1180, mobile: false },
+      { width: 1280, height: 820, mobile: false },
+    ] as const;
+
+    const parseOrigin = (origin: string | undefined, w: number, h: number): [number, number] => {
+      if (!origin) return [w / 2, h / 2];
+      const [sx, sy] = origin.trim().split(/\s+/);
+      return [(parseFloat(sx!) / 100) * w, (parseFloat(sy!) / 100) * h];
+    };
+
+    const transformCorners = (
+      rect: { minX: number; maxX: number; minY: number; maxY: number },
+      kf: { translateX?: number; translateY?: number; rotate?: number; scale?: number; scaleX?: number; scaleY?: number },
+      ox: number,
+      oy: number,
+    ) => {
+      const rad = ((kf.rotate ?? 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const sx = kf.scaleX ?? kf.scale ?? 1;
+      const sy = kf.scaleY ?? kf.scale ?? 1;
+      const tx = kf.translateX ?? 0;
+      const ty = kf.translateY ?? 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const [x, y] of [
+        [rect.minX, rect.minY],
+        [rect.maxX, rect.minY],
+        [rect.minX, rect.maxY],
+        [rect.maxX, rect.maxY],
+      ]) {
+        const dx = (x - ox) * sx;
+        const dy = (y - oy) * sy;
+        const rx = ox + dx * cos - dy * sin + tx;
+        const ry = oy + dx * sin + dy * cos + ty;
+        minX = Math.min(minX, rx);
+        maxX = Math.max(maxX, rx);
+        minY = Math.min(minY, ry);
+        maxY = Math.max(maxY, ry);
+      }
+      return { minX, maxX, minY, maxY };
+    };
+
+    for (const id of CHAT_AMBIENT_BACKDROP_IDS) {
+      const profile = CHAT_AMBIENT_BACKDROP_PROFILES[id];
+      for (const el of profile.elements) {
+        if (el.anchor === 'fill' || !el.size) {
+          expect(resolveChatAmbientMotionPadding(el, 390, 844)).toEqual({ x: 0, y: 0 });
+          continue;
+        }
+        for (const vp of viewports) {
+          const { width, height } = resolveChatAmbientElementDimensions(el.size, vp.width, vp.height, vp.mobile);
+          const pad = resolveChatAmbientMotionPadding(el, width, height);
+          const totalW = width + pad.x * 2;
+          const totalH = height + pad.y * 2;
+
+          // Verify remapped transformOrigin keeps the exact pixel pivot inside the padded container.
+          if (el.rigMotion?.transformOrigin) {
+            const [origX, origY] = parseOrigin(el.rigMotion.transformOrigin, width, height);
+            const remapped = remapChatAmbientTransformOrigin(el.rigMotion.transformOrigin, width, height, pad.x, pad.y);
+            const [newX, newY] = parseOrigin(remapped, totalW, totalH);
+            expect(Math.abs(newX - (pad.x + origX))).toBeLessThan(0.15);
+            expect(Math.abs(newY - (pad.y + origY))).toBeLessThan(0.15);
+          }
+
+          const rigFrames = el.rigMotion
+            ? [{}, ...el.rigMotion.idle.keyframes, ...el.rigMotion.loading.keyframes]
+            : [{}];
+          const [rox, roy] = parseOrigin(
+            remapChatAmbientTransformOrigin(el.rigMotion?.transformOrigin, width, height, pad.x, pad.y),
+            totalW,
+            totalH,
+          );
+          const artInPadded = { minX: pad.x, maxX: pad.x + width, minY: pad.y, maxY: pad.y + height };
+
+          for (const part of el.parts) {
+            const remappedPartOrigin = remapChatAmbientTransformOrigin(
+              part.transformOrigin,
+              width,
+              height,
+              pad.x,
+              pad.y,
+            );
+            if (part.transformOrigin) {
+              const [origX, origY] = parseOrigin(part.transformOrigin, width, height);
+              const [newX, newY] = parseOrigin(remappedPartOrigin, totalW, totalH);
+              expect(Math.abs(newX - (pad.x + origX))).toBeLessThan(0.15);
+              expect(Math.abs(newY - (pad.y + origY))).toBeLessThan(0.15);
+            }
+
+            const [pox, poy] = parseOrigin(remappedPartOrigin, totalW, totalH);
+            const partFrames =
+              part.idle || part.loading
+                ? [{}, ...(part.idle?.keyframes ?? []), ...(part.loading?.keyframes ?? [])]
+                : [{}];
+            for (const pk of partFrames) {
+              const afterPart = transformCorners(artInPadded, pk, pox, poy);
+              for (const rk of rigFrames) {
+                const afterRig = transformCorners(afterPart, rk, rox, roy);
+                expect(afterRig.minX).toBeGreaterThanOrEqual(0);
+                expect(afterRig.maxX).toBeLessThanOrEqual(totalW);
+                expect(afterRig.minY).toBeGreaterThanOrEqual(0);
+                expect(afterRig.maxY).toBeLessThanOrEqual(totalH);
+              }
+            }
+          }
+        }
+      }
     }
   });
 });

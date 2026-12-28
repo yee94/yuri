@@ -31,6 +31,9 @@ const DEFAULT_MOBILE_HEIGHT = 102;
 const DEFAULT_DESKTOP_WIDTH = 126;
 const DEFAULT_DESKTOP_HEIGHT = 92;
 const DEFAULT_OPACITY = 0.88;
+// Symmetric motion bleed keeps entrance/float/tilt transforms inside Android ViewGroup
+// and HWUI alpha-layer bounds while leaving the component's outer layout box unchanged.
+const WELCOME_MOTION_BLEED = 10;
 
 function resolveWelcomeGreetingPalette(): WelcomeGreetingArtworkPalette {
   if (platform.desktop) {
@@ -211,8 +214,8 @@ export function WelcomeHeroArtwork(props: {
     const size = Math.max(10, Math.round(r * 2.6 * scaleX));
     return {
       position: 'absolute',
-      left: Math.round(cx * scaleX - size / 2),
-      top: Math.round(cy * scaleY - size / 2),
+      left: WELCOME_MOTION_BLEED + Math.round(cx * scaleX - size / 2),
+      top: WELCOME_MOTION_BLEED + Math.round(cy * scaleY - size / 2),
       width: size,
       height: size,
       pointerEvents: 'none',
@@ -229,7 +232,6 @@ export function WelcomeHeroArtwork(props: {
           style={{
             width: width(),
             height: height(),
-            opacity: baseOpacity(),
             position: 'relative',
             pointerEvents: 'none',
             ...props.style,
@@ -238,45 +240,61 @@ export function WelcomeHeroArtwork(props: {
           <View
             accessible={false}
             style={{
-              width: width(),
-              height: height(),
-              position: 'relative',
+              position: 'absolute',
+              left: -WELCOME_MOTION_BLEED,
+              top: -WELCOME_MOTION_BLEED,
+              width: width() + WELCOME_MOTION_BLEED * 2,
+              height: height() + WELCOME_MOTION_BLEED * 2,
+              opacity: baseOpacity(),
               pointerEvents: 'none',
-              ...(motionEnabled() ? entranceMotion.style : {}),
             }}
           >
             <View
               accessible={false}
               style={{
-                width: width(),
-                height: height(),
+                width: '100%',
+                height: '100%',
                 position: 'relative',
                 pointerEvents: 'none',
-                ...(motionEnabled() ? floatMotion.style : {}),
+                ...(motionEnabled() ? entranceMotion.style : {}),
               }}
             >
-              <Image
-                testID={props.testID ?? 'welcome-hero-default-artwork'}
+              <View
                 accessible={false}
-                fadeDuration={0}
-                src={src()}
                 style={{
-                  width: width(),
-                  height: height(),
+                  width: '100%',
+                  height: '100%',
+                  position: 'relative',
                   pointerEvents: 'none',
+                  ...(motionEnabled() ? floatMotion.style : {}),
                 }}
-              />
-              <If when={motionEnabled()}>
-                <View accessible={false} style={twinkleStyle()}>
-                  <Image
-                    testID="welcome-hero-default-sparkle"
-                    accessible={false}
-                    fadeDuration={0}
-                    src={sparkleSrc()}
-                    style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
-                  />
-                </View>
-              </If>
+              >
+                <Image
+                  testID={props.testID ?? 'welcome-hero-default-artwork'}
+                  accessible={false}
+                  fadeDuration={0}
+                  src={src()}
+                  style={{
+                    position: 'absolute',
+                    left: WELCOME_MOTION_BLEED,
+                    top: WELCOME_MOTION_BLEED,
+                    width: width(),
+                    height: height(),
+                    pointerEvents: 'none',
+                  }}
+                />
+                <If when={motionEnabled()}>
+                  <View accessible={false} style={twinkleStyle()}>
+                    <Image
+                      testID="welcome-hero-default-sparkle"
+                      accessible={false}
+                      fadeDuration={0}
+                      src={sparkleSrc()}
+                      style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
+                    />
+                  </View>
+                </If>
+              </View>
             </View>
           </View>
         </View>

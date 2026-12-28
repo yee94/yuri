@@ -1,4 +1,4 @@
-import { platform, signal, Storage, untracked } from 'nsh';
+import { signal, Storage, untracked } from 'nsh';
 import { getBuiltInChromeDecorations } from '../ui/src/lib/gui-plugins/builtin-christmas-skin';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
 import {
@@ -247,8 +247,6 @@ function resolveThemeChrome(
   }
   if (entry?.decorations.length) {
     for (const item of entry.decorations) {
-      // The desktop ambient preference now owns this effect, including on Hosts that still list the npm plugin.
-      if (platform?.desktop && item.pluginId === 'yuri-fluid-glow' && item.id === 'glow') continue;
       if (matchesThemeIds(item.whenThemeIds, themeId)) combined.push(item);
     }
   }

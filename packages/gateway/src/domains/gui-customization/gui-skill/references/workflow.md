@@ -50,7 +50,7 @@ Keep CSS/SVG as strings and Dock PNGs as data URLs in this file. Window DOM APIs
 
 ### Install a published GUI plugin
 
-Add the npm package to `plugins` in the connected OpenCode V2 service's global `opencode.jsonc`, then reload plugins in Yuri's plugin settings. The example below applies to older Yuri Native desktop versions that support WGSL decorations but do not include Fluid Glow. Current Native desktop versions include Fluid Glow under the Chat Ambient Backdrop setting. [Package and options](https://www.npmjs.com/package/yuri-fluid-glow)
+Add the npm package to `plugins` in the connected OpenCode V2 service's global `opencode.jsonc`, then reload plugins in Yuri's plugin settings. Fluid Glow adds an optional WGSL backdrop to Yuri Native desktop. To turn off only the glow, remove its entry or set `intensity` to `0` and reload. [Package and options](https://www.npmjs.com/package/yuri-fluid-glow)
 
 ```jsonc
 {

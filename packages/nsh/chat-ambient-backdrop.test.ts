@@ -124,6 +124,18 @@ function loadBackdropComponent(options?: {
       windowSize: () => viewport,
     },
     '../ui/src/lib/chatAmbientBackdrop': backdropModel,
+    './appearance': {
+      nativeAppearance: {
+        desktop: desktop
+          ? () => ({
+              current: () =>
+                desktopPref === null
+                  ? null
+                  : { chatAmbientBackdropEnabled: desktopPref },
+            })
+          : undefined,
+      },
+    },
     './appearance-colors': {
       colorScheme: () => (dark ? 'dark' : 'light'),
     },
@@ -152,7 +164,6 @@ function loadBackdropComponent(options?: {
         ),
     },
     './desktop-chrome-slot': {
-      desktopChatAmbientBackdropEnabled: () => desktopPref !== null && desktopPref !== false,
       replacesChatAmbientBackdrop: () => activeSlots.has('window.backdrop') || activeSlots.has('workspace.backdrop'),
     },
     './desktop-theme': {
@@ -832,5 +843,65 @@ describe('ChatAmbientBackdrop', () => {
     // Hidden retained chats unmount ChatAmbientBackdrop so IOSurface leases are released while off-screen.
     const desktopChat = readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8');
     expect(desktopChat).toContain('session && !assistantSurface() && !contextPanel() && viewActive()');
+  });
+
+  it('pads animated mobile scene elements so Android ViewGroup/alpha layers never clip translated or rotated artworks', () => {
+    for (const sceneId of backdropModel.CHAT_AMBIENT_BACKDROP_IDS) {
+      let sessionKey = `ses_clip_${sceneId}_0`;
+      for (let i = 0; i < 120; i += 1) {
+        const candidate = `ses_clip_${sceneId}_${i}`;
+        if (
+          backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey(candidate)) === sceneId
+        ) {
+          sessionKey = candidate;
+          break;
+        }
+      }
+
+      const rt = loadBackdropComponent({
+        desktop: false,
+        os: 'android',
+        dark: true,
+        viewport: { width: 390, height: 844 },
+        insets: { top: 40, bottom: 24, left: 0, right: 0 },
+      });
+      const nodes = collectNodes(
+        rt.ChatAmbientBackdrop({
+          sessionKey: () => sessionKey,
+          loading: () => true,
+          active: () => true,
+        }),
+      );
+
+      const stageW = 390;
+      const stageH = 844 - (40 + 44) - (24 + 52);
+      const profile = backdropModel.CHAT_AMBIENT_BACKDROP_PROFILES[sceneId];
+      for (const el of profile.elements.filter(item => item.mobileVisible && item.anchor !== 'fill' && item.size)) {
+        const dims = backdropModel.resolveChatAmbientElementDimensions(el.size!, stageW, stageH, true);
+        const pad = backdropModel.resolveChatAmbientMotionPadding(el, dims.width, dims.height);
+        const elNode = nodes.find(n => n.props.testID === `chat-ambient-el-${el.id}`);
+        expect(elNode).toBeDefined();
+        const elStyle = elNode?.props.style as Record<string, unknown>;
+
+        if (el.anchor === 'top-center' || el.anchor === 'bottom-center') {
+          expect(elStyle.height).toBe(dims.height + pad.y * 2);
+        } else {
+          expect(elStyle.width).toBe(dims.width + pad.x * 2);
+          expect(elStyle.height).toBe(dims.height + pad.y * 2);
+        }
+
+        // Underlying SVG Image stays at its exact unpadded rasterization size, offset by (pad.x, pad.y).
+        const firstPart = el.parts[0]!;
+        const partNode = nodes.find(n => n.props.testID === `chat-ambient-part-${el.id}-${firstPart.id}`);
+        const imgNode = partNode ? collectNodes(partNode.children).find(n => n.type === 'Image') : undefined;
+        const imgStyle = imgNode?.props.style as Record<string, unknown>;
+        if (pad.x > 0 || pad.y > 0) {
+          expect(imgStyle.left).toBe(pad.x);
+          expect(imgStyle.top).toBe(pad.y);
+          expect(imgStyle.width).toBe(dims.width);
+          expect(imgStyle.height).toBe(dims.height);
+        }
+      }
+    }
   });
 });

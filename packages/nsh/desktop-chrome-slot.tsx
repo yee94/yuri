@@ -31,7 +31,6 @@ import type {
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
-import { BUILTIN_FLUID_GLOW } from './builtin-fluid-glow';
 import { activeChromeHeaderScrim, activeChromeSlot } from './chrome-decorations-catalog';
 import { desktopPalette } from './desktop-theme';
 
@@ -66,29 +65,9 @@ function activeWindowChromeScope(): {
   return { hostID, themeId, activeTheme };
 }
 
-export function desktopChatAmbientBackdropEnabled(): boolean {
-  const desktop = nativeAppearance.desktop?.();
-  if (!desktop) return true;
-  const current = desktop.current();
-  return !!current && current.chatAmbientBackdropEnabled !== false;
-}
-
-function windowBackdrop(scope: ReturnType<typeof activeWindowChromeScope>): GuiChromeSlotSpec | undefined {
-  const { hostID, themeId, activeTheme } = scope;
-  const slot = activeChromeSlot(hostID, themeId, 'window.backdrop', activeTheme);
-  if (slot || !platform?.desktop || !desktopChatAmbientBackdropEnabled()) return slot;
-  const workspace = activeChromeSlot(hostID, themeId, 'workspace.backdrop', activeTheme);
-  return !workspace || workspace.overlay ? BUILTIN_FLUID_GLOW : undefined;
-}
-
-function resolveChromeSlot(slot: GuiChromeSlotId): GuiChromeSlotSpec | undefined {
-  const scope = activeWindowChromeScope();
-  if (slot === 'window.backdrop') return windowBackdrop(scope);
-  return activeChromeSlot(scope.hostID, scope.themeId, slot, scope.activeTheme);
-}
-
 export function hasActiveChromeSlot(slot: GuiChromeSlotId): boolean {
-  return resolveChromeSlot(slot) !== undefined;
+  const { hostID, themeId, activeTheme } = activeWindowChromeScope();
+  return activeChromeSlot(hostID, themeId, slot, activeTheme) !== undefined;
 }
 
 export function replacesChatAmbientBackdrop(): boolean {
@@ -101,9 +80,8 @@ export function replacesChatAmbientBackdrop(): boolean {
 }
 
 export function activeChromeHeaderScrimMode(): GuiChromeHeaderScrimMode | undefined {
-  const scope = activeWindowChromeScope();
-  return activeChromeHeaderScrim(scope.hostID, scope.themeId, scope.activeTheme)
-    ?? (windowBackdrop(scope) === BUILTIN_FLUID_GLOW ? 'none' : undefined);
+  const { hostID, themeId, activeTheme } = activeWindowChromeScope();
+  return activeChromeHeaderScrim(hostID, themeId, activeTheme);
 }
 
 function resolveColorVariant(
@@ -221,15 +199,80 @@ function resolveDim(value: GuiChromeDimension | undefined, scale: number): numbe
   return undefined;
 }
 
-function buildAnchorStyle(layer: GuiChromeLayer, scale: number): ViewStyle {
+function resolveLayerBurstPadding(
+  layer: GuiChromeLayer,
+  width: number | `${number}%` | undefined,
+  height: number | `${number}%` | undefined,
+  isTiled: boolean,
+): Readonly<{ x: number; y: number }> {
+  const anchor = layer.anchor ?? 'top-left';
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    width <= 0 ||
+    height <= 0 ||
+    anchor === 'fill' ||
+    anchor === 'inline' ||
+    isTiled ||
+    layer.shader
+  ) {
+    return { x: 0, y: 0 };
+  }
+  const specs: GuiChromeMotionSpec[] = [];
+  if (layer.triggerMotion) specs.push(layer.triggerMotion);
+  if (layer.onPress?.type === 'playMotion' && layer.onPress.selfMotion) {
+    specs.push(layer.onPress.selfMotion);
+  }
+  if (specs.length === 0) return { x: 0, y: 0 };
+
+  const ox = width / 2;
+  const oy = height / 2;
+  const corners = [
+    [0, 0],
+    [width, 0],
+    [0, height],
+    [width, height],
+  ] as const;
+  let maxOverX = 0;
+  let maxOverY = 0;
+
+  for (const spec of specs) {
+    for (const kf of spec.keyframes) {
+      const rad = ((kf.rotate ?? 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const sx = kf.scale ?? 1;
+      const sy = kf.scale ?? 1;
+      const tx = kf.translateX ?? 0;
+      const ty = kf.translateY ?? 0;
+      for (const [cx, cy] of corners) {
+        const dx = (cx - ox) * sx;
+        const dy = (cy - oy) * sy;
+        const rx = ox + dx * cos - dy * sin + tx;
+        const ry = oy + dx * sin + dy * cos + ty;
+        maxOverX = Math.max(maxOverX, -rx, rx - width);
+        maxOverY = Math.max(maxOverY, -ry, ry - height);
+      }
+    }
+  }
+
+  return {
+    x: maxOverX > 0 ? Math.ceil(maxOverX + 2) : 0,
+    y: maxOverY > 0 ? Math.ceil(maxOverY + 2) : 0,
+  };
+}
+
+function buildAnchorStyle(layer: GuiChromeLayer, scale: number, padX = 0, padY = 0): ViewStyle {
   const anchor = layer.anchor ?? 'top-left';
   const w = resolveDim(layer.width, scale);
   const h = resolveDim(layer.height, scale);
   const x = resolveDim(layer.x, scale);
   const y = resolveDim(layer.y, scale);
+  const paddedW = typeof w === 'number' && padX > 0 ? w + padX * 2 : w;
+  const paddedH = typeof h === 'number' && padY > 0 ? h + padY * 2 : h;
   const sizeStyle: ViewStyle = {
-    ...(w !== undefined ? { width: w } : {}),
-    ...(h !== undefined ? { height: h } : {}),
+    ...(paddedW !== undefined ? { width: paddedW } : {}),
+    ...(paddedH !== undefined ? { height: paddedH } : {}),
     ...(layer.zIndex !== undefined ? { zIndex: layer.zIndex } : {}),
   };
   if (anchor === 'inline') {
@@ -248,22 +291,41 @@ function buildAnchorStyle(layer: GuiChromeLayer, scale: number): ViewStyle {
       ...sizeStyle,
     };
   }
+  const offsetAxis = (
+    raw: number | `${number}%` | undefined,
+    pad: number,
+    marginKey: 'marginLeft' | 'marginRight' | 'marginTop' | 'marginBottom',
+  ): { value: number | `${number}%`; margin?: ViewStyle } => {
+    if (pad <= 0) return { value: raw ?? 0 };
+    if (typeof raw === 'string') return { value: raw, margin: { [marginKey]: -pad } };
+    return { value: (raw ?? 0) - pad };
+  };
   if (anchor === 'top-right') {
-    return { position: 'absolute', right: x ?? 0, top: y ?? 0, ...sizeStyle };
+    const ox = offsetAxis(x, padX, 'marginRight');
+    const oy = offsetAxis(y, padY, 'marginTop');
+    return { position: 'absolute', right: ox.value, top: oy.value, ...ox.margin, ...oy.margin, ...sizeStyle };
   }
   if (anchor === 'bottom-left') {
-    return { position: 'absolute', left: x ?? 0, bottom: y ?? 0, ...sizeStyle };
+    const ox = offsetAxis(x, padX, 'marginLeft');
+    const oy = offsetAxis(y, padY, 'marginBottom');
+    return { position: 'absolute', left: ox.value, bottom: oy.value, ...ox.margin, ...oy.margin, ...sizeStyle };
   }
   if (anchor === 'bottom-right') {
-    return { position: 'absolute', right: x ?? 0, bottom: y ?? 0, ...sizeStyle };
+    const ox = offsetAxis(x, padX, 'marginRight');
+    const oy = offsetAxis(y, padY, 'marginBottom');
+    return { position: 'absolute', right: ox.value, bottom: oy.value, ...ox.margin, ...oy.margin, ...sizeStyle };
   }
   if (anchor === 'top-center') {
-    return { position: 'absolute', left: 0, right: 0, top: y ?? 0, alignItems: 'center', ...sizeStyle };
+    const oy = offsetAxis(y, padY, 'marginTop');
+    return { position: 'absolute', left: 0, right: 0, top: oy.value, alignItems: 'center', ...oy.margin, ...sizeStyle };
   }
   if (anchor === 'bottom-center') {
-    return { position: 'absolute', left: 0, right: 0, bottom: y ?? 0, alignItems: 'center', ...sizeStyle };
+    const oy = offsetAxis(y, padY, 'marginBottom');
+    return { position: 'absolute', left: 0, right: 0, bottom: oy.value, alignItems: 'center', ...oy.margin, ...sizeStyle };
   }
-  return { position: 'absolute', left: x ?? 0, top: y ?? 0, ...sizeStyle };
+  const ox = offsetAxis(x, padX, 'marginLeft');
+  const oy = offsetAxis(y, padY, 'marginTop');
+  return { position: 'absolute', left: ox.value, top: oy.value, ...ox.margin, ...oy.margin, ...sizeStyle };
 }
 
 function scaleKeyframesOpacity(spec: GuiChromeMotionSpec, factor: number): GuiChromeMotionSpec {
@@ -497,8 +559,11 @@ function ChromeSlotLayerView(props: {
   const maskImg = memo(() => (supportsMaskImage() ? resolveGradientVariant(layer.mask, activeChromeDark()) : undefined));
   const w = resolveDim(layer.width, props.scale);
   const h = resolveDim(layer.height, props.scale);
-  const anchorStyle = buildAnchorStyle(layer, props.scale);
   const isTiled = layer.fit === 'tile' && !!layer.asset;
+  const burstPad = resolveLayerBurstPadding(layer, w, h, isTiled);
+  const hasBurstPad = burstPad.x > 0 || burstPad.y > 0;
+  const isCenteredAnchor = layer.anchor === 'top-center' || layer.anchor === 'bottom-center';
+  const anchorStyle = buildAnchorStyle(layer, props.scale, burstPad.x, burstPad.y);
   const tileW = Math.max(16, Math.round((layer.tileWidth ?? DEFAULT_TILE_SIZE) * props.scale));
   const tileH = Math.max(16, Math.round((layer.tileHeight ?? DEFAULT_TILE_SIZE) * props.scale));
   const tileLayout = isTiled
@@ -544,6 +609,11 @@ function ChromeSlotLayerView(props: {
     return {
       ...(innerW !== undefined ? { width: innerW } : fillsBox ? { width: '100%' } : {}),
       ...(innerH !== undefined ? { height: innerH } : fillsBox ? { height: '100%' } : {}),
+      ...(hasBurstPad
+        ? isCenteredAnchor
+          ? { marginTop: burstPad.y }
+          : { position: 'absolute', left: burstPad.x, top: burstPad.y }
+        : {}),
       ...(isTiled || layer.shader ? { position: 'relative', overflow: 'hidden' } : {}),
       ...(bg ? { backgroundColor: bg } : {}),
       ...(grad ? { backgroundImage: grad } : {}),
@@ -759,7 +829,10 @@ export function DesktopChromeSlot(props: {
 }) {
   const active = props.active ?? (() => true);
   const scale = () => props.scale ?? (props.compact ? 0.78 : 1);
-  const spec = memo(() => resolveChromeSlot(props.slot));
+  const spec = memo(() => {
+    const { hostID, themeId, activeTheme } = activeWindowChromeScope();
+    return activeChromeSlot(hostID, themeId, props.slot, activeTheme);
+  });
   const latchedSpec = props.lazy ? signal<GuiChromeSlotSpec | null>(null) : null;
   if (latchedSpec) {
     effect(() => {

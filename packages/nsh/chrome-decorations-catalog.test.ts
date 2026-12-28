@@ -12,7 +12,6 @@ import { getThemeById } from '../ui/src/lib/theme/themes';
 import type { Theme } from '../ui/src/types/theme';
 import type { RuntimeScope } from './runtime-scope';
 import { sameRuntimeScope } from './runtime-scope';
-import { BUILTIN_FLUID_GLOW } from './builtin-fluid-glow';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -57,8 +56,6 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
   let appLifecycle: 'active' | 'inactive' | 'background' = options.lifecycleState ?? 'active';
   let activeThemeId = options.themeId ?? 'christmas-dark';
   let activeTheme: Theme | undefined = options.activeTheme;
-  let ambientEnabled = false;
-  const os = options.os ?? 'macos';
 
   const makeSignal = <T,>(initial: T) => {
     let val = initial;
@@ -105,7 +102,7 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     Shader: 'Shader',
     shadersAvailable: () => true,
     lifecycle: () => appLifecycle,
-    platform: { os, desktop: os === 'macos' || os === 'windows' },
+    platform: { os: options.os ?? 'macos' },
     reduceMotion: () => reduced,
     View: 'View',
     windowSize: () => ({ width: 500, height: 400 }),
@@ -118,14 +115,12 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     '../ui/src/contexts/theme-validation': { isValidTheme },
     './runtime-scope': { sameRuntimeScope },
     './appearance-colors': { colorScheme: () => 'dark' },
-    './builtin-fluid-glow': { BUILTIN_FLUID_GLOW },
     './assets/brand/yuri-b-mark-black.svg': { default: 'builtin-mark-black' },
     './assets/brand/yuri-b-mark-white.svg': { default: 'builtin-mark-white' },
     './assets/brand/yuri-wordmark-black.svg': { default: { src: 'builtin-wordmark-black', size: { width: 100, height: 40 } } },
     './assets/brand/yuri-wordmark-white.svg': { default: { src: 'builtin-wordmark-white', size: { width: 100, height: 40 } } },
     './appearance': {
       nativeAppearance: {
-        desktop: () => ({ current: () => ({ chatAmbientBackdropEnabled: ambientEnabled }), scheme: () => 'dark' }),
         current: () => ({
           sourceHost: { hostID: options.hostID ?? 'local' },
           themeIDs: { dark: activeThemeId, light: activeThemeId },
@@ -189,42 +184,11 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     setActiveTheme: (theme: Theme | undefined) => { activeTheme = theme; },
     setLifecycle: (next: 'active' | 'inactive' | 'background') => { appLifecycle = next; },
     setReduced: (next: boolean) => { reduced = next; },
-    setAmbientEnabled: (next: boolean) => { ambientEnabled = next; },
     runEffects: () => { for (const fn of effects) fn(); },
   };
 }
 
 describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
-  it('links the built-in desktop glow and titlebar to the ambient switch without drawing an installed copy', () => {
-    const { catalog, slotMod, setAmbientEnabled } = loadChromeSlotRuntime({ themeId: 'cursor-dark' });
-    const scope: RuntimeScope = { hostID: 'local', lease: 'lease-glow' };
-    const makeDecoration = (pluginId: string, slot: 'window.backdrop' | 'workspace.backdrop') => readGuiChromeDecorations([{
-      id: 'glow', pluginId, chrome: { headerScrim: 'subtle' },
-      slots: { [slot]: { layers: [{ id: 'external', fill: 'background' }] } },
-    }]);
-    const legacy = makeDecoration('yuri-fluid-glow', 'window.backdrop');
-    catalog.setChromeDecorationsCatalog(scope, () => scope, legacy);
-    const nodes = () => collectNodes(slotMod.DesktopChromeSlot({ slot: 'window.backdrop' }));
-    setAmbientEnabled(true);
-    expect(nodes().filter(node => node.type === 'Shader').map(node => node.props.source)).toEqual([
-      BUILTIN_FLUID_GLOW.layers[0].shader?.wgsl,
-    ]);
-    expect(slotMod.activeChromeHeaderScrimMode()).toBe('none');
-    expect(slotMod.replacesChatAmbientBackdrop()).toBe(false);
-    setAmbientEnabled(false);
-    expect(nodes()).toHaveLength(0);
-    expect(slotMod.activeChromeHeaderScrimMode()).toBeUndefined();
-    setAmbientEnabled(true);
-    catalog.setChromeDecorationsCatalog(scope, () => scope, makeDecoration('custom', 'workspace.backdrop'));
-    expect(nodes()).toHaveLength(0);
-    expect(slotMod.activeChromeHeaderScrimMode()).toBe('subtle');
-    expect(slotMod.replacesChatAmbientBackdrop()).toBe(true);
-
-    const mobile = loadChromeSlotRuntime({ os: 'ios', themeId: 'cursor-dark' });
-    mobile.setAmbientEnabled(true);
-    expect(mobile.slotMod.hasActiveChromeSlot('window.backdrop')).toBe(false);
-  });
-
   it('activates built-in Christmas plugin slots only for matching themes and supports external plugin overrides', () => {
     const { catalog, slotMod, setThemeId } = loadChromeSlotRuntime({ themeId: 'cursor-dark' });
     expect(slotMod.hasActiveChromeSlot('composer.frame')).toBe(false);
@@ -534,8 +498,8 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     `;
     const scope: RuntimeScope = { hostID: 'local', lease: 'lease-shader' };
     const decorations = readGuiChromeDecorations([{
-      pluginId: 'acme.fluid',
-      id: 'fluid-glow',
+      pluginId: 'yuri-fluid-glow',
+      id: 'glow',
       title: 'Fluid Glow',
       chrome: { headerScrim: 'none' },
       slots: {
@@ -568,6 +532,7 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
 
     // macOS: mounts Shader with resolved uniforms, keeps inner height at 100% (no double percentage shrink), hides fallback gradient, exposes headerScrim
     const macRt = loadChromeSlotRuntime({ themeId: 'cursor-dark', os: 'macos', lifecycleState: 'active' });
+    expect(macRt.slotMod.hasActiveChromeSlot('window.backdrop')).toBe(false);
     macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations, []);
     expect(macRt.slotMod.activeChromeHeaderScrimMode()).toBe('none');
     expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(false);
@@ -596,11 +561,35 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     expect(macNodes.some(n => (n.props.style as Record<string, unknown>)?.height === '100%' && (n.props.style as Record<string, unknown>)?.position === 'relative')).toBe(true);
     expect(macNodes.some(n => typeof (n.props.style as Record<string, unknown>)?.backgroundImage === 'string')).toBe(false);
 
+    macRt.catalog.setChromeDecorationsCatalog(scope, () => scope, []);
+    expect(collectNodes(macRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop' }))).toHaveLength(0);
+    expect(macRt.slotMod.activeChromeHeaderScrimMode()).toBeUndefined();
+    expect(macRt.slotMod.replacesChatAmbientBackdrop()).toBe(false);
+
     // Android: never mounts Shader and renders fallback gradient directly
     const androidRt = loadChromeSlotRuntime({ themeId: 'cursor-dark', os: 'android', lifecycleState: 'active' });
     androidRt.catalog.setChromeDecorationsCatalog(scope, () => scope, decorations, []);
     const androidNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true }));
     expect(androidNodes.some(n => n.type === 'Shader')).toBe(false);
     expect(androidNodes.some(n => String((n.props.style as Record<string, unknown>)?.backgroundImage ?? '').includes('rgba(90, 156, 228, 0.56)'))).toBe(true);
+  });
+
+  it('expands outer containers for chrome layers with burst transform motions so Android ViewGroups never clip interactive animations', () => {
+    const androidRt = loadChromeSlotRuntime({ themeId: 'christmas-dark', os: 'android', lifecycleState: 'active' });
+    const heroNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'welcome.hero', active: () => true }));
+    const cottageInner = heroNodes.find(n => n.props.testID === 'chrome-layer-cottage-main');
+    const cottageInnerStyle = cottageInner?.props.style as Record<string, unknown>;
+    expect(cottageInnerStyle.width).toBe(138);
+    expect(cottageInnerStyle.height).toBe(87);
+    expect(Number(cottageInnerStyle.left)).toBeGreaterThan(0);
+    expect(Number(cottageInnerStyle.top)).toBeGreaterThan(0);
+
+    // Outer wrapper of cottage-main is wider/taller by 2 * burstPad than its interactive inner target.
+    const cottageOuter = heroNodes.find(
+      n => n.type === 'View' && Array.isArray(n.children) && n.children.includes(cottageInner),
+    );
+    const cottageOuterStyle = cottageOuter?.props.style as Record<string, unknown>;
+    expect(cottageOuterStyle.width).toBe(138 + Number(cottageInnerStyle.left) * 2);
+    expect(cottageOuterStyle.height).toBe(87 + Number(cottageInnerStyle.top) * 2);
   });
 });

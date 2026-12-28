@@ -266,6 +266,33 @@ describe('WelcomeHeroArtwork', () => {
     expect(ctx.getStopCount()).toBeGreaterThan(initialStops);
   });
 
+  it('wraps animated greeting art in a motion-bleed opacity box while preserving outer footprint and Image size', () => {
+    const ctx = loadWelcomeHero({ desktop: false, dark: true, hasThemeHeroSlot: false });
+    const tree = ctx.WelcomeHeroArtwork({});
+    const nodes = collectNodes(tree);
+    const rootView = nodes.find(n => n.type === 'View');
+    const rootStyle = rootView?.props.style as Record<string, unknown>;
+    expect(rootStyle.width).toBe(140);
+    expect(rootStyle.height).toBe(102);
+    expect(rootStyle.opacity).toBeUndefined();
+
+    const bleedView = nodes.find(
+      n => n.type === 'View' && typeof (n.props.style as Record<string, unknown>)?.opacity === 'number',
+    );
+    const bleedStyle = bleedView?.props.style as Record<string, unknown>;
+    expect(Number(bleedStyle.width)).toBeGreaterThan(140);
+    expect(Number(bleedStyle.height)).toBeGreaterThan(102);
+    expect(Number(bleedStyle.left)).toBeLessThan(0);
+    expect(Number(bleedStyle.top)).toBeLessThan(0);
+
+    const img = nodes.find(n => n.type === 'Image' && n.props.testID === 'welcome-hero-default-artwork');
+    const imgStyle = img?.props.style as Record<string, unknown>;
+    expect(imgStyle.width).toBe(140);
+    expect(imgStyle.height).toBe(102);
+    expect(imgStyle.left).toBe(-Number(bleedStyle.left));
+    expect(imgStyle.top).toBe(-Number(bleedStyle.top));
+  });
+
   it('wires WelcomeHeroArtwork into mobile new-session, mobile empty chat, and desktop new-session pages', () => {
     const mobileNewSession = readFileSync(path.join(root, 'new-session-page.tsx'), 'utf8');
     const mobileChat = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');

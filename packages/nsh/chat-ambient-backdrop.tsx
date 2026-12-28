@@ -18,8 +18,10 @@ import {
   buildChatAmbientArtworkUri,
   CHAT_AMBIENT_BACKDROP_PROFILES,
   pickChatAmbientBackdropId,
+  remapChatAmbientTransformOrigin,
   resolveChatAmbientBackdropPresentation,
   resolveChatAmbientElementDimensions,
+  resolveChatAmbientMotionPadding,
   shouldRealignChatAmbientBackdropForModel,
   type ChatAmbientAnchor,
   type ChatAmbientBackdropId,
@@ -29,6 +31,7 @@ import {
   type ChatAmbientSceneElement,
   type ChatAmbientScenePart,
 } from '../ui/src/lib/chatAmbientBackdrop';
+import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
 import {
   bindChatAmbientBackdropSession,
@@ -41,7 +44,7 @@ import {
 } from './chat-ambient-backdrop-preference';
 
 export { bindChatAmbientBackdropSession };
-import { desktopChatAmbientBackdropEnabled, replacesChatAmbientBackdrop } from './desktop-chrome-slot';
+import { replacesChatAmbientBackdrop } from './desktop-chrome-slot';
 import { desktopPalette } from './desktop-theme';
 
 const COMPACT_LAYOUT_BREAKPOINT = 600;
@@ -127,12 +130,20 @@ function playTrack(
   );
 }
 
+function parseStagePercent(pct: `${number}%`, axisSize: number): number {
+  const value = Number.parseFloat(pct);
+  return Number.isFinite(value) ? Math.round((axisSize * value) / 100) : 0;
+}
+
 function buildElementPositionStyle(
   anchor: ChatAmbientAnchor,
   x: `${number}%`,
   y: `${number}%`,
+  stage: Readonly<{ width: number; height: number }>,
   width?: number,
   height?: number,
+  padX = 0,
+  padY = 0,
 ): ViewStyle {
   if (anchor === 'fill') {
     return {
@@ -144,13 +155,17 @@ function buildElementPositionStyle(
       pointerEvents: 'none',
     };
   }
+  const boxW = width !== undefined ? width + padX * 2 : undefined;
+  const boxH = height !== undefined ? height + padY * 2 : undefined;
+  const xOffset: number | `${number}%` = padX > 0 ? parseStagePercent(x, stage.width) - padX : x;
+  const yOffset: number | `${number}%` = padY > 0 ? parseStagePercent(y, stage.height) - padY : y;
   if (anchor === 'top-center') {
     return {
       position: 'absolute',
-      top: y,
+      top: yOffset,
       left: 0,
       right: 0,
-      height,
+      height: boxH,
       alignItems: 'center',
       pointerEvents: 'none',
     };
@@ -158,24 +173,24 @@ function buildElementPositionStyle(
   if (anchor === 'bottom-center') {
     return {
       position: 'absolute',
-      bottom: y,
+      bottom: yOffset,
       left: 0,
       right: 0,
-      height,
+      height: boxH,
       alignItems: 'center',
       pointerEvents: 'none',
     };
   }
   if (anchor === 'top-right') {
-    return { position: 'absolute', right: x, top: y, width, height, pointerEvents: 'none' };
+    return { position: 'absolute', right: xOffset, top: yOffset, width: boxW, height: boxH, pointerEvents: 'none' };
   }
   if (anchor === 'bottom-left') {
-    return { position: 'absolute', left: x, bottom: y, width, height, pointerEvents: 'none' };
+    return { position: 'absolute', left: xOffset, bottom: yOffset, width: boxW, height: boxH, pointerEvents: 'none' };
   }
   if (anchor === 'bottom-right') {
-    return { position: 'absolute', right: x, bottom: y, width, height, pointerEvents: 'none' };
+    return { position: 'absolute', right: xOffset, bottom: yOffset, width: boxW, height: boxH, pointerEvents: 'none' };
   }
-  return { position: 'absolute', left: x, top: y, width, height, pointerEvents: 'none' };
+  return { position: 'absolute', left: xOffset, top: yOffset, width: boxW, height: boxH, pointerEvents: 'none' };
 }
 
 function ScenePartView(props: {
@@ -184,6 +199,7 @@ function ScenePartView(props: {
   role: ChatAmbientElementRole;
   fit: 'contain' | 'cover' | 'fill';
   fullBleedBounds?: () => Readonly<{ width: number; height: number; scaleX: number; scaleY: number }> | undefined;
+  artBounds?: () => Readonly<{ width: number; height: number; padX: number; padY: number }> | undefined;
   dark: () => boolean;
   motionEnabled: () => boolean;
   canAnimate: () => boolean;
@@ -247,12 +263,32 @@ function ScenePartView(props: {
         pointerEvents: 'none' as const,
       };
     }
+    const art = props.artBounds?.();
+    if (art && (art.padX > 0 || art.padY > 0)) {
+      return {
+        position: 'absolute' as const,
+        left: art.padX,
+        top: art.padY,
+        width: art.width,
+        height: art.height,
+        objectFit: props.fit,
+        pointerEvents: 'none' as const,
+      };
+    }
     return {
       width: '100%' as const,
       height: '100%' as const,
       objectFit: props.fit,
       pointerEvents: 'none' as const,
     };
+  };
+
+  const partTransformOrigin = () => {
+    const raw = props.part().transformOrigin;
+    if (!raw) return undefined;
+    const art = props.artBounds?.();
+    if (!art) return raw;
+    return remapChatAmbientTransformOrigin(raw, art.width, art.height, art.padX, art.padY);
   };
 
   return (
@@ -266,7 +302,7 @@ function ScenePartView(props: {
         right: 0,
         bottom: 0,
         pointerEvents: 'none',
-        ...(props.part().transformOrigin ? { transformOrigin: props.part().transformOrigin } : {}),
+        ...(partTransformOrigin() ? { transformOrigin: partTransformOrigin() } : {}),
         ...(props.motionEnabled() && hasMotion() ? motion.style : {}),
       }}
     >
@@ -337,6 +373,17 @@ function SceneElementView(props: {
     const vp = props.stageSize();
     return resolveChatAmbientElementDimensions(spec, vp.width, vp.height, props.compact());
   });
+  const motionPad = computed(() => {
+    const d = dims();
+    if (!d) return { x: 0, y: 0 };
+    return resolveChatAmbientMotionPadding(el(), d.width, d.height);
+  });
+  const artBounds = computed(() => {
+    const d = dims();
+    if (!d) return undefined;
+    const pad = motionPad();
+    return { width: d.width, height: d.height, padX: pad.x, padY: pad.y };
+  });
   const fullBleedBounds = computed(() => {
     const element = el();
     if (element.anchor !== 'fill') return undefined;
@@ -353,6 +400,7 @@ function SceneElementView(props: {
           role={el().role}
           fit={el().fit}
           fullBleedBounds={fullBleedBounds}
+          artBounds={artBounds}
           dark={props.dark}
           motionEnabled={props.motionEnabled}
           canAnimate={props.canAnimate}
@@ -368,6 +416,11 @@ function SceneElementView(props: {
   const riggedContent = () => {
     const rig = el().rigMotion;
     if (!rig) return partsNode;
+    const art = artBounds();
+    const origin =
+      rig.transformOrigin && art
+        ? remapChatAmbientTransformOrigin(rig.transformOrigin, art.width, art.height, art.padX, art.padY)
+        : rig.transformOrigin;
     return (
       <View
         testID={`chat-ambient-rig-${el().id}`}
@@ -379,7 +432,7 @@ function SceneElementView(props: {
           right: 0,
           bottom: 0,
           pointerEvents: 'none',
-          ...(rig.transformOrigin ? { transformOrigin: rig.transformOrigin } : {}),
+          ...(origin ? { transformOrigin: origin } : {}),
           ...(props.motionEnabled() ? rigMotion.style : {}),
         }}
       >
@@ -389,12 +442,14 @@ function SceneElementView(props: {
   };
 
   if (centered()) {
+    const d = dims();
+    const pad = motionPad();
     return (
       <View
         testID={`chat-ambient-el-${el().id}`}
         accessible={false}
         style={{
-          ...buildElementPositionStyle(el().anchor, el().x, el().y, dims()?.width, dims()?.height),
+          ...buildElementPositionStyle(el().anchor, el().x, el().y, props.stageSize(), d?.width, d?.height, pad.x, pad.y),
           opacity: props.roleOpacity(el().role),
           ...props.opacityTransition(),
         }}
@@ -402,7 +457,7 @@ function SceneElementView(props: {
         <View
           accessible={false}
           style={{
-            width: dims()?.width,
+            width: d ? d.width + pad.x * 2 : undefined,
             height: '100%',
             position: 'relative',
             pointerEvents: 'none',
@@ -419,7 +474,16 @@ function SceneElementView(props: {
       testID={`chat-ambient-el-${el().id}`}
       accessible={false}
       style={{
-        ...buildElementPositionStyle(el().anchor, el().x, el().y, dims()?.width, dims()?.height),
+        ...buildElementPositionStyle(
+          el().anchor,
+          el().x,
+          el().y,
+          props.stageSize(),
+          dims()?.width,
+          dims()?.height,
+          motionPad().x,
+          motionPad().y,
+        ),
         opacity: props.roleOpacity(el().role),
         ...props.opacityTransition(),
       }}
@@ -514,7 +578,13 @@ export function ChatAmbientBackdrop(props: {
   void loadChatAmbientBackdropSessions();
 
   const backdropEnabled = computed(() => {
-    if (platform?.desktop) return desktopChatAmbientBackdropEnabled();
+    if (platform?.desktop) {
+      const desktop = nativeAppearance.desktop?.();
+      if (!desktop) return true;
+      const cur = desktop.current();
+      if (!cur) return false;
+      return cur.chatAmbientBackdropEnabled !== false;
+    }
     return chatAmbientBackdropLoaded() && chatAmbientBackdropEnabled();
   });
 
