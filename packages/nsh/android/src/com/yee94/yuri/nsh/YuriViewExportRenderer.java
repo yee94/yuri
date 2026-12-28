@@ -34,6 +34,7 @@ final class YuriViewExportRenderer {
     static final int MAX_WIDTH = 2048;
     static final int MAX_HEIGHT = 32768;
     static final int MAX_PIXELS = 8 * 1024 * 1024;
+    static final int MAX_LIVE_PIXELS = 16 * 1024 * 1024;
     static final int TIMEOUT_MS = 120_000;
     private static final Pattern ACTIVE_TAG = Pattern.compile(
             "<\\s*(?:script|iframe|frame|frameset|object|embed|base|link|meta|html|head|body|video|audio)\\b",
@@ -50,6 +51,7 @@ final class YuriViewExportRenderer {
 
     static final class Request {
         final String taskId;
+        final boolean live;
         final String html;
         final int width;
         final int height;
@@ -63,13 +65,15 @@ final class YuriViewExportRenderer {
             Map<String, Object> snapshot = ResourceJson.object(input.get("snapshot"));
             String html = snapshot == null ? null : ResourceJson.text(snapshot.get("html"));
             String filename = ResourceJson.text(input.get("filename"));
-            if (taskId == null || !taskId.matches("^[A-Za-z0-9_-]{1,128}$") || html == null || html.isEmpty()
+            live = snapshot != null && Boolean.TRUE.equals(snapshot.get("live")) && !snapshot.containsKey("html");
+            if (live) html = "";
+            if (taskId == null || !taskId.matches("^[A-Za-z0-9_-]{1,128}$") || (!live && (html == null || html.isEmpty() || snapshot.containsKey("live")))
                     || filename == null || filename.trim().isEmpty() || ResourceWebPreviewScope.utf8Length(filename) > 240
                     || filename.equals(".") || filename.equals("..") || RuntimeHostText.hasControl(filename)
                     || filename.contains("/") || filename.contains("\\")) throw invalid("Invalid task, snapshot or filename");
             int width = dimension(snapshot, "width", MAX_WIDTH);
             int height = dimension(snapshot, "height", MAX_HEIGHT);
-            if (ResourceWebPreviewScope.utf8Length(html) > MAX_HTML_BYTES || (long) width * height > MAX_PIXELS) {
+            if (ResourceWebPreviewScope.utf8Length(html) > MAX_HTML_BYTES || (long) width * height > (live ? MAX_LIVE_PIXELS : MAX_PIXELS)) {
                 throw new Failure("EXPORT_TOO_LARGE", "Snapshot exceeds native limits");
             }
             if (input.containsKey("pageSize")) {
@@ -103,9 +107,11 @@ final class YuriViewExportRenderer {
 
         private static Failure invalid(String message) { return new Failure("EXPORT_INVALID_INPUT", message); }
 
-        int imageWidth() { return width * IMAGE_SCALE; }
+        int imageScale() { return width * height <= MAX_PIXELS ? IMAGE_SCALE : 1; }
 
-        int imageHeight() { return height * IMAGE_SCALE; }
+        int imageWidth() { return width * imageScale(); }
+
+        int imageHeight() { return height * imageScale(); }
 
         int pageWidth() { return letter ? 612 : 595; }
 
@@ -121,6 +127,7 @@ final class YuriViewExportRenderer {
             value.put("maxWidth", MAX_WIDTH);
             value.put("maxHeight", MAX_HEIGHT);
             value.put("maxPixels", MAX_PIXELS);
+            value.put("maxLivePixels", MAX_LIVE_PIXELS);
             return value;
         }
 
@@ -166,10 +173,10 @@ final class YuriViewExportRenderer {
 
     String taskId() { return request.taskId; }
 
-    File render(Activity activity) throws Exception {
+    File render(Activity activity, WebView preview) throws Exception {
         main.post(() -> {
             if (result.isDone() || cancelled) return;
-            try { start(activity.getWindow().getDecorView()); }
+            try { start(activity.getWindow().getDecorView(), preview); }
             catch (RuntimeException | OutOfMemoryError error) { fail("Could not start the snapshot renderer"); }
         });
         try (Snapshot snapshot = result.join()) {
@@ -196,7 +203,17 @@ final class YuriViewExportRenderer {
         if (cancelled) throw new Failure("EXPORT_ABORTED", "Export cancelled");
     }
 
-    private void start(View owner) {
+    private Runnable restorePreview;
+    private float displayScale = 1;
+    private Bitmap liveBitmap;
+
+    private static void layout(WebView view, int left, int top, int width, int height) {
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        view.layout(left, top, left + width, top + height);
+    }
+
+    private void start(View owner, WebView preview) {
         if (owner == null || !owner.isAttachedToWindow()) {
             fail("Renderer owner is not attached");
             return;
@@ -204,6 +221,35 @@ final class YuriViewExportRenderer {
         progress.stage("preparing", null, null);
         timeout = () -> fail("Snapshot rendering timed out");
         main.postDelayed(timeout, TIMEOUT_MS);
+        if (request.live) {
+            if (preview == null || !preview.isAttachedToWindow() || preview.getWindowToken() != owner.getWindowToken()) {
+                fail("Preview detached"); return;
+            }
+            web = preview;
+            int left = web.getLeft(), top = web.getTop(), width = web.getWidth(), height = web.getHeight();
+            int x = web.getScrollX(), y = web.getScrollY();
+            boolean horizontal = web.isHorizontalScrollBarEnabled(), vertical = web.isVerticalScrollBarEnabled();
+            web.setHorizontalScrollBarEnabled(false);
+            web.setVerticalScrollBarEnabled(false);
+            displayScale = web.getResources().getDisplayMetrics().density;
+            restorePreview = () -> {
+                if (!preview.isAttachedToWindow()) return;
+                layout(preview, left, top, width, height);
+                preview.setHorizontalScrollBarEnabled(horizontal);
+                preview.setVerticalScrollBarEnabled(vertical);
+                preview.scrollTo(x, y);
+                preview.requestLayout();
+            };
+            // A single WebView taller than 32767 device pixels can silently
+            // truncate software draws. Keep its viewport bounded to one page.
+            int w = (int) Math.ceil(request.width * displayScale);
+            int h = (int) Math.ceil(liveRows() * displayScale);
+            layout(web, left, top, w, h);
+            web.scrollTo(0, 0);
+            if (!request.pdf) liveBitmap = Bitmap.createBitmap(request.imageWidth(), request.imageHeight(), Bitmap.Config.ARGB_8888);
+            renderLiveTile(0);
+            return;
+        }
         WebView created = new WebView(owner.getContext());
         web = created;
         WebSettings settings = created.getSettings();
@@ -267,13 +313,51 @@ final class YuriViewExportRenderer {
         created.loadDataWithBaseURL(null, request.document(), "text/html", "utf-8", null);
     }
 
+    private int liveRows() {
+        return Math.min(request.height, request.pdf ? (int) ((request.pageHeight() - 48) / request.pdfScale()) : 1024);
+    }
+
+    private void renderLiveTile(int index) {
+        if (result.isDone() || cancelled) return;
+        int y = index * liveRows();
+        web.evaluateJavascript("(()=>{const root=document.querySelector('#gui-plugin-root[data-yuri-capture]');"
+                + "if(!root)return false;root.style.setProperty('--yuri-capture-y','-" + y + "px');return true})()", ready -> {
+            if (result.isDone() || cancelled) return;
+            if (!"true".equals(ready) || !web.isAttachedToWindow()) { fail("Preview detached"); return; }
+            web.postVisualStateCallback(index, new WebView.VisualStateCallback() {
+                @Override public void onComplete(long id) {
+                    if (result.isDone() || cancelled) return;
+                    if (!web.isAttachedToWindow() || web.getHeight() < liveRows() * displayScale
+                            || web.getWidth() < request.width * displayScale) { fail("Preview resized during export"); return; }
+                    if (request.pdf) { renderPage(index); return; }
+                    try {
+                        int rows = Math.min(liveRows(), request.height - y);
+                        Canvas canvas = new Canvas(liveBitmap);
+                        canvas.scale(request.imageScale(), request.imageScale());
+                        canvas.translate(0, y);
+                        canvas.clipRect(0, 0, request.width, rows);
+                        canvas.scale(1 / displayScale, 1 / displayScale);
+                        web.draw(canvas);
+                        progress.stage("rendering", y + rows, request.height);
+                        if (y + rows < request.height) renderLiveTile(index + 1);
+                        else {
+                            Bitmap finished = liveBitmap;
+                            liveBitmap = null;
+                            succeed(new Snapshot(finished, null));
+                        }
+                    } catch (RuntimeException | OutOfMemoryError error) { fail("Could not render image tile"); }
+                }
+            });
+        });
+    }
+
     private void renderPNG() {
         Bitmap bitmap = null;
         try {
             bitmap = Bitmap.createBitmap(request.imageWidth(), request.imageHeight(), Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
             canvas.drawColor(Color.WHITE);
-            canvas.scale(IMAGE_SCALE, IMAGE_SCALE);
+            canvas.scale(request.imageScale() / displayScale, request.imageScale() / displayScale);
             web.draw(canvas);
             progress.stage("rendering", request.height, request.height);
             succeed(new Snapshot(bitmap, null));
@@ -285,7 +369,7 @@ final class YuriViewExportRenderer {
 
     private void renderPage(int index) {
         if (result.isDone() || cancelled) return;
-        int pages = request.pageCount();
+        int pages = request.live ? (request.height + liveRows() - 1) / liveRows() : request.pageCount();
         try {
             if (document == null) document = new PdfDocument();
             PdfDocument.Page page = document.startPage(new PdfDocument.PageInfo.Builder(
@@ -298,7 +382,9 @@ final class YuriViewExportRenderer {
                 canvas.translate(24, 24);
                 canvas.clipRect(0, 0, request.pageWidth() - 48, contentHeight);
                 canvas.scale(scale, scale);
-                canvas.translate(0, -index * contentHeight / scale);
+                if (request.live) canvas.clipRect(0, 0, request.width, Math.min(liveRows(), request.height - index * liveRows()));
+                else canvas.translate(0, -index * contentHeight / scale);
+                canvas.scale(1 / displayScale, 1 / displayScale);
                 web.draw(canvas);
             } finally {
                 document.finishPage(page);
@@ -309,7 +395,8 @@ final class YuriViewExportRenderer {
             return;
         }
         if (index + 1 < pages) {
-            main.post(() -> renderPage(index + 1));
+            if (request.live) renderLiveTile(index + 1);
+            else main.post(() -> renderPage(index + 1));
             return;
         }
         PdfDocument finished = document;
@@ -337,11 +424,15 @@ final class YuriViewExportRenderer {
     }
 
     private void dispose() {
+        if (liveBitmap != null) { liveBitmap.recycle(); liveBitmap = null; }
         if (timeout != null) main.removeCallbacks(timeout);
         timeout = null;
         WebView closing = web;
         web = null;
-        if (closing != null) {
+        if (restorePreview != null) {
+            restorePreview.run();
+            restorePreview = null;
+        } else if (closing != null && !request.live) {
             closing.stopLoading();
             closing.setWebViewClient(new WebViewClient());
             if (closing.getParent() instanceof ViewGroup) ((ViewGroup) closing.getParent()).removeView(closing);

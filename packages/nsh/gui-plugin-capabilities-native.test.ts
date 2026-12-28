@@ -42,6 +42,12 @@ ${requestTypes}
   let pdf = try YuriViewExportRequest(["taskId":"pdf-task","snapshot":snapshot,"filename":"report.pdf","pageSize":"a4"],pdf:true)
   let png = try YuriViewExportRequest(["taskId":"png-task","snapshot":snapshot,"filename":"report.png"],pdf:false)
   precondition(pdf.pdf && pdf.document.contains("script-src 'none'") && png.imageWidth == 600 && png.imageHeight == 1800)
+  let live: [String:Any] = ["live":true,"width":1137,"height":7481]
+  for format in [true,false] {
+   let request = try YuriViewExportRequest(["taskId":"live","snapshot":live,"filename":"report"],pdf:format)
+   precondition(request.live && request.html.isEmpty && request.imageWidth == 1137)
+  }
+  do { _ = try YuriViewExportRequest(["taskId":"mixed","snapshot":["live":true,"html":"x","width":300,"height":900],"filename":"x"],pdf:false);fatalError("mixed export") } catch {}
   for bad in ["<script>bad</script>","<iframe src='http://localhost'></iframe>","<link href='https://external.invalid'>"] {
    do { _ = try YuriViewExportRequest(["taskId":"invalid","snapshot":["html":bad,"width":300,"height":900],"filename":"x"],pdf:true);fatalError("executable export") } catch {}
   }

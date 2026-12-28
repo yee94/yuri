@@ -71,7 +71,7 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   const storage = new Map<string, string>([[preferenceKey, JSON.stringify(disabled ? ['synthetic-plugin'] : [])]]);
   const calls: { method: string; route: string; body?: string }[] = [];
   const states: unknown[] = delayed?.states ?? [];
-  const counts = { setup: 0, persisted: 0, cleanup: 0, render: 0, unmount: 0, pageRender: 0, pageOpen: false, options: false, rpc: 0, search: '', exercise: !!deviceOutcome,
+  const counts = { setup: 0, persisted: 0, cleanup: 0, render: 0, unmount: 0, pageRender: 0, pageOpen: false, shortcutRan: 0, options: false, rpc: 0, search: '', exercise: !!deviceOutcome,
     devicePromises: [] as Promise<unknown>[], deviceMethods: [] as string[], syncMethods: [] as string[], copied: false, saved: false,
     started: {} as Record<string, boolean>, exported: {} as Record<string, string>, actionClicks: [] as string[] };
   Reflect.set(globalThis, '__guiArtifact', counts);

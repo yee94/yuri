@@ -1961,7 +1961,7 @@ public final class GuiPluginPreviewBridge {
 
         private synchronized GuiPluginDeviceBridge device() {
             if (device == null) {
-                device = new GuiPluginDeviceBridge(activity, () -> current.isCurrent(intent.expectedHost),
+                device = new GuiPluginDeviceBridge(activity, web, () -> current.isCurrent(intent.expectedHost),
                         event -> handleProgress(event));
             }
             return device;

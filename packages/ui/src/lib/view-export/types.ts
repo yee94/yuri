@@ -6,21 +6,30 @@ export interface ViewExportSnapshot {
     height: number;
 }
 
+/** Only the owning container can resolve this element. Never serialize it. */
+export interface LivePreviewSnapshot {
+    live: true;
+    element: HTMLElement;
+    width: number;
+    height: number;
+}
+
 export interface ViewExportLimits {
     maxHTMLBytes: number;
     maxWidth: number;
     maxHeight: number;
     maxPixels: number;
+    maxLivePixels?: number;
 }
 
 export interface ExportPDFInput {
-    snapshot: ViewExportSnapshot;
+    snapshot: ViewExportSnapshot | LivePreviewSnapshot;
     filename: string;
     pageSize?: 'a4' | 'letter';
 }
 
 export interface ExportLongImageInput {
-    snapshot: ViewExportSnapshot;
+    snapshot: ViewExportSnapshot | LivePreviewSnapshot;
     filename: string;
 }
 
@@ -38,18 +47,21 @@ export interface ViewExportOptions {
 export type ViewExportResult = { status: 'saved' | 'cancelled' };
 
 export interface ExportPDFAPI {
+    livePreview?: true;
     version: 1;
     limits: ViewExportLimits;
     exportPDF(input: ExportPDFInput, options?: ViewExportOptions): Promise<ViewExportResult>;
 }
 
 export interface ExportLongImageAPI {
+    livePreview?: true;
     version: 1;
     limits: ViewExportLimits;
     exportLongImage(input: ExportLongImageInput, options?: ViewExportOptions): Promise<ViewExportResult>;
 }
 
 export interface ViewExportCapabilities {
+    livePreview?: true;
     version: 1;
     exportPDF: boolean;
     exportLongImage: boolean;

@@ -61,6 +61,7 @@ import Photos
 /// the composition target must compile YuriViewExportRenderer.swift too.
 @MainActor final class GuiPluginDeviceBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private weak var controller: UIViewController?
+    weak var preview: WKWebView?
     private let current: () -> Bool
     private let progress: ([String: Any]) -> Void
     private var renderer: YuriViewExportRenderer?
@@ -128,7 +129,7 @@ import Photos
     }
     func request(_ method: String, input: [String: Any]) async throws -> Any {
         try check()
-        if method == "capabilities" { return ["version": 1, "exportPDF": true, "exportLongImage": true, "limits": YuriViewExportRequest.limits] }
+        if method == "capabilities" { return ["version": 1, "exportPDF": true, "exportLongImage": true, "livePreview": preview != nil, "limits": YuriViewExportRequest.limits] }
         if method == "cancel" { if input["taskId"] as? String == taskID { finish(.success(["status": "cancelled"])) }; return true }
         if method == "copy" {
             guard Set(input.keys) == ["text"] else { throw GuiPluginDeviceFailure.invalid }
@@ -171,7 +172,7 @@ import Photos
                             }
                         } catch { self.finish(.failure(error)) }
                     })
-                    renderer = render; render.start(in: controller.view)
+                    renderer = render; render.start(in: controller.view, preview: preview)
                 } else {
                     do { let file = folder.appendingPathComponent(name); try content!.write(to: file, options: [.atomic, .completeFileProtection]); try presentSave(file) }
                     catch { finish(.failure(error)) }

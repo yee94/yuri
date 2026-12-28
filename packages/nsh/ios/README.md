@@ -29,8 +29,8 @@ to the current root controller. `AppDelegate` installs the notification delegate
 before the scene connects and forwards APNs registration to the current scene.
 
 The compile also includes the existing, Capacitor-independent
-`packages/mobile/ios/App/App/YuriViewExportRenderer.swift`, required by
-`GuiPluginDeviceBridge.swift`. The renderer is reused directly, not copied or forked.
+`packages/nsh/ios/YuriViewExportRenderer.swift`, required by
+`GuiPluginDeviceBridge.swift`. Live exports borrow the mounted preview WKWebView and retain its navigation delegate.
 
 ## Yuri brand resources
 

@@ -53,9 +53,10 @@ export class GuiViewExports {
                     throw error;
                 }
             };
+            const common = { version: 1 as const, limits: capabilities.limits, livePreview: capabilities.livePreview };
             const value: ExportAPI = id === 'yuri.exportPDF'
-                ? Object.freeze({ version: 1, limits: capabilities.limits, exportPDF: run })
-                : Object.freeze({ version: 1, limits: capabilities.limits, exportLongImage: run });
+                ? Object.freeze({ ...common, exportPDF: run })
+                : Object.freeze({ ...common, exportLongImage: run });
             setLive({ status: 'active', generation: 1, value });
         }).catch(() => { if (!this.ended && !owner.aborted) setLive({ status: 'inactive', reason: 'failed' }); });
         return entry.live;

@@ -10,6 +10,46 @@ afterEach(() => { environment.desktop = undefined; environment.native = false; e
 
 const available = { version: 1, exportPDF: true, exportLongImage: true, limits: VIEW_EXPORT_LIMITS };
 const input = { snapshot: { html: '<div>Report</div>', width: 640, height: 2400 }, filename: 'Report' };
+it('never forwards a live element to an unsupported transport or mixes it with HTML', async () => {
+    const request = vi.fn(async () => ({ ...available, livePreview: true }));
+    const subscribe = vi.fn(async () => () => {});
+    const snapshot = { live: true as const, element: document.createElement('iframe'), width: 600, height: 1200 };
+    const api = createViewExportAPI(async () => ({ request, subscribe }));
+    expect((await api.capabilities()).livePreview).toBeUndefined();
+    await expect(api.exportPDF({ ...input, snapshot })).rejects.toMatchObject({ code: 'EXPORT_INVALID_INPUT' });
+    const prepareLive = vi.fn(() => () => {});
+    const native = createViewExportAPI(async () => ({ request, subscribe, prepareLive }));
+    await expect(native.exportLongImage({ ...input, snapshot: { ...snapshot, html: 'x' } })).rejects.toMatchObject({ code: 'EXPORT_INVALID_INPUT' });
+    expect(prepareLive).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+});
+it('restores the preview once on native cancellation and before saving', async () => {
+    for (const stage of ['cancel', 'encoding'] as const) {
+        const restore = vi.fn();
+        const controller = new AbortController();
+        let event!: (value: ViewExportEvent) => void;
+        let finish!: (value: unknown) => void;
+        const api = createViewExportAPI(async () => ({
+            prepareLive: () => restore,
+            subscribe: async listener => { event = listener; return () => {}; },
+            async request(method, value) {
+                if (method === 'capabilities') return { ...available, livePreview: true };
+                if (method === 'cancel') { finish({ status: 'cancelled' }); return; }
+                const pending = new Promise(resolve => { finish = resolve; });
+                if (stage === 'cancel') controller.abort();
+                else {
+                    event({ taskId: (value as ViewExportRequest).taskId, stage });
+                    expect(restore).toHaveBeenCalledOnce();
+                    finish({ status: 'saved' });
+                }
+                return pending;
+            },
+        }));
+        const snapshot = { live: true as const, element: document.createElement('iframe'), width: 600, height: 1200 };
+        await expect(api.exportPDF({ ...input, snapshot }, { signal: controller.signal })).resolves.toEqual({ status: stage === 'cancel' ? 'cancelled' : 'saved' });
+        expect(restore).toHaveBeenCalledOnce();
+    }
+});
 function fixture() {
     let listener: ((event: ViewExportEvent) => void) | undefined;
     let finish: (result: unknown) => void = () => {};

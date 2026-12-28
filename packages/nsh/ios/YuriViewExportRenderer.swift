@@ -10,9 +10,10 @@ struct YuriViewExportError: Error {
 }
 
 struct YuriViewExportRequest {
-    static let imageScale = 2
+    var imageScale: Int { width * height <= 8 * 1024 * 1024 ? 2 : 1 }
     static let limits = ["maxHTMLBytes": 100 * 1024 * 1024, "maxWidth": 2048,
-                         "maxHeight": 32768, "maxPixels": 8 * 1024 * 1024]
+                         "maxHeight": 32768, "maxPixels": 8 * 1024 * 1024, "maxLivePixels": 16 * 1024 * 1024]
+    let live: Bool
     let taskId: String
     let html: String
     let width: Int
@@ -21,8 +22,8 @@ struct YuriViewExportRequest {
     let pdf: Bool
     let letter: Bool
 
-    var imageWidth: Int { width * Self.imageScale }
-    var imageHeight: Int { height * Self.imageScale }
+    var imageWidth: Int { width * imageScale }
+    var imageHeight: Int { height * imageScale }
 
     init(_ input: [String: Any], pdf: Bool) throws {
         func invalid(_ message: String) -> YuriViewExportError {
@@ -31,7 +32,6 @@ struct YuriViewExportRequest {
         guard let taskId = input["taskId"] as? String,
               taskId.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,
               let snapshot = input["snapshot"] as? [String: Any],
-              let html = snapshot["html"] as? String, !html.isEmpty,
               let filename = input["filename"] as? String,
               !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               filename.utf8.count <= 240, filename != ".", filename != "..",
@@ -39,6 +39,12 @@ struct YuriViewExportRequest {
               !filename.contains("/"), !filename.contains("\\") else {
             throw invalid("Invalid task, snapshot or filename")
         }
+        let html: String
+        if let flag = snapshot["live"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue, snapshot["html"] == nil {
+            live = true; html = ""
+        } else if snapshot["live"] == nil, let fragment = snapshot["html"] as? String, !fragment.isEmpty {
+            live = false; html = fragment
+        } else { throw invalid("Expected a live preview or static HTML") }
         func dimension(_ key: String) throws -> Int {
             guard let value = snapshot[key] as? NSNumber,
                   CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite,
@@ -51,7 +57,7 @@ struct YuriViewExportRequest {
             return value.intValue
         }
         let width = try dimension("width"), height = try dimension("height")
-        guard html.utf8.count <= Self.limits["maxHTMLBytes"]!, width * height <= Self.limits["maxPixels"]! else {
+        guard html.utf8.count <= Self.limits["maxHTMLBytes"]!, width * height <= Self.limits[live ? "maxLivePixels" : "maxPixels"]! else {
             throw YuriViewExportError(code: "EXPORT_TOO_LARGE", message: "Snapshot exceeds native limits")
         }
         if let pageSize = input["pageSize"] {
@@ -101,6 +107,8 @@ final class YuriViewExportRenderer: NSObject, WKNavigationDelegate {
     private let progress: (String, Int?, Int?) -> Void
     private var completion: ((Result<URL, YuriViewExportError>) -> Void)?
     private var webView: WKWebView?
+    private var savedScroll: (CGPoint, Bool, Bool, Bool)?
+    private var x = 0
     private var renderHost: UIView?
     private var bitmap: CGContext?
     private var pdfContext: CGContext?
@@ -128,13 +136,32 @@ final class YuriViewExportRenderer: NSObject, WKNavigationDelegate {
     private var pdfScale: CGFloat { min(0.75, (pageSize.width - 48) / CGFloat(request.width)) }
     private var pageHeight: Int { Int(floor((pageSize.height - 48) / pdfScale)) }
 
-    func start(in owner: UIView) {
+    func start(in owner: UIView, preview: WKWebView? = nil) {
         precondition(Thread.isMainThread)
         guard owner.window != nil else { fail("Renderer owner is not attached"); return }
         progress("preparing", nil, nil)
         let timer = DispatchWorkItem { [weak self] in self?.fail("Snapshot rendering timed out") }
         timeout = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: timer)
+        if request.live {
+            guard let preview, preview.isDescendant(of: owner), preview.window != nil else { fail("Preview detached"); return }
+            webView = preview
+            let scroll = preview.scrollView
+            savedScroll = (scroll.contentOffset, scroll.isScrollEnabled, scroll.showsVerticalScrollIndicator, scroll.showsHorizontalScrollIndicator)
+            scroll.isScrollEnabled = false
+            scroll.showsVerticalScrollIndicator = false
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.setContentOffset(.zero, animated: false)
+            preview.callAsyncJavaScript("""
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+                return !!document.querySelector('[data-yuri-capture=target]');
+                """, arguments: [:], in: nil, in: .page) { [weak self] result in
+                guard let self, !self.stopped else { return }
+                guard case .success(let ready) = result, ready as? Bool == true else { self.fail("Preview unavailable"); return }
+                self.beginRendering()
+            }
+            return
+        }
         // A content rule blocks all external schemes, including file/custom app
         // protocols. The only exceptions are the inline document and data assets.
         let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},{"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}}]"#
@@ -189,6 +216,10 @@ final class YuriViewExportRenderer: NSObject, WKNavigationDelegate {
               webView.scrollView.contentSize.height <= CGFloat(request.height) + 1 else {
             fail("HTML layout exceeds declared snapshot dimensions"); return
         }
+        beginRendering()
+    }
+
+    private func beginRendering() {
         rendering = true
         if request.pdf {
             var bounds = CGRect(origin: .zero, size: pageSize)
@@ -263,27 +294,34 @@ final class YuriViewExportRenderer: NSObject, WKNavigationDelegate {
         guard !stopped, let webView else { return }
         guard webView.window != nil else { fail("Renderer owner detached"); return }
         if y == request.height { encode(); return }
-        let tileHeight = min(512, request.height - y)
+        let tileHeight = min(512, request.height - y, Int(webView.bounds.height))
+        let tileWidth = min(request.width - x, Int(webView.bounds.width))
+        guard tileHeight > 0, tileWidth > 0 else { fail("Preview has no visible area"); return }
+        let scrollX = min(x, max(0, request.width - Int(webView.bounds.width)))
         let scrollY = min(y, max(0, request.height - Int(webView.bounds.height)))
-        webView.scrollView.setContentOffset(CGPoint(x: 0, y: scrollY), animated: false)
+        webView.scrollView.setContentOffset(CGPoint(x: scrollX, y: scrollY), animated: false)
         webView.layoutIfNeeded()
         // WebKit commits a scroll asynchronously. Waiting for a compositor turn
         // and asking afterScreenUpdates avoids blank unpainted offscreen tiles.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak webView] in
             guard let self, !self.stopped, let webView else { return }
             let configuration = WKSnapshotConfiguration()
-            configuration.rect = CGRect(x: 0, y: self.y - scrollY, width: self.request.width, height: tileHeight)
-            configuration.snapshotWidth = NSNumber(value: Double(self.request.imageWidth) / Double(webView.window?.screen.scale ?? 1))
+            let offset = webView.scrollView.contentOffset
+            guard abs(offset.x - CGFloat(scrollX)) < 1, abs(offset.y - CGFloat(scrollY)) < 1 else { self.fail("Preview scroll failed"); return }
+            let scale = self.request.imageScale
+            configuration.rect = CGRect(x: self.x - scrollX, y: self.y - scrollY, width: tileWidth, height: tileHeight)
+            configuration.snapshotWidth = NSNumber(value: Double(tileWidth * scale) / Double(webView.window?.screen.scale ?? 1))
             configuration.afterScreenUpdates = true
             webView.takeSnapshot(with: configuration) { [weak self] image, error in
                 guard let self, !self.stopped else { return }
                 guard error == nil, let image = image?.cgImage else { self.fail("Could not capture snapshot tile"); return }
                 autoreleasepool {
-                    self.bitmap?.draw(image, in: CGRect(x: 0,
-                        y: (self.request.height - self.y - tileHeight) * YuriViewExportRequest.imageScale,
-                        width: self.request.imageWidth, height: tileHeight * YuriViewExportRequest.imageScale))
+                    self.bitmap?.draw(image, in: CGRect(x: self.x * scale,
+                        y: (self.request.height - self.y - tileHeight) * scale,
+                        width: tileWidth * scale, height: tileHeight * scale))
                 }
-                self.y += tileHeight
+                self.x += tileWidth
+                if self.x == self.request.width { self.x = 0; self.y += tileHeight }
                 self.progress("rendering", self.y, self.request.height)
                 self.captureNextTile()
             }
@@ -351,6 +389,17 @@ final class YuriViewExportRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func detachWebView() {
+        if request.live {
+            if let scroll = webView?.scrollView, let savedScroll {
+                scroll.setContentOffset(savedScroll.0, animated: false)
+                scroll.isScrollEnabled = savedScroll.1
+                scroll.showsVerticalScrollIndicator = savedScroll.2
+                scroll.showsHorizontalScrollIndicator = savedScroll.3
+            }
+            savedScroll = nil
+            webView = nil
+            return
+        }
         webView?.navigationDelegate = nil
         webView?.stopLoading()
         webView?.removeFromSuperview()

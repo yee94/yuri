@@ -51,6 +51,7 @@ final class GuiPluginDeviceBridge {
     interface Progress { void event(Map<String, Object> value); }
 
     private final Activity activity;
+    private final android.webkit.WebView preview;
     private final Current current;
     private final Progress progress;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -62,8 +63,9 @@ final class GuiPluginDeviceBridge {
     private volatile YuriViewExportRenderer renderer;
     private final AtomicBoolean saving = new AtomicBoolean();
 
-    GuiPluginDeviceBridge(Activity activity, Current current, Progress progress) {
+    GuiPluginDeviceBridge(Activity activity, android.webkit.WebView preview, Current current, Progress progress) {
         this.activity = activity;
+        this.preview = preview;
         this.current = current;
         this.progress = progress == null ? value -> { } : progress;
     }
@@ -261,7 +263,7 @@ final class GuiPluginDeviceBridge {
             });
             renderer = created;
             checkSave(created);
-            File file = created.render(activity);
+            File file = created.render(activity, preview);
             checkSave(created);
             progress.event(event(export.taskId, "saving"));
             if (!pdf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -280,7 +282,7 @@ final class GuiPluginDeviceBridge {
     }
 
     static Map<String, Object> exportCapabilities() {
-        return Map.of("version", 1, "exportPDF", true, "exportLongImage", true,
+        return Map.of("version", 1, "exportPDF", true, "exportLongImage", true, "livePreview", true,
                 "limits", YuriViewExportRenderer.Request.limits());
     }
 

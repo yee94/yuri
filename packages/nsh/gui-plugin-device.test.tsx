@@ -3,6 +3,33 @@ import { createGuiPluginDevice } from './gui-plugin-browser/device';
 import { guiPluginResourceURL, installGuiPluginResourceURLs, rewriteGuiPluginSrcset } from './gui-plugin-browser/resource-urls';
 
 const scope = { hostID: 'device', lease: 'receipt' };
+it.each(['exportPDF', 'exportLongImage'] as const)('captures only the attached preview without serializing resources via %s', async method => {
+  const root = document.createElement('main'); root.id = 'gui-plugin-root';
+  root.innerHTML = '<header></header><section class="gui-content"><div><iframe></iframe></div></section>';
+  document.body.append(root);
+  const element = root.querySelector('iframe')!;
+  vi.spyOn(element, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 300, 500)] as unknown as DOMRectList);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  let count = 0;
+  const device = createGuiPluginDevice({ scope, window, isCurrent: () => true, prompt: () => null, port: { async postMessage(input) {
+    if (input.method === 'capabilities') return { ok: true, value: { version: 1, livePreview: true, exportPDF: true, exportLongImage: true,
+      limits: { maxHTMLBytes: 1, maxWidth: 2048, maxHeight: 32768, maxPixels: 8388608, maxLivePixels: 16777216 } } };
+    expect(input.method).toBe(method);
+    expect((input.input as {snapshot: object}).snapshot).toEqual({ live: true, width: 1137, height: 7481 });
+    expect(element.dataset.yuriCapture).toBe('target');
+    if (++count === 1) throw Error('render failed');
+    return { ok: true, value: { status: 'saved' } };
+  } } });
+  const run = () => device.viewExport[method]({ filename: 'report', snapshot: { live: true, width: 1137, height: 7481, element } });
+  try {
+    await expect(run()).rejects.toThrow('render failed');
+    expect(root.querySelector('[data-yuri-capture]')).toBeNull();
+    await expect(run()).resolves.toEqual({status:'saved'});
+    expect(element.dataset.yuriCapture).toBeUndefined();
+    element.remove(); await expect(run()).resolves.toEqual({status:'cancelled'});
+    expect(count).toBe(2);
+  } finally { device.close(); root.remove(); scroll.mockRestore(); }
+});
 it('system operations and official export API use the device port with precise results, progress and cancel', async () => {
   const messages: Record<string, unknown>[] = [];
   let resolve!: (value: unknown) => void;

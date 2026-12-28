@@ -96,7 +96,7 @@ Runtime 阶段仅在 RuntimeBridge 增加 GUI capture/read/open 与必要 regist
 5. **Swift main 装配**：使用下方 `GuiPluginPreviewResources`，capture 只注入同一 Runtime IO。labels/bootstrap 初始为 nil，真实 context 经 production begin 验证后才填入，不能补假值。Host 切换/后台/shutdown 等 Native 全局生命周期调用 bridge.invalidate，并保留 Runtime 原撤销/onInvalidate；**单个 owner 的异步清理不得调用全局 invalidate，必须 exact owner close**。
 6. **文件入口/API 变化**：优先使用下方 `bindNativeGuiPluginPreview(input)`；它要求真实 context 数据源。底层 `bindGuiPluginPreview(..., context?)`/`presentGuiPluginPreview(..., owner, context?)` 保留纯旧测试的无 context 形式，但**Swift production present 缺 context 必须拒绝**，不是兼容默认主题。close body 仍是 `{expectedHost, owner}`，Swift close 为 async 并等待 exact ticket retirement。本 agent 未改共享文件入口 owner。
 7. **代码更新/停用**：前台真实 plugin/config/reconnect authority 接原同步 owner，调用 refresh；关闭/Host 退役调用 close。当前准备层只有显式 refresh，尚未接上共享 Provider 的 paint/idle、Query cache、事件与偏好写入管线，不能宣称窗口级加载策略已对齐。
-8. **PDF/长图**：用 `captureGuiPluginExports({scope, signal, isCurrent, capture})` 包装**实际设备容器** ViewExportAPI，并传给原 GuiPluginHost 的 `viewExport`。不存在原生实现时返回 undefined，两契约保持 inactive；不能将 Host RPC、浏览器下载或虚构 saved 当作系统导出。插件本身仍拥有 preview-actions/capture，宿主不添加 Eficy 专用按钮。
+8. **PDF/长图**由设备容器提供 `ViewExportAPI`，插件使用 `yuri.exportPDF` 和 `yuri.exportLongImage`。能力声明 `livePreview: true` 时，传入 `snapshot: { live: true, element, width, height }`，其中 `element` 必须是当前 `.gui-content` 内已挂载的预览元素，宽高是完整内容的 CSS 像素尺寸。跨域 iframe 由插件在内部测量并恢复滚动位置。上限采用 `limits.maxLivePixels ?? limits.maxPixels`。元素只用于本地布局，不能通过设备桥指定其他 WebView。设备不支持原生捕获时沿用 `snapshot: { html, width, height }`。两种请求互斥，保留原有进度、取消与保存结果语义。
 
 ## 逐项验收与真实缺口
 
@@ -119,7 +119,7 @@ Runtime 阶段仅在 RuntimeBridge 增加 GUI capture/read/open 与必要 regist
 | plugin iframe、外部依赖、localhost、Host assetresolver/Relay | TS 有租约时交给 WK，缺租约继续 fail-closed。真实出口与 iframe 链路待设备验证 |
 | 官方 SDK RPC / 其他写请求 | 实际 SDK RPC POST prepared；生产 Runtime direct/真实 mux 验证原始 body/header、422 和单次请求；main native 装配已接，实际插件 RPC 链路未测，其余请求仍明确 unsupported |
 | system copy/save/openExternal、toast | **未完成**，现有 host 的客户端能力依赖浏览器/Capacitor，NSH 设备桥尚未接；不以浏览器 anchor 下载冒充已保存 |
-| preview-actions / PDF / 长图 / snapshot | action 注册/清理/signal abort、真实 export capability adapter prepared；原生导出/系统保存/实际 iframe snapshot 未接线/未验收 |
+| preview-actions / PDF / 长图 / snapshot | macOS、iOS、Android 接入当前 WebView 捕获。Windows 暂未提供原生导出。系统保存结果与渲染结果单独验收。 |
 | 主题/样式/font/icon 动态同步 | canonical Themes → 原 cssGenerator 的完整变量/slots/字体栈及 mobile typography、十语 labels、DOM mode/lang 已实现并测试；main 文件入口待接。真实字体文件交付、已打开 document 的连续主题/locale 更新、font/icon/iframe resolver 仍未验收，不能把初始快照称为动态同步完成 |
 | GUI CJS 容量与 native reply | 生产 Runtime openGui direct/真实 mux 均完整读取 33.0625 MiB，返回 chunk ≤64 KiB；JS/Foundation 原有 529×64 KiB 回归保留。main 已接 readGui 与 openGui；仅提供旧 buffered readGui 的实现仍有 32 MiB 差异。SDK 最终 JSON/JS heap 与真实设备内存未验收 |
 | Eficy TSX iframe 编译/运行/提交/更新/报错/导出 | **未完成**，未下载/执行其插件；不能由 synthetic data viewer 推定 |

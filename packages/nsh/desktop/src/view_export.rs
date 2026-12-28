@@ -5,8 +5,8 @@
 //! reloading, scrolling tile-by-tile via `WKWebView.takeSnapshotWithConfiguration`,
 //! and restoring styles & scroll position on completion or cancellation).
 //!
-//! If no matching live `WKWebView` is attached (e.g. headless or non-surface calls),
-//! falls back to an isolated offscreen `WKWebView` (non-persistent data store, JS
+//! Only legacy HTML requests without a matching live `WKWebView` (e.g. headless calls)
+//! fall back to an isolated offscreen `WKWebView` (non-persistent data store, JS
 //! disabled, strict CSP, navigation locked to `about:blank`) using the same
 //! `takeSnapshotWithConfiguration` compositor path so CSS translucent gradients and
 //! dark-mode styles render faithfully without macOS `createPDF` alpha corruption.
@@ -52,6 +52,7 @@ impl ExportError {
 pub struct ExportRequest {
     pub task_id: String,
     pub surface_id: Option<String>,
+    pub live: bool,
     pub html: String,
     pub width: usize,
     pub height: usize,
@@ -100,11 +101,12 @@ impl ExportRequest {
             .and_then(Value::as_object)
             .ok_or_else(|| invalid("Missing snapshot"))?;
 
-        let html = snapshot
-            .get("html")
-            .and_then(Value::as_str)
-            .filter(|h| !h.trim().is_empty())
-            .ok_or_else(|| invalid("Snapshot HTML is required"))?;
+        let live = snapshot.get("live") == Some(&Value::Bool(true));
+        let html = match (snapshot.get("live"), snapshot.get("html")) {
+            (Some(Value::Bool(true)), None) if surface_id.is_some() => "",
+            (None, Some(Value::String(html))) if !html.trim().is_empty() => html.as_str(),
+            _ => return Err(invalid("Expected an attached preview or static HTML")),
+        };
 
         let width = parse_dimension(snapshot.get("width"), MAX_WIDTH)?;
         let height = parse_dimension(snapshot.get("height"), MAX_HEIGHT)?;
@@ -153,6 +155,7 @@ impl ExportRequest {
         Ok(Self {
             task_id,
             surface_id,
+            live,
             html: html.to_owned(),
             width,
             height,
@@ -308,6 +311,7 @@ pub fn capabilities_json() -> Value {
         "version": 1,
         "exportPDF": supported,
         "exportLongImage": supported,
+        "livePreview": supported,
         "limits": {
             "maxHTMLBytes": MAX_HTML_BYTES,
             "maxWidth": MAX_WIDTH,
@@ -712,8 +716,9 @@ pub(crate) mod macos {
                 } => {
                     if prepared {
                         let js = NSString::from_str(RESTORE_LIVE_JS);
-                        let noop_handler: Option<&DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>> =
-                            None;
+                        let noop_handler: Option<
+                            &DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>,
+                        > = None;
                         unsafe {
                             let _: () = msg_send![
                                 &*web_view,
@@ -1049,8 +1054,8 @@ pub(crate) mod macos {
 
         // Timeout guardrail (120s)
         {
-            let deadline = DispatchTime::NOW
-                .time(Duration::from_secs(RENDER_TIMEOUT_SECS).as_nanos() as i64);
+            let deadline =
+                DispatchTime::NOW.time(Duration::from_secs(RENDER_TIMEOUT_SECS).as_nanos() as i64);
             let _ = DispatchQueue::main().after(deadline, move || {
                 if let Some(job_rc) = lookup_main_job(job_id) {
                     let mut j = job_rc.borrow_mut();
@@ -1070,6 +1075,10 @@ pub(crate) mod macos {
             return;
         }
 
+        if request.live {
+            job.borrow_mut().fail("Live preview detached");
+            return;
+        }
         // Fallback path: isolated offscreen WKWebView (still rendered via takeSnapshot, not createPDF).
         start_offscreen_capture(mtm, job, wk_webview_cls);
     }
@@ -1154,7 +1163,13 @@ pub(crate) mod macos {
             (job.job_id, job.request.width, job.request.height)
         };
 
-        let prep_js = NSString::from_str(&build_prepare_live_js(target_w, target_h));
+        let prep_js = if job_rc.borrow().request.live {
+            NSString::from_str(&format!(
+                "document.querySelector('[data-yuri-capture=target]') ? JSON.stringify({{x:0,y:0,viewW:innerWidth,viewH:innerHeight,fullW:{target_w},fullH:{target_h}}}) : ''"
+            ))
+        } else {
+            NSString::from_str(&build_prepare_live_js(target_w, target_h))
+        };
         let job_for_cb = Rc::clone(&job_rc);
         let completion = RcBlock::new(move |value: *mut AnyObject, error: *mut AnyObject| {
             enum PrepOutcome {
@@ -1174,7 +1189,9 @@ pub(crate) mod macos {
                 if !error.is_null() || value.is_null() {
                     let detail = describe_ns_error(error)
                         .unwrap_or_else(|| "null evaluateJavaScript result".to_owned());
-                    job.fail(format!("Could not prepare live preview for export: {detail}"));
+                    job.fail(format!(
+                        "Could not prepare live preview for export: {detail}"
+                    ));
                     return;
                 }
                 let is_str: bool = unsafe { msg_send![value, isKindOfClass: NSString::class()] };
@@ -1184,6 +1201,10 @@ pub(crate) mod macos {
                 }
                 let json_str = unsafe { (&*(value as *const NSString)).to_string() };
                 if json_str.is_empty() {
+                    if job.request.live {
+                        job.fail("Live preview detached");
+                        return;
+                    }
                     // Live preview content container is hidden (e.g. source mode) or missing;
                     // fall back cleanly to offscreen takeSnapshot rendering.
                     job.source = CaptureSource::None;
@@ -1194,6 +1215,10 @@ pub(crate) mod macos {
                         return;
                     };
 
+                    if layout.full_w != target_w || layout.full_h != target_h {
+                        job.fail("Live preview dimensions changed");
+                        return;
+                    }
                     // Clamp layout rect to WKWebView bounds to prevent out-of-bounds snapshot errors.
                     let bounds: NSRect = match &job.source {
                         CaptureSource::Live { web_view, .. } => {
@@ -1349,8 +1374,13 @@ pub(crate) mod macos {
             )
         };
 
+        let scroller = if job_rc.borrow().request.live {
+            "document.querySelector('[data-yuri-capture=target]') && document.scrollingElement"
+        } else {
+            "document.querySelector('#gui-plugin-root > .gui-content')"
+        };
         let scroll_js = NSString::from_str(&format!(
-            "(() => {{ const c = document.querySelector('#gui-plugin-root > .gui-content'); if (!c) return ''; c.scrollLeft = {scroll_x}; c.scrollTop = {scroll_y}; return JSON.stringify({{ sl: Math.round(c.scrollLeft), st: Math.round(c.scrollTop) }}); }})()"
+            "(() => {{ const c = {scroller}; if (!c) return ''; c.scrollLeft = {scroll_x}; c.scrollTop = {scroll_y}; return JSON.stringify({{ sl: Math.round(c.scrollLeft), st: Math.round(c.scrollTop) }}); }})()"
         ));
         let cb = RcBlock::new(move |val: *mut AnyObject, _err: *mut AnyObject| {
             let (actual_sl, actual_st) = if !val.is_null() {
@@ -1359,13 +1389,20 @@ pub(crate) mod macos {
                     let s = unsafe { (&*(val as *const NSString)).to_string() };
                     serde_json::from_str::<ScrollState>(&s)
                         .map(|st| (st.sl, st.st))
-                        .unwrap_or((scroll_x, scroll_y))
+                        .unwrap_or((usize::MAX, usize::MAX))
                 } else {
-                    (scroll_x, scroll_y)
+                    (usize::MAX, usize::MAX)
                 }
             } else {
-                (scroll_x, scroll_y)
+                (usize::MAX, usize::MAX)
             };
+            if actual_sl.abs_diff(scroll_x) > 1 || actual_st.abs_diff(scroll_y) > 1 {
+                if let Some(job) = lookup_main_job(job_id) {
+                    job.borrow_mut()
+                        .fail("Live preview could not scroll to the requested tile");
+                }
+                return;
+            }
             let max_off_x = view_w.saturating_sub(cols);
             let max_off_y = view_h.saturating_sub(rows);
             let offset_x = x.saturating_sub(actual_sl).min(max_off_x);
@@ -1394,7 +1431,9 @@ pub(crate) mod macos {
                     }
                 };
                 let Some(snap_cfg_cls) = AnyClass::get(c"WKSnapshotConfiguration") else {
-                    job_rc.borrow_mut().fail("WKSnapshotConfiguration is unavailable");
+                    job_rc
+                        .borrow_mut()
+                        .fail("WKSnapshotConfiguration is unavailable");
                     return;
                 };
                 let cfg: Retained<AnyObject> = unsafe { msg_send![snap_cfg_cls, new] };
@@ -1410,63 +1449,71 @@ pub(crate) mod macos {
                 }
 
                 let job_for_snap = Rc::clone(&job_rc);
-                let snap_cb = RcBlock::new(move |ns_image: *mut AnyObject, error: *mut AnyObject| {
-                    {
-                        let mut job = job_for_snap.borrow_mut();
-                        if job.stopped {
-                            return;
-                        }
-                        if job.is_cancelled() {
-                            job.finish(Ok(None));
-                            return;
-                        }
-                        if !error.is_null() || ns_image.is_null() {
-                            let detail = describe_ns_error(error)
-                                .unwrap_or_else(|| "null snapshot image".to_owned());
-                            job.fail(format!(
-                                "Could not capture live preview snapshot tile: {detail}"
-                            ));
-                            return;
-                        }
-                        let cg_image: *mut CGImage = unsafe {
-                            msg_send![
-                                ns_image,
-                                CGImageForProposedRect: ptr::null_mut::<NSRect>(),
-                                context: ptr::null::<AnyObject>(),
-                                hints: ptr::null::<AnyObject>()
-                            ]
-                        };
-                        if cg_image.is_null() {
-                            job.fail("Could not extract CGImage from live snapshot");
-                            return;
-                        }
-                        let Some(target) = job.bitmap_target.as_ref() else {
-                            job.fail("Missing bitmap target");
-                            return;
-                        };
-                        let dest_rect = CGRect::new(
-                            CGPoint::new((x * scale) as f64, ((full_h - y - rows) * scale) as f64),
-                            CGSize::new((cols * scale) as f64, (rows * scale) as f64),
-                        );
-                        unsafe {
-                            CGContextDrawImage(target.context, dest_rect, cg_image.cast::<c_void>());
-                        }
+                let snap_cb =
+                    RcBlock::new(move |ns_image: *mut AnyObject, error: *mut AnyObject| {
+                        {
+                            let mut job = job_for_snap.borrow_mut();
+                            if job.stopped {
+                                return;
+                            }
+                            if job.is_cancelled() {
+                                job.finish(Ok(None));
+                                return;
+                            }
+                            if !error.is_null() || ns_image.is_null() {
+                                let detail = describe_ns_error(error)
+                                    .unwrap_or_else(|| "null snapshot image".to_owned());
+                                job.fail(format!(
+                                    "Could not capture live preview snapshot tile: {detail}"
+                                ));
+                                return;
+                            }
+                            let cg_image: *mut CGImage = unsafe {
+                                msg_send![
+                                    ns_image,
+                                    CGImageForProposedRect: ptr::null_mut::<NSRect>(),
+                                    context: ptr::null::<AnyObject>(),
+                                    hints: ptr::null::<AnyObject>()
+                                ]
+                            };
+                            if cg_image.is_null() {
+                                job.fail("Could not extract CGImage from live snapshot");
+                                return;
+                            }
+                            let Some(target) = job.bitmap_target.as_ref() else {
+                                job.fail("Missing bitmap target");
+                                return;
+                            };
+                            let dest_rect = CGRect::new(
+                                CGPoint::new(
+                                    (x * scale) as f64,
+                                    ((full_h - y - rows) * scale) as f64,
+                                ),
+                                CGSize::new((cols * scale) as f64, (rows * scale) as f64),
+                            );
+                            unsafe {
+                                CGContextDrawImage(
+                                    target.context,
+                                    dest_rect,
+                                    cg_image.cast::<c_void>(),
+                                );
+                            }
 
-                        let next_x = x + cols;
-                        if next_x < full_w {
-                            job.x = next_x;
-                        } else {
-                            job.x = 0;
-                            job.y = y + rows;
-                            (job.progress)("rendering", Some(job.y), Some(full_h));
+                            let next_x = x + cols;
+                            if next_x < full_w {
+                                job.x = next_x;
+                            } else {
+                                job.x = 0;
+                                job.y = y + rows;
+                                (job.progress)("rendering", Some(job.y), Some(full_h));
+                            }
                         }
-                    }
-                    DispatchQueue::main().exec_async(move || {
-                        if let Some(next_job) = lookup_main_job(job_id) {
-                            capture_next_live_tile(next_job);
-                        }
+                        DispatchQueue::main().exec_async(move || {
+                            if let Some(next_job) = lookup_main_job(job_id) {
+                                capture_next_live_tile(next_job);
+                            }
+                        });
                     });
-                });
 
                 unsafe {
                     let _: () = msg_send![
@@ -1730,56 +1777,61 @@ pub(crate) mod macos {
             }
 
             let job_for_cb = Rc::clone(&job_rc);
-            let completion = RcBlock::new(move |ns_image: *mut AnyObject, error: *mut AnyObject| {
-                {
-                    let mut job = job_for_cb.borrow_mut();
-                    if job.stopped {
-                        return;
+            let completion =
+                RcBlock::new(move |ns_image: *mut AnyObject, error: *mut AnyObject| {
+                    {
+                        let mut job = job_for_cb.borrow_mut();
+                        if job.stopped {
+                            return;
+                        }
+                        if job.is_cancelled() {
+                            job.finish(Ok(None));
+                            return;
+                        }
+                        if !error.is_null() || ns_image.is_null() {
+                            let detail = describe_ns_error(error)
+                                .unwrap_or_else(|| "null snapshot image".to_owned());
+                            job.fail(format!(
+                                "Could not capture offscreen snapshot tile: {detail}"
+                            ));
+                            return;
+                        }
+                        let cg_image: *mut CGImage = unsafe {
+                            msg_send![
+                                ns_image,
+                                CGImageForProposedRect: ptr::null_mut::<NSRect>(),
+                                context: ptr::null::<AnyObject>(),
+                                hints: ptr::null::<AnyObject>()
+                            ]
+                        };
+                        if cg_image.is_null() {
+                            job.fail("Could not extract CGImage from offscreen snapshot");
+                            return;
+                        }
+                        let Some(target) = job.bitmap_target.as_ref() else {
+                            job.fail("Missing bitmap target");
+                            return;
+                        };
+                        let dest_rect = CGRect::new(
+                            CGPoint::new(0.0, ((height - y - rows) * scale) as f64),
+                            CGSize::new((width * scale) as f64, (rows * scale) as f64),
+                        );
+                        unsafe {
+                            CGContextDrawImage(
+                                target.context,
+                                dest_rect,
+                                cg_image.cast::<c_void>(),
+                            );
+                        }
+                        job.y += rows;
+                        (job.progress)("rendering", Some(job.y), Some(height));
                     }
-                    if job.is_cancelled() {
-                        job.finish(Ok(None));
-                        return;
-                    }
-                    if !error.is_null() || ns_image.is_null() {
-                        let detail = describe_ns_error(error)
-                            .unwrap_or_else(|| "null snapshot image".to_owned());
-                        job.fail(format!(
-                            "Could not capture offscreen snapshot tile: {detail}"
-                        ));
-                        return;
-                    }
-                    let cg_image: *mut CGImage = unsafe {
-                        msg_send![
-                            ns_image,
-                            CGImageForProposedRect: ptr::null_mut::<NSRect>(),
-                            context: ptr::null::<AnyObject>(),
-                            hints: ptr::null::<AnyObject>()
-                        ]
-                    };
-                    if cg_image.is_null() {
-                        job.fail("Could not extract CGImage from offscreen snapshot");
-                        return;
-                    }
-                    let Some(target) = job.bitmap_target.as_ref() else {
-                        job.fail("Missing bitmap target");
-                        return;
-                    };
-                    let dest_rect = CGRect::new(
-                        CGPoint::new(0.0, ((height - y - rows) * scale) as f64),
-                        CGSize::new((width * scale) as f64, (rows * scale) as f64),
-                    );
-                    unsafe {
-                        CGContextDrawImage(target.context, dest_rect, cg_image.cast::<c_void>());
-                    }
-                    job.y += rows;
-                    (job.progress)("rendering", Some(job.y), Some(height));
-                }
-                DispatchQueue::main().exec_async(move || {
-                    if let Some(next_job) = lookup_main_job(job_id) {
-                        capture_next_offscreen_tile(next_job);
-                    }
+                    DispatchQueue::main().exec_async(move || {
+                        if let Some(next_job) = lookup_main_job(job_id) {
+                            capture_next_offscreen_tile(next_job);
+                        }
+                    });
                 });
-            });
 
             unsafe {
                 let _: () = msg_send![
@@ -1987,6 +2039,19 @@ mod tests {
         assert_eq!(png.filename, "report.png");
         assert_eq!(png.surface_id, None);
         assert_eq!(png.image_scale(), 2);
+    }
+
+    #[test]
+    fn live_requests_require_a_surface_and_no_html() {
+        let mut input = json!({"taskId":"task", "filename":"report", "snapshot":{"live":true,"width":1137,"height":7481}});
+        assert!(ExportRequest::parse(&input, true).is_err());
+        input["surfaceId"] = json!("desktop_gui_42");
+        for pdf in [true, false] {
+            let request = ExportRequest::parse(&input, pdf).unwrap();
+            assert!(request.live && request.html.is_empty());
+        }
+        input["snapshot"]["html"] = json!("<p>ambiguous</p>");
+        assert!(ExportRequest::parse(&input, false).is_err());
     }
 
     #[test]

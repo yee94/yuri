@@ -757,6 +757,13 @@ public final class ResourcesPreviewTest {
         expectCode("export max pixels", "EXPORT_TOO_LARGE", () -> new YuriViewExportRenderer.Request(pixels, false));
         check("export limits", YuriViewExportRenderer.Request.limits().get("maxPixels").equals(YuriViewExportRenderer.MAX_PIXELS));
         Map<String, Object> capabilities = GuiPluginDeviceBridge.exportCapabilities();
+        check("live WebView export", Boolean.TRUE.equals(capabilities.get("livePreview")));
+        Map<String, Object> live = new LinkedHashMap<>(input);
+        live.put("snapshot", Map.of("live", true, "width", 1137.0, "height", 7481.0));
+        check("large preview remains bounded", new YuriViewExportRenderer.Request(live, false).imageWidth() == 1137);
+        check("live PDF", new YuriViewExportRenderer.Request(live, true).pageCount() > 1);
+        live.put("snapshot", Map.of("live", true, "html", "x", "width", 300.0, "height", 900.0));
+        expectCode("mixed export", "EXPORT_INVALID_INPUT", () -> new YuriViewExportRenderer.Request(live, false));
         check("Android exposes both export contracts", Boolean.TRUE.equals(capabilities.get("exportPDF"))
                 && Boolean.TRUE.equals(capabilities.get("exportLongImage")));
     }

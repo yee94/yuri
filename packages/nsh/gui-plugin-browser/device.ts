@@ -1,6 +1,6 @@
 import type { GuiPluginHost } from '../../ui/src/lib/gui-plugins/host';
 import { createViewExportAPI } from '../../ui/src/lib/view-export/api';
-import type { ViewExportEvent } from '../../ui/src/lib/view-export/types';
+import type { LivePreviewSnapshot, ViewExportEvent } from '../../ui/src/lib/view-export/types';
 import type { RuntimeScope } from '../runtime-scope';
 import type { GuiPluginReplyPort } from '../gui-plugin-channel';
 
@@ -34,7 +34,43 @@ export function createGuiPluginDevice(input: {
     const result = checked(await input.port.postMessage({ name: 'device', expectedHost: input.scope, method, input: value ?? {} }));
     check(); return result;
   };
+  let restorePreview: (() => void) | undefined;
+  // Keep the mounted frame in its browsing context. Make the document the
+  // only scroll owner so all native renderers see the same page coordinates.
+  function prepareLive({ element, width, height }: LivePreviewSnapshot) {
+    check();
+    if (restorePreview) throw failure('EXPORT_BUSY');
+    const doc = input.window.document;
+    const content = doc.querySelector<HTMLElement>('#gui-plugin-root > .gui-content');
+    if (!content || content.hidden || !content.contains(element) || !element.getClientRects().length) throw failure('EXPORT_ABORTED');
+    const style = doc.createElement('style');
+    const path: HTMLElement[] = [];
+    for (let node: HTMLElement | null = element; node && node !== doc.body; node = node.parentElement) path.push(node);
+    const offsets = path.map(node => [node.scrollLeft, node.scrollTop]);
+    const { scrollX, scrollY } = input.window;
+    style.textContent = `
+      html,body,[data-yuri-capture]{width:${width}px!important;height:${height}px!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;scroll-behavior:auto!important;scrollbar-width:none!important}
+      html{overflow:auto!important}body,[data-yuri-capture]{display:block!important;position:static!important;overflow:visible!important;transform:none!important;pointer-events:none!important}
+      body>:not([data-yuri-capture]),[data-yuri-capture=path]>:not([data-yuri-capture]){display:none!important}
+      #gui-plugin-root[data-yuri-capture]{transform:translateY(var(--yuri-capture-y,0px))!important}
+      ::-webkit-scrollbar{display:none!important}`;
+    path.forEach((node, i) => node.setAttribute('data-yuri-capture', i ? 'path' : 'target'));
+    doc.head.append(style);
+    input.window.scrollTo(0, 0);
+    const restore = () => {
+      if (restorePreview !== restore) return;
+      restorePreview = undefined;
+      style.remove();
+      doc.getElementById('gui-plugin-root')?.style.removeProperty('--yuri-capture-y');
+      path.forEach(node => node.removeAttribute('data-yuri-capture'));
+      path.forEach((node, i) => { node.scrollLeft = offsets[i][0]; node.scrollTop = offsets[i][1]; });
+      input.window.scrollTo(scrollX, scrollY);
+    };
+    restorePreview = restore;
+    return restore;
+  }
   const viewExport = createViewExportAPI(async () => ({
+    prepareLive,
     request: (method, value) => request(method, value),
     async subscribe(listener) {
       const receive = (event: Event) => { if (!closed && input.isCurrent()) listener((event as CustomEvent<ViewExportEvent>).detail); };
@@ -74,5 +110,5 @@ export function createGuiPluginDevice(input: {
       handles.set(id, handle); return handle;
     } };
   };
-  return { system, toasts, viewExport, close() { closed = true; } };
+  return { system, toasts, viewExport, close() { closed = true; restorePreview?.(); } };
 }

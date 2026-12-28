@@ -4,7 +4,7 @@ import { createUuid } from '@/lib/uuid';
 import type {
     ExportLongImageInput, ExportPDFInput, ViewExportAPI, ViewExportCapabilities, ViewExportErrorCode,
     ViewExportEvent, ViewExportLimits, ViewExportMethod, ViewExportOptions, ViewExportProgress,
-    ViewExportRequest, ViewExportResult,
+    ViewExportRequest, ViewExportResult, LivePreviewSnapshot,
 } from './types';
 
 export const VIEW_EXPORT_LIMITS: ViewExportLimits = Object.freeze({
@@ -32,6 +32,7 @@ interface NativeViewExport {
 }
 
 interface ExportTransport {
+    prepareLive?(snapshot: LivePreviewSnapshot): () => void;
     request(method: 'capabilities' | ViewExportMethod | 'cancel', input?: unknown): Promise<unknown>;
     subscribe(listener: (event: ViewExportEvent) => void): Promise<() => void>;
 }
@@ -63,32 +64,43 @@ async function resolveTransport(): Promise<ExportTransport | undefined> {
     };
 }
 
-function capabilities(value: unknown): ViewExportCapabilities {
+function capabilities(value: unknown, transport: ExportTransport): ViewExportCapabilities {
     if (!value || typeof value !== 'object' || !('version' in value) || value.version !== 1
         || !('exportPDF' in value) || typeof value.exportPDF !== 'boolean'
         || !('exportLongImage' in value) || typeof value.exportLongImage !== 'boolean'
         || !('limits' in value) || !value.limits || typeof value.limits !== 'object') throw unsupported();
-    const limits = { ...VIEW_EXPORT_LIMITS };
-    for (const key of Object.keys(limits) as (keyof ViewExportLimits)[]) {
+    const limits: ViewExportLimits = { ...VIEW_EXPORT_LIMITS };
+    for (const key of ['maxHTMLBytes', 'maxWidth', 'maxHeight', 'maxPixels'] as const) {
         const limit: unknown = Reflect.get(value.limits, key);
         if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) throw unsupported();
         limits[key] = Math.min(limits[key], limit);
     }
-    return Object.freeze({ version: 1, exportPDF: value.exportPDF, exportLongImage: value.exportLongImage, limits: Object.freeze(limits) });
+    const live = transport.prepareLive && 'livePreview' in value && value.livePreview === true;
+    if (live && 'maxLivePixels' in value.limits) {
+        const pixels = value.limits.maxLivePixels;
+        if (typeof pixels !== 'number' || !Number.isSafeInteger(pixels) || pixels <= 0) throw unsupported();
+        limits.maxLivePixels = Math.min(VIEW_EXPORT_LIMITS.maxPixels, pixels);
+    }
+    return Object.freeze({ version: 1, exportPDF: value.exportPDF, exportLongImage: value.exportLongImage, limits: Object.freeze(limits),
+        ...(live ? { livePreview: true as const } : {}) });
 }
 
-function inputFor(method: ViewExportMethod, input: ExportPDFInput | ExportLongImageInput, limits: ViewExportLimits): ExportPDFInput | ExportLongImageInput {
+function inputFor(method: ViewExportMethod, input: ExportPDFInput | ExportLongImageInput, available: ViewExportCapabilities) {
+    const { limits } = available;
     const { snapshot, filename } = input ?? {};
-    if (!snapshot || typeof snapshot.html !== 'string' || !snapshot.html.trim()
+    if (!snapshot || typeof snapshot !== 'object') throw new ViewExportError('EXPORT_INVALID_INPUT', 'Missing snapshot.');
+    const live = 'live' in snapshot;
+    if ((live ? !available.livePreview || snapshot.live !== true || 'html' in snapshot : typeof snapshot.html !== 'string' || !snapshot.html.trim())
         || !Number.isSafeInteger(snapshot.width) || snapshot.width <= 0
         || !Number.isSafeInteger(snapshot.height) || snapshot.height <= 0
         || typeof filename !== 'string' || !filename.trim() || filename.length > 240
         || /[\\/]/.test(filename) || [...filename].some(character => character.charCodeAt(0) < 32)
         || filename === '.' || filename === '..') {
-        throw new ViewExportError('EXPORT_INVALID_INPUT', 'A static snapshot, positive dimensions and a filename are required.');
+        throw new ViewExportError('EXPORT_INVALID_INPUT', 'A valid snapshot, positive dimensions and a filename are required.');
     }
-    if (snapshot.width > limits.maxWidth || snapshot.height > limits.maxHeight || snapshot.width * snapshot.height > limits.maxPixels
-        || snapshot.html.length > limits.maxHTMLBytes || new TextEncoder().encode(snapshot.html).byteLength > limits.maxHTMLBytes) {
+    const maxPixels = live ? limits.maxLivePixels ?? limits.maxPixels : limits.maxPixels;
+    if (snapshot.width > limits.maxWidth || snapshot.height > limits.maxHeight || snapshot.width * snapshot.height > maxPixels
+        || (!live && (snapshot.html.length > limits.maxHTMLBytes || new TextEncoder().encode(snapshot.html).byteLength > limits.maxHTMLBytes))) {
         throw new ViewExportError('EXPORT_TOO_LARGE', 'The view exceeds this container’s export limits.');
     }
     const pageSize = 'pageSize' in input ? input.pageSize : undefined;
@@ -96,7 +108,7 @@ function inputFor(method: ViewExportMethod, input: ExportPDFInput | ExportLongIm
         throw new ViewExportError('EXPORT_INVALID_INPUT', 'Unsupported PDF page size.');
     }
     const name = filename.replace(/\.(pdf|png)$/i, '') + (method === 'exportPDF' ? '.pdf' : '.png');
-    return { snapshot: { html: snapshot.html, width: snapshot.width, height: snapshot.height }, filename: name,
+    return { snapshot: { ...(live ? { live: true } : { html: snapshot.html }), width: snapshot.width, height: snapshot.height }, filename: name,
         ...(method === 'exportPDF' && pageSize ? { pageSize } : {}) };
 }
 
@@ -115,19 +127,23 @@ export function createViewExportAPI(resolve: () => Promise<ExportTransport | und
         if (options.signal?.aborted) return { status: 'cancelled' };
         const transport = await resolve();
         if (!transport) throw unsupported();
-        const available = capabilities(await transport.request('capabilities'));
+        const available = capabilities(await transport.request('capabilities'), transport);
         if (!available[method]) throw unsupported();
         if (options.signal?.aborted) return { status: 'cancelled' };
-        const request = { ...inputFor(method, input, available.limits), taskId: createUuid() };
+        const request = { ...inputFor(method, input, available), taskId: createUuid() };
+        let restore: (() => void) | undefined;
+        const release = () => { const cleanup = restore; restore = undefined; cleanup?.(); };
         let active = true;
         const stop = await transport.subscribe((event) => {
             if (!active || options.signal?.aborted || !event || event.taskId !== request.taskId) return;
             const progress = readProgress(event);
+            if (progress?.stage === 'encoding' || progress?.stage === 'saving') release();
             if (progress) options.onProgress?.(progress);
         });
         const cancel = () => { void transport.request('cancel', { taskId: request.taskId }).catch(() => {}); };
         try {
             if (options.signal?.aborted) return { status: 'cancelled' };
+            if ('live' in input.snapshot) restore = transport.prepareLive?.(input.snapshot);
             // Start before adding abort: a cancel cannot overtake creation of this task.
             const pending = transport.request(method, request);
             options.signal?.addEventListener('abort', cancel, { once: true });
@@ -145,12 +161,13 @@ export function createViewExportAPI(resolve: () => Promise<ExportTransport | und
             active = false;
             options.signal?.removeEventListener('abort', cancel);
             stop();
+            release();
         }
     };
     return {
         capabilities: async () => {
             const transport = await resolve();
-            return transport ? capabilities(await transport.request('capabilities')) : unavailable;
+            return transport ? capabilities(await transport.request('capabilities'), transport) : unavailable;
         },
         exportPDF: (input, options) => run('exportPDF', input, options),
         exportLongImage: (input, options) => run('exportLongImage', input, options),

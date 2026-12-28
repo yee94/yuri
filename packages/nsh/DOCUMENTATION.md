@@ -653,7 +653,9 @@ NSH QuickJS 不运行 React runtime，也不能直接挂载现有浏览器 SDK t
 
 原生 `tsconfig.json` 不把 browser-only 的 `gui-plugin-entry.ts`、`gui-plugin-factory.ts` 或测试文件列为编译根；它们由 `gui-plugin-browser.tsconfig.json` 和正式 browser bundle 构建独立检查。原生 App 的真实依赖仍必须通过原生检查，原生 GUI context/resource 图守卫拒绝 SDK、Query 与 browser relay 入图；不能通过排除文件绕过实际原生 import 错误。
 
-GUI 设备/资源 adapters 位于独立 `gui-plugin-browser/`，经既有 entry 接入；`GuiPluginDeviceBridge` 拥有客户端 clipboard/URL/toast/save/export，`GuiPluginResourceResolver` 只复用同 scope 的 ResourceWebPreviewTransport。PDF/PNG 复用 mobile 的真实 renderer，不是空 export adapter。新增 Swift 编译清单、Host-origin identity seam、Photos 配置和实际剩余字体/iframe/系统保存验收见 `GUI-CAPABILITIES-HANDOFF.md`；这些桥不授予 iframe 主 frame capability，也不放宽 Runtime allowlist。
+GUI 设备/资源 adapters 位于独立 `gui-plugin-browser/`，经既有 entry 接入。`GuiPluginDeviceBridge` 拥有客户端 clipboard/URL/toast/save/export，`GuiPluginResourceResolver` 只复用同 scope 的 ResourceWebPreviewTransport。Swift 编译清单、Host-origin identity seam 和 Photos 配置见 `GUI-CAPABILITIES-HANDOFF.md`。这些桥不授予 iframe 主 frame capability，也不放宽 Runtime allowlist。
+
+在 `livePreview: true` 的设备上，PDF 和 PNG 可直接捕获当前插件预览。`gui-plugin-browser/device.ts` 在原位置展开目标元素，隐藏工具栏，结束或取消时恢复布局与滚动。只有尺寸和 `live: true` 进入设备桥。macOS 通过宿主绑定的 surface 查找 WKWebView，iOS 和 Android 借用当前预览持有的 WebView。预览失效时中止，禁止用空 HTML 重绘。macOS 分块截图，iOS 使用分块截图和原生 PDF 分页，Android 逐块移动内容并等待绘制完成，避免超长 WebView 截断。移动端原生捕获最多 16 Mi CSS 像素，超过 8 Mi 时 PNG 从 2× 改为 1×。旧插件的静态 HTML 请求仍按原限制校验。
 
 独立 GUI 文档现在消费原生 bootstrap 的 `network.ready`。就绪时浏览器 HTTP(S)/WS(S) 交给 WK 网络栈，现有工作区和 Host fs 重写继续使用原通道。浏览器 fetch 强制 `credentials: 'omit'` 和 `redirect: 'error'`，过滤认证头并拒绝 URL token。缺字段或未就绪时沿用原 CORE_GAP 行为。
 

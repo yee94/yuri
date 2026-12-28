@@ -1429,6 +1429,7 @@ import Network
             guard let self, !self.stopped, self.current(), self.documentGeneration == generation else { return }
             self.web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('yuri.gui.device.progress',{detail:event}))", arguments: ["event": event], in: nil, in: .page, completionHandler: nil)
         })
+        bridge.preview = web
         device = bridge; return bridge
     }
     var onClose: (() -> Void)?
