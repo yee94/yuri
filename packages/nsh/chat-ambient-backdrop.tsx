@@ -29,7 +29,6 @@ import {
   type ChatAmbientSceneElement,
   type ChatAmbientScenePart,
 } from '../ui/src/lib/chatAmbientBackdrop';
-import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
 import {
   bindChatAmbientBackdropSession,
@@ -42,7 +41,7 @@ import {
 } from './chat-ambient-backdrop-preference';
 
 export { bindChatAmbientBackdropSession };
-import { replacesChatAmbientBackdrop } from './desktop-chrome-slot';
+import { desktopChatAmbientBackdropEnabled, replacesChatAmbientBackdrop } from './desktop-chrome-slot';
 import { desktopPalette } from './desktop-theme';
 
 const COMPACT_LAYOUT_BREAKPOINT = 600;
@@ -515,13 +514,7 @@ export function ChatAmbientBackdrop(props: {
   void loadChatAmbientBackdropSessions();
 
   const backdropEnabled = computed(() => {
-    if (platform?.desktop) {
-      const desktop = nativeAppearance.desktop?.();
-      if (!desktop) return true;
-      const cur = desktop.current();
-      if (!cur) return false;
-      return cur.chatAmbientBackdropEnabled !== false;
-    }
+    if (platform?.desktop) return desktopChatAmbientBackdropEnabled();
     return chatAmbientBackdropLoaded() && chatAmbientBackdropEnabled();
   });
 

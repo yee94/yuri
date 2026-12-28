@@ -31,6 +31,7 @@ import type {
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
+import { BUILTIN_FLUID_GLOW } from './builtin-fluid-glow';
 import { activeChromeHeaderScrim, activeChromeSlot } from './chrome-decorations-catalog';
 import { desktopPalette } from './desktop-theme';
 
@@ -65,9 +66,29 @@ function activeWindowChromeScope(): {
   return { hostID, themeId, activeTheme };
 }
 
+export function desktopChatAmbientBackdropEnabled(): boolean {
+  const desktop = nativeAppearance.desktop?.();
+  if (!desktop) return true;
+  const current = desktop.current();
+  return !!current && current.chatAmbientBackdropEnabled !== false;
+}
+
+function windowBackdrop(scope: ReturnType<typeof activeWindowChromeScope>): GuiChromeSlotSpec | undefined {
+  const { hostID, themeId, activeTheme } = scope;
+  const slot = activeChromeSlot(hostID, themeId, 'window.backdrop', activeTheme);
+  if (slot || !platform?.desktop || !desktopChatAmbientBackdropEnabled()) return slot;
+  const workspace = activeChromeSlot(hostID, themeId, 'workspace.backdrop', activeTheme);
+  return !workspace || workspace.overlay ? BUILTIN_FLUID_GLOW : undefined;
+}
+
+function resolveChromeSlot(slot: GuiChromeSlotId): GuiChromeSlotSpec | undefined {
+  const scope = activeWindowChromeScope();
+  if (slot === 'window.backdrop') return windowBackdrop(scope);
+  return activeChromeSlot(scope.hostID, scope.themeId, slot, scope.activeTheme);
+}
+
 export function hasActiveChromeSlot(slot: GuiChromeSlotId): boolean {
-  const { hostID, themeId, activeTheme } = activeWindowChromeScope();
-  return activeChromeSlot(hostID, themeId, slot, activeTheme) !== undefined;
+  return resolveChromeSlot(slot) !== undefined;
 }
 
 export function replacesChatAmbientBackdrop(): boolean {
@@ -80,8 +101,9 @@ export function replacesChatAmbientBackdrop(): boolean {
 }
 
 export function activeChromeHeaderScrimMode(): GuiChromeHeaderScrimMode | undefined {
-  const { hostID, themeId, activeTheme } = activeWindowChromeScope();
-  return activeChromeHeaderScrim(hostID, themeId, activeTheme);
+  const scope = activeWindowChromeScope();
+  return activeChromeHeaderScrim(scope.hostID, scope.themeId, scope.activeTheme)
+    ?? (windowBackdrop(scope) === BUILTIN_FLUID_GLOW ? 'none' : undefined);
 }
 
 function resolveColorVariant(
@@ -737,10 +759,7 @@ export function DesktopChromeSlot(props: {
 }) {
   const active = props.active ?? (() => true);
   const scale = () => props.scale ?? (props.compact ? 0.78 : 1);
-  const spec = memo(() => {
-    const { hostID, themeId, activeTheme } = activeWindowChromeScope();
-    return activeChromeSlot(hostID, themeId, props.slot, activeTheme);
-  });
+  const spec = memo(() => resolveChromeSlot(props.slot));
   const latchedSpec = props.lazy ? signal<GuiChromeSlotSpec | null>(null) : null;
   if (latchedSpec) {
     effect(() => {

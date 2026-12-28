@@ -124,18 +124,6 @@ function loadBackdropComponent(options?: {
       windowSize: () => viewport,
     },
     '../ui/src/lib/chatAmbientBackdrop': backdropModel,
-    './appearance': {
-      nativeAppearance: {
-        desktop: desktop
-          ? () => ({
-              current: () =>
-                desktopPref === null
-                  ? null
-                  : { chatAmbientBackdropEnabled: desktopPref },
-            })
-          : undefined,
-      },
-    },
     './appearance-colors': {
       colorScheme: () => (dark ? 'dark' : 'light'),
     },
@@ -164,6 +152,7 @@ function loadBackdropComponent(options?: {
         ),
     },
     './desktop-chrome-slot': {
+      desktopChatAmbientBackdropEnabled: () => desktopPref !== null && desktopPref !== false,
       replacesChatAmbientBackdrop: () => activeSlots.has('window.backdrop') || activeSlots.has('workspace.backdrop'),
     },
     './desktop-theme': {

@@ -12,6 +12,7 @@ import { getThemeById } from '../ui/src/lib/theme/themes';
 import type { Theme } from '../ui/src/types/theme';
 import type { RuntimeScope } from './runtime-scope';
 import { sameRuntimeScope } from './runtime-scope';
+import { BUILTIN_FLUID_GLOW } from './builtin-fluid-glow';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -56,6 +57,8 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
   let appLifecycle: 'active' | 'inactive' | 'background' = options.lifecycleState ?? 'active';
   let activeThemeId = options.themeId ?? 'christmas-dark';
   let activeTheme: Theme | undefined = options.activeTheme;
+  let ambientEnabled = false;
+  const os = options.os ?? 'macos';
 
   const makeSignal = <T,>(initial: T) => {
     let val = initial;
@@ -102,7 +105,7 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     Shader: 'Shader',
     shadersAvailable: () => true,
     lifecycle: () => appLifecycle,
-    platform: { os: options.os ?? 'macos' },
+    platform: { os, desktop: os === 'macos' || os === 'windows' },
     reduceMotion: () => reduced,
     View: 'View',
     windowSize: () => ({ width: 500, height: 400 }),
@@ -115,12 +118,14 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     '../ui/src/contexts/theme-validation': { isValidTheme },
     './runtime-scope': { sameRuntimeScope },
     './appearance-colors': { colorScheme: () => 'dark' },
+    './builtin-fluid-glow': { BUILTIN_FLUID_GLOW },
     './assets/brand/yuri-b-mark-black.svg': { default: 'builtin-mark-black' },
     './assets/brand/yuri-b-mark-white.svg': { default: 'builtin-mark-white' },
     './assets/brand/yuri-wordmark-black.svg': { default: { src: 'builtin-wordmark-black', size: { width: 100, height: 40 } } },
     './assets/brand/yuri-wordmark-white.svg': { default: { src: 'builtin-wordmark-white', size: { width: 100, height: 40 } } },
     './appearance': {
       nativeAppearance: {
+        desktop: () => ({ current: () => ({ chatAmbientBackdropEnabled: ambientEnabled }), scheme: () => 'dark' }),
         current: () => ({
           sourceHost: { hostID: options.hostID ?? 'local' },
           themeIDs: { dark: activeThemeId, light: activeThemeId },
@@ -184,11 +189,42 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     setActiveTheme: (theme: Theme | undefined) => { activeTheme = theme; },
     setLifecycle: (next: 'active' | 'inactive' | 'background') => { appLifecycle = next; },
     setReduced: (next: boolean) => { reduced = next; },
+    setAmbientEnabled: (next: boolean) => { ambientEnabled = next; },
     runEffects: () => { for (const fn of effects) fn(); },
   };
 }
 
 describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
+  it('links the built-in desktop glow and titlebar to the ambient switch without drawing an installed copy', () => {
+    const { catalog, slotMod, setAmbientEnabled } = loadChromeSlotRuntime({ themeId: 'cursor-dark' });
+    const scope: RuntimeScope = { hostID: 'local', lease: 'lease-glow' };
+    const makeDecoration = (pluginId: string, slot: 'window.backdrop' | 'workspace.backdrop') => readGuiChromeDecorations([{
+      id: 'glow', pluginId, chrome: { headerScrim: 'subtle' },
+      slots: { [slot]: { layers: [{ id: 'external', fill: 'background' }] } },
+    }]);
+    const legacy = makeDecoration('yuri-fluid-glow', 'window.backdrop');
+    catalog.setChromeDecorationsCatalog(scope, () => scope, legacy);
+    const nodes = () => collectNodes(slotMod.DesktopChromeSlot({ slot: 'window.backdrop' }));
+    setAmbientEnabled(true);
+    expect(nodes().filter(node => node.type === 'Shader').map(node => node.props.source)).toEqual([
+      BUILTIN_FLUID_GLOW.layers[0].shader?.wgsl,
+    ]);
+    expect(slotMod.activeChromeHeaderScrimMode()).toBe('none');
+    expect(slotMod.replacesChatAmbientBackdrop()).toBe(false);
+    setAmbientEnabled(false);
+    expect(nodes()).toHaveLength(0);
+    expect(slotMod.activeChromeHeaderScrimMode()).toBeUndefined();
+    setAmbientEnabled(true);
+    catalog.setChromeDecorationsCatalog(scope, () => scope, makeDecoration('custom', 'workspace.backdrop'));
+    expect(nodes()).toHaveLength(0);
+    expect(slotMod.activeChromeHeaderScrimMode()).toBe('subtle');
+    expect(slotMod.replacesChatAmbientBackdrop()).toBe(true);
+
+    const mobile = loadChromeSlotRuntime({ os: 'ios', themeId: 'cursor-dark' });
+    mobile.setAmbientEnabled(true);
+    expect(mobile.slotMod.hasActiveChromeSlot('window.backdrop')).toBe(false);
+  });
+
   it('activates built-in Christmas plugin slots only for matching themes and supports external plugin overrides', () => {
     const { catalog, slotMod, setThemeId } = loadChromeSlotRuntime({ themeId: 'cursor-dark' });
     expect(slotMod.hasActiveChromeSlot('composer.frame')).toBe(false);

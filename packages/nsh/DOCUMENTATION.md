@@ -4,7 +4,7 @@
 
 ## Ownership
 
-`window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加任意装饰，拼豆仍由用户开关控制。只要另一个槽位仍接管背景，拼豆就让位。示例见 `examples/fluid-glow`。
+`window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加任意装饰。NSH 桌面的「对话动态背景」同时控制拼豆与内置 Fluid Glow。光晕复用窗口背景槽位和 Shader 渲染器，窗口槽位被占用或工作区接管背景时让位。内置光晕显示时才应用随附的标题栏遮罩设置，主题或插件的显式遮罩优先。已安装的 `yuri-fluid-glow` 的旧光晕贡献在 NSH 桌面由内置版本接管。[使用及旧版安装](../../examples/fluid-glow/README.md)
 
 桌面主机画像的 `defaultModel` 仅记录用户指定的委派模型（`providerID/modelID`）。按需读取 `GET /api/hosts/:hostId/models` 提供候选，远端默认模型不会自动填入。可离线手填，未改动时省略该字段，清空已保存的值时向 metadata 发送 `null`，恢复继承父会话模型。
 

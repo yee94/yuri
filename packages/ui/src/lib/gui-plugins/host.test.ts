@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { readGuiChromeDecorations } from './chrome-decorations';
 import { QueryClient } from '@tanstack/react-query';
 import type { OpenCodeClient } from '@yuriai/opencode-gui-client';
@@ -22,20 +19,37 @@ const bundle = (setup: string, revision = '1', declarations = ''): PluginGuiBund
 afterEach(() => { for (const item of hosts.splice(0)) item.dispose(); localStorage.clear(); document.body.replaceChildren(); });
 
 describe('GUI plugin host with the actual official Solid SDK', () => {
-    it('loads the standalone glow contribution, updates options and removes it without replacing the theme', () => {
+    it('loads a standalone shader overlay, updates options and removes it without replacing the theme', () => {
         const value = host();
-        const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../../../examples/fluid-glow');
-        const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-        const code = readFileSync(path.join(root, pkg.exports['./gui-experimental']), 'utf8');
+        const pluginId = 'test-shader-overlay';
+        const shaderOverlay = bundle(`
+            const { speed = 0.27, height = 33 } = ctx.options;
+            ctx.add(G.Registry.define('yuri.chrome-decorations'), {
+                id: 'glow', title: 'Test glow',
+                slots: {
+                    'window.backdrop': {
+                        overlay: true,
+                        layers: [{
+                            id: 'sky', height: height + '%',
+                            shader: {
+                                wgsl: 'fn shade(uv: vec2f) -> vec4f { return vec4f(uv, 1.0, 1.0); }',
+                                uniforms: { speed },
+                                timeUniform: speed === 0 ? undefined : 'time',
+                            },
+                        }],
+                    },
+                },
+            });
+        `);
         const slot = () => readGuiChromeDecorations(value.chromeDecorations.getSnapshot())[0]?.slots['window.backdrop'];
-        value.install(pkg.name, { code, revision: '1', options: {} });
+        value.install(pluginId, shaderOverlay);
         expect(slot()?.overlay).toBe(true);
         expect(slot()?.layers[0].shader?.uniforms?.speed).toBe(0.27);
         expect(value.appearanceCatalog.getSnapshot().themes).toHaveLength(0);
-        value.install(pkg.name, { code, revision: '2', options: { speed: 0, height: 42 } });
+        value.install(pluginId, { ...shaderOverlay, revision: '2', options: { speed: 0, height: 42 } });
         expect(slot()?.layers[0].height).toBe('42%');
         expect(slot()?.layers[0].shader?.timeUniform).toBeUndefined();
-        value.uninstall(pkg.name);
+        value.uninstall(pluginId);
         expect(slot()).toBeUndefined();
     });
     it('applies provider icons by exact logo label and releases the style on uninstall', () => {

@@ -48,6 +48,25 @@ Keep CSS/SVG as strings and Dock PNGs as data URLs in this file. Window DOM APIs
 
 ## Installation and updates
 
+### Install a published GUI plugin
+
+Add the npm package to `plugins` in the connected OpenCode V2 service's global `opencode.jsonc`, then reload plugins in Yuri's plugin settings. The example below applies to older Yuri Native desktop versions that support WGSL decorations but do not include Fluid Glow. Current Native desktop versions include Fluid Glow under the Chat Ambient Backdrop setting. [Package and options](https://www.npmjs.com/package/yuri-fluid-glow)
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "yuri-fluid-glow",
+      "options": { "speed": 0.27, "intensity": 1, "height": 33 }
+    }
+  ]
+}
+```
+
+Use `"yuri-fluid-glow"` for the default options or `"yuri-fluid-glow@0.1.0"` to pin that version.
+
+### Install a local GUI plugin
+
 1. Write the two files above and syntax-check the `.cjs`. Installation follows the user's requested scope; a direct-CJS plugin needs no package-manager step. The GUI entry is executable CommonJS JavaScript, not TS/TSX or ESM source.
 2. Inspect the user's **global** `opencode.json(c)` and preserve unrelated configuration/comments. Add the absolute plugin directory to `plugins`, or use the documented OpenCode plugin installation command after checking that CLI's current help/docs. Do not invent CLI flags. For example:
 

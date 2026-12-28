@@ -1,6 +1,6 @@
-const { Plugin, Registry } = require('@opencode/plugin/gui');
-const decorations = Registry.define('yuri.chrome-decorations');
+import type { GuiChromeSlotSpec } from '../ui/src/lib/gui-plugins/chrome-decorations';
 
+// Adapted from the standalone Fluid Glow plugin. See the repository NOTICE.
 const source = `
 struct Uniforms { intensity: f32, speed: f32, time: f32 }
 
@@ -116,38 +116,23 @@ fn shade(uv: vec2f) -> vec4f {
 }
 `;
 
-function bounded(value, fallback, min, max) {
-  return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
-}
-
-module.exports = Plugin.define({
-  setup(ctx) {
-    const options = ctx.options ?? {};
-    const speed = bounded(options.speed, 0.27, 0, 2);
-    const intensity = bounded(options.intensity, 1, 0, 1.5);
-    if (!intensity) return;
-    const height = bounded(options.height, 33, 10, 100);
-    const fallback = strength => `linear-gradient(to bottom, rgba(90,156,228,${(strength * intensity).toFixed(3)}) 0%, transparent 100%)`;
-    ctx.add(decorations, {
-      id: 'glow', title: 'Fluid Glow',
-      chrome: { headerScrim: 'none' },
-      slots: {
-        'window.backdrop': {
-          overlay: true,
-          layers: [{
-            id: 'sky', anchor: 'top-left', width: '100%', height: `${height}%`,
-            gradient: { dark: fallback(0.56), light: fallback(0.28) },
-            shader: {
-              wgsl: source, fps: 12, renderScale: 0.5,
-              ...(speed ? { timeUniform: 'time' } : {}),
-              uniforms: {
-                intensity: { dark: intensity, light: intensity * 0.55 },
-                speed, ...(!speed ? { time: 0 } : {}),
-              },
-            },
-          }],
-        },
-      },
-    });
-  },
-});
+export const BUILTIN_FLUID_GLOW: GuiChromeSlotSpec = {
+  overlay: true,
+  layers: [{
+    id: 'builtin-fluid-glow',
+    anchor: 'top-left',
+    width: '100%',
+    height: '33%',
+    gradient: {
+      dark: 'linear-gradient(to bottom, rgba(90,156,228,0.56) 0%, transparent 100%)',
+      light: 'linear-gradient(to bottom, rgba(90,156,228,0.28) 0%, transparent 100%)',
+    },
+    shader: {
+      wgsl: source,
+      fps: 12,
+      renderScale: 0.5,
+      timeUniform: 'time',
+      uniforms: { intensity: { dark: 1, light: 0.55 }, speed: 0.27 },
+    },
+  }],
+};
