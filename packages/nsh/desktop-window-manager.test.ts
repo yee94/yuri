@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -703,5 +706,13 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(fallbackId).not.toBe('main');
     expect(secondaryDesktopWindowIds()).toContain(fallbackId);
     expect(getDesktopWindowState(fallbackId!)?.state.activeChat()?.id).toBe('ses-last');
+  });
+
+  test('keeps the macOS deferred-chrome Dock reopen guard in desktop/window-appearance/stage.mjs', () => {
+    const directory = path.dirname(fileURLToPath(import.meta.url));
+    const stageSource = readFileSync(path.join(directory, 'desktop/window-appearance/stage.mjs'), 'utf8');
+    expect(stageSource).toContain("edit('nsh-platform-macos/src/app.rs'");
+    expect(stageSource).toContain('surface.main_window.deferred_chrome.get()');
+    expect(stageSource).toContain('show_host: !any_window_visible && !deferred_host_chrome');
   });
 });
