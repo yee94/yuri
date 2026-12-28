@@ -4,7 +4,6 @@ import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
 import { NativeToast, type ToastMessage } from './error-notice';
-import { androidFloatingSurface } from './glass-surface';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from '../ui/src/lib/touch-gestures/tap';
@@ -207,7 +206,7 @@ export function NativeComposerSelection(props: {
     <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={e => { if (!e.open) props.onOpenChange(null); }}
       onDismissing={e => { if (e.interactive && props.open !== null) { setState('leaving', props.open); props.onOpenChange(null); } if (props.open === null) props.onDismissing?.(); }}
       onClose={() => { setState('leaving', null); if (props.open !== null) return; if (sheet.native) sheet.reset(); const openProviders = openProvidersAfterClose; openProvidersAfterClose = false; props.onClosed?.(); if (openProviders && current()) props.onOpenProviders?.(); }}
-      popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
+      popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? undefined : { height: sheet.height() }} backdropClass="bg-background/50">
       <If when={shown() !== null}>
         <ChatModels target={props.target} initialTab={shown() || 'model'} embedded sheet={sheet} sessionSelection={shown() === 'model' ? { value: visibleSelection, ready: state.ready, loading: state.selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onOpenProviders={props.onOpenProviders ? () => { if (!current()) return; openProvidersAfterClose = true; props.onOpenChange(null); } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>

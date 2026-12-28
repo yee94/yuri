@@ -8,7 +8,7 @@ import * as lifecycle from './new-session-modal-owner';
 
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 const directory = path.dirname(fileURLToPath(import.meta.url));
-function fixture() {
+function fixture(os: 'ios' | 'android' = 'ios') {
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
   const value = signal<string | null>('agent'), active = signal(true), effects: Array<() => void> = [], cleanups: Array<() => void> = [];
   const close = vi.fn(() => value.set(null)), dismissed = vi.fn(), content = vi.fn((mode, enabled, requestClose) => ({ type: 'ActualContentPort', props: { mode, enabled, requestClose }, children: [] }));
@@ -30,9 +30,9 @@ function fixture() {
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' }, transformers: { before: [observe] } }).outputText;
   const exports: { NativeNewSessionModal?: (props: Record<string, unknown>) => Node } = {};
   const imports: Record<string, unknown> = {
-    nsh: { signal, platform: { os: 'ios' }, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work) },
-    './native-sheet': { NativeSheet: 'NativeSheet' }, './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './new-session-modal-owner': lifecycle,
-    './model-picker-presentation': { createModelPickerSheet: () => ({ height: () => 594, detent: () => undefined, onDetentChange: () => {}, footer: () => null }) },
+    nsh: { signal, platform: { os }, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work) },
+    './native-sheet': { NativeSheet: 'NativeSheet' }, './new-session-modal-owner': lifecycle,
+    './model-picker-presentation': { createModelPickerSheet: (_close: () => void, native = false) => ({ native, height: () => 594, detent: () => undefined, onDetentChange: () => {}, footer: () => null }) },
   };
   vm.runInNewContext(js, { exports, h, Fragment: 'Fragment', Each: 'Each', require: (name: string) => { if (!(name in imports)) throw new Error(`Unexpected modal import: ${name}`); return imports[name]; } });
   const root = exports.NativeNewSessionModal!({ get value() { return value(); }, active, onClose: close, onDismiss: dismissed, height: 594, children: content });
@@ -106,5 +106,10 @@ describe('production new-session system Sheet adapter (VM only, not UIKit)', () 
     const page = fixture(), sheet = surface(page); call(sheet, 'onOpen'); call(sheet, 'onClose'); page.effects();
     expect(page.close).toHaveBeenCalledTimes(1); expect(page.render()).toEqual([]);
     call(sheet, 'onClose'); expect(page.close).toHaveBeenCalledTimes(1);
+  });
+  it('keeps Android picker sheets on the opaque NativeSheet surface instead of glass floating surface', () => {
+    const page = fixture('android'), sheet = surface(page);
+    expect(sheet.props.popupClass).toBe('bg-background');
+    expect(sheet.props.popupStyle).toBeUndefined();
   });
 });

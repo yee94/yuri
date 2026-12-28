@@ -192,9 +192,10 @@ describe('real NativeSheet decoration and presentation', () => {
     const exports = {} as typeof import('./native-sheet');
     const signal = <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } });
     vm.runInNewContext(compile(read('native-sheet.tsx')), { exports, jsx, Each: 'Each', require(id: string) {
-      if (id === 'nsh' || id === './appearance-colors') return { View: 'View', platform: { os: 'ios' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
+      if (id === 'nsh' || id === './appearance-colors') return { View: 'View', platform: { os: 'ios' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', windowSize: () => ({ width: 390, height: 844 }), effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
       if (id === 'nsh/base') return { Dialog: 'Dialog', Sheet: 'Sheet' };
-      if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents };
+      if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, systemSheetPreferredWidth: () => 0 };
+      if (id === './wide-layout') return { PaneSizeProvider: 'PaneSizeProvider', wideLayout: () => false, wideSheetFrame: () => ({ width: 390 }) };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
       if (id === './native-density') return { nativeSheetSpacing };
       if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children };
@@ -212,7 +213,7 @@ describe('real NativeSheet decoration and presentation', () => {
     expect(styles.paddingTop).toBe(12);
     expect(styles.width).toBe(390); expect(styles.paddingBottom).toBe('env(safe-area-inset-bottom)');
     expect(styles).not.toHaveProperty('height'); expect(styles).not.toHaveProperty('marginBottom'); expect(styles).not.toHaveProperty('borderRadius');
-    expect(content.children).toEqual([child]); expect(registration.props.detents).toEqual([.4, .9]); expect(dialog.props.presentation).toBe('pageSheet');
+    expect((content.children[0] as Node).children).toEqual([child]); expect(registration.props.detents).toEqual([.4, .9]); expect(dialog.props.presentation).toBe('pageSheet');
     (registration.props.onOpened as (event: unknown) => void)({ generation: 1 }); expect(onOpen).toHaveBeenCalledOnce();
     (registration.props.onDismissed as (event: unknown) => void)({ generation: 1, interactive: true });
     expect(change).toHaveBeenCalledExactlyOnceWith({ open: false, reason: 'swipe' }); expect(onClose).toHaveBeenCalledOnce();
@@ -234,12 +235,13 @@ describe('real NativeSheet decoration and presentation', () => {
       requestAnimationFrame: (callback: () => void) => { pending.set(++nextFrame, callback); return nextFrame; },
       cancelAnimationFrame: (frame: number) => pending.delete(frame),
       require(id: string) {
-        if (id === 'nsh' || id === './appearance-colors') return { View: 'View', platform: { os: 'android' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
+        if (id === 'nsh' || id === './appearance-colors') return { View: 'View', platform: { os: 'android' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', windowSize: () => ({ width: 390, height: 844 }), reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
         if (id === 'nsh/base') return { Sheet: 'Sheet' };
         if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
         if (id === './native-density') return { nativeSheetSpacing };
         if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: 'InsetProvider', AndroidNavigationSheetProvider: 'SheetProvider' };
-        if (id === './sheet-presentation') return {};
+        if (id === './sheet-presentation') return { wideSheetPopupStyle: () => undefined };
+        if (id === './wide-layout') return { PaneSizeProvider: 'PaneSizeProvider', wideLayout: () => false, wideSheetFrame: () => ({ width: 390 }) };
         if (id === './confirm-dialog') return { NativeConfirmDialogHost: 'NativeConfirmDialogHost' };
         if (id === './i18n') return { t: (key: string) => key };
         if (id === './desktop-theme') return {};
@@ -255,8 +257,8 @@ describe('real NativeSheet decoration and presentation', () => {
     expect(protectedSheet.props).toMatchObject({ grabber: true, closeOnSwipe: false });
     expect(sheet.props.footer).toBe(footer);
     expect(sheet.props.onOpen).toBe(onOpen); expect(sheet.props.onClose).toBe(onClose);
-    const [surfaceStyle, callerStyle, edgeReset, revealStyle] = sheet.props.popupStyle as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, unknown];
-    expect(surfaceStyle).toMatchObject({ borderTopLeftRadius: 28, borderTopRightRadius: 28, borderTopWidth: 0.5 });
+    const [surfaceStyle, callerStyle, _wideStyle, edgeReset, revealStyle] = sheet.props.popupStyle as [Record<string, unknown>, Record<string, unknown>, unknown, Record<string, unknown>, unknown];
+    expect(surfaceStyle).toMatchObject({ borderTopLeftRadius: 28, borderTopRightRadius: 28, borderTopWidth: 0.5, glassEffect: 'none', backdropFilter: 'none' });
     expect(surfaceStyle.borderCurve).toBeUndefined();
     expect(surfaceStyle.boxShadow).toBeUndefined();
     expect(callerStyle).toEqual({ opacity: .7 });
@@ -268,7 +270,7 @@ describe('real NativeSheet decoration and presentation', () => {
     expect(roundedSheet.props.popupClass).toBe('bg-background p-4');
     expect(roundedSheet.props.backdropClass).toBeUndefined();
     expect(roundedSheet.props.backdropStyle).toEqual({ backgroundColor: 'rgb(0 0 0 / 0.36)' });
-    expect(((sheet.children[1] as Node).children[0] as Node).children[0]).toBe(child);
+    expect((((sheet.children[1] as Node).children[0] as Node).children[0] as Node).children[0]).toBe(child);
     const probe = (sheet.children[0] as Node).children[0] as Node;
     const view = (probe.type as (props: Node['props']) => Node)(probe.props);
     expect(view.props.style).toMatchObject({ position: 'absolute', pointerEvents: 'none' });
