@@ -5789,6 +5789,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         composerInputReady.set(Boolean(r));
                       }}
                       testID="desktop-composer-input"
+                      autoCorrect={!composer.isShellMode()}
                       multiline
                       scrollbar={false}
                       submitBehavior="submit"

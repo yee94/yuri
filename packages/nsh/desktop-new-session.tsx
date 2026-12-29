@@ -4631,6 +4631,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               draftInputReady.set(Boolean(r));
             }}
             testID="desktop-new-session-input"
+            autoCorrect={!composer.isShellMode()}
             autoFocus
             multiline
             scrollbar={false}
