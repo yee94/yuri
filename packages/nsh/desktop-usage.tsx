@@ -1327,7 +1327,6 @@ function AppleActivityHeatmap(props: {
 
 export function DesktopUsageView() {
   const { desktopCurrentDirectory, desktopOpenSettings, desktopState } = useDesktopWindowActions();
-  const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
   const pageActive = createActive();
   const initialOp = lane.lane();
@@ -1586,7 +1585,7 @@ export function DesktopUsageView() {
     `${formatInt(bucket.sessions)} ${t('usageInsights.units.sessions')} · ${formatInt(bucket.turns)} ${t('usageInsights.units.turns')}`;
 
   return (
-    <View testID="desktop-usage-view" style={{ flex: 1, position: 'relative', flexDirection: 'column', backgroundColor: p().background, overflow: 'hidden' }}>
+    <View testID="desktop-usage-view" style={{ flex: 1, position: 'relative', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Floating Apple macOS 26 Liquid Glass Header */}
       <View
         desktop={{ windowDrag: true }}

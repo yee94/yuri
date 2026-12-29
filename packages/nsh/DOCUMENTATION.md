@@ -4,6 +4,8 @@
 
 ## Ownership
 
+桌面「用量与套餐」的统计和剩余额度共用窗口底色及 `window.backdrop` 装饰，页面根容器不铺实色背景。
+
 `window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加装饰，拼豆仍由「对话动态背景」控制。只要另一个槽位接管背景，拼豆就让位。Fluid Glow 作为独立插件使用窗口背景槽位，移除该插件后恢复原有槽位和标题栏遮罩。[Fluid Glow 安装与停用](../../examples/fluid-glow/README.md)
 
 桌面主机画像的 `defaultModel` 仅记录用户指定的委派模型（`providerID/modelID`）。按需读取 `GET /api/hosts/:hostId/models` 提供候选，远端默认模型不会自动填入。可离线手填，未改动时省略该字段，清空已保存的值时向 metadata 发送 `null`，恢复继承父会话模型。
