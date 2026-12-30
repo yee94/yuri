@@ -260,6 +260,17 @@ describe('remote desktop protocol parser & auth policy', () => {
     expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'quality', preset: 'ultra' }))).toBeNull();
 
     expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyframe' }))).toEqual({ type: 'keyframe' });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyframe', congested: true }))).toEqual({
+      type: 'keyframe',
+      congested: true,
+    });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'keyframe', congested: 'yes' }))).toBeNull();
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'videoAck', seq: 42 }))).toEqual({
+      type: 'videoAck',
+      seq: 42,
+    });
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'videoAck', seq: 0 }))).toBeNull();
+    expect(parseRemoteDesktopClientMessage(JSON.stringify({ type: 'videoAck', seq: '42' }))).toBeNull();
 
     // extended pointer & scroll
     expect(
@@ -527,7 +538,7 @@ describe('createRemoteDesktopService', () => {
     expect(handled).toHaveLength(before);
     buffered = 0;
     await new Promise((resolve) => setTimeout(resolve, 75));
-    expect(handled.slice(before)).toEqual([{ type: 'keyframe' }]);
+    expect(handled.slice(before)).toEqual([{ type: 'keyframe', congested: true }]);
     expect(startOpts!.send(delta)).toBe(false);
     expect(startOpts!.send(yrFrame)).toBe(true);
     expect(startOpts!.send(delta)).toBe(true);

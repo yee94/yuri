@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { createRemoteDesktopFrameBuffer, createRemoteDesktopKeyboard, createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
+import { computeDesktopImeBox, createDesktopKeyTracker, createRemoteDesktopFrameBuffer, createRemoteDesktopKeyboard, createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
 import { remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea } from './remote-desktop-geometry';
 
 vi.mock('nsh', () => ({ nativeComponent: (name: string) => name }));
@@ -462,5 +462,96 @@ describe('remote desktop v2 session controls, events and extended inputs', () =>
     expect(phoneLandscape.height).toBe(720);
     expect(phoneLandscape.encodedWidth).toBe(2560);
     expect(phoneLandscape.encodedHeight).toBe(1440);
+  });
+
+  test('desktop key tracker drops orphan ups and reconciles missed modifier releases before ordinary keys', () => {
+    const tracker = createDesktopKeyTracker();
+    // Focus returned while Cmd was held: first event is an orphan release, must not emit.
+    expect(tracker.transition('up', 'MetaLeft', 0)).toEqual([]);
+
+    // Holding Cmd then missing its key-up (e.g. OS shortcut/focus glitch): next ordinary key reconciles Cmd up first.
+    expect(tracker.transition('down', 'MetaLeft', 8)).toEqual([
+      { type: 'keyEvent', action: 'down', code: 'MetaLeft', modifiers: 8, repeat: false },
+    ]);
+    expect(tracker.transition('down', 'MetaLeft', 8)).toEqual([]);
+    expect(tracker.transition('down', 'Space', 0, false)).toEqual([
+      { type: 'keyEvent', action: 'up', code: 'MetaLeft', modifiers: 0, repeat: false },
+      { type: 'keyEvent', action: 'down', code: 'Space', modifiers: 0, repeat: false },
+    ]);
+    expect(tracker.transition('down', 'Space', 0, true)).toEqual([
+      { type: 'keyEvent', action: 'down', code: 'Space', modifiers: 0, repeat: true },
+    ]);
+    expect(tracker.transition('up', 'Space', 0)).toEqual([
+      { type: 'keyEvent', action: 'up', code: 'Space', modifiers: 0, repeat: false },
+    ]);
+    expect(tracker.transition('up', 'Space', 0)).toEqual([]);
+
+    // Reset clears tracked keys on blur/release.
+    expect(tracker.transition('down', 'ShiftLeft', 1)).toEqual([
+      { type: 'keyEvent', action: 'down', code: 'ShiftLeft', modifiers: 1, repeat: false },
+    ]);
+    tracker.reset();
+    expect(tracker.transition('down', 'KeyA', 0)).toEqual([
+      { type: 'keyEvent', action: 'down', code: 'KeyA', modifiers: 0, repeat: false },
+    ]);
+
+    // IME composition commits UTF-8 text directly, reconciles stale shortcut modifiers,
+    // ignores the trailing orphan Space key-up, and sends plain space as a Space keyEvent.
+    tracker.reset();
+    expect(tracker.transition('down', 'MetaLeft', 8)).toEqual([
+      { type: 'keyEvent', action: 'down', code: 'MetaLeft', modifiers: 8, repeat: false },
+    ]);
+    expect(tracker.commitText('你好')).toEqual([
+      { type: 'keyEvent', action: 'up', code: 'MetaLeft', modifiers: 0, repeat: false },
+      { type: 'text', text: '你好' },
+    ]);
+    expect(tracker.transition('up', 'Space', 0)).toEqual([]);
+    expect(tracker.commitText(' ')).toEqual([
+      { type: 'keyEvent', action: 'down', code: 'Space', modifiers: 0, repeat: false },
+      { type: 'keyEvent', action: 'up', code: 'Space', modifiers: 0, repeat: false },
+    ]);
+    // Long emoji-heavy text splits without breaking UTF-16 surrogate pairs (textChunk = 1024).
+    const longEmoji = 'a'.repeat(1023) + '🙂' + 'b';
+    const chunks = tracker.commitText(longEmoji);
+    expect(chunks).toEqual([
+      { type: 'text', text: 'a'.repeat(1023) },
+      { type: 'text', text: '🙂b' },
+    ]);
+  });
+
+  test('computes PC IME anchor position from remote caret, click fallback, and clamps to video frame', () => {
+    const atCaret = computeDesktopImeBox({
+      stageWidth: 1200,
+      stageHeight: 800,
+      remoteWidth: 1600,
+      remoteHeight: 800,
+      caret: { x: 0.25, y: 0.5, height: 0.04 },
+    });
+    // Video fits to 1200x600 centered at y=100; caret at (300, 100+300) with linePx=24 -> fontSize=19.
+    expect(atCaret.left).toBe(300);
+    expect(atCaret.fontSize).toBe(19);
+    expect(atCaret.top).toBeGreaterThan(350);
+    expect(atCaret.top).toBeLessThan(400);
+
+    // Click fallback used when caret is absent; clamped away from far-right edge.
+    const atClick = computeDesktopImeBox({
+      stageWidth: 1200,
+      stageHeight: 800,
+      remoteWidth: 1200,
+      remoteHeight: 800,
+      click: { x: 0.99, y: 0.99 },
+    });
+    expect(atClick.left).toBeLessThanOrEqual(1200 - 160 - 6);
+    expect(atClick.top).toBeLessThan(800 - 20);
+    expect(atClick.fontSize).toBe(15);
+
+    // Session propagates caret events cleanly and clears them on disconnect.
+    const fx = fixture();
+    fx.session.setActive(true);
+    fx.emit({ type: 'state', phase: 'live' });
+    fx.emit({ type: 'caret', visible: true, x: 0.4, y: 0.6, height: 0.03 });
+    expect(fx.state().caret).toEqual({ visible: true, x: 0.4, y: 0.6, height: 0.03 });
+    fx.emit({ type: 'caret', visible: false });
+    expect(fx.state().caret).toEqual({ visible: false });
   });
 });

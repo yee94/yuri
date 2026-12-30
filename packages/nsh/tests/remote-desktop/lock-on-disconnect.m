@@ -115,6 +115,73 @@ int main(void) {
         [s4 setVideoPending:NO delay:0.005];
         dispatch_sync(s4->_encodeQueue, ^{});
         assert(s4->_rateScale > lowered);
+
+        // 5) Relay mode uses end-to-end RTT thresholds (>120ms cut, <70ms recover) so normal 80ms relay RTT stays steady.
+        [s4 setRelayVideo:YES];
+        double beforeRelay = s4->_rateScale;
+        [s4 setVideoPending:NO delay:0.09];
+        dispatch_sync(s4->_encodeQueue, ^{});
+        assert(s4->_rateScale == beforeRelay);
+        [s4 setVideoPending:NO delay:0.15];
+        dispatch_sync(s4->_encodeQueue, ^{});
+        assert(s4->_rateScale < beforeRelay);
+        double afterCut = s4->_rateScale;
+        [s4 setVideoPending:NO delay:0.04];
+        dispatch_sync(s4->_encodeQueue, ^{});
+        assert(s4->_rateScale > afterCut);
+
+        // 6) Relay mode widens H.264 GOP interval to 6s and switching back to direct restores 1s.
+        CFTypeRef gopDur = NULL;
+        assert(VTSessionCopyProperty(s4->_vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kCFAllocatorDefault, &gopDur) == noErr && gopDur != NULL);
+        assert([(__bridge NSNumber *)gopDur intValue] == 6);
+        CFRelease(gopDur);
+        [s4 setRelayVideo:NO];
+        dispatch_sync(s4->_encodeQueue, ^{});
+        gopDur = NULL;
+        assert(VTSessionCopyProperty(s4->_vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kCFAllocatorDefault, &gopDur) == noErr && gopDur != NULL);
+        assert([(__bridge NSNumber *)gopDur intValue] == 1);
+        CFRelease(gopDur);
+
+        // 7) Keyboard event synthesis explicitly clears modifier flags when modifiers == 0,
+        // and Space routes through kCGSessionEventTap to bypass HID dual-role Space remappers.
+        assert(yuri_rd_key_tap(0) == kCGHIDEventTap);
+        assert(yuri_rd_key_tap(49) == kCGSessionEventTap);
+        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        assert(source != NULL);
+        CGEventRef cmdDown = yuri_rd_keyboard_event(source, YES, 55, 8, NO);
+        assert(cmdDown != NULL);
+        assert((CGEventGetFlags(cmdDown) & kCGEventFlagMaskCommand) != 0);
+        assert(CGEventGetIntegerValueField(cmdDown, kCGEventSourceUserData) == YURI_RD_INJECTED_EVENT_TAG);
+        CFRelease(cmdDown);
+
+        CGEventRef spaceDown = yuri_rd_keyboard_event(source, YES, 49, 0, YES);
+        assert(spaceDown != NULL);
+        assert(CGEventGetType(spaceDown) == kCGEventKeyDown);
+        assert(CGEventGetIntegerValueField(spaceDown, kCGKeyboardEventKeycode) == 49);
+        assert(CGEventGetFlags(spaceDown) == 0);
+        assert(CGEventGetIntegerValueField(spaceDown, kCGKeyboardEventAutorepeat) == 1);
+        assert(CGEventGetIntegerValueField(spaceDown, kCGEventSourceUserData) == YURI_RD_INJECTED_EVENT_TAG);
+        CFRelease(spaceDown);
+
+        CGEventRef spaceUp = yuri_rd_keyboard_event(source, NO, 49, 0, NO);
+        assert(spaceUp != NULL);
+        assert(CGEventGetType(spaceUp) == kCGEventKeyUp);
+        assert(CGEventGetFlags(spaceUp) == 0);
+        CFRelease(spaceUp);
+        CFRelease(source);
+
+        // 8) H.264 SEI caret codec round-trips v1 and v2 payloads and rejects malformed buffers.
+        uint8_t sei[YURI_RD_CARET_LINE_SIZE + 5] = {0};
+        uint32_t pt = 0;
+        uint16_t lh = 0;
+        yuri_rd_write_caret(sei, 0x40008000u);
+        assert(yuri_rd_parse_caret(sei, YURI_RD_CARET_SIZE, &pt, &lh) == 0);
+        assert(yuri_rd_parse_caret(sei, sizeof(sei), &pt, &lh) == (size_t)YURI_RD_CARET_SIZE);
+        assert(pt == 0x40008000u && lh == 0);
+        yuri_rd_write_caret_line(sei, 0xc0004000u, 2048u);
+        assert(yuri_rd_parse_caret(sei, sizeof(sei), &pt, &lh) == (size_t)YURI_RD_CARET_LINE_SIZE);
+        assert(pt == 0xc0004000u && lh == 2048u);
+
         [s4 stop];
     }
     return 0;

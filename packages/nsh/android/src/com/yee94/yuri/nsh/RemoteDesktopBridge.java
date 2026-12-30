@@ -427,6 +427,9 @@ public final class RemoteDesktopBridge {
         boolean desiredZoom;
         boolean sentZoom;
         boolean zoomSupported;
+        boolean videoAckSupported;
+        long pendingVideoAckSeq;
+        boolean videoAckInFlight;
         boolean syncingZoom;
         boolean fallback;
         boolean helloSent;
@@ -1046,6 +1049,9 @@ public final class RemoteDesktopBridge {
                     value.fallback = false;
                     value.helloSent = false;
                     value.zoomSupported = false;
+                    value.videoAckSupported = false;
+                    value.pendingVideoAckSeq = 0;
+                    value.videoAckInFlight = false;
                     value.sentZoom = false;
                     value.transportKind = "tunnel";
                     value.statsWindowStartMs = activityUptime();
@@ -1366,6 +1372,7 @@ public final class RemoteDesktopBridge {
             boolean isLive;
             synchronized (lock) {
                 value.zoomSupported = Boolean.TRUE.equals(booleanValue(signal.get("zoomQuality")));
+                value.videoAckSupported = Boolean.TRUE.equals(booleanValue(signal.get("videoAck")));
                 Double pv = number(signal.get("protocolVersion"));
                 if (pv != null && pv >= 2) value.hostProtocolVersion = pv.intValue();
                 Double w = number(signal.get("width"));
@@ -1542,6 +1549,7 @@ public final class RemoteDesktopBridge {
             return;
         }
         rearmFrameDeadline(value, attempt);
+        enqueueVideoAck(seq, value, attempt);
         recordFrameMetrics(data.length, value);
 
         boolean becameLive = false;
@@ -1555,6 +1563,54 @@ public final class RemoteDesktopBridge {
         }
         if (becameLive) state(value, "live", null);
         emitVideoFrameEvent(value, width, height, codecName, becameLive || dimensionsChanged || codecChanged);
+    }
+
+    private void enqueueVideoAck(long seq, Session value, long attempt) {
+        boolean startWorker = false;
+        synchronized (lock) {
+            if (!value.videoAckSupported || value.direct != null || !current(value, attempt)) return;
+            value.pendingVideoAckSeq = seq;
+            if (!value.videoAckInFlight) {
+                value.videoAckInFlight = true;
+                startWorker = true;
+            }
+        }
+        if (!startWorker) return;
+        io.execute(() -> {
+            try {
+                while (true) {
+                    long nextSeq;
+                    boolean allowSend;
+                    synchronized (lock) {
+                        if (!current(value, attempt) || !value.videoAckSupported || value.direct != null) {
+                            value.pendingVideoAckSeq = 0;
+                            value.videoAckInFlight = false;
+                            return;
+                        }
+                        nextSeq = value.pendingVideoAckSeq;
+                        if (nextSeq <= 0) {
+                            value.videoAckInFlight = false;
+                            return;
+                        }
+                        value.pendingVideoAckSeq = 0;
+                        allowSend = value.queued < 8;
+                    }
+                    if (!allowSend) continue;
+                    try {
+                        send(Map.of("type", "videoAck", "seq", nextSeq), value, attempt);
+                    } catch (RemoteDesktopFailure ignored) {
+                        synchronized (lock) {
+                            if (value.attempt == attempt) value.videoAckInFlight = false;
+                        }
+                        return;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                synchronized (lock) {
+                    if (value.attempt == attempt) value.videoAckInFlight = false;
+                }
+            }
+        });
     }
 
     private void recordFrameMetrics(int byteCount, Session value) {

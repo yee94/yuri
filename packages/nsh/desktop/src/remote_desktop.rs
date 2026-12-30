@@ -974,6 +974,7 @@ mod platform_rd {
             max_pixel_h: u32,
         );
         fn yuri_rd_session_set_video_pending(handle: *mut c_void, pending: u8, delay: f64);
+        fn yuri_rd_session_set_relay_video(handle: *mut c_void, relay: u8);
         fn yuri_rd_session_set_lock_on_disconnect(handle: *mut c_void, enabled: u8);
         fn yuri_rd_session_force_keyframe(handle: *mut c_void);
         fn yuri_rd_session_set_zoomed(handle: *mut c_void, zoomed: u8);
@@ -1302,6 +1303,14 @@ mod platform_rd {
             }
         }
 
+        pub fn set_relay_video(&self, relay: bool) {
+            if !self.closed.load(Ordering::Acquire) {
+                unsafe {
+                    yuri_rd_session_set_relay_video(self.handle, u8::from(relay));
+                }
+            }
+        }
+
         pub fn set_lock_on_disconnect(&self, enabled: bool) {
             if !self.closed.load(Ordering::Acquire) {
                 unsafe {
@@ -1514,6 +1523,7 @@ mod platform_rd {
         pub fn set_cursor_mode(&self, _cursor_mode: u8) {}
         pub fn set_quality(&self, _quality_preset: u8, _max_pixel_w: u32, _max_pixel_h: u32) {}
         pub fn set_video_pending(&self, _pending: bool, _delay: f64) {}
+        pub fn set_relay_video(&self, _relay: bool) {}
         pub fn set_lock_on_disconnect(&self, _enabled: bool) {}
         pub fn force_keyframe(&self) {}
         pub fn set_zoomed(&self, _zoomed: bool) {}
@@ -2032,6 +2042,101 @@ fn parse_hello(val: &Value) -> ParsedHello {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct RelayVideoFrame {
+    seq: u32,
+    sent_at: Instant,
+}
+
+// End-to-end delivery pacer for Relay/Tunnel video: loopback writes complete in <1ms even
+// when the outer relay TCP connection is congested, so track viewer videoAck confirmations
+// and tighten in-flight frames to 1 when delivery exceeds 120ms.
+#[derive(Debug)]
+struct RelayVideoPacer {
+    enabled: bool,
+    pending: std::collections::VecDeque<RelayVideoFrame>,
+    limit: usize,
+    blocked_since: Option<Instant>,
+}
+
+impl Default for RelayVideoPacer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pending: std::collections::VecDeque::new(),
+            limit: 3,
+            blocked_since: None,
+        }
+    }
+}
+
+impl RelayVideoPacer {
+    fn is_full(&self) -> bool {
+        self.enabled && self.pending.len() >= self.limit
+    }
+
+    fn on_sent(&mut self, seq: u32, now: Instant) -> bool {
+        if self.pending.len() >= 16 {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(RelayVideoFrame { seq, sent_at: now });
+        let full = self.is_full();
+        if full && self.blocked_since.is_none() {
+            self.blocked_since = Some(now);
+        }
+        full
+    }
+
+    fn on_ack(&mut self, ack_seq: u32, now: Instant) -> (bool, Option<f64>) {
+        self.enabled = true;
+        let mut latest_delay: Option<Duration> = None;
+        while let Some(front) = self.pending.front().copied() {
+            if ack_seq.wrapping_sub(front.seq) < 0x8000_0000 {
+                let d = now.saturating_duration_since(front.sent_at);
+                latest_delay = Some(d);
+                if d > Duration::from_millis(120) {
+                    self.limit = 1;
+                } else if d < Duration::from_millis(60) {
+                    self.limit = 3;
+                }
+                self.pending.pop_front();
+                self.blocked_since = None;
+            } else {
+                break;
+            }
+        }
+        let full = self.is_full();
+        if full && self.blocked_since.is_none() {
+            self.blocked_since = Some(now);
+        }
+        (full, latest_delay.map(|d| d.as_secs_f64()))
+    }
+
+    fn check_timeout(&mut self, now: Instant) -> bool {
+        if let Some(since) = self.blocked_since
+            && now.saturating_duration_since(since) >= Duration::from_millis(1500)
+        {
+            self.pending.clear();
+            self.blocked_since = None;
+            self.limit = 3;
+            return true;
+        }
+        false
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.blocked_since = None;
+        self.limit = 3;
+    }
+
+    fn on_congested(&mut self) {
+        self.pending.clear();
+        self.blocked_since = None;
+        self.limit = 1;
+    }
+}
+
 fn push_coalesced_input_value(batch: &mut Vec<Value>, next: Value) {
     let next_type = next.get("type").and_then(Value::as_str);
     if next_type == Some("pointer")
@@ -2214,6 +2319,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
         }
     };
     native_session.set_lock_on_disconnect(*lock_rx.borrow());
+    native_session.set_relay_video(true);
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outbound>();
     let writer_closed = Arc::new(AtomicBool::new(false));
@@ -2265,10 +2371,14 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
     };
 
     let mut board = clipboard::Host::default();
+    let mut relay_pacer = RelayVideoPacer::default();
+    let mut relay_pacer_tick = tokio::time::interval(Duration::from_millis(250));
+    relay_pacer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut copy_tick = tokio::time::interval(Duration::from_millis(40));
     copy_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let handle_client_json = |val: Value,
                                   board: &mut clipboard::Host,
+                                  relay_pacer: &mut RelayVideoPacer,
                                   native_session: &platform_rd::NativeCaptureSession,
                                   is_v2: &mut bool,
                                   current_device_kind: &mut DeviceKind,
@@ -2371,7 +2481,26 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                 native_session.set_quality(preset.code(), norm.max_pixel_w, norm.max_pixel_h);
             }
             "keyframe" => {
+                if val.get("congested").and_then(Value::as_bool) == Some(true) {
+                    relay_pacer.on_congested();
+                    native_session.set_video_pending(false, 0.15);
+                }
                 native_session.force_keyframe();
+            }
+            "videoAck" => {
+                if direct_out_tx.is_none()
+                    && let Some(seq) = val
+                        .get("seq")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok())
+                {
+                    let (still_full, delay_opt) = relay_pacer.on_ack(seq, Instant::now());
+                    if still_full {
+                        native_session.set_video_pending(true, 0.0);
+                    } else {
+                        native_session.set_video_pending(false, delay_opt.unwrap_or(0.05));
+                    }
+                }
             }
             "ack" => {
                 let rtt_ms = last_frame_sent_at
@@ -2509,6 +2638,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
         handle_client_json(
             msg,
             &mut board,
+            &mut relay_pacer,
             &native_session,
             &mut is_v2,
             &mut current_device_kind,
@@ -2525,6 +2655,12 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
             break;
         }
         tokio::select! {
+            _ = relay_pacer_tick.tick(), if direct_out_tx.is_none() && relay_pacer.blocked_since.is_some() => {
+                if relay_pacer.check_timeout(Instant::now()) {
+                    native_session.set_video_pending(false, 0.15);
+                    native_session.force_keyframe();
+                }
+            }
             _ = copy_tick.tick(), if board.pending.is_some() => {
                 if let Some((id, content)) = board.poll_copy() {
                     for frame in content.frames(id, 0) {
@@ -2572,6 +2708,9 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                 if let Some((dtx, drx)) = direct_ready {
                     direct_out_tx = Some(dtx);
                     direct_in_rx = Some(drx);
+                    relay_pacer.reset();
+                    native_session.set_relay_video(false);
+                    native_session.set_video_pending(false, 0.0);
                     native_session.force_keyframe();
                 } else {
                     // Offer timed out or rejected; keep WS seamlessly active.
@@ -2596,6 +2735,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                                 handle_client_json(
                                     msg,
                                     &mut board,
+                                    &mut relay_pacer,
                                     &native_session,
                                     &mut is_v2,
                                     &mut current_device_kind,
@@ -2614,6 +2754,9 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         direct_out_tx = None;
                         direct_in_rx = None;
                         direct_offer_handle = None;
+                        relay_pacer.reset();
+                        native_session.set_relay_video(true);
+                        native_session.set_video_pending(false, 0.09);
                         send_control_json(
                             &out_tx,
                             &None,
@@ -2642,6 +2785,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                             &json!({
                                 "type": "ready",
                                 "clipboardChunks": true,
+                                "videoAck": true,
                                 "width": width,
                                 "height": height,
                                 "logicalWidth": logical_width,
@@ -2676,22 +2820,52 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         if let Err(failed) = destination.send(Outbound::Jpeg(jpeg_bytes)) {
                             direct_out_tx = None;
                             direct_in_rx = None;
+                            relay_pacer.reset();
+                            native_session.set_relay_video(true);
                             if out_tx.send(failed.0).is_err() { break; }
                         }
                     }
                     Some(platform_rd::NativeEvent::VideoPending(pending, delay)) => {
-                        native_session.set_video_pending(pending, delay);
+                        if direct_out_tx.is_some() {
+                            native_session.set_video_pending(pending, delay);
+                        } else if !relay_pacer.enabled {
+                            // On relay/loopback without viewer videoAck, avoid mistaking <1ms loopback
+                            // drain for uncongested WAN; only cut bitrate on genuine loopback overflow.
+                            let eff_delay = if delay >= 0.1 { 0.15 } else { 0.09 };
+                            native_session.set_video_pending(pending, eff_delay);
+                        } else if delay >= 0.1 && !relay_pacer.is_full() {
+                            native_session.set_video_pending(false, 0.15);
+                        }
                     }
                     Some(platform_rd::NativeEvent::Refresh) => native_session.force_keyframe(),
                     Some(platform_rd::NativeEvent::Video(video)) => {
                         stat_frames = stat_frames.saturating_add(1);
                         stat_bytes = stat_bytes.saturating_add(video.bytes.len() as u64);
+                        let yr_seq = if video.bytes.len() >= 14 {
+                            Some(u32::from_be_bytes([
+                                video.bytes[10],
+                                video.bytes[11],
+                                video.bytes[12],
+                                video.bytes[13],
+                            ]))
+                        } else {
+                            None
+                        };
+                        let is_relay = direct_out_tx.is_none();
                         let destination = direct_out_tx.as_ref().unwrap_or(&out_tx);
                         if destination.send(Outbound::Video(video)).is_err() {
                             if direct_out_tx.take().is_none() { break; }
                             direct_in_rx = None;
                             direct_offer_handle = None;
+                            relay_pacer.reset();
+                            native_session.set_relay_video(true);
+                            native_session.set_video_pending(false, 0.09);
                             native_session.force_keyframe();
+                        } else if is_relay
+                            && let Some(seq) = yr_seq
+                            && relay_pacer.on_sent(seq, Instant::now())
+                        {
+                            native_session.set_video_pending(true, 0.0);
                         }
                     }
                     Some(platform_rd::NativeEvent::Ended(code)) => {
@@ -2713,6 +2887,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                             handle_client_json(
                                 msg,
                                 &mut board,
+                                &mut relay_pacer,
                                 &native_session,
                                 &mut is_v2,
                                 &mut current_device_kind,
@@ -2786,6 +2961,50 @@ mod tests {
         drop(delayed);
         assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(false, d)) if d >= 0.1));
         assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::Refresh)));
+    }
+
+    #[test]
+    fn relay_video_pacer_tightens_on_congestion_and_recovers_on_timeout() {
+        let mut pacer = RelayVideoPacer::default();
+        let t0 = Instant::now();
+        // Before viewer ever sends videoAck, pacer stays non-blocking for legacy clients.
+        assert!(!pacer.on_sent(1, t0));
+        assert!(!pacer.on_sent(2, t0));
+        assert!(!pacer.on_sent(3, t0));
+        assert!(!pacer.on_sent(4, t0));
+
+        // First slow ACK (>120ms) activates pacer and tightens window to 1 frame.
+        let (full, delay) = pacer.on_ack(3, t0 + Duration::from_millis(160));
+        assert!(pacer.enabled);
+        assert_eq!(pacer.limit, 1);
+        assert!(full); // seq=4 still in-flight
+        assert!(delay.unwrap() >= 0.15);
+
+        // Once seq=4 is ACKed quickly (<60ms), window reopens and restores to 3.
+        let t1 = t0 + Duration::from_millis(200);
+        let (full2, _) = pacer.on_ack(4, t1);
+        assert!(!full2);
+        assert_eq!(pacer.limit, 1); // seq=4 was sent at t0, delay=200ms
+
+        assert!(pacer.on_sent(5, t1)); // limit=1 -> immediately full
+        let (full3, d3) = pacer.on_ack(5, t1 + Duration::from_millis(35));
+        assert!(!full3);
+        assert!(d3.unwrap() < 0.05);
+        assert_eq!(pacer.limit, 3);
+
+        // Timeout unblocks stalled relay if ACKs stop arriving.
+        assert!(!pacer.on_sent(6, t1 + Duration::from_millis(40)));
+        assert!(!pacer.on_sent(7, t1 + Duration::from_millis(45)));
+        assert!(pacer.on_sent(8, t1 + Duration::from_millis(50)));
+        assert!(!pacer.check_timeout(t1 + Duration::from_millis(500)));
+        assert!(pacer.check_timeout(t1 + Duration::from_millis(1600)));
+        assert!(!pacer.is_full());
+
+        // Gateway congestion feedback clears stale in-flight entries and clamps limit to 1.
+        assert!(!pacer.on_sent(9, t1 + Duration::from_millis(1700)));
+        pacer.on_congested();
+        assert_eq!(pacer.limit, 1);
+        assert!(pacer.on_sent(10, t1 + Duration::from_millis(1710)));
     }
 
     #[test]

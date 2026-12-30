@@ -101,7 +101,8 @@ export type RemoteDesktopClientMessage =
     }
   | { type: 'cursorMode'; mode: RemoteDesktopCursorMode }
   | { type: 'quality'; preset: RemoteDesktopQualityPreset }
-  | { type: 'keyframe' }
+  | { type: 'keyframe'; congested?: boolean }
+  | { type: 'videoAck'; seq: number }
   | { type: 'keyEvent'; action: 'down' | 'up'; code: string; modifiers?: number; repeat?: boolean; copyId?: number }
   | { type: 'clipboard'; action: 'chunk'; id: number; offset: number; total: number; png: boolean; paste: number; data: string }
   | { type: 'clipboard'; action: 'set'; text: string }
@@ -150,8 +151,16 @@ export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClien
       return { type: 'ack' };
     case 'release':
       return { type: 'release' };
-    case 'keyframe':
-      return { type: 'keyframe' };
+    case 'keyframe': {
+      if (parsed.congested === undefined) return { type: 'keyframe' };
+      if (typeof parsed.congested !== 'boolean') return null;
+      return parsed.congested ? { type: 'keyframe', congested: true } : { type: 'keyframe' };
+    }
+    case 'videoAck': {
+      const seq = integerInRange(parsed.seq, 1, 0xffff_ffff);
+      if (seq === null) return null;
+      return { type: 'videoAck', seq };
+    }
     case 'view': {
       if (typeof parsed.zoomed !== 'boolean') return null;
       return { type: 'view', zoomed: parsed.zoomed };
@@ -559,8 +568,8 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
 
         const flow = createVideoFlow(() => ws.getBufferedAmount?.() ?? 0, () => {
           if (conn.closed) return;
-          if (conn.session) forwardMessage(conn, { type: 'keyframe' });
-          else conn.pending.push({ type: 'keyframe' });
+          if (conn.session) forwardMessage(conn, { type: 'keyframe', congested: true });
+          else conn.pending.push({ type: 'keyframe', congested: true });
         });
         abort.signal.addEventListener('abort', flow.cancel, { once: true });
 

@@ -870,10 +870,51 @@ async fn race_direct_lan_upgrade(
 
 // ---- Main Viewer Session Loop ----
 
+const CARET_SEI_PREFIX: &[u8; 22] = b"\x00\x00\x00\x01\x06\x05\x18YuriRdCaretPos0";
+const CARET_SEI_V1_LEN: usize = 32;
+const CARET_SEI_V2_LEN: usize = 36;
+
+fn parse_caret_sei(payload: &[u8]) -> (usize, Option<(u32, u16)>) {
+    if payload.len() < CARET_SEI_V1_LEN + 5
+        || &payload[..6] != &CARET_SEI_PREFIX[..6]
+        || &payload[7..22] != &CARET_SEI_PREFIX[7..22]
+    {
+        return (0, None);
+    }
+    let extended = match payload[22] {
+        b'1' => false,
+        b'2' => true,
+        _ => return (0, None),
+    };
+    let size = if extended { CARET_SEI_V2_LEN } else { CARET_SEI_V1_LEN };
+    if payload[6] as usize != size - 8 || payload.len() < size + 5 || payload[size - 1] != 0x80 {
+        return (0, None);
+    }
+    let mut value: u64 = 0;
+    for &b in &payload[23..size - 1] {
+        let nibble = match b {
+            b'0'..=b'9' => (b - b'0') as u64,
+            b'a'..=b'f' => (b - b'a' + 10) as u64,
+            _ => return (0, None),
+        };
+        value = (value << 4) | nibble;
+    }
+    let (point, height) = if extended {
+        ((value >> 16) as u32, (value & 0xffff) as u16)
+    } else {
+        (value as u32, 0u16)
+    };
+    (size, if point != 0 { Some((point, height)) } else { None })
+}
+
 #[derive(Default)]
 struct LiveMeta {
     clipboard: crate::remote_desktop::clipboard::Viewer,
     video: VideoSequence,
+    video_ack_enabled: bool,
+    caret: Option<(u32, u16)>,
+    caret_seen: Option<Instant>,
+    caret_reported: Option<(u32, u16)>,
     codec: Option<String>,
     transport: String,
     platform: Option<String>,
@@ -968,6 +1009,10 @@ async fn run_viewer_session(
     loop {
         meta.transport = "tunnel".to_owned();
         meta.video = VideoSequence::default();
+        meta.video_ack_enabled = false;
+        meta.caret = None;
+        meta.caret_seen = None;
+        meta.caret_reported = None;
         meta.clipboard = Default::default();
         emit_state(&host, &owner, "connecting", last_error.as_deref(), &meta);
 
@@ -1419,6 +1464,7 @@ fn handle_server_text(
         }
         "ready" => {
             meta.clipboard.enabled = obj["clipboardChunks"] == true;
+            meta.video_ack_enabled = obj["videoAck"] == true;
             if let Some(w) = obj.get("width").and_then(Value::as_u64) {
                 meta.width = Some(w as u32);
             }
@@ -1605,7 +1651,52 @@ fn handle_server_binary(
             }
             return;
         }
-        let payload = &bytes[16..];
+        let raw_payload = &bytes[16..];
+        let (sei_len, caret_sample) = if hdr.codec == 1 {
+            parse_caret_sei(raw_payload)
+        } else {
+            (0, None)
+        };
+        let payload = &raw_payload[sei_len..];
+        let now = Instant::now();
+        if let Some(sample) = caret_sample {
+            meta.caret = Some(sample);
+            meta.caret_seen = Some(now);
+        } else if meta.caret.is_some()
+            && meta
+                .caret_seen
+                .is_none_or(|t| now.saturating_duration_since(t) > Duration::from_millis(450))
+        {
+            meta.caret = None;
+        }
+        if meta.caret != meta.caret_reported {
+            meta.caret_reported = meta.caret;
+            if let Some((point, height)) = meta.caret {
+                let x = ((point >> 16) as f64) / 65535.0;
+                let y = ((point & 0xffff) as f64) / 65535.0;
+                let h = (height as f64) / 65535.0;
+                let _ = host.send(
+                    "remoteDesktop.event",
+                    json!({
+                        "owner": owner,
+                        "type": "caret",
+                        "visible": true,
+                        "x": x,
+                        "y": y,
+                        "height": h,
+                    }),
+                );
+            } else {
+                let _ = host.send(
+                    "remoteDesktop.event",
+                    json!({
+                        "owner": owner,
+                        "type": "caret",
+                        "visible": false,
+                    }),
+                );
+            }
+        }
         let codec_str = codec_label(hdr.codec);
         let vdisp = (hdr.flags & 0x04) != 0;
         meta.codec = Some(codec_str.to_owned());
@@ -1620,6 +1711,9 @@ fn handle_server_binary(
                 owner, hdr.codec, hdr.flags, hdr.width, hdr.height, payload,
             );
             if pushed {
+                if meta.video_ack_enabled && direct_out_tx.is_none() {
+                    let _ = ws.send_text(&json!({ "type": "videoAck", "seq": hdr.seq }).to_string());
+                }
                 meta.video.last_progress = Some(Instant::now());
                 *failures = 0;
                 let became_live = !*is_live;
@@ -1786,6 +1880,27 @@ mod tests {
 
         assert!(parse_yr_header(&[0xFF, 0xD8, 0xFF, 0xE0]).is_none());
         assert!(parse_yr_header(b"YR\x01").is_none());
+    }
+
+    #[test]
+    fn parses_caret_sei_v1_and_v2_and_rejects_malformed() {
+        // v1: 24-byte payload, point = 0x40008000
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(b"\x00\x00\x00\x01\x06\x05\x18YuriRdCaretPos0140008000\x80");
+        v1.extend_from_slice(b"\x00\x00\x00\x01\x65");
+        assert_eq!(parse_caret_sei(&v1), (CARET_SEI_V1_LEN, Some((0x4000_8000, 0))));
+        // Truncated without trailing NAL rejected.
+        assert_eq!(parse_caret_sei(&v1[..CARET_SEI_V1_LEN]), (0, None));
+
+        // v2: 28-byte payload, point = 0xc0004000, height = 0x0800
+        let mut v2 = Vec::new();
+        v2.extend_from_slice(b"\x00\x00\x00\x01\x06\x05\x1cYuriRdCaretPos02c00040000800\x80");
+        v2.extend_from_slice(b"\x00\x00\x00\x01\x65");
+        assert_eq!(parse_caret_sei(&v2), (CARET_SEI_V2_LEN, Some((0xc000_4000, 0x0800))));
+        // Non-hex byte rejected.
+        let mut bad = v2.clone();
+        bad[25] = b'Z';
+        assert_eq!(parse_caret_sei(&bad), (0, None));
     }
 
     #[test]

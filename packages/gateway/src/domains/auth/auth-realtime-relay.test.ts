@@ -1196,7 +1196,7 @@ describe('relay tunnel', () => {
     await vi.waitFor(() => expect(frames).toEqual([TunnelFrameType.WsOpened, TunnelFrameType.WsText]));
     expect(upstream).toHaveLength(0);
     buffered = 0;
-    await vi.waitFor(() => expect(upstream).toEqual(['{"type":"keyframe"}']));
+    await vi.waitFor(() => expect(upstream).toEqual(['{"type":"keyframe","congested":true}']));
     peer.message(delta);
     const key = new Uint8Array(80_000);
     key.set([89, 82, 1, 1, 3]);

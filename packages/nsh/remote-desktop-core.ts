@@ -41,6 +41,12 @@ export type RemoteDesktopStats = {
   codec?: string;
   virtualDisplay?: boolean;
 };
+export type RemoteDesktopCaret = Readonly<{
+  visible: boolean;
+  x?: number;
+  y?: number;
+  height?: number;
+}>;
 export type RemoteDesktopFrameSlot = 0 | 1;
 export type RemoteDesktopFrameBufferState = { slots: readonly [RemoteDesktopFrame | undefined, RemoteDesktopFrame | undefined]; visible?: RemoteDesktopFrameSlot; loading?: RemoteDesktopFrameSlot };
 export type RemoteDesktopState = {
@@ -49,6 +55,7 @@ export type RemoteDesktopState = {
   frame?: RemoteDesktopFrame;
   video?: RemoteDesktopVideoFrame;
   stats?: RemoteDesktopStats;
+  caret?: RemoteDesktopCaret;
   codec?: RemoteDesktopCodec;
   transport?: RemoteDesktopTransport;
   platform?: RemoteDesktopPlatform;
@@ -129,17 +136,26 @@ export const validRemoteDesktopInput = (input: RemoteDesktopInput): boolean =>
     : input.type === 'clipboard'
       && (input.action === 'get' || (input.action === 'set' && typeof input.text === 'string' && utf8ByteLength(input.text) <= maxClipboardUtf8Bytes));
 
+export function chunkRemoteDesktopText(value: string): string[] {
+  const chunks: string[] = [];
+  for (let start = 0; start < value.length;) {
+    let end = Math.min(start + textChunk, value.length);
+    if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
+    if (end <= start) end = Math.min(start + 1, value.length);
+    chunks.push(value.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
 /** The hidden native editor reports its entire value, including edits queued before a clear lands. */
 export function createRemoteDesktopKeyboard(send: (input: RemoteDesktopInput) => void, clearPrefix: (units: number) => void) {
   let sentUnits = 0, composing = false, pending: string | undefined;
   const commit = (value: string) => {
     const previous = sentUnits;
     sentUnits = value.length;
-    for (let start = previous; start < value.length;) {
-      let end = Math.min(start + textChunk, value.length);
-      if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
-      send({ type: 'text', text: value.slice(start, end) });
-      start = end;
+    for (const chunk of chunkRemoteDesktopText(value.slice(previous))) {
+      send({ type: 'text', text: chunk });
     }
     // Only one deletion at a time. Its change event may still contain a later, already sent edit.
     if (sentUnits && (!previous || sentUnits < previous)) clearPrefix(sentUnits);
@@ -314,6 +330,15 @@ export function createRemoteDesktopSession(options: {
         ...(codec !== undefined ? { codec } : {}),
         ...(virtualDisplay !== undefined ? { virtualDisplay } : {}),
       });
+    } else if (e.type === 'caret') {
+      const visible = e.visible === true;
+      const x = finiteNumber(e.x);
+      const y = finiteNumber(e.y);
+      const height = finiteNumber(e.height);
+      const caret: RemoteDesktopCaret = visible && x !== undefined && y !== undefined && unit(x) && unit(y)
+        ? { visible: true, x, y, ...(height !== undefined && unit(height) ? { height } : {}) }
+        : { visible: false };
+      publish({ ...state, caret });
     } else if (e.type === 'clipboard') {
       if (typeof e.text === 'string') options.onClipboard?.(e.text);
     } else if (e.type === 'state' && ['connecting', 'live', 'closed', 'paused'].includes(String(e.phase))) {
@@ -326,6 +351,7 @@ export function createRemoteDesktopSession(options: {
             ...(state.frame !== undefined ? { frame: state.frame } : {}),
             ...(state.video !== undefined ? { video: state.video } : {}),
             ...(state.stats !== undefined ? { stats: state.stats } : {}),
+            ...(state.caret !== undefined ? { caret: state.caret } : {}),
             ...(state.codec !== undefined ? { codec: state.codec } : {}),
             ...(state.transport !== undefined ? { transport: state.transport } : {}),
             ...(state.platform !== undefined ? { platform: state.platform } : {}),
@@ -457,6 +483,142 @@ export function createRemoteDesktopFrameBuffer() {
     loaded(slot: RemoteDesktopFrameSlot) { const f = state.loading === slot ? state.slots[slot] : undefined; if (f) set({ slots: slot === 0 ? [f, undefined] : [undefined, f], visible: slot }); return f; },
     failed(slot: RemoteDesktopFrameSlot) { const f = state.loading === slot ? state.slots[slot] : undefined; if (f) set({ slots: [undefined, undefined] }); return f; },
   };
+}
+
+const DESKTOP_MODIFIER_BIT_BY_CODE: Record<string, number> = {
+  ShiftLeft: 1,
+  ShiftRight: 1,
+  ControlLeft: 2,
+  ControlRight: 2,
+  AltLeft: 4,
+  AltRight: 4,
+  MetaLeft: 8,
+  MetaRight: 8,
+};
+
+/**
+ * Tracks pressed remote desktop keys on the viewer side so focus changes
+ * (for example Cmd+Tab back into the canvas) neither forward orphan key-ups
+ * nor leave missed modifier releases stuck on the host.
+ */
+export function createDesktopKeyTracker() {
+  const pressed = new Set<string>();
+  const reconcileMask = (activeMask: number, targetBits: number): Extract<RemoteDesktopInput, { type: 'keyEvent' }>[] => {
+    const out: Extract<RemoteDesktopInput, { type: 'keyEvent' }>[] = [];
+    for (const held of [...pressed]) {
+      const bit = DESKTOP_MODIFIER_BIT_BY_CODE[held];
+      if (bit !== undefined && (bit & targetBits) !== 0 && (activeMask & bit) === 0) {
+        pressed.delete(held);
+        out.push({ type: 'keyEvent', action: 'up', code: held, modifiers: activeMask, repeat: false });
+      }
+    }
+    return out;
+  };
+  return {
+    transition(
+      action: 'down' | 'up',
+      code: string,
+      modifiers: number,
+      repeat = false,
+    ): Extract<RemoteDesktopInput, { type: 'keyEvent' }>[] {
+      if (action === 'up') {
+        if (!pressed.has(code)) return [];
+        pressed.delete(code);
+        return [{ type: 'keyEvent', action: 'up', code, modifiers, repeat: false }];
+      }
+      const modBit = DESKTOP_MODIFIER_BIT_BY_CODE[code] ?? 0;
+      if (modBit !== 0) {
+        if (pressed.has(code)) return [];
+        pressed.add(code);
+        return [{ type: 'keyEvent', action: 'down', code, modifiers: modifiers | modBit, repeat: false }];
+      }
+      const out = reconcileMask(modifiers, 1 | 2 | 4 | 8);
+      pressed.add(code);
+      out.push({ type: 'keyEvent', action: 'down', code, modifiers, repeat });
+      return out;
+    },
+    commitText(text: string): RemoteDesktopInput[] {
+      if (!text) return [];
+      // Text input only arrives without Cmd/Ctrl held; clear any stale shortcut modifiers first.
+      const out: RemoteDesktopInput[] = reconcileMask(0, 2 | 8);
+      if (text === ' ') {
+        out.push(
+          { type: 'keyEvent', action: 'down', code: 'Space', modifiers: 0, repeat: false },
+          { type: 'keyEvent', action: 'up', code: 'Space', modifiers: 0, repeat: false },
+        );
+        return out;
+      }
+      for (const chunk of chunkRemoteDesktopText(text)) {
+        out.push({ type: 'text', text: chunk });
+      }
+      return out;
+    },
+    reset() {
+      pressed.clear();
+    },
+  };
+}
+
+export type DesktopImeAnchor = Readonly<{
+  x: number;
+  y: number;
+  height?: number;
+}>;
+
+export type DesktopImeBox = Readonly<{
+  left: number;
+  top: number;
+  fontSize: number;
+  maxWidth: number;
+}>;
+
+/**
+ * Computes the screen-aligned position of the PC IME anchor / preedit overlay
+ * inside the aspect-fitted remote video rectangle so both the OS candidate
+ * window (positioned at the focused view's top-left) and the marked text track
+ * the remote insertion caret (falling back to the last click or bottom-center).
+ */
+export function computeDesktopImeBox(args: {
+  stageWidth: number;
+  stageHeight: number;
+  remoteWidth: number;
+  remoteHeight: number;
+  caret?: DesktopImeAnchor;
+  click?: DesktopImeAnchor;
+}): DesktopImeBox {
+  const sw = Math.max(1, args.stageWidth);
+  const sh = Math.max(1, args.stageHeight);
+  const rw = Math.max(1, args.remoteWidth);
+  const rh = Math.max(1, args.remoteHeight);
+  const ratio = Math.min(sw / rw, sh / rh);
+  const fw = rw * ratio;
+  const fh = rh * ratio;
+  const fx = (sw - fw) / 2;
+  const fy = (sh - fh) / 2;
+
+  const anchor = args.caret ?? args.click;
+  const fromCaret = args.caret !== undefined;
+  let linePx = fromCaret && args.caret?.height ? args.caret.height * fh : 0;
+  if (fromCaret && (linePx < 7 || linePx > 100)) linePx = 18;
+  const fontSize = linePx > 0 ? Math.min(24, Math.max(13, Math.round(linePx * 0.78))) : 15;
+  const boxHeight = Math.ceil(fontSize * 1.35) + 8;
+  const maxWidth = Math.max(120, Math.floor(fw - 12));
+  const minRightMargin = Math.min(160, maxWidth);
+
+  let left: number;
+  let top: number;
+  if (anchor) {
+    left = fx + anchor.x * fw;
+    // Caret y is the baseline/bottom of the insertion line; align the overlay onto the line.
+    const centerY = fy + anchor.y * fh - (fromCaret ? linePx / 2 : 0);
+    top = centerY - boxHeight / 2;
+  } else {
+    left = fx + Math.max(12, (fw - Math.min(220, maxWidth)) / 2);
+    top = fy + fh - boxHeight - 36;
+  }
+  left = Math.round(Math.max(fx + 6, Math.min(left, fx + fw - minRightMargin - 6)));
+  top = Math.round(Math.max(fy + 4, Math.min(top, fy + fh - boxHeight - 4)));
+  return { left, top, fontSize, maxWidth };
 }
 
 const messageKeys = { unsupported: 'remoteDesktop.unsupported', helper_unavailable: 'remoteDesktop.unsupported', disabled: 'settings.remoteDesktop.disabled', permission_required: 'remoteDesktop.permissions', permission_denied: 'remoteDesktop.denied', runtime_changed: 'remoteDesktop.runtimeChanged', local_disconnected: 'remoteDesktop.localDisconnected' } as const;

@@ -248,7 +248,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     const video = request.path === '/api/remote-desktop/ws' ? createVideoFlow(
       () => queuedVideo >= 3 ? Infinity : (deps.getBufferedAmount?.() ?? 0),
       () => {
-        if (alive() && stream?.socket.isOpen()) guard(() => stream?.socket.send('{"type":"keyframe"}'));
+        if (alive() && stream?.socket.isOpen()) guard(() => stream?.socket.send('{"type":"keyframe","congested":true}'));
       },
     ) : undefined;
     try {

@@ -19,6 +19,7 @@
 #include <codecapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "remote_desktop_caret.h"
 #if defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
 #define YURI_WIN_HAVE_SSE2 1
@@ -702,6 +703,17 @@ public:
         bitrate_ = bitrate_bps;
     }
 
+    void update_gop_seconds(uint32_t seconds) {
+        seconds = std::max<uint32_t>(1u, seconds);
+        if (seconds == gop_seconds_) return;
+        gop_seconds_ = seconds;
+        if (!codec_api_) return;
+        VARIANT vg{};
+        vg.vt = VT_UI4;
+        vg.ulVal = static_cast<ULONG>(fps_ * gop_seconds_);
+        codec_api_->SetValue(&CODECAPI_AVEncMPVGOPSize, &vg);
+    }
+
     bool gpu_active() const { return gpu_enc_active_; }
     void disable_gpu() { gpu_enc_active_ = false; }
 
@@ -1099,7 +1111,7 @@ private:
             v.ulVal = static_cast<ULONG>(bitrate >> 2);
             api->SetValue(&CODECAPI_AVEncCommonBufferSize, &v);
 
-            v.ulVal = static_cast<ULONG>(fps * 2u);
+            v.ulVal = static_cast<ULONG>(fps * gop_seconds_);
             api->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
         }
 
@@ -1179,6 +1191,7 @@ private:
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     uint32_t fps_ = 60;
+    uint32_t gop_seconds_ = 2;
     uint32_t bitrate_ = 10000000;
     LONGLONG frame_index_ = 0;
     bool force_keyframe_ = true;
@@ -1356,16 +1369,23 @@ public:
         std::lock_guard<std::mutex> lock(state_mu_);
         video_pending_ = pending;
         if (!pending && quality_preset_ == YURI_RD_QUALITY_AUTO) {
-            if (delay > 0.045) {
+            double slow_thresh = relay_video_ ? 0.120 : 0.045;
+            double fast_thresh = relay_video_ ? 0.070 : 0.012;
+            if (delay > slow_thresh) {
                 rate_scale_ = std::max(0.16, rate_scale_ * 0.8);
                 last_drain_congested_ = true;
             } else {
                 last_drain_congested_ = false;
-                if (delay < 0.012) {
+                if (delay < fast_thresh) {
                     rate_scale_ = std::min(1.0, rate_scale_ + 0.004);
                 }
             }
         }
+    }
+
+    void set_relay_video(bool relay) {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        relay_video_ = relay;
     }
 
     void set_lock_on_disconnect(bool enabled) {
@@ -1497,6 +1517,11 @@ public:
     }
 
     void inject_key_event(bool down, uint16_t vk_code, uint8_t modifiers, bool /*repeat*/) {
+        if (down) {
+            std::lock_guard<std::mutex> lock(state_mu_);
+            last_typing_at_ = std::chrono::steady_clock::now();
+            has_typing_ = true;
+        }
         std::lock_guard<std::mutex> lock(input_mu_);
         INPUT inp{};
         inp.type = INPUT_KEYBOARD;
@@ -1526,6 +1551,11 @@ public:
 
     void inject_text(const uint16_t *utf16, size_t len) {
         if (!utf16 || len == 0 || len > 1024) return;
+        {
+            std::lock_guard<std::mutex> lock(state_mu_);
+            last_typing_at_ = std::chrono::steady_clock::now();
+            has_typing_ = true;
+        }
         std::lock_guard<std::mutex> lock(input_mu_);
         std::vector<INPUT> events;
         events.reserve(len * 2);
@@ -1889,8 +1919,9 @@ private:
         while (true) {
             bool stopped = false, streaming = false, use_h264 = false, zoomed = false;
             bool reconfig = false, force_kf = false, awaiting_ack = false, video_pending = false;
-            bool congested = false;
+            bool congested = false, relay_video = false, has_typing = false;
             double rate_scale = 1.0;
+            std::chrono::steady_clock::time_point last_typing_at{};
             uint8_t quality = YURI_RD_QUALITY_AUTO, cursor_mode = 0;
             uint32_t want_lw = 0, want_lh = 0, max_pw = 0, max_ph = 0;
             {
@@ -1913,6 +1944,9 @@ private:
                 video_pending = video_pending_;
                 rate_scale = rate_scale_;
                 congested = last_drain_congested_;
+                relay_video = relay_video_;
+                has_typing = has_typing_;
+                last_typing_at = last_typing_at_;
             }
             if (stopped) break;
 
@@ -1948,6 +1982,7 @@ private:
                 cur_stream_w = sw;
                 cur_stream_h = sh;
                 if (use_h264) {
+                    encoder.update_gop_seconds(relay_video ? 6u : 2u);
                     uint32_t fps = fps_for_quality(quality);
                     if (!encoder.init(sw, sh, fps, target_br, use_dxgi ? d3d_dev.Get() : nullptr, use_dxgi ? d3d_ctx.Get() : nullptr)) {
                         use_h264 = false;
@@ -1958,6 +1993,7 @@ private:
                 emit_ready(sw, sh, src_w, src_h, 1.0, use_h264 ? YURI_RD_CODEC_H264 : YURI_RD_CODEC_JPEG, target_.is_virtual);
                 ready_sent = true;
             } else if (use_h264) {
+                encoder.update_gop_seconds(relay_video ? 6u : 2u);
                 encoder.update_bitrate(target_br);
             }
 
@@ -1968,10 +2004,15 @@ private:
 
             auto now = std::chrono::steady_clock::now();
             auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_capture).count();
-            int64_t refine_delay_ms = congested ? YURI_RD_STATIC_REFINE_CONGESTED_MS : YURI_RD_STATIC_REFINE_MS;
-            bool do_static_refine = use_h264 && static_refine_pending && idle_ms >= refine_delay_ms &&
+            int64_t typing_quiet_ms = has_typing
+                ? std::chrono::duration_cast<std::chrono::milliseconds>(now - last_typing_at).count()
+                : 10000;
+            int64_t refine_delay_ms = relay_video ? 1200 : (congested ? YURI_RD_STATIC_REFINE_CONGESTED_MS : YURI_RD_STATIC_REFINE_MS);
+            bool typing_defer = relay_video && typing_quiet_ms < 2000;
+            bool do_static_refine = use_h264 && static_refine_pending && !typing_defer && idle_ms >= refine_delay_ms &&
                                     (has_gpu_last_frame || !last_nv12.empty());
-            if (use_h264 && (has_gpu_last_frame || !last_nv12.empty()) && idle_ms >= 4000) {
+            int64_t keepalive_kf_ms = relay_video ? 12000 : 4000;
+            if (use_h264 && (has_gpu_last_frame || !last_nv12.empty()) && idle_ms >= keepalive_kf_ms) {
                 force_kf = true;
             }
             if ((force_kf || do_static_refine) && use_h264) {
@@ -2126,6 +2167,23 @@ private:
         CoUninitialize();
     }
 
+    static uint64_t sample_host_caret(const RECT &r) {
+        LONG w = r.right - r.left;
+        LONG h = r.bottom - r.top;
+        if (w <= 0 || h <= 0) return 0;
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetGUIThreadInfo(0, &info) || !info.hwndCaret) return 0;
+        POINT pt{ info.rcCaret.left, info.rcCaret.bottom };
+        if (!ClientToScreen(info.hwndCaret, &pt)) return 0;
+        if (!PtInRect(&r, pt)) return 0;
+        LONG ch = std::max<LONG>(0, info.rcCaret.bottom - info.rcCaret.top);
+        uint32_t nx = static_cast<uint32_t>(MulDiv(pt.x - r.left, 65535, w));
+        uint32_t ny = static_cast<uint32_t>(MulDiv(pt.y - r.top, 65535, h));
+        uint16_t nh = static_cast<uint16_t>(std::min<int>(65535, MulDiv(ch, 65535, h)));
+        return (static_cast<uint64_t>(nh) << 32) | (static_cast<uint64_t>(nx & 0xffffu) << 16) | static_cast<uint64_t>(ny & 0xffffu);
+    }
+
     void send_yr_h264(
         const std::vector<uint8_t> &annex_b,
         uint32_t w,
@@ -2138,7 +2196,11 @@ private:
             if (!is_kf) force_keyframe();
             return;
         }
-        std::vector<uint8_t> pkt(16 + annex_b.size());
+        uint64_t caret = sample_host_caret(target_.rect);
+        size_t prefix = (caret != 0 && 16 + static_cast<size_t>(YURI_RD_CARET_LINE_SIZE) + annex_b.size() <= YURI_RD_MAX_VIDEO_FRAME_BYTES)
+            ? static_cast<size_t>(YURI_RD_CARET_LINE_SIZE)
+            : 0u;
+        std::vector<uint8_t> pkt(16 + prefix + annex_b.size());
         pkt[0] = 'Y';
         pkt[1] = 'R';
         pkt[2] = 0x01;
@@ -2155,7 +2217,10 @@ private:
         pkt[13] = static_cast<uint8_t>(seq & 0xFF);
         pkt[14] = 0x00;
         pkt[15] = 0x00;
-        std::memcpy(pkt.data() + 16, annex_b.data(), annex_b.size());
+        if (prefix > 0) {
+            yuri_rd_write_caret_line(pkt.data() + 16, static_cast<uint32_t>(caret & 0xffffffffu), static_cast<uint16_t>(caret >> 32));
+        }
+        std::memcpy(pkt.data() + 16 + prefix, annex_b.data(), annex_b.size());
         emit_video(pkt);
     }
 
@@ -2182,6 +2247,9 @@ private:
     bool force_keyframe_ = true;
     bool awaiting_ack_ = false;
     bool video_pending_ = false;
+    bool relay_video_ = false;
+    bool has_typing_ = false;
+    std::chrono::steady_clock::time_point last_typing_at_{};
     bool last_drain_congested_ = false;
     bool lock_on_disconnect_ = false;
     double rate_scale_ = 1.0;
@@ -2683,6 +2751,11 @@ void yuri_rd_session_set_quality(void *handle, uint8_t quality_preset, uint32_t 
 void yuri_rd_session_set_video_pending(void *handle, uint8_t pending, double delay) {
     if (!handle) return;
     static_cast<WinRemoteDesktopSession *>(handle)->set_video_pending(pending != 0, delay);
+}
+
+void yuri_rd_session_set_relay_video(void *handle, uint8_t relay) {
+    if (!handle) return;
+    static_cast<WinRemoteDesktopSession *>(handle)->set_relay_video(relay != 0);
 }
 
 void yuri_rd_session_set_lock_on_disconnect(void *handle, uint8_t enabled) {

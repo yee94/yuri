@@ -449,6 +449,9 @@ private actor RemoteDesktopDirectChannel {
         var desiredZoom: Bool
         var sentZoom = false
         var zoomSupported = false
+        var videoAckSupported = false
+        var pendingVideoAckSeq: UInt32?
+        var videoAckInFlight = false
         var syncingZoom = false
         var fallback = false
         var helloSent = false
@@ -829,7 +832,7 @@ private actor RemoteDesktopDirectChannel {
             }
             let token = value.attempt
             value.attemptError = nil; value.fallback = false; value.helloSent = false
-            value.zoomSupported = false; value.sentZoom = false
+            value.zoomSupported = false; value.videoAckSupported = false; value.pendingVideoAckSeq = nil; value.videoAckInFlight = false; value.sentZoom = false
             value.transportKind = "tunnel"
             value.statsWindowStart = ProcessInfo.processInfo.systemUptime
             value.statsWindowFrames = 0
@@ -963,6 +966,7 @@ private actor RemoteDesktopDirectChannel {
             if type == "error" { throw RemoteDesktopBridgeFailure(code: object["code"] as? String ?? "connection_failed") }
             if type == "ready" {
                 value.zoomSupported = Self.boolean(object["zoomQuality"]) == true
+                value.videoAckSupported = Self.boolean(object["videoAck"]) == true
                 if let pv = Self.number(object["protocolVersion"]), pv >= 2 {
                     value.hostProtocolVersion = Int(pv)
                 }
@@ -1155,6 +1159,9 @@ private actor RemoteDesktopDirectChannel {
             return
         }
         value.lastVideoProgress = ProcessInfo.processInfo.systemUptime
+        if value.videoAckSupported && value.direct == nil {
+            enqueueVideoAck(seq, value, token)
+        }
         frameDeadline(value, token)
         recordFrameMetrics(byteCount: data.count, value: value)
         let becameLive = !value.live
@@ -1170,6 +1177,24 @@ private actor RemoteDesktopDirectChannel {
             codec: codecName,
             force: becameLive || dimensionsChanged || codecChanged
         )
+    }
+    private func enqueueVideoAck(_ seq: UInt32, _ value: Session, _ token: UUID) {
+        value.pendingVideoAckSeq = seq
+        guard !value.videoAckInFlight else { return }
+        value.videoAckInFlight = true
+        Task { [weak self, weak value] in
+            while let self, let value, self.current(value, token) {
+                guard let nextSeq = value.pendingVideoAckSeq else { break }
+                value.pendingVideoAckSeq = nil
+                guard value.videoAckSupported && value.direct == nil else { break }
+                if value.queued < 8 {
+                    try? await self.send(["type": "videoAck", "seq": Int(nextSeq)], value, token)
+                }
+            }
+            if let value, value.attempt == token {
+                value.videoAckInFlight = false
+            }
+        }
     }
     private func recordFrameMetrics(byteCount: Int, value: Session) {
         let now = ProcessInfo.processInfo.systemUptime

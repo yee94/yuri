@@ -228,6 +228,7 @@ fn main() {
     if env::var("YURI_TERMINAL_CELL_PRESS").as_deref() == Ok("1") {
         println!("cargo::rustc-cfg=yuri_terminal_cell_press");
     }
+    println!("cargo:rerun-if-changed=native/remote_desktop_caret.h");
     println!("cargo:rerun-if-changed=native/macos_remote_desktop.m");
     println!("cargo:rerun-if-changed=native/windows_remote_desktop.cpp");
 

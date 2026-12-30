@@ -33,10 +33,13 @@ import {
   type DesktopViewport,
 } from '../ui/src/lib/remote-desktop/gestures';
 import {
+  computeDesktopImeBox,
+  createDesktopKeyTracker,
   createRemoteDesktopFrameBuffer,
   createRemoteDesktopSession,
   REMOTE_DESKTOP_W3C_KEY_CODES,
   remoteDesktopMessageKey,
+  type DesktopImeAnchor,
   type RemoteDesktopFrameSlot,
   type RemoteDesktopState,
 } from './remote-desktop-core';
@@ -179,6 +182,7 @@ export function DesktopRemoteDesktopWindowBody(props: {
   const isMac = platform.os === 'macos';
   const alive = createActive(undefined, false);
   const frameBuffer = createRemoteDesktopFrameBuffer();
+  const keyTracker = createDesktopKeyTracker();
   const winRef = isDesktopAvailable ? currentWindow() : null;
   const [folded, setFolded] = createStorageSignal<boolean>('desktop-remote-desktop.bar.folded', true, {
     parse: raw => raw !== '0',
@@ -195,12 +199,17 @@ export function DesktopRemoteDesktopWindowBody(props: {
     visibleSlot: undefined as RemoteDesktopFrameSlot | undefined,
     activeSlot: undefined as RemoteDesktopFrameSlot | undefined,
     stage: { width: 1280, height: 800 },
+    remoteSize: { width: 1920, height: 1080 },
     quality: 'auto' as RemoteDesktopQuality,
     swapModifiersOverride: null as boolean | null,
     clipboardBusy: false,
+    preedit: '',
+    caretAnchor: undefined as DesktopImeAnchor | undefined,
+    clickAnchor: undefined as DesktopImeAnchor | undefined,
+    lockedIme: undefined as { caret?: DesktopImeAnchor; click?: DesktopImeAnchor } | undefined,
   });
 
-  let stageRef: ViewRef | null = null;
+  let imeRef: ViewRef | null = null;
   let primary: { id: number; x: number; y: number } | undefined;
   let viewport: DesktopViewport = { width: 1280, height: 800, remoteWidth: 1920, remoteHeight: 1080 };
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -218,7 +227,10 @@ export function DesktopRemoteDesktopWindowBody(props: {
 
   const updateRemoteSize = (remoteWidth: number, remoteHeight: number) => {
     if (remoteWidth <= 0 || remoteHeight <= 0) return;
-    viewport = { ...viewport, remoteWidth, remoteHeight };
+    if (viewport.remoteWidth !== remoteWidth || viewport.remoteHeight !== remoteHeight) {
+      viewport = { ...viewport, remoteWidth, remoteHeight };
+      setUi('remoteSize', { width: remoteWidth, height: remoteHeight });
+    }
   };
 
   const initialViewport = computeRecommendedVirtualViewport(
@@ -253,9 +265,16 @@ export function DesktopRemoteDesktopWindowBody(props: {
         updateRemoteSize(value.logicalWidth ?? value.width, value.logicalHeight ?? value.height);
       }
       frameBuffer.push(value.frame);
+      const nextCaret = value.caret?.visible && value.caret.x !== undefined && value.caret.y !== undefined
+        ? { x: value.caret.x, y: value.caret.y, ...(value.caret.height !== undefined ? { height: value.caret.height } : {}) }
+        : value.caret?.visible === false
+          ? undefined
+          : untracked(ui.caretAnchor);
       setUi({
         ...framePatch(),
         state: value,
+        caretAnchor: value.phase === 'live' ? nextCaret : undefined,
+        ...(value.phase !== 'live' ? { clickAnchor: undefined, lockedIme: undefined, preedit: '' } : {}),
         ...(value.video ? { videoActive: true } : value.phase !== 'live' ? { videoActive: false } : {}),
       });
     },
@@ -306,9 +325,11 @@ export function DesktopRemoteDesktopWindowBody(props: {
     const isLive = live();
     untracked(() => {
       if (isFocused && isLive) {
-        stageRef?.focus();
+        imeRef?.focus();
       } else {
         primary = undefined;
+        keyTracker.reset();
+        setUi({ preedit: '', lockedIme: undefined, caretAnchor: undefined, clickAnchor: undefined });
         if (isLive) void session.send({ type: 'release' });
       }
     });
@@ -342,7 +363,10 @@ export function DesktopRemoteDesktopWindowBody(props: {
     if (!live()) return;
     const pt = normalizedPoint({ x: e.locationX, y: e.locationY }) ?? (action === 'up' ? primary : undefined);
     if (!pt) return;
-    if (action === 'down') primary = { id: e.identifier, x: pt.x, y: pt.y };
+    if (action === 'down') {
+      primary = { id: e.identifier, x: pt.x, y: pt.y };
+      setUi({ clickAnchor: { x: pt.x, y: pt.y }, caretAnchor: undefined, lockedIme: undefined, preedit: '' });
+    }
     else if (action === 'up') primary = undefined;
     else if (primary) {
       primary.x = pt.x;
@@ -389,7 +413,7 @@ export function DesktopRemoteDesktopWindowBody(props: {
   };
 
   const handleContextMenu = (e: ContextMenuEvent) => {
-    stageRef?.focus();
+    imeRef?.focus();
     if (!live()) return;
     const pt = normalizedPoint(e.position);
     if (!pt) return;
@@ -427,12 +451,40 @@ export function DesktopRemoteDesktopWindowBody(props: {
     const code = swap ? swapCtrlCmdCode(rawCode) : rawCode;
     const modifiers = encodeModifiers(e.modifiers, swap);
 
-    void session.send({
-      type: 'keyEvent',
-      action,
-      code,
-      modifiers,
-      repeat: e.repeat,
+    for (const ev of keyTracker.transition(action, code, modifiers, e.repeat)) {
+      void session.send(ev);
+    }
+  };
+
+  const handleTextInput = (e: { text: string }) => {
+    if (!live() || !e.text) return;
+    if (ui.preedit() || ui.lockedIme()) setUi({ preedit: '', lockedIme: undefined });
+    for (const ev of keyTracker.commitText(e.text)) {
+      void session.send(ev);
+    }
+  };
+
+  const handleCompositionChange = (e: { composing: boolean; text: string }) => {
+    if (!live() || !e.composing) {
+      setUi({ preedit: '', lockedIme: undefined });
+      return;
+    }
+    const locked = untracked(ui.lockedIme) ?? {
+      caret: untracked(ui.caretAnchor),
+      click: untracked(ui.clickAnchor),
+    };
+    setUi({ preedit: e.text, lockedIme: locked });
+  };
+
+  const imeBox = () => {
+    const locked = ui.lockedIme();
+    return computeDesktopImeBox({
+      stageWidth: ui.stage().width,
+      stageHeight: ui.stage().height,
+      remoteWidth: ui.remoteSize().width,
+      remoteHeight: ui.remoteSize().height,
+      caret: locked ? locked.caret : ui.caretAnchor(),
+      click: locked ? locked.click : ui.clickAnchor(),
     });
   };
 
@@ -591,9 +643,6 @@ export function DesktopRemoteDesktopWindowBody(props: {
       {/* Full-bleed immersive remote screen stage */}
       <View
         testID="desktop-remote-desktop-stage"
-        ref={node => { stageRef = node; }}
-        focusable
-        captureKeys="all"
         accessibilityLabel={t('remoteDesktop.screen')}
         style={{ flex: 1, position: 'relative', overflow: 'hidden', backgroundColor: '#000000' }}
         onLayout={e => {
@@ -605,7 +654,7 @@ export function DesktopRemoteDesktopWindowBody(props: {
           if (changed) scheduleResize(width, height, untracked(ui.quality));
         }}
         onMouseMove={handleMouseMove}
-        onPressDown={() => stageRef?.focus()}
+        onPressDown={() => imeRef?.focus()}
         onTouchStart={e => handlePrimary('down', e)}
         onTouchMove={e => handlePrimary('move', e)}
         onTouchEnd={e => handlePrimary('up', e)}
@@ -614,12 +663,6 @@ export function DesktopRemoteDesktopWindowBody(props: {
         onAuxClick={handleAuxClick}
         onContextMenu={handleContextMenu}
         onWheel={handleWheel}
-        onKeyDown={e => handleKeyTransition('down', e)}
-        onKeyUp={e => handleKeyTransition('up', e)}
-        onBlur={() => {
-          primary = undefined;
-          if (live()) void session.send({ type: 'release' });
-        }}
       >
         <If when={Boolean(ui.owner())}>
           <RemoteDesktopSurface
@@ -662,6 +705,54 @@ export function DesktopRemoteDesktopWindowBody(props: {
             onError={() => onSlotResult(slot, false)}
           />
         ))}
+
+        {/* Focus + IME anchor positioned at the remote caret (or last click) so OS candidate windows follow the cursor */}
+        <View
+          testID="desktop-remote-desktop-ime-anchor"
+          ref={node => { imeRef = node; }}
+          focusable
+          captureKeys="all"
+          accessibilityLabel={t('remoteDesktop.screen')}
+          onKeyDown={e => handleKeyTransition('down', e)}
+          onKeyUp={e => handleKeyTransition('up', e)}
+          onTextInput={handleTextInput}
+          onCompositionChange={handleCompositionChange}
+          onBlur={() => {
+            keyTracker.reset();
+            setUi({ preedit: '', lockedIme: undefined });
+            if (live() && !primary) void session.send({ type: 'release' });
+          }}
+          style={{
+            pointerEvents: 'none',
+            position: 'absolute',
+            left: imeBox().left,
+            top: imeBox().top,
+            maxWidth: imeBox().maxWidth,
+            minWidth: live() && ui.preedit() ? 16 : 2,
+            minHeight: live() && ui.preedit() ? Math.ceil(imeBox().fontSize * 1.35) + 6 : 20,
+            paddingHorizontal: live() && ui.preedit() ? 8 : 0,
+            paddingVertical: live() && ui.preedit() ? 3 : 0,
+            borderRadius: 6,
+            backgroundColor: live() && ui.preedit() ? 'rgba(24, 24, 28, 0.94)' : 'transparent',
+            borderWidth: live() && ui.preedit() ? 1 : 0,
+            borderColor: 'rgba(255, 255, 255, 0.16)',
+          }}
+        >
+          <If when={live() && Boolean(ui.preedit())}>
+            <Text
+              testID="desktop-remote-desktop-preedit"
+              class="truncate"
+              style={{
+                fontSize: imeBox().fontSize,
+                lineHeight: Math.ceil(imeBox().fontSize * 1.35),
+                fontWeight: '500',
+                color: '#FFFFFF',
+              }}
+            >
+              {ui.preedit()}
+            </Text>
+          </If>
+        </View>
 
         <If when={!live()}>
           <View
