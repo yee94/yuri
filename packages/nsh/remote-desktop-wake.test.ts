@@ -27,3 +27,7 @@ test.skipIf(process.platform !== 'darwin')('macOS privacy curtain preserves loca
 test.skipIf(process.platform !== 'darwin')('macOS remote desktop round trips text, PNG and TIFF on an isolated pasteboard', () => {
   runMacProbe('clipboard.m');
 }, 30_000);
+
+test.skipIf(process.platform !== 'darwin')('macOS remote desktop locks screen before closing curtain on disconnect and adapts bitrate', () => {
+  runMacProbe('lock-on-disconnect.m');
+}, 30_000);

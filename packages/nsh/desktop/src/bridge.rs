@@ -5339,6 +5339,19 @@ pub fn register(
     }
     {
         let rd = Arc::clone(&remote_desktop_host);
+        host.handle("desktop.remoteDesktop.setLockOnDisconnect", move |call| {
+            let Some(enabled) = call.data().get("enabled").and_then(Value::as_bool) else {
+                call.reject("invalid_setting");
+                return;
+            };
+            match rd.set_lock_on_disconnect(enabled) {
+                Ok(status) => call.resolve(status.to_json()),
+                Err(code) => call.reject(code),
+            }
+        });
+    }
+    {
+        let rd = Arc::clone(&remote_desktop_host);
         host.handle("desktop.remoteDesktop.requestPermission", move |call| {
             let permission = call
                 .data()

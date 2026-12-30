@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': 'プライバシー画面',
   'settings.remoteDesktop.displayMode.blackout': '画面オフ',
   'settings.remoteDesktop.displayMode.extend': '拡張ディスプレイ',
+  'settings.remoteDesktop.lockOnDisconnect': '切断時に画面をロック',
   'settings.yuri.about.hostUpdate.title': '接続先を更新',
   'settings.yuri.about.hostUpdate.description': '接続中の Host を更新し、再起動後に再接続します。',
   'settings.yuri.about.hostUpdate.available': '更新があります',

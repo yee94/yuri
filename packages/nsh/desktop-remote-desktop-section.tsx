@@ -31,6 +31,7 @@ export type DesktopRemoteDesktopStatus = {
   virtualDisplay?: boolean;
   virtualDisplayDriverMissing?: boolean;
   displayMode?: DesktopRemoteDesktopDisplayMode | string;
+  lockOnDisconnect?: boolean;
   platform?: string;
 };
 
@@ -46,6 +47,10 @@ async function callRemoteDesktopSetDisplayMode(
   mode: DesktopRemoteDesktopDisplayMode,
 ): Promise<DesktopRemoteDesktopStatus> {
   return (await host.call('desktop.remoteDesktop.setDisplayMode', { mode })) as DesktopRemoteDesktopStatus;
+}
+
+async function callRemoteDesktopSetLockOnDisconnect(enabled: boolean): Promise<DesktopRemoteDesktopStatus> {
+  return (await host.call('desktop.remoteDesktop.setLockOnDisconnect', { enabled })) as DesktopRemoteDesktopStatus;
 }
 
 async function callRemoteDesktopRequestPermission(
@@ -124,6 +129,21 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
     }
   }
 
+  async function toggleLockOnDisconnect(nextLocked: boolean) {
+    if (st.busy() || lockOnDisconnect() === nextLocked) return;
+    setSt({ busy: true, error: false });
+    try {
+      const next = await callRemoteDesktopSetLockOnDisconnect(nextLocked);
+      setSt({ status: next, error: false });
+    } catch {
+      setSt('error', true);
+      desktopShowToast(t('settings.remoteDesktop.failed'), 'error');
+      void refreshStatus();
+    } finally {
+      setSt('busy', false);
+    }
+  }
+
   effect(() => {
     if (props.active()) {
       void refreshStatus();
@@ -141,6 +161,7 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
     const raw = current()?.displayMode;
     return raw === 'blackout' || raw === 'extend' ? raw : 'curtain';
   };
+  const lockOnDisconnect = () => current()?.lockOnDisconnect !== false;
   const displayModeOptions: readonly DesktopRemoteDesktopDisplayMode[] = isMac
     ? ['curtain', 'blackout', 'extend']
     : ['blackout', 'extend'];
@@ -478,6 +499,34 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
                   );
                 })}
               </View>
+            </View>
+          </If>
+          <If when={ready()}>
+            <View
+              testID="desktop-remote-desktop-lock-on-disconnect"
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 9,
+                borderTopWidth: 0.5,
+                borderTopColor: desktopGlassDividerColor(),
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+                {t('settings.remoteDesktop.lockOnDisconnect')}
+              </Text>
+              <SettingsSwitch
+                testID="desktop-remote-desktop-lock-switch"
+                checked={lockOnDisconnect()}
+                disabled={st.busy()}
+                accessibilityLabel={t('settings.remoteDesktop.lockOnDisconnect')}
+                onChange={(checked) => {
+                  void toggleLockOnDisconnect(checked);
+                }}
+              />
             </View>
           </If>
           <If when={vddMissing()}>

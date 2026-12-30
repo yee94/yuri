@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': '보호 화면',
   'settings.remoteDesktop.displayMode.blackout': '화면 끄기',
   'settings.remoteDesktop.displayMode.extend': '확장 화면',
+  'settings.remoteDesktop.lockOnDisconnect': '연결 종료 시 화면 잠금',
   'settings.yuri.about.hostUpdate.title': '연결된 인스턴스 업데이트',
   'settings.yuri.about.hostUpdate.description': '연결된 Host를 업데이트하고 재시작 후 다시 연결합니다.',
   'settings.yuri.about.hostUpdate.available': '업데이트 사용 가능',

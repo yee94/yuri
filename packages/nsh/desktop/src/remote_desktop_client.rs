@@ -1140,37 +1140,81 @@ async fn run_viewer_session(
                     }
                 }
                 cmd = cmd_rx.recv() => {
-                    let Some(cmd) = cmd else {
+                    let Some(first_cmd) = cmd else {
                         // Session closed by user.
                         if let Some(t) = direct_task.take() { t.abort(); }
                         return;
                     };
-                    match cmd {
-                        ClientCommand::SendJson(val) => {
-                            if (!is_live || meta.video.stalled()) && matches!(val["type"].as_str(), Some("pointer" | "scroll" | "key" | "keyEvent" | "text" | "clipboard")) {
-                                continue;
+                    let mut cmds = Vec::with_capacity(4);
+                    cmds.push(first_cmd);
+                    for _ in 0..64 {
+                        match cmd_rx.try_recv() {
+                            Ok(ClientCommand::SendJson(next)) => {
+                                if next["type"].as_str() == Some("pointer")
+                                    && next["action"].as_str() == Some("move")
+                                    && let Some(ClientCommand::SendJson(prev)) = cmds.last_mut()
+                                    && prev["type"].as_str() == Some("pointer")
+                                    && prev["action"].as_str() == Some("move")
+                                    && prev.get("button") == next.get("button")
+                                    && prev.get("modifiers") == next.get("modifiers")
+                                {
+                                    *prev = next;
+                                    continue;
+                                }
+                                if next["type"].as_str() == Some("scroll")
+                                    && let Some(ClientCommand::SendJson(prev)) = cmds.last_mut()
+                                    && prev["type"].as_str() == Some("scroll")
+                                    && prev.get("modifiers") == next.get("modifiers")
+                                    && let (Some(pdx), Some(pdy), Some(ndx), Some(ndy)) = (
+                                        prev.get("dx").and_then(Value::as_f64),
+                                        prev.get("dy").and_then(Value::as_f64),
+                                        next.get("dx").and_then(Value::as_f64),
+                                        next.get("dy").and_then(Value::as_f64),
+                                    )
+                                    && let Some(obj) = prev.as_object_mut()
+                                {
+                                    obj.insert("dx".into(), json!((pdx + ndx).clamp(-1000.0, 1000.0)));
+                                    obj.insert("dy".into(), json!((pdy + ndy).clamp(-1000.0, 1000.0)));
+                                    if let (Some(x), Some(y)) = (next.get("x"), next.get("y")) {
+                                        obj.insert("x".into(), x.clone());
+                                        obj.insert("y".into(), y.clone());
+                                    }
+                                    continue;
+                                }
+                                cmds.push(ClientCommand::SendJson(next));
                             }
-                            if matches!(val["type"].as_str(), Some("keyEvent" | "clipboard")) {
-                                let windows = meta.platform.as_deref() == Some("windows");
-                                meta.clipboard.send(val, windows, |frame| {
-                                    send_json_out(&ws, &direct_out_tx, frame).is_ok()
-                                });
-                            } else {
-                                let _ = send_json_out(&ws, &direct_out_tx, &val);
+                            Ok(other) => cmds.push(other),
+                            Err(_) => break,
+                        }
+                    }
+                    for cmd in cmds {
+                        match cmd {
+                            ClientCommand::SendJson(val) => {
+                                if (!is_live || meta.video.stalled()) && matches!(val["type"].as_str(), Some("pointer" | "scroll" | "key" | "keyEvent" | "text" | "clipboard")) {
+                                    continue;
+                                }
+                                if matches!(val["type"].as_str(), Some("keyEvent" | "clipboard")) {
+                                    let windows = meta.platform.as_deref() == Some("windows");
+                                    meta.clipboard.send(val, windows, |frame| {
+                                        send_json_out(&ws, &direct_out_tx, frame).is_ok()
+                                    });
+                                } else {
+                                    let _ = send_json_out(&ws, &direct_out_tx, &val);
+                                }
                             }
-                        }
-                        ClientCommand::SetZoom(zoomed) => {
-                            desired_zoom = zoomed;
-                            let _ = send_json_out(&ws, &direct_out_tx, &json!({ "type": "view", "zoomed": zoomed }));
-                        }
-                        ClientCommand::Ack(frame) => {
-                            if pending_v1_frame == Some(frame) {
-                                pending_v1_frame = None;
-                                let _ = send_json_out(&ws, &direct_out_tx, &json!({ "type": "ack" }));
-                                failures = 0;
-                                if !is_live {
-                                    is_live = true;
-                                    emit_state(&host, &owner, "live", None, &meta);
+                            ClientCommand::SetZoom(zoomed) => {
+                                desired_zoom = zoomed;
+                                let _ = send_json_out(&ws, &direct_out_tx, &json!({ "type": "view", "zoomed": zoomed }));
+                            }
+                            ClientCommand::Ack(frame) => {
+                                if pending_v1_frame == Some(frame) {
+                                    pending_v1_frame = None;
+                                    let _ = send_json_out(&ws, &direct_out_tx, &json!({ "type": "ack" }));
+                                    failures = 0;
+                                    if !is_live {
+                                        is_live = true;
+                                        emit_state(&host, &owner, "live", None, &meta);
+                                    }
                                 }
                             }
                         }

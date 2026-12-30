@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': 'Tela de privacidade',
   'settings.remoteDesktop.displayMode.blackout': 'Desligar tela',
   'settings.remoteDesktop.displayMode.extend': 'Tela estendida',
+  'settings.remoteDesktop.lockOnDisconnect': 'Bloquear tela ao desconectar',
   'settings.yuri.about.hostUpdate.title': 'Atualizar esta instância',
   'settings.yuri.about.hostUpdate.description': 'Atualiza o Host conectado; reconecta após reiniciar.',
   'settings.yuri.about.hostUpdate.available': 'Atualização disponível',

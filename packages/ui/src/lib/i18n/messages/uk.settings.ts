@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': 'Захисний екран',
   'settings.remoteDesktop.displayMode.blackout': 'Вимкнення екрана',
   'settings.remoteDesktop.displayMode.extend': 'Розширений екран',
+  'settings.remoteDesktop.lockOnDisconnect': 'Блокувати екран після відключення',
   'settings.yuri.about.hostUpdate.title': 'Оновити цей екземпляр',
   'settings.yuri.about.hostUpdate.description': 'Оновлює підключений Host; після перезапуску з’єднання відновиться.',
   'settings.yuri.about.hostUpdate.available': 'Доступне оновлення',

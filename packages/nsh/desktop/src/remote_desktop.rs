@@ -71,12 +71,18 @@ fn default_display_mode() -> String {
     DisplayMode::Curtain.as_str().to_owned()
 }
 
+fn default_lock_on_disconnect() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RemoteDesktopPrefs {
     #[serde(default)]
     enabled: bool,
     #[serde(default = "default_display_mode", rename = "displayMode")]
     display_mode: String,
+    #[serde(default = "default_lock_on_disconnect", rename = "lockOnDisconnect")]
+    lock_on_disconnect: bool,
 }
 
 impl Default for RemoteDesktopPrefs {
@@ -84,6 +90,7 @@ impl Default for RemoteDesktopPrefs {
         Self {
             enabled: false,
             display_mode: default_display_mode(),
+            lock_on_disconnect: default_lock_on_disconnect(),
         }
     }
 }
@@ -107,6 +114,7 @@ pub struct RemoteDesktopStatus {
     pub virtual_display: bool,
     pub virtual_display_driver_missing: bool,
     pub display_mode: &'static str,
+    pub lock_on_disconnect: bool,
 }
 
 impl RemoteDesktopStatus {
@@ -124,6 +132,7 @@ impl RemoteDesktopStatus {
             "virtualDisplay": self.virtual_display,
             "virtualDisplayDriverMissing": self.virtual_display_driver_missing,
             "displayMode": self.display_mode,
+            "lockOnDisconnect": self.lock_on_disconnect,
         })
     }
 }
@@ -437,12 +446,14 @@ struct PendingTicket {
 
 struct ActiveSessionSlot {
     cancel: watch::Sender<bool>,
+    lock_on_disconnect: watch::Sender<bool>,
 }
 
 struct HostState {
     enabled: bool,
     blocked: bool,
     display_mode: DisplayMode,
+    lock_on_disconnect: bool,
     pending_ticket: Option<PendingTicket>,
     active: Option<ActiveSessionSlot>,
     port: u16,
@@ -777,6 +788,7 @@ fn pointer_action_code(action: &str) -> Option<u32> {
 #[derive(Debug, Default)]
 struct VideoFlow {
     pending: usize,
+    pending_since: Option<Instant>,
     discard: bool,
     need_key: bool,
 }
@@ -800,11 +812,23 @@ impl QueuedVideo {
             state.discard = true;
         }
         if state.discard || (state.need_key && !bytes.get(4).is_some_and(|flags| flags & 1 != 0)) {
+            let idle = state.pending == 0;
+            drop(state);
+            if idle {
+                let _ = events.send(platform_rd::NativeEvent::VideoPending(false, 0.1));
+            }
             return None;
         }
+        let was_idle = state.pending == 0;
         state.pending += 1;
         state.need_key = false;
+        if was_idle {
+            state.pending_since = Some(Instant::now());
+        }
         drop(state);
+        if was_idle {
+            let _ = events.send(platform_rd::NativeEvent::VideoPending(true, 0.0));
+        }
         Some(Self { bytes: bytes.to_vec(), queued: Instant::now(), flow: flow.clone(), events: events.clone() })
     }
 
@@ -821,11 +845,21 @@ impl Drop for QueuedVideo {
     fn drop(&mut self) {
         let mut state = self.flow.lock().unwrap_or_else(|e| e.into_inner());
         state.pending -= 1;
-        if state.pending == 0 && state.discard {
-            state.discard = false;
-            state.need_key = true;
-            drop(state);
-            let _ = self.events.send(platform_rd::NativeEvent::Refresh);
+        if state.pending == 0 {
+            let delay = state
+                .pending_since
+                .take()
+                .map_or(0.0, |t| t.elapsed().as_secs_f64());
+            if state.discard {
+                state.discard = false;
+                state.need_key = true;
+                drop(state);
+                let _ = self.events.send(platform_rd::NativeEvent::VideoPending(false, delay.max(0.1)));
+                let _ = self.events.send(platform_rd::NativeEvent::Refresh);
+            } else {
+                drop(state);
+                let _ = self.events.send(platform_rd::NativeEvent::VideoPending(false, delay));
+            }
         }
     }
 }
@@ -868,6 +902,7 @@ mod platform_rd {
         },
         Frame(Vec<u8>),
         Video(super::QueuedVideo),
+        VideoPending(bool, f64),
         Refresh,
         Ended(String),
     }
@@ -938,6 +973,8 @@ mod platform_rd {
             max_pixel_w: u32,
             max_pixel_h: u32,
         );
+        fn yuri_rd_session_set_video_pending(handle: *mut c_void, pending: u8, delay: f64);
+        fn yuri_rd_session_set_lock_on_disconnect(handle: *mut c_void, enabled: u8);
         fn yuri_rd_session_force_keyframe(handle: *mut c_void);
         fn yuri_rd_session_set_zoomed(handle: *mut c_void, zoomed: u8);
         fn yuri_rd_session_ack(handle: *mut c_void, rtt_ms: f64);
@@ -1257,6 +1294,22 @@ mod platform_rd {
             }
         }
 
+        pub fn set_video_pending(&self, pending: bool, delay: f64) {
+            if !self.closed.load(Ordering::Acquire) {
+                unsafe {
+                    yuri_rd_session_set_video_pending(self.handle, u8::from(pending), delay);
+                }
+            }
+        }
+
+        pub fn set_lock_on_disconnect(&self, enabled: bool) {
+            if !self.closed.load(Ordering::Acquire) {
+                unsafe {
+                    yuri_rd_session_set_lock_on_disconnect(self.handle, u8::from(enabled));
+                }
+            }
+        }
+
         pub fn force_keyframe(&self) {
             if !self.closed.load(Ordering::Acquire) {
                 unsafe { yuri_rd_session_force_keyframe(self.handle) };
@@ -1384,6 +1437,7 @@ mod platform_rd {
         },
         Frame(Vec<u8>),
         Video(super::QueuedVideo),
+        VideoPending(bool, f64),
         Refresh,
         Ended(String),
     }
@@ -1459,6 +1513,8 @@ mod platform_rd {
         }
         pub fn set_cursor_mode(&self, _cursor_mode: u8) {}
         pub fn set_quality(&self, _quality_preset: u8, _max_pixel_w: u32, _max_pixel_h: u32) {}
+        pub fn set_video_pending(&self, _pending: bool, _delay: f64) {}
+        pub fn set_lock_on_disconnect(&self, _enabled: bool) {}
         pub fn force_keyframe(&self) {}
         pub fn set_zoomed(&self, _zoomed: bool) {}
         pub fn ack(&self, _rtt_ms: f64) {}
@@ -1666,6 +1722,7 @@ impl RemoteDesktopHost {
             enabled: initial_enabled,
             blocked: !initial_enabled,
             display_mode: initial_display_mode,
+            lock_on_disconnect: prefs.lock_on_disconnect,
             pending_ticket: None,
             active: None,
             port: 0,
@@ -1725,9 +1782,13 @@ impl RemoteDesktopHost {
         } else {
             "denied"
         };
-        let (enabled, display_mode) = {
+        let (enabled, display_mode, lock_on_disconnect) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (supported && guard.enabled && !guard.blocked, guard.display_mode)
+            (
+                supported && guard.enabled && !guard.blocked,
+                guard.display_mode,
+                guard.lock_on_disconnect,
+            )
         };
         let helper_available = supported;
         let ready = supported && helper_available && screen && accessibility;
@@ -1745,6 +1806,7 @@ impl RemoteDesktopHost {
             virtual_display: has_vdd,
             virtual_display_driver_missing,
             display_mode: display_mode.as_str(),
+            lock_on_disconnect,
         }
     }
 
@@ -1762,15 +1824,16 @@ impl RemoteDesktopHost {
             self.stop_active_session_and_block();
         }
 
-        let current_mode = {
+        let (current_mode, current_lock) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.display_mode
+            (guard.display_mode, guard.lock_on_disconnect)
         };
         write_prefs_atomic(
             &self.prefs_path,
             &RemoteDesktopPrefs {
                 enabled: value,
                 display_mode: current_mode.as_str().to_owned(),
+                lock_on_disconnect: current_lock,
             },
         )
         .map_err(|_| "persist_failed".to_owned())?;
@@ -1792,21 +1855,50 @@ impl RemoteDesktopHost {
             return Err("unsupported".to_owned());
         }
         let mode = DisplayMode::parse(raw).ok_or_else(|| "invalid_setting".to_owned())?;
-        let current_enabled = {
+        let (current_enabled, current_lock) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.enabled && !guard.blocked
+            (guard.enabled && !guard.blocked, guard.lock_on_disconnect)
         };
         write_prefs_atomic(
             &self.prefs_path,
             &RemoteDesktopPrefs {
                 enabled: current_enabled,
                 display_mode: mode.as_str().to_owned(),
+                lock_on_disconnect: current_lock,
             },
         )
         .map_err(|_| "persist_failed".to_owned())?;
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.display_mode = mode;
+        }
+        Ok(self.status())
+    }
+
+    pub fn set_lock_on_disconnect(&self, value: bool) -> Result<RemoteDesktopStatus, String> {
+        if !platform_rd::SUPPORTED {
+            return Err("unsupported".to_owned());
+        }
+        let (current_enabled, current_mode) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.enabled && !guard.blocked, guard.display_mode)
+        };
+        write_prefs_atomic(
+            &self.prefs_path,
+            &RemoteDesktopPrefs {
+                enabled: current_enabled,
+                display_mode: current_mode.as_str().to_owned(),
+                lock_on_disconnect: value,
+            },
+        )
+        .map_err(|_| "persist_failed".to_owned())?;
+        let live_lock_tx = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.lock_on_disconnect = value;
+            guard.active.as_ref().map(|slot| slot.lock_on_disconnect.clone())
+        };
+        if let Some(tx) = live_lock_tx {
+            let _ = tx.send(value);
         }
         Ok(self.status())
     }
@@ -1940,6 +2032,66 @@ fn parse_hello(val: &Value) -> ParsedHello {
     }
 }
 
+fn push_coalesced_input_value(batch: &mut Vec<Value>, next: Value) {
+    let next_type = next.get("type").and_then(Value::as_str);
+    if next_type == Some("pointer")
+        && next.get("action").and_then(Value::as_str) == Some("move")
+        && let Some(prev) = batch.last_mut()
+        && prev.get("type").and_then(Value::as_str) == Some("pointer")
+        && prev.get("action").and_then(Value::as_str) == Some("move")
+        && prev.get("button") == next.get("button")
+        && prev.get("modifiers") == next.get("modifiers")
+    {
+        *prev = next;
+        return;
+    }
+    if next_type == Some("scroll")
+        && let Some(prev) = batch.last_mut()
+        && prev.get("type").and_then(Value::as_str) == Some("scroll")
+        && prev.get("modifiers") == next.get("modifiers")
+        && let (Some(pdx), Some(pdy), Some(ndx), Some(ndy)) = (
+            prev.get("dx").and_then(Value::as_f64),
+            prev.get("dy").and_then(Value::as_f64),
+            next.get("dx").and_then(Value::as_f64),
+            next.get("dy").and_then(Value::as_f64),
+        )
+        && let Some(obj) = prev.as_object_mut()
+    {
+        obj.insert("dx".into(), json!((pdx + ndx).clamp(-1000.0, 1000.0)));
+        obj.insert("dy".into(), json!((pdy + ndy).clamp(-1000.0, 1000.0)));
+        if let (Some(x), Some(y)) = (next.get("x"), next.get("y")) {
+            obj.insert("x".into(), x.clone());
+            obj.insert("y".into(), y.clone());
+        }
+        return;
+    }
+    batch.push(next);
+}
+
+fn drain_coalesced_json_batch(
+    first: Value,
+    rx: &mut mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
+) -> (Vec<Value>, bool) {
+    let mut batch = Vec::with_capacity(4);
+    push_coalesced_input_value(&mut batch, first);
+    let mut unexpected_binary = false;
+    for _ in 0..64 {
+        match rx.try_recv() {
+            Ok((FRAME_TYPE_JSON, payload)) => {
+                if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
+                    push_coalesced_input_value(&mut batch, val);
+                }
+            }
+            Ok(_) => {
+                unexpected_binary = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    (batch, unexpected_binary)
+}
+
 async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpStream) {
     let _ = stream.set_nodelay(true);
 
@@ -1951,18 +2103,28 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
     }
 
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    let mut lock_rx_opt = None;
     let admitted = {
         let mut guard = host.state.lock().unwrap_or_else(|e| e.into_inner());
         let valid = guard.pending_ticket.as_ref().is_some_and(|pending| {
             Instant::now() <= pending.expires_at && constant_time_eq(&pending.secret, &ticket_buf)
         });
         if valid && guard.enabled && !guard.blocked && guard.active.is_none() {
+            let (lock_tx, lock_rx) = watch::channel(guard.lock_on_disconnect);
+            lock_rx_opt = Some(lock_rx);
             guard.pending_ticket = None;
-            guard.active = Some(ActiveSessionSlot { cancel: cancel_tx });
+            guard.active = Some(ActiveSessionSlot {
+                cancel: cancel_tx,
+                lock_on_disconnect: lock_tx,
+            });
             true
         } else {
             false
         }
+    };
+    let Some(mut lock_rx) = lock_rx_opt else {
+        let _ = write_json_frame(&mut stream, &json!({ "type": "error", "code": "authentication_required" })).await;
+        return;
     };
     if !admitted {
         let _ = write_json_frame(&mut stream, &json!({ "type": "error", "code": "authentication_required" })).await;
@@ -2051,6 +2213,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
             return;
         }
     };
+    native_session.set_lock_on_disconnect(*lock_rx.borrow());
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outbound>();
     let writer_closed = Arc::new(AtomicBool::new(false));
@@ -2375,6 +2538,11 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                     break;
                 }
             }
+            lock_changed = lock_rx.changed() => {
+                if lock_changed.is_ok() {
+                    native_session.set_lock_on_disconnect(*lock_rx.borrow());
+                }
+            }
             _ = stats_tick.tick(), if stat_frames > 0 => {
                 let bitrate_kbps = ((stat_bytes * 8) / 1000) as u32;
                 send_control_json(
@@ -2419,18 +2587,25 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                 match direct_msg {
                     Some((FRAME_TYPE_JSON, payload)) => {
                         if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
-                            handle_client_json(
-                                val,
-                                &mut board,
-                                &native_session,
-                                &mut is_v2,
-                                &mut current_device_kind,
-                                &mut current_quality,
-                                &mut current_viewport,
-                                &mut last_frame_sent_at,
-                                &out_tx,
-                                &direct_out_tx,
-                            );
+                            let (batch, _) = if let Some(rx) = direct_in_rx.as_mut() {
+                                drain_coalesced_json_batch(val, rx)
+                            } else {
+                                (vec![val], false)
+                            };
+                            for msg in batch {
+                                handle_client_json(
+                                    msg,
+                                    &mut board,
+                                    &native_session,
+                                    &mut is_v2,
+                                    &mut current_device_kind,
+                                    &mut current_quality,
+                                    &mut current_viewport,
+                                    &mut last_frame_sent_at,
+                                    &out_tx,
+                                    &direct_out_tx,
+                                );
+                            }
                         }
                     }
                     Some(_) => {}
@@ -2504,6 +2679,9 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                             if out_tx.send(failed.0).is_err() { break; }
                         }
                     }
+                    Some(platform_rd::NativeEvent::VideoPending(pending, delay)) => {
+                        native_session.set_video_pending(pending, delay);
+                    }
                     Some(platform_rd::NativeEvent::Refresh) => native_session.force_keyframe(),
                     Some(platform_rd::NativeEvent::Video(video)) => {
                         stat_frames = stat_frames.saturating_add(1);
@@ -2529,19 +2707,22 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         let Ok(val) = serde_json::from_slice::<Value>(&payload) else {
                             continue;
                         };
+                        let (batch, unexpected_binary) = drain_coalesced_json_batch(val, &mut in_rx);
                         let was_v2 = is_v2;
-                        handle_client_json(
-                            val,
-                            &mut board,
-                            &native_session,
-                            &mut is_v2,
-                            &mut current_device_kind,
-                            &mut current_quality,
-                            &mut current_viewport,
-                            &mut last_frame_sent_at,
-                            &out_tx,
-                            &direct_out_tx,
-                        );
+                        for msg in batch {
+                            handle_client_json(
+                                msg,
+                                &mut board,
+                                &native_session,
+                                &mut is_v2,
+                                &mut current_device_kind,
+                                &mut current_quality,
+                                &mut current_viewport,
+                                &mut last_frame_sent_at,
+                                &out_tx,
+                                &direct_out_tx,
+                            );
+                        }
                         if !was_v2
                             && is_v2
                             && !direct_offer_sent
@@ -2549,6 +2730,9 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         {
                             direct_offer_sent = true;
                             send_control_json(&out_tx, &None, &offer.offer_json);
+                        }
+                        if unexpected_binary {
+                            break;
                         }
                     }
                     Some(_) => {
@@ -2579,19 +2763,69 @@ mod tests {
         let flow = Arc::new(Mutex::new(VideoFlow::default()));
         let make = |flags| QueuedVideo::admit(&[b'Y', b'R', 1, 1, flags], &flow, &tx);
         let queue = [make(1).unwrap(), make(0).unwrap(), make(0).unwrap()];
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(true, _))));
+        assert!(rx.try_recv().is_err());
         for _ in 0..120 { assert!(make(0).is_none()); }
         assert!(queue.iter().all(|packet| !packet.current()));
         assert!(rx.try_recv().is_err());
         drop(queue);
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(false, d)) if d >= 0.1));
         assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::Refresh)));
         assert!(rx.try_recv().is_err());
         assert!(make(0).is_none());
-        assert!(make(1).unwrap().current());
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(false, d)) if d >= 0.1));
+        let keyframe = make(1).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(true, _))));
+        assert!(keyframe.current());
+        drop(keyframe);
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(false, _))));
         let mut delayed = make(0).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(true, _))));
         delayed.queued -= Duration::from_millis(200);
         assert!(!delayed.current());
         drop(delayed);
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::VideoPending(false, d)) if d >= 0.1));
         assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::Refresh)));
+    }
+
+    #[test]
+    fn coalesces_pointer_moves_and_scrolls_without_reordering_clicks() {
+        let mut batch = Vec::new();
+        push_coalesced_input_value(&mut batch, json!({ "type": "pointer", "action": "move", "x": 0.1, "y": 0.1, "modifiers": 0 }));
+        push_coalesced_input_value(&mut batch, json!({ "type": "pointer", "action": "move", "x": 0.5, "y": 0.6, "modifiers": 0 }));
+        push_coalesced_input_value(&mut batch, json!({ "type": "pointer", "action": "down", "x": 0.5, "y": 0.6, "button": 0, "modifiers": 0 }));
+        push_coalesced_input_value(&mut batch, json!({ "type": "scroll", "dx": 4.0, "dy": -10.0, "x": 0.5, "y": 0.6, "modifiers": 0 }));
+        push_coalesced_input_value(&mut batch, json!({ "type": "scroll", "dx": 2.0, "dy": -15.0, "x": 0.52, "y": 0.62, "modifiers": 0 }));
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0]["x"], json!(0.5));
+        assert_eq!(batch[0]["y"], json!(0.6));
+        assert_eq!(batch[1]["action"], json!("down"));
+        assert_eq!(batch[2]["dx"], json!(6.0));
+        assert_eq!(batch[2]["dy"], json!(-25.0));
+        assert_eq!(batch[2]["x"], json!(0.52));
+    }
+
+    #[test]
+    fn lock_on_disconnect_defaults_true_and_round_trips_prefs() {
+        let legacy: RemoteDesktopPrefs = serde_json::from_str(r#"{"enabled":true,"displayMode":"blackout"}"#).unwrap();
+        assert!(legacy.lock_on_disconnect);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("yuri-rd-lock-test-{}", std::process::id()));
+        let prefs_path = dir.join("remote-desktop.json");
+        let _ = fs::remove_dir_all(&dir);
+        let host = RemoteDesktopHost::new_with_prefs_path(rt.handle().clone(), prefs_path.clone());
+        assert!(host.status().lock_on_disconnect);
+        if platform_rd::SUPPORTED {
+            let st = host.set_lock_on_disconnect(false).unwrap();
+            assert!(!st.lock_on_disconnect);
+            let persisted = read_prefs(&prefs_path);
+            assert!(!persisted.lock_on_disconnect);
+            let st2 = host.set_display_mode("extend").unwrap();
+            assert!(!st2.lock_on_disconnect);
+            assert_eq!(st2.display_mode, "extend");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

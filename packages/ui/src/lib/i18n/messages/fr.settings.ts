@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': 'Écran de confidentialité',
   'settings.remoteDesktop.displayMode.blackout': 'Écran noir',
   'settings.remoteDesktop.displayMode.extend': 'Écran étendu',
+  'settings.remoteDesktop.lockOnDisconnect': 'Verrouiller l’écran à la déconnexion',
   'settings.yuri.about.hostUpdate.title': 'Mettre à jour cette instance',
   'settings.yuri.about.hostUpdate.description': 'Met à jour le Host connecté ; reconnexion après redémarrage.',
   'settings.yuri.about.hostUpdate.available': 'Mise à jour disponible',

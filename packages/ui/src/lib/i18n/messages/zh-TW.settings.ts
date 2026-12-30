@@ -186,6 +186,7 @@
   'settings.remoteDesktop.displayMode.curtain': '保護畫面',
   'settings.remoteDesktop.displayMode.blackout': '黑屏中斷',
   'settings.remoteDesktop.displayMode.extend': '延伸螢幕',
+  'settings.remoteDesktop.lockOnDisconnect': '中斷後自動鎖定螢幕',
   'settings.yuri.about.hostUpdate.title': '更新目前實例',
   'settings.yuri.about.hostUpdate.description': '更新已連線的 Host，重新啟動後自動重連。',
   'settings.yuri.about.hostUpdate.available': '有可用更新',

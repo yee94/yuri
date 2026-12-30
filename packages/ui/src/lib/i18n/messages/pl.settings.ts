@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': 'Ekran prywatności',
   'settings.remoteDesktop.displayMode.blackout': 'Wygaszenie ekranu',
   'settings.remoteDesktop.displayMode.extend': 'Ekran rozszerzony',
+  'settings.remoteDesktop.lockOnDisconnect': 'Zablokuj ekran po rozłączeniu',
   'settings.yuri.about.hostUpdate.title': 'Zaktualizuj tę instancję',
   'settings.yuri.about.hostUpdate.description': 'Aktualizuje połączony Host; po restarcie połączy się ponownie.',
   'settings.yuri.about.hostUpdate.available': 'Dostępna aktualizacja',

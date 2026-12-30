@@ -186,6 +186,7 @@ export const settingsDict = {
   'settings.remoteDesktop.displayMode.curtain': '屏保接管',
   'settings.remoteDesktop.displayMode.blackout': '黑屏断开',
   'settings.remoteDesktop.displayMode.extend': '扩展屏',
+  'settings.remoteDesktop.lockOnDisconnect': '断开后自动锁屏',
   'settings.yuri.about.hostUpdate.title': '更新当前实例',
   'settings.yuri.about.hostUpdate.description': '更新已连接的 Host，重启后自动重连。',
   'settings.yuri.about.hostUpdate.available': '有可用更新',

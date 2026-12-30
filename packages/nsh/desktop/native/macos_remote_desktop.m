@@ -26,6 +26,13 @@ static const size_t YURI_RD_MAX_JPEG_BYTES = 512 * 1024;
 static const size_t YURI_RD_MAX_VIDEO_FRAME_BYTES = 1024 * 1024;
 static const size_t YURI_RD_MAX_CLIPBOARD_BYTES = 65536;
 static const NSTimeInterval YURI_RD_KEEPALIVE_SECONDS = 8.0;
+static const NSTimeInterval YURI_RD_STATIC_REFINE_DELAY = 0.30;
+static const NSTimeInterval YURI_RD_STATIC_REFINE_CONGESTED_DELAY = 0.50;
+static const NSTimeInterval YURI_RD_JPEG_ACK_TIMEOUT = 4.0;
+
+static const uintptr_t YURI_VT_TAG_NORMAL = 0;
+static const uintptr_t YURI_VT_TAG_STATIC_REFINE = 1;
+static const uintptr_t YURI_VT_TAG_KEEPALIVE = 2;
 
 static const uint8_t YURI_RD_CODEC_H264 = 0x01;
 static const uint8_t YURI_RD_CODEC_JPEG = 0x03;
@@ -858,6 +865,7 @@ API_AVAILABLE(macos(12.3))
     dispatch_queue_t _inputQueue;
     dispatch_queue_t _virtualDisplayQueue;
     dispatch_source_t _keepaliveTimer;
+    dispatch_source_t _staticRefineTimer;
 
     NSLock *_stateLock;
     NSLock *_callbackLock;
@@ -866,6 +874,7 @@ API_AVAILABLE(macos(12.3))
     BOOL _streaming;
     BOOL _useH264;
     BOOL _preferH264;
+    BOOL _lockOnDisconnect;
     uint8_t _virtualDisplayMode; // 0=none, 1=curtain, 2=blackout, 3=extend
     BOOL _useVirtualDisplay;
     BOOL _virtualDisplayActive;
@@ -893,6 +902,8 @@ API_AVAILABLE(macos(12.3))
 
     BOOL _awaitingAck;
     BOOL _encoding;
+    BOOL _videoPending;
+    double _rateScale;
     uint64_t _viewRevision;
 
     // Single-slot latest-frame-wins mailbox (prevents queue buildup & redundant encoding).
@@ -910,6 +921,12 @@ API_AVAILABLE(macos(12.3))
     BOOL _forceNextKeyframe;
     BOOL _needsVideoSync;
     NSTimeInterval _lastVideoTime;
+    BOOL _staticRefinePending;
+    BOOL _hadRecoveryBlur;
+    uint64_t _contentSeq;
+    uint64_t _refineContentSeq;
+    uint8_t _refineQpBackoff;
+    int _staticRefineRetries;
 
     // Bounded single-frame cache for exact duplicate skip & silent-screen keepalive (v1 JPEG).
     NSData *_lastSentJpeg;
@@ -917,6 +934,13 @@ API_AVAILABLE(macos(12.3))
     double _emaRttMs;
     BOOL _hasRtt;
     double _zoomQualityHint;
+    BOOL _forceFullJpeg;
+    BOOL _jpegRefinePending;
+    uint8_t *_jpegRefPixels;
+    size_t _jpegRefW;
+    size_t _jpegRefH;
+    uint64_t _jpegRefRevision;
+    BOOL _jpegRefValid;
 
     // Virtual display & capture metadata.
     id<YuriCGVirtualDisplay> _virtualDisplay;
@@ -982,6 +1006,8 @@ API_AVAILABLE(macos(12.3))
              maxPixelH:(uint32_t)maxPixelH;
 - (void)setCursorMode:(uint8_t)cursorMode;
 - (void)setQualityPreset:(uint8_t)qualityPreset maxPixelW:(uint32_t)maxPixelW maxPixelH:(uint32_t)maxPixelH;
+- (void)setVideoPending:(BOOL)pending delay:(double)delay;
+- (void)setLockOnDisconnect:(BOOL)enabled;
 - (void)forceKeyframe;
 - (void)setZoomed:(BOOL)zoomed;
 - (void)ackWithRttMs:(double)rttMs;
@@ -992,7 +1018,7 @@ API_AVAILABLE(macos(12.3))
 - (void)injectUnicodeText:(const uint16_t *)utf16 len:(size_t)len;
 - (void)injectRelease;
 - (void)stop;
-- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer;
+- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer tag:(uintptr_t)tag wasDropped:(BOOL)wasDropped;
 
 @end
 
@@ -1003,15 +1029,16 @@ static void yuri_rd_vt_output_cb(
     VTEncodeInfoFlags infoFlags,
     CMSampleBufferRef sampleBuffer
 ) {
-    (void)sourceFrameRefCon;
     if (!outputCallbackRefCon) return;
     if (@available(macOS 12.3, *)) {
         YuriRemoteDesktopSession *session = (__bridge YuriRemoteDesktopSession *)outputCallbackRefCon;
+        uintptr_t tag = (uintptr_t)sourceFrameRefCon;
+        BOOL wasDropped = ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 && status == noErr);
         if (status != noErr || !sampleBuffer || (infoFlags & kVTEncodeInfo_FrameDropped)) {
-            [session handleEncodedSampleBuffer:NULL];
+            [session handleEncodedSampleBuffer:NULL tag:tag wasDropped:wasDropped];
             return;
         }
-        [session handleEncodedSampleBuffer:sampleBuffer];
+        [session handleEncodedSampleBuffer:sampleBuffer tag:tag wasDropped:NO];
     }
 }
 
@@ -1041,6 +1068,7 @@ static void yuri_rd_vt_output_cb(
     _videoCb = videoCb;
     _endedCb = endedCb;
     _zoomed = zoomed;
+    _rateScale = 1.0;
     _virtualDisplayMode = virtualDisplayMode;
     _useVirtualDisplay = (virtualDisplayMode != YURI_RD_VDISP_NONE);
     _preferH264 = preferH264;
@@ -1085,10 +1113,18 @@ static void yuri_rd_vt_output_cb(
 }
 
 - (void)dealloc {
+    if (_staticRefineTimer) {
+        dispatch_source_cancel(_staticRefineTimer);
+        _staticRefineTimer = nil;
+    }
     if (_vtSession) {
         VTCompressionSessionInvalidate(_vtSession);
         CFRelease(_vtSession);
         _vtSession = NULL;
+    }
+    if (_jpegRefPixels) {
+        free(_jpegRefPixels);
+        _jpegRefPixels = NULL;
     }
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
@@ -1653,12 +1689,14 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         // windows, full-screen Spaces, Menu Bar, and Dock onto it.
         CGDisplayConfigRef cfg = NULL;
         if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
-            CGConfigureDisplayMirrorOfDisplay(cfg, vid, kCGNullDirectDisplay);
-            CGConfigureDisplayOrigin(cfg, vid, 0, 0);
-            for (uint32_t i = 0; i < savedCount; i++) {
-                CGConfigureDisplayMirrorOfDisplay(cfg, saved[i].displayID, vid);
+            BOOL ok = CGConfigureDisplayMirrorOfDisplay(cfg, vid, kCGNullDirectDisplay) == kCGErrorSuccess &&
+                CGConfigureDisplayOrigin(cfg, vid, 0, 0) == kCGErrorSuccess;
+            for (uint32_t i = 0; ok && i < savedCount; i++) {
+                ok = CGConfigureDisplayMirrorOfDisplay(cfg, saved[i].displayID, vid) == kCGErrorSuccess;
             }
-            if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess) {
+            if (!ok) {
+                CGCancelDisplayConfiguration(cfg);
+            } else if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess) {
                 didMirror = YES;
             }
         }
@@ -1749,6 +1787,48 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
 
 // ---- VideoToolbox Hardware H.264 Encoder (Owned on _encodeQueue) ----
 
+- (void)freeJpegRefOnEncodeQueue {
+    if (_jpegRefPixels) {
+        free(_jpegRefPixels);
+        _jpegRefPixels = NULL;
+    }
+    _jpegRefW = 0;
+    _jpegRefH = 0;
+    _jpegRefRevision = 0;
+    _jpegRefValid = NO;
+}
+
+- (void)cancelStaticRefineTimerOnEncodeQueue {
+    if (_staticRefineTimer) {
+        dispatch_source_cancel(_staticRefineTimer);
+        _staticRefineTimer = nil;
+    }
+}
+
+- (void)armStaticRefineTimerWithDelay:(NSTimeInterval)delay {
+    if (delay < 0.05) delay = 0.05;
+    [_stateLock lock];
+    BOOL active = !_stopped && _streaming;
+    [_stateLock unlock];
+    if (!active) return;
+
+    if (!_staticRefineTimer) {
+        _staticRefineTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _encodeQueue);
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(_staticRefineTimer, ^{
+            YuriRemoteDesktopSession *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf runStaticRefineOnEncodeQueue];
+        });
+        dispatch_resume(_staticRefineTimer);
+    }
+    dispatch_source_set_timer(
+        _staticRefineTimer,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * (double)NSEC_PER_SEC)),
+        DISPATCH_TIME_FOREVER,
+        (uint64_t)(30 * NSEC_PER_MSEC));
+}
+
 - (void)teardownVtSessionOnEncodeQueue {
     if (_vtSession) {
         VTCompressionSessionCompleteFrames(_vtSession, kCMTimeInvalid);
@@ -1760,8 +1840,44 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     _vtHeight = 0;
 }
 
-- (BOOL)ensureVtSessionForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
-    if (_vtSession && _vtWidth == width && _vtHeight == height) {
+- (int32_t)normalBitrateForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    double scale = (quality == YURI_RD_QUALITY_AUTO) ? _rateScale : 1.0;
+    int32_t rate = (int32_t)llround((double)yuri_rd_bitrate_for_quality(quality, width, height) * scale);
+    if (rate < 300000) rate = 300000;
+    return rate;
+}
+
+- (int32_t)staticRefineBitrateForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    int32_t normal = [self normalBitrateForWidth:width height:height quality:quality];
+    double pixels = (double)width * (double)height;
+    int32_t target = pixels > (1920.0 * 1080.0) ? 24000000 : 16000000;
+    if (quality == YURI_RD_QUALITY_SAVER) {
+        target = pixels > (1920.0 * 1080.0) ? 20000000 : 12000000;
+    }
+    return normal > target ? normal : target;
+}
+
+- (void)applyNormalVtRateOnEncodeQueueForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    if (!_vtSession) return;
+    int32_t bitrate = [self normalBitrateForWidth:width height:height quality:quality];
+    if (@available(macOS 12.0, *)) {
+        VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_MaxAllowedFrameQP, (__bridge CFTypeRef)@51);
+    }
+    if (@available(macOS 13.0, *)) {
+        VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_MinAllowedFrameQP, (__bridge CFTypeRef)@0);
+    }
+    VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(bitrate));
+    NSArray *limits = @[@(bitrate / 8), @(1.0)];
+    VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)limits);
+}
+
+- (BOOL)ensureVtSessionForWidth:(size_t)width
+                         height:(size_t)height
+                        quality:(uint8_t)quality
+                overrideBitrate:(int32_t)overrideBitrate
+                          maxQP:(int)maxQP
+                  forceRecreate:(BOOL)forceRecreate {
+    if (!forceRecreate && _vtSession && _vtWidth == width && _vtHeight == height) {
         return YES;
     }
     [self teardownVtSessionOnEncodeQueue];
@@ -1785,7 +1901,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     if (!session) return NO;
 
     int32_t fps = yuri_rd_fps_for_quality(quality);
-    int32_t bitrate = yuri_rd_bitrate_for_quality(quality, width, height);
+    int32_t bitrate = overrideBitrate > 0 ? overrideBitrate : [self normalBitrateForWidth:width height:height quality:quality];
     int32_t gop = fps;
     double gopDuration = 1.0;
     int32_t maxDelay = 1;
@@ -1801,6 +1917,11 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@(maxDelay));
     NSArray *limits = @[@(bitrate / 8), @(1.0)];
     VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)limits);
+    if (maxQP > 0) {
+        if (@available(macOS 12.0, *)) {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxAllowedFrameQP, (__bridge CFTypeRef)@(maxQP));
+        }
+    }
 
     OSStatus prepErr = VTCompressionSessionPrepareToEncodeFrames(session);
     if (prepErr != noErr) {
@@ -1816,9 +1937,38 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     return YES;
 }
 
-- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+- (BOOL)ensureVtSessionForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    return [self ensureVtSessionForWidth:width height:height quality:quality overrideBitrate:0 maxQP:0 forceRecreate:NO];
+}
+
+- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer tag:(uintptr_t)tag wasDropped:(BOOL)wasDropped {
     @autoreleasepool {
         if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+            if (tag == YURI_VT_TAG_STATIC_REFINE && wasDropped) {
+                dispatch_async(_encodeQueue, ^{
+                    if (self->_staticRefineRetries < 2) {
+                        self->_staticRefineRetries += 1;
+                        [self armStaticRefineTimerWithDelay:0.15];
+                    }
+                });
+                return;
+            }
+            if (wasDropped) {
+                [_stateLock lock];
+                BOOL needRecovery = (_videoSeq == 0 || _needsVideoSync);
+                if (!needRecovery && !_stopped && _streaming && _useH264) {
+                    _staticRefinePending = YES;
+                }
+                [_stateLock unlock];
+                if (needRecovery) {
+                    [self recoverVideo];
+                } else {
+                    dispatch_async(_encodeQueue, ^{
+                        [self armStaticRefineTimerWithDelay:YURI_RD_STATIC_REFINE_DELAY];
+                    });
+                }
+                return;
+            }
             [self recoverVideo];
             return;
         }
@@ -1886,6 +2036,11 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         }
 
         if (packet.length <= 16 || packet.length > YURI_RD_MAX_VIDEO_FRAME_BYTES) {
+            if (tag == YURI_VT_TAG_STATIC_REFINE) {
+                dispatch_async(_encodeQueue, ^{
+                    if (self->_refineQpBackoff < 16) self->_refineQpBackoff += 6;
+                });
+            }
             [self recoverVideo];
             return;
         }
@@ -1899,15 +2054,30 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         if (!stopped) {
             _needsVideoSync = NO;
             _lastVideoTime = NSProcessInfo.processInfo.systemUptime;
+            if (tag == YURI_VT_TAG_STATIC_REFINE) {
+                if (_contentSeq == _refineContentSeq) {
+                    _staticRefinePending = NO;
+                }
+                _hadRecoveryBlur = NO;
+            } else if (recovered) {
+                _hadRecoveryBlur = YES;
+                _staticRefinePending = YES;
+            }
         }
         vdisp = _virtualDisplayActive;
         [_stateLock unlock];
         if (stopped) return;
+        if (tag == YURI_VT_TAG_STATIC_REFINE) {
+            dispatch_async(_encodeQueue, ^{
+                self->_staticRefineRetries = 0;
+            });
+        }
         if (recovered) {
             dispatch_async(_encodeQueue, ^{
                 if (@available(macOS 13.0, *)) {
                     if (self->_vtSession) VTSessionSetProperty(self->_vtSession, kVTCompressionPropertyKey_MinAllowedFrameQP, (__bridge CFTypeRef)@0);
                 }
+                [self armStaticRefineTimerWithDelay:YURI_RD_STATIC_REFINE_DELAY];
             });
         }
 
@@ -2175,6 +2345,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
             _useH264 = useH264;
             _viewRevision += 1;
             _lastSentJpeg = nil;
+            _forceFullJpeg = YES;
+            _jpegRefinePending = NO;
+            _staticRefinePending = NO;
+            _hadRecoveryBlur = NO;
             if (_latestBuffer) {
                 CVPixelBufferRelease(_latestBuffer);
                 _latestBuffer = NULL;
@@ -2236,6 +2410,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     _maxPixelH = maxPixelH;
     _viewRevision += 1;
     _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     _streaming = YES;
     _awaitingAck = NO;
     if (_latestBuffer) {
@@ -2290,6 +2468,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
 
     dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
 
@@ -2325,6 +2507,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     _maxPixelH = maxPixelH;
     _viewRevision += 1;
     _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
         _latestBuffer = NULL;
@@ -2376,6 +2562,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
 
     dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
 
@@ -2421,6 +2611,11 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         _maxPixelH = maxPixelH;
     }
     _viewRevision += 1;
+    _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     stream = _stream;
     if (stream) {
         nextConfig = [self makeCurrentConfiguration];
@@ -2428,6 +2623,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     [_stateLock unlock];
 
     dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
 
@@ -2439,24 +2638,121 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
 }
 
+- (void)setLockOnDisconnect:(BOOL)enabled {
+    [_stateLock lock];
+    _lockOnDisconnect = enabled;
+    [_stateLock unlock];
+}
+
+// Keep only the newest unencoded capture while the link drains a frame.
+- (void)setVideoPending:(BOOL)pending delay:(double)delay {
+    [_stateLock lock];
+    _videoPending = pending;
+    BOOL active = !_stopped && _streaming && _useH264 && !pending;
+    BOOL kick = active && !_encoding && _latestBuffer != NULL;
+    if (kick) _encoding = YES;
+    BOOL adapt = active && _qualityPreset == YURI_RD_QUALITY_AUTO;
+    BOOL scheduleRefine = active && !kick && !_encoding && _staticRefinePending && !_needsVideoSync && _lastEncodedBuffer != NULL;
+    [_stateLock unlock];
+    if (!kick && !adapt && !scheduleRefine) return;
+    dispatch_async(_encodeQueue, ^{
+        if (adapt && self->_vtSession) {
+            double next = delay > 0.045 ? fmax(0.16, self->_rateScale * 0.8) :
+                          delay < 0.012 ? fmin(1.0, self->_rateScale + 0.004) : self->_rateScale;
+            if (next != self->_rateScale) {
+                self->_rateScale = next;
+                int32_t rate = [self normalBitrateForWidth:self->_vtWidth height:self->_vtHeight quality:YURI_RD_QUALITY_AUTO];
+                VTSessionSetProperty(self->_vtSession, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(rate));
+                VTSessionSetProperty(self->_vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)@[@(rate / 8), @(1.0)]);
+            }
+        }
+        if (kick) {
+            [self encodeAndEmitLatest];
+        } else if (scheduleRefine) {
+            NSTimeInterval refineDelay = delay > 0.045 ? YURI_RD_STATIC_REFINE_CONGESTED_DELAY : YURI_RD_STATIC_REFINE_DELAY;
+            [self armStaticRefineTimerWithDelay:refineDelay];
+        }
+    });
+}
+
 - (void)forceKeyframe {
     dispatch_async(_encodeQueue, ^{
         self->_forceNextKeyframe = YES;
         CVPixelBufferRef cached = NULL;
-        BOOL shouldEncode = NO;
+        BOOL shouldEncodeH264 = NO;
+        BOOL shouldEncodeJpeg = NO;
+        BOOL shouldKickLatest = NO;
+        BOOL zoomed = NO;
+        double rttMs = 0.0;
+        BOOL hasRtt = NO;
+        uint64_t expectedRevision = 0;
         uint8_t quality = YURI_RD_QUALITY_AUTO;
-        [_stateLock lock];
-        if (!self->_stopped && self->_streaming && self->_useH264 && !self->_latestBuffer &&
-            self->_lastEncodedBuffer && CVPixelBufferGetWidth(self->_lastEncodedBuffer) == self->_streamWidth &&
-            CVPixelBufferGetHeight(self->_lastEncodedBuffer) == self->_streamHeight) {
-            cached = CVPixelBufferRetain(self->_lastEncodedBuffer);
-            quality = self->_qualityPreset;
-            shouldEncode = YES;
+        NSData *fallbackJpeg = nil;
+
+        [self->_stateLock lock];
+        if (!self->_stopped && self->_streaming) {
+            if (self->_useH264) {
+                if (!self->_latestBuffer &&
+                    self->_lastEncodedBuffer &&
+                    (self->_streamWidth == 0 || (CVPixelBufferGetWidth(self->_lastEncodedBuffer) == self->_streamWidth &&
+                                                 CVPixelBufferGetHeight(self->_lastEncodedBuffer) == self->_streamHeight))) {
+                    cached = CVPixelBufferRetain(self->_lastEncodedBuffer);
+                    quality = self->_qualityPreset;
+                    shouldEncodeH264 = YES;
+                }
+            } else {
+                self->_forceFullJpeg = YES;
+                self->_awaitingAck = NO;
+                zoomed = self->_zoomed;
+                quality = self->_qualityPreset;
+                rttMs = self->_emaRttMs;
+                hasRtt = self->_hasRtt;
+                expectedRevision = self->_viewRevision;
+                if (self->_latestBuffer && !self->_encoding) {
+                    self->_encoding = YES;
+                    shouldKickLatest = YES;
+                } else if (!self->_encoding) {
+                    shouldEncodeJpeg = YES;
+                    fallbackJpeg = self->_lastSentJpeg;
+                }
+            }
         }
-        [_stateLock unlock];
-        if (shouldEncode && cached) {
-            [self encodeH264BufferOnEncodeQueue:cached quality:quality];
+        [self->_stateLock unlock];
+
+        if (shouldEncodeH264 && cached) {
+            [self encodeH264BufferOnEncodeQueue:cached quality:quality tag:YURI_VT_TAG_NORMAL];
             CVPixelBufferRelease(cached);
+        } else if (shouldKickLatest) {
+            [self encodeAndEmitLatest];
+        } else if (shouldEncodeJpeg) {
+            NSData *jpeg = nil;
+            double usedQ = 0.85;
+            if (self->_jpegRefValid && self->_jpegRefPixels && self->_jpegRefRevision == expectedRevision) {
+                CIImage *img = [self makeCIImageFromJpegRefOnEncodeQueue];
+                if (img) {
+                    jpeg = [self encodeImage:img zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:&usedQ];
+                }
+            }
+            if (!jpeg) jpeg = fallbackJpeg;
+            if (jpeg && jpeg.length > 0 && jpeg.length <= YURI_RD_MAX_JPEG_BYTES) {
+                BOOL sendNow = NO;
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                [self->_stateLock lock];
+                if (!self->_stopped && self->_streaming && !self->_useH264 && !self->_awaitingAck && expectedRevision == self->_viewRevision) {
+                    self->_lastSentJpeg = jpeg;
+                    self->_lastSentTime = now;
+                    self->_awaitingAck = YES;
+                    self->_forceFullJpeg = NO;
+                    if (usedQ < 0.85 && self->_jpegRefValid) {
+                        self->_jpegRefinePending = YES;
+                    }
+                    sendNow = YES;
+                }
+                [self->_stateLock unlock];
+                if (sendNow) {
+                    [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
+                }
+            }
         }
     });
 }
@@ -2471,8 +2767,13 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
     _zoomed = zoomed;
     _zoomQualityHint = 0.80;
+    _awaitingAck = NO;
     _viewRevision += 1;
     _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
         _latestBuffer = NULL;
@@ -2483,6 +2784,13 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
     [_stateLock unlock];
 
+    dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
+    });
+
     if (stream && nextConfig) {
         [stream updateConfiguration:nextConfig completionHandler:^(__unused NSError *err) {
             // If update fails transiently, subsequent frames still stream at previous config.
@@ -2492,6 +2800,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
 
 - (void)ackWithRttMs:(double)rttMs {
     BOOL shouldKick = NO;
+    BOOL scheduleJpegRefine = NO;
     [_stateLock lock];
     if (!_stopped) {
         if (isfinite(rttMs) && rttMs >= 0.0 && rttMs < 30000.0) {
@@ -2502,12 +2811,18 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         if (_streaming && !_encoding && _latestBuffer != NULL) {
             _encoding = YES;
             shouldKick = YES;
+        } else if (_streaming && !_useH264 && !_encoding && _jpegRefinePending) {
+            scheduleJpegRefine = YES;
         }
     }
     [_stateLock unlock];
     if (shouldKick) {
         dispatch_async(_encodeQueue, ^{
             [self encodeAndEmitLatest];
+        });
+    } else if (scheduleJpegRefine) {
+        dispatch_async(_encodeQueue, ^{
+            [self armStaticRefineTimerWithDelay:YURI_RD_STATIC_REFINE_DELAY];
         });
     }
 }
@@ -2525,31 +2840,131 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     return 0.44;
 }
 
-- (NSData *)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer zoomed:(BOOL)zoomed rttMs:(double)rttMs hasRtt:(BOOL)hasRtt {
+- (CIImage *)makeCIImageFromJpegRefOnEncodeQueue {
+    if (!_jpegRefValid || !_jpegRefPixels || _jpegRefW == 0 || _jpegRefH == 0) return nil;
+    size_t rowBytes = _jpegRefW * 4;
+    size_t totalBytes = rowBytes * _jpegRefH;
+    NSData *snapshot = [NSData dataWithBytes:_jpegRefPixels length:totalBytes];
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)snapshot);
+    if (!provider) return nil;
+    CGImageRef cgImg = CGImageCreate(
+        _jpegRefW,
+        _jpegRefH,
+        8,
+        32,
+        rowBytes,
+        _srgbColorSpace,
+        kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little,
+        provider,
+        NULL,
+        false,
+        kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    if (!cgImg) return nil;
+    CIImage *ciImg = [CIImage imageWithCGImage:cgImg];
+    CGImageRelease(cgImg);
+    return ciImg;
+}
+
+- (BOOL)hasPixelDiffInBuffer:(CVPixelBufferRef)buffer width:(size_t)w height:(size_t)h {
+    if (!_jpegRefValid || !_jpegRefPixels || _jpegRefW != w || _jpegRefH != h) return YES;
+    if (CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA) return YES;
+    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *srcBase = (const uint8_t *)CVPixelBufferGetBaseAddress(buffer);
+    size_t srcStride = CVPixelBufferGetBytesPerRow(buffer);
+    size_t rowBytes = w * 4;
+    BOOL diff = NO;
+    if (!srcBase || srcStride < rowBytes) {
+        diff = YES;
+    } else {
+        for (size_t y = 0; y < h; y++) {
+            if (memcmp(srcBase + y * srcStride, _jpegRefPixels + y * rowBytes, rowBytes) != 0) {
+                diff = YES;
+                break;
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    return diff;
+}
+
+- (void)updateJpegRefFromBuffer:(CVPixelBufferRef)buffer
+                          width:(size_t)w
+                         height:(size_t)h
+                       revision:(uint64_t)revision {
+    if (w == 0 || h == 0 || CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA) {
+        _jpegRefValid = NO;
+        return;
+    }
+    size_t rowBytes = w * 4;
+    size_t totalBytes = rowBytes * h;
+    if (!_jpegRefPixels || _jpegRefW != w || _jpegRefH != h || !_jpegRefValid || _jpegRefRevision != revision) {
+        uint8_t *buf = (uint8_t *)realloc(_jpegRefPixels, totalBytes);
+        if (!buf) {
+            [self freeJpegRefOnEncodeQueue];
+            return;
+        }
+        _jpegRefPixels = buf;
+        _jpegRefW = w;
+        _jpegRefH = h;
+        _jpegRefRevision = revision;
+    }
+    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *srcBase = (const uint8_t *)CVPixelBufferGetBaseAddress(buffer);
+    size_t srcStride = CVPixelBufferGetBytesPerRow(buffer);
+    if (srcBase && srcStride >= rowBytes) {
+        for (size_t y = 0; y < h; y++) {
+            memcpy(_jpegRefPixels + y * rowBytes, srcBase + y * srcStride, rowBytes);
+        }
+        _jpegRefValid = YES;
+    } else {
+        _jpegRefValid = NO;
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+}
+
+- (NSData *)encodeImage:(CIImage *)image
+                 zoomed:(BOOL)zoomed
+                quality:(uint8_t)quality
+                  rttMs:(double)rttMs
+                 hasRtt:(BOOL)hasRtt
+           staticRefine:(BOOL)staticRefine
+             outQuality:(double *)outQuality {
     @autoreleasepool {
-        CIImage *image = [CIImage imageWithCVPixelBuffer:pixelBuffer];
         if (!image) return nil;
 
-        double baseQ = [self selectBaseJpegQualityForZoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
         double ladder[5];
         size_t ladderCount = 0;
-        if (zoomed) {
-            ladder[0] = baseQ;
-            ladder[1] = fmin(baseQ - 0.14, 0.65);
-            ladder[2] = fmin(baseQ - 0.28, 0.48);
-            ladder[3] = 0.34;
-            ladder[4] = 0.24;
+        double maxQ = staticRefine ? 0.92 : 0.85;
+        if (staticRefine) {
+            ladder[0] = 0.90;
+            ladder[1] = 0.82;
+            ladder[2] = 0.72;
+            ladder[3] = 0.58;
+            ladder[4] = 0.44;
             ladderCount = 5;
         } else {
-            ladder[0] = baseQ;
-            ladder[1] = fmin(baseQ, 0.50);
-            ladder[2] = 0.32;
-            ladderCount = 3;
+            double baseQ = [self selectBaseJpegQualityForZoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
+            if (quality == YURI_RD_QUALITY_SAVER) baseQ = fmin(baseQ, 0.42);
+            if (quality == YURI_RD_QUALITY_HIGH) baseQ = fmax(baseQ, 0.82);
+            if (zoomed) {
+                ladder[0] = baseQ;
+                ladder[1] = fmin(baseQ - 0.14, 0.65);
+                ladder[2] = fmin(baseQ - 0.28, 0.48);
+                ladder[3] = 0.34;
+                ladder[4] = 0.24;
+                ladderCount = 5;
+            } else {
+                ladder[0] = baseQ;
+                ladder[1] = fmin(baseQ, 0.50);
+                ladder[2] = 0.32;
+                ladderCount = 3;
+            }
         }
 
         double prevQ = -1.0;
         for (size_t i = 0; i < ladderCount; i++) {
-            double q = fmax(0.20, fmin(0.85, ladder[i]));
+            double q = fmax(0.20, fmin(maxQ, ladder[i]));
             if (prevQ > 0.0 && q >= prevQ - 0.01) continue;
             prevQ = q;
             NSDictionary *opts = @{
@@ -2559,7 +2974,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
                                                       colorSpace:_srgbColorSpace
                                                          options:opts];
             if (jpeg && jpeg.length > 0 && jpeg.length <= YURI_RD_MAX_JPEG_BYTES) {
-                if (zoomed) {
+                if (!staticRefine && zoomed) {
                     // Remember the winning quality so dense frames hit <=512 KiB on the first pass,
                     // while gently recovering quality when screen entropy drops.
                     if (jpeg.length < (size_t)(340 * 1024) && q < 0.80) {
@@ -2568,6 +2983,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
                         _zoomQualityHint = q;
                     }
                 }
+                if (outQuality) *outQuality = q;
                 return jpeg;
             }
         }
@@ -2575,7 +2991,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
 }
 
-- (BOOL)encodeH264BufferOnEncodeQueue:(CVPixelBufferRef)buffer quality:(uint8_t)quality {
+- (BOOL)encodeH264BufferOnEncodeQueue:(CVPixelBufferRef)buffer quality:(uint8_t)quality tag:(uintptr_t)tag {
     size_t w = CVPixelBufferGetWidth(buffer);
     size_t h = CVPixelBufferGetHeight(buffer);
     if (w < 2 || h < 2) return NO;
@@ -2594,8 +3010,9 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         };
     }
 
-    CMTime pts = CMTimeMake(_vtFrameIndex++, 60);
-    CMTime duration = CMTimeMake(1, yuri_rd_fps_for_quality(quality));
+    int32_t fps = yuri_rd_fps_for_quality(quality);
+    CMTime pts = CMTimeMake(_vtFrameIndex++, fps);
+    CMTime duration = CMTimeMake(1, fps);
     VTEncodeInfoFlags flags = 0;
     OSStatus err = VTCompressionSessionEncodeFrame(
         _vtSession,
@@ -2603,9 +3020,126 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         pts,
         duration,
         (__bridge CFDictionaryRef)frameProps,
-        NULL,
+        (void *)tag,
         &flags);
     return err == noErr;
+}
+
+- (void)runStaticRefineOnEncodeQueue {
+    @autoreleasepool {
+        BOOL useH264 = NO;
+        BOOL canH264Refine = NO;
+        BOOL canJpegRefine = NO;
+        BOOL zoomed = NO;
+        uint8_t quality = YURI_RD_QUALITY_AUTO;
+        double rttMs = 0.0;
+        BOOL hasRtt = NO;
+        uint64_t expectedRevision = 0;
+        CVPixelBufferRef cached = NULL;
+
+        [_stateLock lock];
+        useH264 = _useH264;
+        if (!_stopped && _streaming && !_encoding && _latestBuffer == NULL) {
+            if (_useH264) {
+                if (_staticRefinePending && !_videoPending && !_needsVideoSync && _lastEncodedBuffer != NULL &&
+                    (_streamWidth == 0 || (CVPixelBufferGetWidth(_lastEncodedBuffer) == _streamWidth &&
+                                           CVPixelBufferGetHeight(_lastEncodedBuffer) == _streamHeight))) {
+                    cached = CVPixelBufferRetain(_lastEncodedBuffer);
+                    quality = _qualityPreset;
+                    _refineContentSeq = _contentSeq;
+                    canH264Refine = YES;
+                }
+            } else {
+                if (_jpegRefinePending && !_awaitingAck) {
+                    zoomed = _zoomed;
+                    quality = _qualityPreset;
+                    rttMs = _emaRttMs;
+                    hasRtt = _hasRtt;
+                    expectedRevision = _viewRevision;
+                    canJpegRefine = YES;
+                }
+            }
+        }
+        [_stateLock unlock];
+
+        if (useH264) {
+            if (!canH264Refine || !cached) {
+                if (cached) CVPixelBufferRelease(cached);
+                return;
+            }
+            size_t w = CVPixelBufferGetWidth(cached) & ~(size_t)1;
+            size_t h = CVPixelBufferGetHeight(cached) & ~(size_t)1;
+            if (w < 2 || h < 2) {
+                CVPixelBufferRelease(cached);
+                return;
+            }
+
+            int baseQP = (quality == YURI_RD_QUALITY_HIGH) ? 18 :
+                         (quality == YURI_RD_QUALITY_SAVER) ? 24 : 20;
+            size_t pixels = w * h;
+            if (pixels > (size_t)3840 * 1600) baseQP += 4;
+            else if (pixels > (size_t)1920 * 1080) baseQP += 2;
+            if (_rateScale < 0.45) baseQP += 4;
+            int targetQP = baseQP + (int)_refineQpBackoff;
+            if (targetQP > 36) targetQP = 36;
+
+            int32_t burstRate = [self staticRefineBitrateForWidth:w height:h quality:quality];
+            // Recreate the low-latency VT session with a clean VBV bucket so the single crisp
+            // static HD IDR neither drops nor overflows rate control for subsequent motion frames.
+            BOOL readyVt = [self ensureVtSessionForWidth:w
+                                                  height:h
+                                                 quality:quality
+                                         overrideBitrate:burstRate
+                                                   maxQP:targetQP
+                                           forceRecreate:YES];
+            if (readyVt && _vtSession) {
+                _forceNextKeyframe = NO;
+                NSDictionary *frameProps = @{ (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES };
+                int32_t fps = yuri_rd_fps_for_quality(quality);
+                CMTime pts = CMTimeMake(_vtFrameIndex++, fps);
+                CMTime duration = CMTimeMake(1, fps);
+                VTEncodeInfoFlags flags = 0;
+                VTCompressionSessionEncodeFrame(
+                    _vtSession,
+                    cached,
+                    pts,
+                    duration,
+                    (__bridge CFDictionaryRef)frameProps,
+                    (void *)YURI_VT_TAG_STATIC_REFINE,
+                    &flags);
+                // Complete the single refine frame before restoring normal motion rate control.
+                VTCompressionSessionCompleteFrames(_vtSession, kCMTimeInvalid);
+                [self applyNormalVtRateOnEncodeQueueForWidth:w height:h quality:quality];
+            }
+            CVPixelBufferRelease(cached);
+            return;
+        }
+
+        if (!canJpegRefine || !_jpegRefValid || !_jpegRefPixels || _jpegRefRevision != expectedRevision) {
+            return;
+        }
+        CIImage *fullImg = [self makeCIImageFromJpegRefOnEncodeQueue];
+        if (!fullImg) return;
+
+        NSData *jpeg = [self encodeImage:fullImg zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:YES outQuality:NULL];
+        if (!jpeg || jpeg.length == 0 || jpeg.length > YURI_RD_MAX_JPEG_BYTES) return;
+
+        BOOL shouldSend = NO;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        [_stateLock lock];
+        if (!_stopped && _streaming && !_useH264 && !_awaitingAck && _latestBuffer == NULL && expectedRevision == _viewRevision) {
+            _lastSentJpeg = jpeg;
+            _lastSentTime = now;
+            _awaitingAck = YES;
+            _jpegRefinePending = NO;
+            shouldSend = YES;
+        }
+        [_stateLock unlock];
+
+        if (shouldSend) {
+            [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
+        }
+    }
 }
 
 - (void)encodeAndEmitLatest {
@@ -2617,9 +3151,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         double rttMs = 0.0;
         BOOL hasRtt = NO;
         uint64_t expectedRevision = 0;
+        BOOL forceFullJpeg = NO;
 
         [_stateLock lock];
-        if (_stopped || !_streaming || (!_useH264 && _awaitingAck) || _latestBuffer == NULL) {
+        if (_stopped || !_streaming || (_useH264 ? _videoPending : _awaitingAck) || _latestBuffer == NULL) {
             _encoding = NO;
             [_stateLock unlock];
             return;
@@ -2632,48 +3167,82 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         rttMs = _emaRttMs;
         hasRtt = _hasRtt;
         expectedRevision = _latestBufferRevision;
+        forceFullJpeg = _forceFullJpeg;
         [_stateLock unlock];
 
         if (useH264) {
-            BOOL ok = [self encodeH264BufferOnEncodeQueue:buffer quality:quality];
+            BOOL ok = [self encodeH264BufferOnEncodeQueue:buffer quality:quality tag:YURI_VT_TAG_NORMAL];
             if (ok) {
+                _refineQpBackoff = 0;
+                _staticRefineRetries = 0;
                 [_stateLock lock];
                 if (_lastEncodedBuffer) {
                     CVPixelBufferRelease(_lastEncodedBuffer);
                 }
                 _lastEncodedBuffer = CVPixelBufferRetain(buffer);
-                BOOL shouldLoop = (!_stopped && _streaming && _latestBuffer != NULL);
+                _staticRefinePending = YES;
+                BOOL shouldLoop = (!_stopped && _streaming && !_videoPending && _latestBuffer != NULL);
                 if (!shouldLoop) _encoding = NO;
                 [_stateLock unlock];
                 CVPixelBufferRelease(buffer);
                 if (shouldLoop) {
+                    [self cancelStaticRefineTimerOnEncodeQueue];
                     dispatch_async(_encodeQueue, ^{
                         [self encodeAndEmitLatest];
                     });
+                } else {
+                    [self armStaticRefineTimerWithDelay:YURI_RD_STATIC_REFINE_DELAY];
                 }
                 return;
             }
             // Hardware H.264 failed — fall back cleanly to JPEG.
             [_stateLock lock];
             _useH264 = NO;
+            _forceFullJpeg = YES;
             [_stateLock unlock];
+            forceFullJpeg = YES;
             [self invokeReady];
         }
 
-        NSData *jpeg = [self encodePixelBuffer:buffer zoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
-        CVPixelBufferRelease(buffer);
+        size_t w = CVPixelBufferGetWidth(buffer);
+        size_t h = CVPixelBufferGetHeight(buffer);
+        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+        BOOL hasMatchingRef = (_jpegRefValid && _jpegRefPixels != NULL &&
+                               _jpegRefW == w && _jpegRefH == h && _jpegRefRevision == expectedRevision);
+        BOOL identicalSkip = (hasMatchingRef && !forceFullJpeg && ![self hasPixelDiffInBuffer:buffer width:w height:h]);
+        NSData *jpeg = nil;
+        double usedQ = 0.85;
+
+        if (!identicalSkip) {
+            CIImage *fullImg = [CIImage imageWithCVPixelBuffer:buffer];
+            jpeg = [self encodeImage:fullImg zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:&usedQ];
+        } else {
+            [_stateLock lock];
+            BOOL keepaliveDue = (now - _lastSentTime) >= YURI_RD_KEEPALIVE_SECONDS;
+            NSData *cachedFull = _lastSentJpeg;
+            [_stateLock unlock];
+            if (keepaliveDue) {
+                if (cachedFull) {
+                    jpeg = cachedFull;
+                } else {
+                    CIImage *fullImg = [CIImage imageWithCVPixelBuffer:buffer];
+                    jpeg = [self encodeImage:fullImg zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:&usedQ];
+                }
+                identicalSkip = NO;
+            }
+        }
 
         BOOL shouldSend = NO;
         BOOL shouldLoop = NO;
-        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
 
         [_stateLock lock];
-        if (!_stopped && _streaming && !_awaitingAck && jpeg && jpeg.length > 0 && jpeg.length <= YURI_RD_MAX_JPEG_BYTES && expectedRevision == _viewRevision) {
-            BOOL sameAsLast = (_lastSentJpeg != nil && [_lastSentJpeg isEqualToData:jpeg]);
+        if (!identicalSkip && !_stopped && _streaming && !_awaitingAck && jpeg && jpeg.length > 0 && jpeg.length <= YURI_RD_MAX_JPEG_BYTES && expectedRevision == _viewRevision) {
+            BOOL sameAsLast = (!forceFullJpeg && _lastSentJpeg != nil && [_lastSentJpeg isEqualToData:jpeg]);
             if (!sameAsLast || (now - _lastSentTime) >= YURI_RD_KEEPALIVE_SECONDS) {
                 _lastSentJpeg = jpeg;
                 _lastSentTime = now;
                 _awaitingAck = YES;
+                _forceFullJpeg = NO;
                 shouldSend = YES;
             }
         }
@@ -2685,11 +3254,19 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         [_stateLock unlock];
 
         if (shouldSend) {
+            [self updateJpegRefFromBuffer:buffer width:w height:h revision:expectedRevision];
+            [_stateLock lock];
+            _jpegRefinePending = (usedQ < 0.85 && _jpegRefValid);
+            [_stateLock unlock];
+            CVPixelBufferRelease(buffer);
             [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
-        } else if (shouldLoop) {
-            dispatch_async(_encodeQueue, ^{
-                [self encodeAndEmitLatest];
-            });
+        } else {
+            CVPixelBufferRelease(buffer);
+            if (shouldLoop) {
+                dispatch_async(_encodeQueue, ^{
+                    [self encodeAndEmitLatest];
+                });
+            }
         }
     }
 }
@@ -2697,13 +3274,33 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
 - (void)maybeSendKeepalive {
     @autoreleasepool {
         NSData *cached = nil;
+        BOOL jpegAckTimedOut = NO;
+        BOOL forceVideoKey = NO;
+        BOOL runVideoRefine = NO;
+        BOOL sendVideoKeepalive = NO;
+        CVPixelBufferRef keepaliveBuf = NULL;
+        uint8_t quality = YURI_RD_QUALITY_AUTO;
         NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
 
         [_stateLock lock];
-        BOOL refreshVideo = !_stopped && _streaming && _useH264 && !_encoding && _lastEncodedBuffer &&
-            (_needsVideoSync || now - _lastVideoTime >= 4.0);
-        if (!_stopped && _streaming && !_useH264 && !_awaitingAck && !_encoding && _lastSentJpeg != nil) {
-            if ((now - _lastSentTime) >= YURI_RD_KEEPALIVE_SECONDS) {
+        if (!_stopped && _streaming && _useH264 && !_encoding && _lastEncodedBuffer) {
+            if (_needsVideoSync) {
+                forceVideoKey = YES;
+            } else if (!_videoPending && now - _lastVideoTime >= 4.0) {
+                if (_staticRefinePending) {
+                    runVideoRefine = YES;
+                } else if (_streamWidth == 0 || (CVPixelBufferGetWidth(_lastEncodedBuffer) == _streamWidth &&
+                                                 CVPixelBufferGetHeight(_lastEncodedBuffer) == _streamHeight)) {
+                    keepaliveBuf = CVPixelBufferRetain(_lastEncodedBuffer);
+                    quality = _qualityPreset;
+                    sendVideoKeepalive = YES;
+                }
+            }
+        }
+        if (!_stopped && _streaming && !_useH264 && !_encoding) {
+            if (_awaitingAck && (now - _lastSentTime) >= YURI_RD_JPEG_ACK_TIMEOUT) {
+                jpegAckTimedOut = YES;
+            } else if (!_awaitingAck && _lastSentJpeg != nil && (now - _lastSentTime) >= YURI_RD_KEEPALIVE_SECONDS) {
                 cached = _lastSentJpeg;
                 _lastSentTime = now;
                 _awaitingAck = YES;
@@ -2711,7 +3308,21 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         }
         [_stateLock unlock];
 
-        if (refreshVideo) [self forceKeyframe];
+        if (forceVideoKey) {
+            [self forceKeyframe];
+        } else if (runVideoRefine) {
+            [self runStaticRefineOnEncodeQueue];
+        } else if (sendVideoKeepalive && keepaliveBuf) {
+            [self encodeH264BufferOnEncodeQueue:keepaliveBuf quality:quality tag:YURI_VT_TAG_KEEPALIVE];
+        }
+        if (keepaliveBuf) {
+            CVPixelBufferRelease(keepaliveBuf);
+        }
+
+        if (jpegAckTimedOut) {
+            [self forceKeyframe];
+            return;
+        }
         if (cached) {
             [self invokeFrameBytes:(const uint8_t *)cached.bytes len:cached.length];
         }
@@ -2758,7 +3369,8 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         }
         _latestBuffer = CVPixelBufferRetain(imageBuffer);
         _latestBufferRevision = _viewRevision;
-        if (_streaming && (_useH264 || !_awaitingAck) && !_encoding) {
+        _contentSeq += 1;
+        if (_streaming && (_useH264 ? !_videoPending : !_awaitingAck) && !_encoding) {
             _encoding = YES;
             shouldKick = YES;
         }
@@ -2782,6 +3394,10 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 // ---- Quartz Input Injection ----
 
 - (BOOL)canInjectInput {
+    [_stateLock lock];
+    BOOL stopped = _stopped;
+    [_stateLock unlock];
+    if (stopped) return NO;
     if (!AXIsProcessTrusted()) return NO;
     if (CGDisplayIsActive(_displayID)) return YES;
     // Never replay a click or keystroke against whatever becomes focused after wake.
@@ -3055,15 +3671,61 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     });
 }
 
+#ifndef YURI_RD_SCREEN_IS_LOCKED
+static BOOL yuri_rd_screen_is_locked(void) {
+    NSDictionary *state = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return [state[@"CGSSessionScreenIsLocked"] boolValue];
+}
+#define YURI_RD_SCREEN_IS_LOCKED() yuri_rd_screen_is_locked()
+#endif
+
+#ifndef YURI_RD_LOCK_SCREEN_IMMEDIATE
+static void yuri_rd_lock_screen_immediate(CGEventSourceRef eventSource) {
+    static void *login;
+    static void (*lockNow)(void);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        login = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY | RTLD_LOCAL);
+        if (login) lockNow = dlsym(login, "SACLockScreenImmediate");
+    });
+    if (lockNow) {
+        lockNow();
+    } else {
+        // Use the system Control-Command-Q shortcut on systems without the login symbol.
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef key = CGEventCreateKeyboardEvent(eventSource, 12, down != 0);
+            if (!key) continue;
+            CGEventSetFlags(key, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+            CGEventPost(kCGHIDEventTap, key);
+            CFRelease(key);
+        }
+    }
+}
+#define YURI_RD_LOCK_SCREEN_IMMEDIATE(src) yuri_rd_lock_screen_immediate(src)
+#endif
+
+- (void)lockOnDisconnect {
+    if (YURI_RD_SCREEN_IS_LOCKED()) return;
+    YURI_RD_LOCK_SCREEN_IMMEDIATE(_eventSource);
+    // Keep the curtain up while loginwindow switches to the lock screen.
+    for (int i = 0; i < 30; i++) {
+        if (YURI_RD_SCREEN_IS_LOCKED()) return;
+        usleep(20000);
+    }
+    NSLog(@"Yuri: could not confirm screen lock after remote desktop disconnect");
+}
+
 - (void)stop {
     SCStream *stream = nil;
     dispatch_source_t timer = nil;
     id<YuriCGVirtualDisplay> vdisp = nil;
     YuriRdCurtainController *curtain = nil;
+    BOOL lockHost = NO;
 
     [_stateLock lock];
     _stopped = YES;
     _endedNotified = YES;
+    lockHost = _streaming && _lockOnDisconnect;
     _streaming = NO;
     _lastSentJpeg = nil;
     if (_latestBuffer) {
@@ -3094,8 +3756,15 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     _userData = NULL;
     [_callbackLock unlock];
 
-    // Stop local exit tap & dismiss local privacy curtain immediately so host user gets their screen back fast.
+    // Stop local exit tap and release any held keys/buttons before optionally locking the screen
+    // while the privacy curtain is still up so the desktop is never exposed briefly.
     [self stopLocalExitEventTap];
+    dispatch_sync(_inputQueue, ^{
+        [self releaseAllOnInputQueue];
+    });
+    if (lockHost) {
+        [self lockOnDisconnect];
+    }
     if (curtain) {
         yuri_rd_run_on_main_sync(^{
             [curtain closeCurtain];
@@ -3115,10 +3784,9 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         stream = nil;
     }
     dispatch_sync(_encodeQueue, ^{
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
-    });
-    dispatch_sync(_inputQueue, ^{
-        [self releaseAllOnInputQueue];
     });
 
     // Restore physical displays (re-enable / unmirror + original dual-monitor origins) BEFORE releasing virtual display.
@@ -3551,6 +4219,26 @@ void yuri_rd_session_set_quality(void *handle, uint8_t quality_preset, uint32_t 
         if (@available(macOS 12.3, *)) {
             YuriRemoteDesktopSession *session = (__bridge YuriRemoteDesktopSession *)handle;
             [session setQualityPreset:quality_preset maxPixelW:max_pixel_w maxPixelH:max_pixel_h];
+        }
+    }
+}
+
+void yuri_rd_session_set_video_pending(void *handle, uint8_t pending, double delay) {
+    if (!handle) return;
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            YuriRemoteDesktopSession *session = (__bridge YuriRemoteDesktopSession *)handle;
+            [session setVideoPending:(pending != 0) delay:delay];
+        }
+    }
+}
+
+void yuri_rd_session_set_lock_on_disconnect(void *handle, uint8_t enabled) {
+    if (!handle) return;
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            YuriRemoteDesktopSession *session = (__bridge YuriRemoteDesktopSession *)handle;
+            [session setLockOnDisconnect:(enabled != 0)];
         }
     }
 }

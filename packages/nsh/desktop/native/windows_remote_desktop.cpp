@@ -19,6 +19,10 @@
 #include <codecapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#define YURI_WIN_HAVE_SSE2 1
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +43,8 @@ using Microsoft::WRL::ComPtr;
 static constexpr size_t YURI_RD_MAX_JPEG_BYTES = 512 * 1024;
 static constexpr size_t YURI_RD_MAX_VIDEO_FRAME_BYTES = 1024 * 1024;
 static constexpr size_t YURI_RD_MAX_CLIPBOARD_BYTES = 65536;
+static constexpr int64_t YURI_RD_STATIC_REFINE_MS = 300;
+static constexpr int64_t YURI_RD_STATIC_REFINE_CONGESTED_MS = 500;
 
 static constexpr uint8_t YURI_RD_CODEC_H264 = 0x01;
 static constexpr uint8_t YURI_RD_CODEC_JPEG = 0x03;
@@ -329,6 +335,112 @@ static void compute_stream_dims(
     out_h = h;
 }
 
+static inline uint8_t yuri_rgb_to_y(int r, int g, int b) {
+    return static_cast<uint8_t>(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+}
+static inline uint8_t yuri_rgb_to_u(int r, int g, int b) {
+    return static_cast<uint8_t>(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+}
+static inline uint8_t yuri_rgb_to_v(int r, int g, int b) {
+    return static_cast<uint8_t>(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+}
+
+#ifdef YURI_WIN_HAVE_SSE2
+static inline __m128i yuri_sse2_extract_chan_u16(__m128i p0, __m128i p1, int shift_bits) {
+    const __m128i mask = _mm_set1_epi32(0xFF);
+    __m128i a = _mm_and_si128(_mm_srli_epi32(p0, shift_bits), mask);
+    __m128i b = _mm_and_si128(_mm_srli_epi32(p1, shift_bits), mask);
+    return _mm_packs_epi32(a, b);
+}
+
+static inline __m128i yuri_sse2_pair_sum_4(__m128i v) {
+    const __m128i mask16 = _mm_set1_epi32(0x0000FFFF);
+    __m128i even = _mm_and_si128(v, mask16);
+    __m128i odd  = _mm_srli_epi32(v, 16);
+    __m128i sums = _mm_add_epi32(even, odd);
+    return _mm_packs_epi32(sums, sums);
+}
+
+static void bgra_to_nv12_same_sse2(
+    const uint8_t *bgra,
+    uint32_t pitch,
+    uint8_t *y_plane,
+    uint8_t *uv_plane,
+    uint32_t dw,
+    uint32_t dh
+) {
+    const __m128i c66  = _mm_set1_epi16(66);
+    const __m128i c129 = _mm_set1_epi16(129);
+    const __m128i c25  = _mm_set1_epi16(25);
+    const __m128i cm38 = _mm_set1_epi16(-38);
+    const __m128i cm74 = _mm_set1_epi16(-74);
+    const __m128i c112 = _mm_set1_epi16(112);
+    const __m128i cm94 = _mm_set1_epi16(-94);
+    const __m128i cm18 = _mm_set1_epi16(-18);
+    const __m128i c128 = _mm_set1_epi16(128);
+    const __m128i c16  = _mm_set1_epi16(16);
+    const __m128i c2   = _mm_set1_epi16(2);
+
+    uint32_t w8 = dw & ~7u;
+    for (uint32_t y = 0; y < dh; y += 2) {
+        const uint8_t *r0 = bgra + static_cast<size_t>(y) * pitch;
+        const uint8_t *r1 = r0 + pitch;
+        uint8_t *dy0 = y_plane + static_cast<size_t>(y) * dw;
+        uint8_t *dy1 = dy0 + dw;
+        uint8_t *duv = uv_plane + static_cast<size_t>(y >> 1) * dw;
+        uint32_t x = 0;
+        for (; x < w8; x += 8) {
+            size_t ox = static_cast<size_t>(x) * 4u;
+            __m128i a0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(r0 + ox));
+            __m128i a1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(r0 + ox + 16u));
+            __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(r1 + ox));
+            __m128i b1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(r1 + ox + 16u));
+
+            __m128i b0v = yuri_sse2_extract_chan_u16(a0, a1, 0);
+            __m128i g0v = yuri_sse2_extract_chan_u16(a0, a1, 8);
+            __m128i r0v = yuri_sse2_extract_chan_u16(a0, a1, 16);
+            __m128i b1v = yuri_sse2_extract_chan_u16(b0, b1, 0);
+            __m128i g1v = yuri_sse2_extract_chan_u16(b0, b1, 8);
+            __m128i r1v = yuri_sse2_extract_chan_u16(b0, b1, 16);
+
+            __m128i y0 = _mm_add_epi16(_mm_mullo_epi16(c66, r0v), _mm_mullo_epi16(c129, g0v));
+            y0 = _mm_add_epi16(_mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(y0, _mm_mullo_epi16(c25, b0v)), c128), 8), c16);
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(dy0 + x), _mm_packus_epi16(y0, y0));
+
+            __m128i y1 = _mm_add_epi16(_mm_mullo_epi16(c66, r1v), _mm_mullo_epi16(c129, g1v));
+            y1 = _mm_add_epi16(_mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(y1, _mm_mullo_epi16(c25, b1v)), c128), 8), c16);
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(dy1 + x), _mm_packus_epi16(y1, y1));
+
+            __m128i cr = _mm_srli_epi16(_mm_add_epi16(yuri_sse2_pair_sum_4(_mm_add_epi16(r0v, r1v)), c2), 2);
+            __m128i cg = _mm_srli_epi16(_mm_add_epi16(yuri_sse2_pair_sum_4(_mm_add_epi16(g0v, g1v)), c2), 2);
+            __m128i cb = _mm_srli_epi16(_mm_add_epi16(yuri_sse2_pair_sum_4(_mm_add_epi16(b0v, b1v)), c2), 2);
+
+            __m128i uv_u = _mm_add_epi16(_mm_mullo_epi16(cm38, cr), _mm_mullo_epi16(cm74, cg));
+            uv_u = _mm_add_epi16(_mm_srai_epi16(_mm_add_epi16(_mm_add_epi16(uv_u, _mm_mullo_epi16(c112, cb)), c128), 8), c128);
+            __m128i uv_v = _mm_add_epi16(_mm_mullo_epi16(c112, cr), _mm_mullo_epi16(cm94, cg));
+            uv_v = _mm_add_epi16(_mm_srai_epi16(_mm_add_epi16(_mm_add_epi16(uv_v, _mm_mullo_epi16(cm18, cb)), c128), 8), c128);
+            __m128i uv = _mm_unpacklo_epi8(_mm_packus_epi16(uv_u, uv_u), _mm_packus_epi16(uv_v, uv_v));
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(duv + x), uv);
+        }
+        for (; x < dw; x += 2) {
+            const uint8_t *p00 = r0 + static_cast<size_t>(x) * 4u;
+            const uint8_t *p01 = p00 + 4;
+            const uint8_t *p10 = r1 + static_cast<size_t>(x) * 4u;
+            const uint8_t *p11 = p10 + 4;
+            dy0[x]     = yuri_rgb_to_y(p00[2], p00[1], p00[0]);
+            dy0[x + 1] = yuri_rgb_to_y(p01[2], p01[1], p01[0]);
+            dy1[x]     = yuri_rgb_to_y(p10[2], p10[1], p10[0]);
+            dy1[x + 1] = yuri_rgb_to_y(p11[2], p11[1], p11[0]);
+            int cr = (p00[2] + p01[2] + p10[2] + p11[2] + 2) >> 2;
+            int cg = (p00[1] + p01[1] + p10[1] + p11[1] + 2) >> 2;
+            int cb = (p00[0] + p01[0] + p10[0] + p11[0] + 2) >> 2;
+            duv[x]     = yuri_rgb_to_u(cr, cg, cb);
+            duv[x + 1] = yuri_rgb_to_v(cr, cg, cb);
+        }
+    }
+}
+#endif
+
 // Fast BGRA (possibly different src size) -> NV12 (dst_w x dst_h, both even)
 static void bgra_to_nv12_scaled(
     const uint8_t *src,
@@ -342,28 +454,42 @@ static void bgra_to_nv12_scaled(
     uint8_t *y_plane = dst_nv12;
     uint8_t *uv_plane = dst_nv12 + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h);
 
-    for (uint32_t y = 0; y < dst_h; ++y) {
-        uint32_t sy = static_cast<uint32_t>((static_cast<uint64_t>(y) * src_h) / dst_h);
-        if (sy >= src_h) sy = src_h - 1;
-        const uint8_t *src_row = src + static_cast<size_t>(sy) * src_pitch;
-        uint8_t *y_row = y_plane + static_cast<size_t>(y) * dst_w;
-        uint8_t *uv_row = ((y & 1u) == 0) ? (uv_plane + static_cast<size_t>(y >> 1) * dst_w) : nullptr;
+    if (src_w == dst_w && src_h == dst_h) {
+#ifdef YURI_WIN_HAVE_SSE2
+        bgra_to_nv12_same_sse2(src, src_pitch, y_plane, uv_plane, dst_w, dst_h);
+        return;
+#endif
+    }
 
-        for (uint32_t x = 0; x < dst_w; ++x) {
-            uint32_t sx = static_cast<uint32_t>((static_cast<uint64_t>(x) * src_w) / dst_w);
-            if (sx >= src_w) sx = src_w - 1;
-            const uint8_t *px = src_row + static_cast<size_t>(sx) * 4;
-            int b = px[0];
-            int g = px[1];
-            int r = px[2];
-            int yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            y_row[x] = static_cast<uint8_t>(std::clamp(yv, 0, 255));
-            if (uv_row && ((x & 1u) == 0)) {
-                int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                uv_row[x] = static_cast<uint8_t>(std::clamp(u, 0, 255));
-                uv_row[x + 1] = static_cast<uint8_t>(std::clamp(v, 0, 255));
-            }
+    for (uint32_t y = 0; y < dst_h; y += 2) {
+        uint32_t sy0 = static_cast<uint32_t>((static_cast<uint64_t>(y) * src_h) / dst_h);
+        uint32_t sy1 = static_cast<uint32_t>((static_cast<uint64_t>(y + 1u) * src_h) / dst_h);
+        if (sy0 >= src_h) sy0 = src_h - 1;
+        if (sy1 >= src_h) sy1 = src_h - 1;
+        const uint8_t *r0 = src + static_cast<size_t>(sy0) * src_pitch;
+        const uint8_t *r1 = src + static_cast<size_t>(sy1) * src_pitch;
+        uint8_t *dy0 = y_plane + static_cast<size_t>(y) * dst_w;
+        uint8_t *dy1 = dy0 + dst_w;
+        uint8_t *duv = uv_plane + static_cast<size_t>(y >> 1) * dst_w;
+
+        for (uint32_t x = 0; x < dst_w; x += 2) {
+            uint32_t sx0 = static_cast<uint32_t>((static_cast<uint64_t>(x) * src_w) / dst_w);
+            uint32_t sx1 = static_cast<uint32_t>((static_cast<uint64_t>(x + 1u) * src_w) / dst_w);
+            if (sx0 >= src_w) sx0 = src_w - 1;
+            if (sx1 >= src_w) sx1 = src_w - 1;
+            const uint8_t *p00 = r0 + static_cast<size_t>(sx0) * 4u;
+            const uint8_t *p01 = r0 + static_cast<size_t>(sx1) * 4u;
+            const uint8_t *p10 = r1 + static_cast<size_t>(sx0) * 4u;
+            const uint8_t *p11 = r1 + static_cast<size_t>(sx1) * 4u;
+            dy0[x]     = yuri_rgb_to_y(p00[2], p00[1], p00[0]);
+            dy0[x + 1] = yuri_rgb_to_y(p01[2], p01[1], p01[0]);
+            dy1[x]     = yuri_rgb_to_y(p10[2], p10[1], p10[0]);
+            dy1[x + 1] = yuri_rgb_to_y(p11[2], p11[1], p11[0]);
+            int cr = (p00[2] + p01[2] + p10[2] + p11[2] + 2) >> 2;
+            int cg = (p00[1] + p01[1] + p10[1] + p11[1] + 2) >> 2;
+            int cb = (p00[0] + p01[0] + p10[0] + p11[0] + 2) >> 2;
+            duv[x]     = yuri_rgb_to_u(cr, cg, cb);
+            duv[x + 1] = yuri_rgb_to_v(cr, cg, cb);
         }
     }
 }
@@ -450,55 +576,91 @@ static void inspect_annex_b(
     }
 }
 
-// ---- Windows Media Foundation H.264 Encoder ----
+// ---- Windows Media Foundation H.264 Encoder (Zero-Copy GPU VRAM + Async MFT + Pooled CPU) ----
+
+static int yuri_win_encoder_priority(IMFActivate *act) {
+    WCHAR name[256]{};
+    UINT32 nlen = 0;
+    if (act && SUCCEEDED(act->GetString(MFT_FRIENDLY_NAME_Attribute, name, 256, &nlen))) {
+        if (wcsstr(name, L"NVIDIA")) return 100;
+        if (wcsstr(name, L"Intel") || wcsstr(name, L"QuickSync")) return 85;
+        if (wcsstr(name, L"AMD")) return 75;
+        if (wcsstr(name, L"DX12")) return 60;
+    }
+    return 20;
+}
 
 class WinH264Encoder {
 public:
     ~WinH264Encoder() { reset(); }
 
-    bool init(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate) {
+    bool init(
+        uint32_t width,
+        uint32_t height,
+        uint32_t fps,
+        uint32_t bitrate,
+        ID3D11Device *d3d_dev = nullptr,
+        ID3D11DeviceContext *d3d_ctx = nullptr
+    ) {
+        if (mft_ && width_ == width && height_ == height && fps_ == fps &&
+            (!d3d_dev || !gpu_enc_active_ || gpu_dev_.Get() == d3d_dev)) {
+            update_bitrate(bitrate);
+            return true;
+        }
         reset();
         width_ = width;
         height_ = height;
-        fps_ = fps;
+        fps_ = std::max<uint32_t>(5, std::min<uint32_t>(120, fps));
+        bitrate_ = std::max<uint32_t>(400000, bitrate);
 
-        MFT_REGISTER_TYPE_INFO in_info{MFMediaType_Video, MFVideoFormat_NV12};
         MFT_REGISTER_TYPE_INFO out_info{MFMediaType_Video, MFVideoFormat_H264};
+        UINT32 flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
 
-        // Try hardware encoder first, then fall back cleanly to built-in software MFT.
-        const UINT32 flag_sets[2] = {
-            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-        };
-
-        for (UINT32 flags : flag_sets) {
-            IMFActivate **activates = nullptr;
-            UINT32 count = 0;
-            if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, &in_info, &out_info, &activates, &count))) {
-                continue;
-            }
-            for (UINT32 i = 0; i < count; ++i) {
-                ComPtr<IMFTransform> candidate;
-                if (SUCCEEDED(activates[i]->ActivateObject(IID_PPV_ARGS(&candidate))) && candidate) {
-                    if (configure_mft(candidate, width, height, fps, bitrate)) {
-                        mft_ = candidate;
-                        break;
-                    }
-                }
-            }
-            for (UINT32 i = 0; i < count; ++i) {
-                activates[i]->Release();
-            }
-            CoTaskMemFree(activates);
-            if (mft_) break;
+        IMFActivate **activates = nullptr;
+        UINT32 count = 0;
+        if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &out_info, &activates, &count)) || !activates || count == 0) {
+            return false;
         }
 
-        if (!mft_) return false;
-        if (FAILED(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) ||
-            FAILED(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0))) {
+        UINT32 order[32]{};
+        int prio[32]{};
+        UINT32 n = std::min<UINT32>(count, 32u);
+        for (UINT32 i = 0; i < n; ++i) {
+            order[i] = i;
+            prio[i] = yuri_win_encoder_priority(activates[i]);
+        }
+        for (UINT32 i = 0; i < n; ++i) {
+            for (UINT32 j = i + 1; j < n; ++j) {
+                if (prio[j] > prio[i]) {
+                    std::swap(prio[i], prio[j]);
+                    std::swap(order[i], order[j]);
+                }
+            }
+        }
+
+        for (UINT32 i = 0; i < n; ++i) {
+            ComPtr<IMFTransform> candidate;
+            if (SUCCEEDED(activates[order[i]]->ActivateObject(IID_PPV_ARGS(&candidate))) && candidate) {
+                if (configure_mft(candidate, prio[i] >= 60, width_, height_, fps_, bitrate_, d3d_dev, d3d_ctx)) {
+                    mft_ = candidate;
+                    break;
+                }
+            }
+        }
+        for (UINT32 i = 0; i < count; ++i) {
+            activates[i]->Release();
+        }
+        CoTaskMemFree(activates);
+
+        if (!mft_) {
             reset();
             return false;
         }
+        if (FAILED(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0))) {
+            reset();
+            return false;
+        }
+        mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         return true;
     }
 
@@ -508,16 +670,89 @@ public:
             mft_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             mft_.Reset();
         }
+        evg_.Reset();
         codec_api_.Reset();
+        shutdown_gpu_pipeline();
+        clear_mb_pool();
         cached_sps_.clear();
         cached_pps_.clear();
+        is_async_ = false;
+        input_ready_ = false;
+        provides_samples_ = false;
+        out_buf_min_ = 524288;
         width_ = 0;
         height_ = 0;
         frame_index_ = 0;
+        force_keyframe_ = true;
     }
 
     void request_keyframe() {
         force_keyframe_ = true;
+    }
+
+    void update_bitrate(uint32_t bitrate_bps) {
+        bitrate_bps = std::max<uint32_t>(400000, bitrate_bps);
+        if (!codec_api_ || bitrate_bps == bitrate_) return;
+        VARIANT vb{};
+        vb.vt = VT_UI4;
+        vb.ulVal = static_cast<ULONG>(bitrate_bps);
+        codec_api_->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vb);
+        vb.ulVal = static_cast<ULONG>(bitrate_bps + (bitrate_bps >> 2));
+        codec_api_->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &vb);
+        bitrate_ = bitrate_bps;
+    }
+
+    bool gpu_active() const { return gpu_enc_active_; }
+    void disable_gpu() { gpu_enc_active_ = false; }
+
+    bool encode_gpu_texture(
+        ID3D11Device *dev,
+        ID3D11DeviceContext *ctx,
+        ID3D11Texture2D *src_tex,
+        uint32_t sw,
+        uint32_t sh,
+        std::vector<uint8_t> &out_annex_b,
+        bool &out_is_keyframe,
+        bool &out_has_sps_pps
+    ) {
+        if (!mft_ || !gpu_enc_active_ || !dev || !ctx || !src_tex) return false;
+        if (!ensure_gpu_vp(dev, ctx, sw, sh)) return false;
+
+        if (gpu_in_tex_ != src_tex || !gpu_in_view_) {
+            gpu_in_view_.Reset();
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
+            ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+            if (FAILED(gpu_vdev_->CreateVideoProcessorInputView(src_tex, gpu_vpenum_.Get(), &ivd, &gpu_in_view_)) || !gpu_in_view_) {
+                return false;
+            }
+            gpu_in_tex_ = src_tex;
+        }
+
+        uint32_t slot = gpu_slot_ & 3u;
+        gpu_slot_ = (slot + 1u) & 3u;
+
+        RECT src_r{0, 0, static_cast<LONG>(sw), static_cast<LONG>(sh)};
+        RECT dst_r{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+        gpu_vctx_->VideoProcessorSetStreamFrameFormat(gpu_vp_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+        gpu_vctx_->VideoProcessorSetStreamSourceRect(gpu_vp_.Get(), 0, TRUE, &src_r);
+        gpu_vctx_->VideoProcessorSetStreamDestRect(gpu_vp_.Get(), 0, TRUE, &dst_r);
+        gpu_vctx_->VideoProcessorSetOutputTargetRect(gpu_vp_.Get(), TRUE, &dst_r);
+
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = gpu_in_view_.Get();
+
+        if (FAILED(gpu_vctx_->VideoProcessorBlt(gpu_vp_.Get(), gpu_out_view_[slot].Get(), 0, 1, &stream))) {
+            return false;
+        }
+
+        ComPtr<IMFMediaBuffer> mb;
+        if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), gpu_out_tex_[slot].Get(), 0, FALSE, &mb)) || !mb) {
+            return false;
+        }
+        size_t nv12_sz = static_cast<size_t>(width_) * static_cast<size_t>(height_) * 3u / 2u;
+        mb->SetCurrentLength(static_cast<DWORD>(nv12_sz));
+        return encode_buffer(mb.Get(), out_annex_b, out_is_keyframe, out_has_sps_pps);
     }
 
     bool encode_nv12(
@@ -528,6 +763,166 @@ public:
         bool &out_has_sps_pps
     ) {
         if (!mft_ || !nv12 || nv12_len == 0) return false;
+        ComPtr<IMFMediaBuffer> in_buf = acquire_pooled_mb(nv12_len);
+        if (!in_buf) return false;
+        BYTE *dst = nullptr;
+        if (FAILED(in_buf->Lock(&dst, nullptr, nullptr)) || !dst) return false;
+        std::memcpy(dst, nv12, nv12_len);
+        in_buf->Unlock();
+        in_buf->SetCurrentLength(static_cast<DWORD>(nv12_len));
+        return encode_buffer(in_buf.Get(), out_annex_b, out_is_keyframe, out_has_sps_pps);
+    }
+
+    uint32_t width() const { return width_; }
+    uint32_t height() const { return height_; }
+
+private:
+    void clear_mb_pool() {
+        for (int i = 0; i < 4; ++i) mb_pool_[i].Reset();
+        mb_pool_sz_ = 0;
+    }
+
+    ComPtr<IMFMediaBuffer> acquire_pooled_mb(size_t buf_sz) {
+        if (mb_pool_sz_ != buf_sz) {
+            clear_mb_pool();
+            mb_pool_sz_ = buf_sz;
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (!mb_pool_[i]) {
+                if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(buf_sz), &mb_pool_[i])) || !mb_pool_[i]) {
+                    return nullptr;
+                }
+                return mb_pool_[i];
+            }
+            mb_pool_[i]->AddRef();
+            ULONG refs = mb_pool_[i]->Release();
+            if (refs == 1u) {
+                return mb_pool_[i];
+            }
+        }
+        ComPtr<IMFMediaBuffer> fresh;
+        if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(buf_sz), &fresh))) return nullptr;
+        return fresh;
+    }
+
+    void shutdown_gpu_pipeline() {
+        for (int i = 0; i < 4; ++i) {
+            gpu_out_view_[i].Reset();
+            gpu_out_tex_[i].Reset();
+        }
+        gpu_in_view_.Reset();
+        gpu_in_tex_ = nullptr;
+        gpu_vp_.Reset();
+        gpu_vpenum_.Reset();
+        gpu_vctx_.Reset();
+        gpu_vdev_.Reset();
+        gpu_mgr_.Reset();
+        gpu_dev_.Reset();
+        gpu_vp_sw_ = 0;
+        gpu_vp_sh_ = 0;
+        gpu_slot_ = 0;
+        gpu_enc_active_ = false;
+    }
+
+    bool ensure_gpu_vp(ID3D11Device *dev, ID3D11DeviceContext *ctx, uint32_t sw, uint32_t sh) {
+        if (!dev || !ctx || dev != gpu_dev_.Get()) return false;
+        if (gpu_vp_ && gpu_vp_sw_ == sw && gpu_vp_sh_ == sh && gpu_out_view_[0]) return true;
+
+        for (int i = 0; i < 4; ++i) {
+            gpu_out_view_[i].Reset();
+            gpu_out_tex_[i].Reset();
+        }
+        gpu_in_view_.Reset();
+        gpu_in_tex_ = nullptr;
+        gpu_vp_.Reset();
+        gpu_vpenum_.Reset();
+
+        if (!gpu_vdev_ && FAILED(dev->QueryInterface(IID_PPV_ARGS(&gpu_vdev_)))) return false;
+        if (!gpu_vctx_ && FAILED(ctx->QueryInterface(IID_PPV_ARGS(&gpu_vctx_)))) return false;
+
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
+        cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        cd.InputWidth = sw;
+        cd.InputHeight = sh;
+        cd.OutputWidth = width_;
+        cd.OutputHeight = height_;
+        cd.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
+
+        if (FAILED(gpu_vdev_->CreateVideoProcessorEnumerator(&cd, &gpu_vpenum_)) || !gpu_vpenum_) return false;
+        if (FAILED(gpu_vdev_->CreateVideoProcessor(gpu_vpenum_.Get(), 0, &gpu_vp_)) || !gpu_vp_) return false;
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = width_;
+        td.Height = height_;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_NV12;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
+        ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+
+        for (int i = 0; i < 4; ++i) {
+            if (FAILED(dev->CreateTexture2D(&td, nullptr, &gpu_out_tex_[i])) || !gpu_out_tex_[i]) return false;
+            if (FAILED(gpu_vdev_->CreateVideoProcessorOutputView(gpu_out_tex_[i].Get(), gpu_vpenum_.Get(), &ovd, &gpu_out_view_[i])) || !gpu_out_view_[i]) {
+                return false;
+            }
+        }
+        gpu_vp_sw_ = sw;
+        gpu_vp_sh_ = sh;
+        return true;
+    }
+
+    HRESULT next_encoder_event(ComPtr<IMFMediaEvent> &out) {
+        ULONGLONG deadline = GetTickCount64() + 250;
+        for (;;) {
+            HRESULT hr = evg_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &out);
+            if (hr != MF_E_NO_EVENTS_AVAILABLE || GetTickCount64() >= deadline) return hr;
+            Sleep(1);
+        }
+    }
+
+    void append_output_sample(
+        IMFSample *sample,
+        std::vector<uint8_t> &out_annex_b,
+        bool &out_is_keyframe,
+        bool &out_has_sps_pps
+    ) {
+        ComPtr<IMFMediaBuffer> contig;
+        if (FAILED(sample->ConvertToContiguousBuffer(&contig)) || !contig) return;
+        BYTE *ptr = nullptr;
+        DWORD cur_len = 0;
+        if (SUCCEEDED(contig->Lock(&ptr, nullptr, &cur_len)) && ptr && cur_len > 0) {
+            bool idr = false, has_sps = false, has_pps = false;
+            inspect_annex_b(ptr, cur_len, idr, has_sps, has_pps, cached_sps_, cached_pps_);
+            UINT32 clean_pt = 0;
+            if (SUCCEEDED(sample->GetUINT32(MFSampleExtension_CleanPoint, &clean_pt)) && clean_pt) {
+                idr = true;
+            }
+            out_is_keyframe = out_is_keyframe || idr;
+            static const uint8_t sc[4] = {0, 0, 0, 1};
+            if (idr && (!has_sps || !has_pps) && !cached_sps_.empty() && !cached_pps_.empty()) {
+                out_annex_b.insert(out_annex_b.end(), sc, sc + 4);
+                out_annex_b.insert(out_annex_b.end(), cached_sps_.begin(), cached_sps_.end());
+                out_annex_b.insert(out_annex_b.end(), sc, sc + 4);
+                out_annex_b.insert(out_annex_b.end(), cached_pps_.begin(), cached_pps_.end());
+                out_has_sps_pps = true;
+            } else if (has_sps && has_pps) {
+                out_has_sps_pps = true;
+            }
+            out_annex_b.insert(out_annex_b.end(), ptr, ptr + cur_len);
+            contig->Unlock();
+        }
+    }
+
+    bool encode_buffer(
+        IMFMediaBuffer *in_buf,
+        std::vector<uint8_t> &out_annex_b,
+        bool &out_is_keyframe,
+        bool &out_has_sps_pps
+    ) {
         out_annex_b.clear();
         out_is_keyframe = false;
         out_has_sps_pps = false;
@@ -540,103 +935,172 @@ public:
             force_keyframe_ = false;
         }
 
-        ComPtr<IMFMediaBuffer> in_buf;
-        if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(nv12_len), &in_buf))) return false;
-        BYTE *dst = nullptr;
-        if (FAILED(in_buf->Lock(&dst, nullptr, nullptr))) return false;
-        std::memcpy(dst, nv12, nv12_len);
-        in_buf->Unlock();
-        in_buf->SetCurrentLength(static_cast<DWORD>(nv12_len));
+        if (is_async_ && evg_ && !input_ready_) {
+            for (int tries = 0; tries < 16; ++tries) {
+                ComPtr<IMFMediaEvent> ev;
+                HRESULT hr = next_encoder_event(ev);
+                if (FAILED(hr) || !ev) return false;
+                MediaEventType met = 0;
+                ev->GetType(&met);
+                if (met == METransformNeedInput) {
+                    input_ready_ = true;
+                    break;
+                }
+                if (met == METransformHaveOutput) {
+                    MFT_OUTPUT_DATA_BUFFER ob{};
+                    DWORD st = 0;
+                    if (SUCCEEDED(mft_->ProcessOutput(0, 1, &ob, &st)) && ob.pSample) {
+                        append_output_sample(ob.pSample, out_annex_b, out_is_keyframe, out_has_sps_pps);
+                        ob.pSample->Release();
+                    }
+                    if (ob.pEvents) ob.pEvents->Release();
+                    if (!out_annex_b.empty()) break;
+                }
+            }
+        }
+        if (is_async_ && !input_ready_) return !out_annex_b.empty();
 
         ComPtr<IMFSample> in_sample;
         if (FAILED(MFCreateSample(&in_sample))) return false;
-        in_sample->AddBuffer(in_buf.Get());
+        in_sample->AddBuffer(in_buf);
         LONGLONG dur = 10000000LL / static_cast<LONGLONG>(std::max<uint32_t>(1, fps_));
         in_sample->SetSampleTime(frame_index_++ * dur);
         in_sample->SetSampleDuration(dur);
 
         HRESULT hr = mft_->ProcessInput(0, in_sample.Get(), 0);
+        input_ready_ = false;
         if (FAILED(hr) && hr != MF_E_NOTACCEPTING) {
             return false;
         }
 
-        MFT_OUTPUT_STREAM_INFO stream_info{};
-        mft_->GetOutputStreamInfo(0, &stream_info);
-        bool mft_provides = (stream_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
-
-        for (int tries = 0; tries < 4; ++tries) {
-            MFT_OUTPUT_DATA_BUFFER out_data{};
-            out_data.dwStreamID = 0;
-            ComPtr<IMFSample> out_sample;
-            if (!mft_provides) {
-                DWORD buf_size = std::max<DWORD>(stream_info.cbSize, static_cast<DWORD>(YURI_RD_MAX_VIDEO_FRAME_BYTES));
-                ComPtr<IMFMediaBuffer> out_buf;
-                if (FAILED(MFCreateMemoryBuffer(buf_size, &out_buf))) return false;
-                if (FAILED(MFCreateSample(&out_sample))) return false;
-                out_sample->AddBuffer(out_buf.Get());
-                out_data.pSample = out_sample.Get();
-            }
-            DWORD status = 0;
-            HRESULT out_hr = mft_->ProcessOutput(0, 1, &out_data, &status);
-            if (out_data.pEvents) out_data.pEvents->Release();
-            if (out_hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
-                break;
-            }
-            if (out_hr == MF_E_TRANSFORM_STREAM_CHANGE) {
-                ComPtr<IMFMediaType> new_out;
-                if (SUCCEEDED(mft_->GetOutputAvailableType(0, 0, &new_out))) {
-                    mft_->SetOutputType(0, new_out.Get(), 0);
+        if (is_async_ && evg_) {
+            for (int tries = 0; tries < 8; ++tries) {
+                ComPtr<IMFMediaEvent> ev;
+                hr = next_encoder_event(ev);
+                if (FAILED(hr) || !ev) break;
+                MediaEventType met = 0;
+                ev->GetType(&met);
+                if (met == METransformHaveOutput) {
+                    MFT_OUTPUT_DATA_BUFFER ob{};
+                    DWORD st = 0;
+                    if (SUCCEEDED(mft_->ProcessOutput(0, 1, &ob, &st)) && ob.pSample) {
+                        append_output_sample(ob.pSample, out_annex_b, out_is_keyframe, out_has_sps_pps);
+                        ob.pSample->Release();
+                    }
+                    if (ob.pEvents) ob.pEvents->Release();
+                    break;
                 }
-                continue;
-            }
-            if (FAILED(out_hr) || !out_data.pSample) {
-                break;
-            }
-
-            ComPtr<IMFMediaBuffer> contig;
-            if (SUCCEEDED(out_data.pSample->ConvertToContiguousBuffer(&contig)) && contig) {
-                BYTE *ptr = nullptr;
-                DWORD cur_len = 0;
-                if (SUCCEEDED(contig->Lock(&ptr, nullptr, &cur_len)) && ptr && cur_len > 0) {
-                    bool idr = false, has_sps = false, has_pps = false;
-                    inspect_annex_b(ptr, cur_len, idr, has_sps, has_pps, cached_sps_, cached_pps_);
-                    UINT32 clean_pt = 0;
-                    if (SUCCEEDED(out_data.pSample->GetUINT32(MFSampleExtension_CleanPoint, &clean_pt)) && clean_pt) {
-                        idr = true;
-                    }
-                    out_is_keyframe = out_is_keyframe || idr;
-                    static const uint8_t sc[4] = {0, 0, 0, 1};
-                    if (idr && (!has_sps || !has_pps) && !cached_sps_.empty() && !cached_pps_.empty()) {
-                        out_annex_b.insert(out_annex_b.end(), sc, sc + 4);
-                        out_annex_b.insert(out_annex_b.end(), cached_sps_.begin(), cached_sps_.end());
-                        out_annex_b.insert(out_annex_b.end(), sc, sc + 4);
-                        out_annex_b.insert(out_annex_b.end(), cached_pps_.begin(), cached_pps_.end());
-                        out_has_sps_pps = true;
-                    } else if (has_sps && has_pps) {
-                        out_has_sps_pps = true;
-                    }
-                    out_annex_b.insert(out_annex_b.end(), ptr, ptr + cur_len);
-                    contig->Unlock();
+                if (met == METransformNeedInput) {
+                    input_ready_ = true;
+                    break;
                 }
             }
-            if (mft_provides && out_data.pSample) {
-                out_data.pSample->Release();
+        } else {
+            for (int tries = 0; tries < 4; ++tries) {
+                MFT_OUTPUT_DATA_BUFFER out_data{};
+                out_data.dwStreamID = 0;
+                ComPtr<IMFSample> out_sample;
+                if (!provides_samples_) {
+                    DWORD buf_size = std::max<DWORD>(out_buf_min_, static_cast<DWORD>(YURI_RD_MAX_VIDEO_FRAME_BYTES));
+                    ComPtr<IMFMediaBuffer> out_buf;
+                    if (FAILED(MFCreateMemoryBuffer(buf_size, &out_buf))) return false;
+                    if (FAILED(MFCreateSample(&out_sample))) return false;
+                    out_sample->AddBuffer(out_buf.Get());
+                    out_data.pSample = out_sample.Get();
+                }
+                DWORD status = 0;
+                HRESULT out_hr = mft_->ProcessOutput(0, 1, &out_data, &status);
+                if (out_data.pEvents) out_data.pEvents->Release();
+                if (out_hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+                    break;
+                }
+                if (out_hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+                    ComPtr<IMFMediaType> new_out;
+                    if (SUCCEEDED(mft_->GetOutputAvailableType(0, 0, &new_out))) {
+                        mft_->SetOutputType(0, new_out.Get(), 0);
+                    }
+                    continue;
+                }
+                if (FAILED(out_hr) || !out_data.pSample) {
+                    break;
+                }
+                append_output_sample(out_data.pSample, out_annex_b, out_is_keyframe, out_has_sps_pps);
+                if (provides_samples_ && out_data.pSample) {
+                    out_data.pSample->Release();
+                }
             }
         }
         return !out_annex_b.empty();
     }
 
-    uint32_t width() const { return width_; }
-    uint32_t height() const { return height_; }
-
-private:
-    bool configure_mft(const ComPtr<IMFTransform> &mft, uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate) {
+    bool configure_mft(
+        const ComPtr<IMFTransform> &mft,
+        bool is_hw_cand,
+        uint32_t width,
+        uint32_t height,
+        uint32_t fps,
+        uint32_t bitrate,
+        ID3D11Device *d3d_dev,
+        ID3D11DeviceContext *d3d_ctx
+    ) {
+        (void)d3d_ctx;
+        UINT32 is_async = 0;
         ComPtr<IMFAttributes> attrs;
         if (SUCCEEDED(mft->GetAttributes(&attrs)) && attrs) {
-            UINT32 is_async = 0;
             if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &is_async)) && is_async) {
                 attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
             }
+            attrs->SetUINT32(CODECAPI_AVLowLatencyMode, TRUE);
+        }
+
+        ComPtr<IMFDXGIDeviceManager> gpu_mgr;
+        bool gpu_attached = false;
+        if (is_hw_cand && d3d_dev) {
+            UINT token = 0;
+            if (SUCCEEDED(MFCreateDXGIDeviceManager(&token, &gpu_mgr)) && gpu_mgr) {
+                if (SUCCEEDED(gpu_mgr->ResetDevice(d3d_dev, token)) &&
+                    SUCCEEDED(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(gpu_mgr.Get())))) {
+                    gpu_attached = true;
+                } else {
+                    gpu_mgr.Reset();
+                }
+            }
+        }
+
+        ComPtr<ICodecAPI> api;
+        if (SUCCEEDED(mft.As(&api)) && api) {
+            VARIANT v{};
+            v.vt = VT_BOOL;
+            v.boolVal = VARIANT_TRUE;
+            api->SetValue(&CODECAPI_AVLowLatencyMode, &v);
+
+            v.vt = VT_UI4;
+            v.ulVal = 0;
+            api->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &v);
+
+            v.ulVal = 1;
+            api->SetValue(&CODECAPI_AVEncVideoMaxNumRefFrame, &v);
+
+            v.ulVal = 0;
+            api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
+
+            v.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
+            if (FAILED(api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v))) {
+                v.ulVal = eAVEncCommonRateControlMode_CBR;
+                api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            }
+
+            v.ulVal = static_cast<ULONG>(bitrate);
+            api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+
+            v.ulVal = static_cast<ULONG>(bitrate + (bitrate >> 2));
+            api->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+
+            v.ulVal = static_cast<ULONG>(bitrate >> 2);
+            api->SetValue(&CODECAPI_AVEncCommonBufferSize, &v);
+
+            v.ulVal = static_cast<ULONG>(fps * 2u);
+            api->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
         }
 
         ComPtr<IMFMediaType> out_type;
@@ -649,7 +1113,10 @@ private:
         MFSetAttributeSize(out_type.Get(), MF_MT_FRAME_SIZE, width, height);
         MFSetAttributeRatio(out_type.Get(), MF_MT_FRAME_RATE, fps, 1);
         MFSetAttributeRatio(out_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        if (FAILED(mft->SetOutputType(0, out_type.Get(), 0))) return false;
+        if (FAILED(mft->SetOutputType(0, out_type.Get(), 0))) {
+            out_type->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
+            if (FAILED(mft->SetOutputType(0, out_type.Get(), 0))) return false;
+        }
 
         ComPtr<IMFMediaType> in_type;
         if (FAILED(MFCreateMediaType(&in_type))) return false;
@@ -661,35 +1128,58 @@ private:
         MFSetAttributeRatio(in_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
         if (FAILED(mft->SetInputType(0, in_type.Get(), 0))) return false;
 
-        ComPtr<ICodecAPI> api;
-        if (SUCCEEDED(mft.As(&api)) && api) {
-            VARIANT v{};
-            v.vt = VT_BOOL;
-            v.boolVal = VARIANT_TRUE;
-            api->SetValue(&CODECAPI_AVLowLatencyMode, &v);
+        ComPtr<IMFMediaEventGenerator> evg;
+        if (is_async) {
+            if (FAILED(mft.As(&evg)) || !evg) return false;
+        }
 
-            VARIANT rc{};
-            rc.vt = VT_UI4;
-            rc.ulVal = eAVEncCommonRateControlMode_CBR;
-            api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc);
-
-            VARIANT gop{};
-            gop.vt = VT_UI4;
-            gop.ulVal = fps;
-            api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
-
-            codec_api_ = api;
+        MFT_OUTPUT_STREAM_INFO osi{};
+        mft->GetOutputStreamInfo(0, &osi);
+        provides_samples_ = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+        out_buf_min_ = std::max<DWORD>(osi.cbSize, 524288u);
+        is_async_ = (is_async != 0);
+        input_ready_ = false;
+        evg_ = evg;
+        codec_api_ = api;
+        if (gpu_attached && gpu_mgr && d3d_dev) {
+            gpu_mgr_ = gpu_mgr;
+            gpu_dev_ = d3d_dev;
+            gpu_enc_active_ = true;
         }
         return true;
     }
 
     ComPtr<IMFTransform> mft_;
     ComPtr<ICodecAPI> codec_api_;
+    ComPtr<IMFMediaEventGenerator> evg_;
+    ComPtr<IMFDXGIDeviceManager> gpu_mgr_;
+    ComPtr<ID3D11Device> gpu_dev_;
+    ComPtr<ID3D11VideoDevice> gpu_vdev_;
+    ComPtr<ID3D11VideoContext> gpu_vctx_;
+    ComPtr<ID3D11VideoProcessorEnumerator> gpu_vpenum_;
+    ComPtr<ID3D11VideoProcessor> gpu_vp_;
+    ID3D11Texture2D *gpu_in_tex_ = nullptr;
+    ComPtr<ID3D11VideoProcessorInputView> gpu_in_view_;
+    ComPtr<ID3D11Texture2D> gpu_out_tex_[4];
+    ComPtr<ID3D11VideoProcessorOutputView> gpu_out_view_[4];
+    uint32_t gpu_vp_sw_ = 0;
+    uint32_t gpu_vp_sh_ = 0;
+    uint32_t gpu_slot_ = 0;
+    bool gpu_enc_active_ = false;
+
+    ComPtr<IMFMediaBuffer> mb_pool_[4];
+    size_t mb_pool_sz_ = 0;
+
     std::vector<uint8_t> cached_sps_;
     std::vector<uint8_t> cached_pps_;
+    bool is_async_ = false;
+    bool input_ready_ = false;
+    bool provides_samples_ = false;
+    DWORD out_buf_min_ = 524288;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     uint32_t fps_ = 60;
+    uint32_t bitrate_ = 10000000;
     LONGLONG frame_index_ = 0;
     bool force_keyframe_ = true;
 };
@@ -857,8 +1347,30 @@ public:
             max_pixel_w_ = max_pixel_w;
             max_pixel_h_ = max_pixel_h;
         }
+        rate_scale_ = 1.0;
         reconfig_pending_ = true;
         force_keyframe_ = true;
+    }
+
+    void set_video_pending(bool pending, double delay) {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        video_pending_ = pending;
+        if (!pending && quality_preset_ == YURI_RD_QUALITY_AUTO) {
+            if (delay > 0.045) {
+                rate_scale_ = std::max(0.16, rate_scale_ * 0.8);
+                last_drain_congested_ = true;
+            } else {
+                last_drain_congested_ = false;
+                if (delay < 0.012) {
+                    rate_scale_ = std::min(1.0, rate_scale_ + 0.004);
+                }
+            }
+        }
+    }
+
+    void set_lock_on_disconnect(bool enabled) {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        lock_on_disconnect_ = enabled;
     }
 
     void force_keyframe() {
@@ -1074,10 +1586,12 @@ public:
     }
 
     void stop() {
+        bool lock_host = false;
         {
             std::lock_guard<std::mutex> lock(state_mu_);
             if (stopped_) return;
             stopped_ = true;
+            lock_host = streaming_ && lock_on_disconnect_;
             streaming_ = false;
         }
         {
@@ -1097,6 +1611,9 @@ public:
             target_.isolated_topology = false;
         }
         restore_display_mode(target_);
+        if (lock_host) {
+            LockWorkStation();
+        }
     }
 
 private:
@@ -1140,18 +1657,127 @@ private:
         }
     }
 
+    struct WinTimerPeriodGuard {
+        using TimePeriodFn = UINT (WINAPI *)(UINT);
+        HMODULE winmm = nullptr;
+        TimePeriodFn end_fn = nullptr;
+        WinTimerPeriodGuard() {
+            winmm = LoadLibraryW(L"winmm.dll");
+            if (winmm) {
+                auto begin_fn = reinterpret_cast<TimePeriodFn>(reinterpret_cast<void *>(GetProcAddress(winmm, "timeBeginPeriod")));
+                auto ef = reinterpret_cast<TimePeriodFn>(reinterpret_cast<void *>(GetProcAddress(winmm, "timeEndPeriod")));
+                if (begin_fn && ef && begin_fn(1) == 0) {
+                    end_fn = ef;
+                }
+            }
+        }
+        ~WinTimerPeriodGuard() {
+            if (end_fn) end_fn(1);
+            if (winmm) FreeLibrary(winmm);
+        }
+    };
+
+    struct PersistentGdiCapture {
+        HDC mem_dc = nullptr;
+        HBITMAP dib = nullptr;
+        HGDIOBJ old_obj = nullptr;
+        void *bits = nullptr;
+        uint32_t w = 0;
+        uint32_t h = 0;
+
+        ~PersistentGdiCapture() { reset(); }
+
+        void reset() {
+            if (mem_dc && old_obj) {
+                SelectObject(mem_dc, old_obj);
+                old_obj = nullptr;
+            }
+            if (dib) {
+                DeleteObject(dib);
+                dib = nullptr;
+            }
+            if (mem_dc) {
+                DeleteDC(mem_dc);
+                mem_dc = nullptr;
+            }
+            bits = nullptr;
+            w = 0;
+            h = 0;
+        }
+
+        bool capture(const RECT &r, std::vector<uint8_t> &bgra, uint32_t &out_w, uint32_t &out_h, bool draw_cursor) {
+            out_w = static_cast<uint32_t>(std::max<LONG>(2, r.right - r.left));
+            out_h = static_cast<uint32_t>(std::max<LONG>(2, r.bottom - r.top));
+            HDC screen_dc = GetDC(nullptr);
+            if (!screen_dc) return false;
+
+            if (!mem_dc || !dib || !bits || w != out_w || h != out_h) {
+                reset();
+                mem_dc = CreateCompatibleDC(screen_dc);
+                if (!mem_dc) {
+                    ReleaseDC(nullptr, screen_dc);
+                    return false;
+                }
+                BITMAPINFO bmi{};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = static_cast<LONG>(out_w);
+                bmi.bmiHeader.biHeight = -static_cast<LONG>(out_h);
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+                if (!dib || !bits) {
+                    reset();
+                    ReleaseDC(nullptr, screen_dc);
+                    return false;
+                }
+                old_obj = SelectObject(mem_dc, dib);
+                w = out_w;
+                h = out_h;
+            }
+
+            bool ok = false;
+            if (BitBlt(mem_dc, 0, 0, static_cast<int>(out_w), static_cast<int>(out_h), screen_dc, r.left, r.top, SRCCOPY)) {
+                if (draw_cursor) {
+                    CURSORINFO ci{};
+                    ci.cbSize = sizeof(ci);
+                    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING)) {
+                        DrawIconEx(mem_dc, ci.ptScreenPos.x - r.left, ci.ptScreenPos.y - r.top,
+                                   ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+                    }
+                }
+                bgra.resize(static_cast<size_t>(out_w) * out_h * 4);
+                std::memcpy(bgra.data(), bits, bgra.size());
+                ok = true;
+            }
+            ReleaseDC(nullptr, screen_dc);
+            return ok;
+        }
+    };
+
     bool init_dxgi_duplication(
         ComPtr<ID3D11Device> &device,
         ComPtr<ID3D11DeviceContext> &ctx,
         ComPtr<IDXGIOutputDuplication> &dupl,
         ComPtr<ID3D11Texture2D> &staging,
+        ComPtr<ID3D11Texture2D> &gpu_copy,
         uint32_t &out_w,
         uint32_t &out_h
     ) {
         D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-                                     D3D11_SDK_VERSION, &device, &fl, &ctx))) {
+        UINT create_flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, create_flags, nullptr, 0,
+                                       D3D11_SDK_VERSION, &device, &fl, &ctx);
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                   D3D11_SDK_VERSION, &device, &fl, &ctx);
+        }
+        if (FAILED(hr) || !device || !ctx) {
             return false;
+        }
+        ComPtr<ID3D10Multithread> mt;
+        if (SUCCEEDED(device.As(&mt)) && mt) {
+            mt->SetMultithreadProtected(TRUE);
         }
         ComPtr<IDXGIDevice> dxgi_dev;
         if (FAILED(device.As(&dxgi_dev))) return false;
@@ -1192,50 +1818,20 @@ private:
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         if (FAILED(device->CreateTexture2D(&td, nullptr, &staging))) return false;
+
+        // GPU-side BGRA copy texture for zero-copy VRAM VideoProcessor -> H.264 encode.
+        D3D11_TEXTURE2D_DESC gtd = td;
+        gtd.Usage = D3D11_USAGE_DEFAULT;
+        gtd.CPUAccessFlags = 0;
+        gtd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (FAILED(device->CreateTexture2D(&gtd, nullptr, &gpu_copy))) {
+            gpu_copy.Reset();
+        }
         return true;
     }
 
-    bool capture_gdi_frame(std::vector<uint8_t> &bgra, uint32_t &w, uint32_t &h, bool draw_cursor) {
-        RECT r = target_.rect;
-        w = static_cast<uint32_t>(std::max<LONG>(2, r.right - r.left));
-        h = static_cast<uint32_t>(std::max<LONG>(2, r.bottom - r.top));
-        HDC screen_dc = GetDC(nullptr);
-        if (!screen_dc) return false;
-        HDC mem_dc = CreateCompatibleDC(screen_dc);
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-        bmi.bmiHeader.biHeight = -static_cast<LONG>(h); // top-down
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void *bits = nullptr;
-        HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        bool ok = false;
-        if (dib && bits) {
-            HGDIOBJ old = SelectObject(mem_dc, dib);
-            if (BitBlt(mem_dc, 0, 0, static_cast<int>(w), static_cast<int>(h), screen_dc, r.left, r.top, SRCCOPY)) {
-                if (draw_cursor) {
-                    CURSORINFO ci{};
-                    ci.cbSize = sizeof(ci);
-                    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING)) {
-                        DrawIconEx(mem_dc, ci.ptScreenPos.x - r.left, ci.ptScreenPos.y - r.top,
-                                   ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
-                    }
-                }
-                bgra.resize(static_cast<size_t>(w) * h * 4);
-                std::memcpy(bgra.data(), bits, bgra.size());
-                ok = true;
-            }
-            SelectObject(mem_dc, old);
-            DeleteObject(dib);
-        }
-        DeleteDC(mem_dc);
-        ReleaseDC(nullptr, screen_dc);
-        return ok;
-    }
-
     void run_capture_loop() {
+        WinTimerPeriodGuard timer_guard;
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION);
 
@@ -1274,21 +1870,27 @@ private:
         ComPtr<ID3D11DeviceContext> d3d_ctx;
         ComPtr<IDXGIOutputDuplication> dupl;
         ComPtr<ID3D11Texture2D> staging;
+        ComPtr<ID3D11Texture2D> gpu_copy;
         uint32_t dupl_w = 0, dupl_h = 0;
-        bool use_dxgi = init_dxgi_duplication(d3d_dev, d3d_ctx, dupl, staging, dupl_w, dupl_h);
+        bool use_dxgi = init_dxgi_duplication(d3d_dev, d3d_ctx, dupl, staging, gpu_copy, dupl_w, dupl_h);
 
+        PersistentGdiCapture gdi_cap;
         WinH264Encoder encoder;
         uint32_t cur_stream_w = 0, cur_stream_h = 0;
         uint32_t video_seq = 0;
         std::vector<uint8_t> bgra_buf;
         std::vector<uint8_t> nv12_buf;
         std::vector<uint8_t> last_nv12;
+        bool has_gpu_last_frame = false;
+        bool static_refine_pending = false;
         auto last_capture = std::chrono::steady_clock::now();
         bool ready_sent = false;
 
         while (true) {
             bool stopped = false, streaming = false, use_h264 = false, zoomed = false;
-            bool reconfig = false, force_kf = false, awaiting_ack = false;
+            bool reconfig = false, force_kf = false, awaiting_ack = false, video_pending = false;
+            bool congested = false;
+            double rate_scale = 1.0;
             uint8_t quality = YURI_RD_QUALITY_AUTO, cursor_mode = 0;
             uint32_t want_lw = 0, want_lh = 0, max_pw = 0, max_ph = 0;
             {
@@ -1308,6 +1910,9 @@ private:
                 force_kf = force_keyframe_;
                 force_keyframe_ = false;
                 awaiting_ack = awaiting_ack_;
+                video_pending = video_pending_;
+                rate_scale = rate_scale_;
+                congested = last_drain_congested_;
             }
             if (stopped) break;
 
@@ -1318,7 +1923,12 @@ private:
                 encoder.reset();
                 dupl.Reset();
                 staging.Reset();
-                use_dxgi = init_dxgi_duplication(d3d_dev, d3d_ctx, dupl, staging, dupl_w, dupl_h);
+                gpu_copy.Reset();
+                d3d_ctx.Reset();
+                d3d_dev.Reset();
+                has_gpu_last_frame = false;
+                static_refine_pending = false;
+                use_dxgi = init_dxgi_duplication(d3d_dev, d3d_ctx, dupl, staging, gpu_copy, dupl_w, dupl_h);
                 ready_sent = false;
             }
 
@@ -1327,14 +1937,19 @@ private:
 
             uint32_t sw = 0, sh = 0;
             compute_stream_dims(src_w, src_h, use_h264 || max_pw > 0, zoomed, max_pw, max_ph, sw, sh);
+            double eff_scale = (quality == YURI_RD_QUALITY_AUTO) ? rate_scale : 1.0;
+            uint32_t target_br = std::max<uint32_t>(400000u, static_cast<uint32_t>(std::llround(static_cast<double>(bitrate_for_quality(quality, sw, sh)) * eff_scale)));
+
             if (!ready_sent || sw != cur_stream_w || sh != cur_stream_h) {
-                if (sw != cur_stream_w || sh != cur_stream_h) last_nv12.clear();
+                if (sw != cur_stream_w || sh != cur_stream_h) {
+                    last_nv12.clear();
+                    has_gpu_last_frame = false;
+                }
                 cur_stream_w = sw;
                 cur_stream_h = sh;
                 if (use_h264) {
                     uint32_t fps = fps_for_quality(quality);
-                    uint32_t br = bitrate_for_quality(quality, sw, sh);
-                    if (!encoder.init(sw, sh, fps, br)) {
+                    if (!encoder.init(sw, sh, fps, target_br, use_dxgi ? d3d_dev.Get() : nullptr, use_dxgi ? d3d_ctx.Get() : nullptr)) {
                         use_h264 = false;
                         std::lock_guard<std::mutex> lock(state_mu_);
                         use_h264_ = false;
@@ -1342,21 +1957,29 @@ private:
                 }
                 emit_ready(sw, sh, src_w, src_h, 1.0, use_h264 ? YURI_RD_CODEC_H264 : YURI_RD_CODEC_JPEG, target_.is_virtual);
                 ready_sent = true;
+            } else if (use_h264) {
+                encoder.update_bitrate(target_br);
             }
 
-            if (!streaming || (!use_h264 && awaiting_ack)) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            if (!streaming || (use_h264 ? video_pending : awaiting_ack)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(use_h264 ? 4 : 16));
                 continue;
             }
 
-            if (use_h264 && !last_nv12.empty() && std::chrono::steady_clock::now() - last_capture >= std::chrono::seconds(4)) {
+            auto now = std::chrono::steady_clock::now();
+            auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_capture).count();
+            int64_t refine_delay_ms = congested ? YURI_RD_STATIC_REFINE_CONGESTED_MS : YURI_RD_STATIC_REFINE_MS;
+            bool do_static_refine = use_h264 && static_refine_pending && idle_ms >= refine_delay_ms &&
+                                    (has_gpu_last_frame || !last_nv12.empty());
+            if (use_h264 && (has_gpu_last_frame || !last_nv12.empty()) && idle_ms >= 4000) {
                 force_kf = true;
             }
-            if (force_kf && use_h264) {
+            if ((force_kf || do_static_refine) && use_h264) {
                 encoder.request_keyframe();
             }
 
             bool got_frame = false;
+            bool encoded_gpu = false;
             uint32_t cap_w = 0, cap_h = 0, cap_pitch = 0;
             const uint8_t *cap_ptr = nullptr;
             D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1365,38 +1988,87 @@ private:
             if (use_dxgi && dupl) {
                 DXGI_OUTDUPL_FRAME_INFO info{};
                 ComPtr<IDXGIResource> res;
-                HRESULT hr = dupl->AcquireNextFrame(33, &info, &res);
+                DWORD wait_ms = (force_kf || do_static_refine) ? 0u : 16u;
+                HRESULT hr = dupl->AcquireNextFrame(wait_ms, &info, &res);
                 if (hr == DXGI_ERROR_ACCESS_LOST) {
                     dupl.Reset();
-                    use_dxgi = init_dxgi_duplication(d3d_dev, d3d_ctx, dupl, staging, dupl_w, dupl_h);
+                    staging.Reset();
+                    gpu_copy.Reset();
+                    d3d_ctx.Reset();
+                    d3d_dev.Reset();
+                    encoder.reset();
+                    has_gpu_last_frame = false;
+                    ready_sent = false;
+                    use_dxgi = init_dxgi_duplication(d3d_dev, d3d_ctx, dupl, staging, gpu_copy, dupl_w, dupl_h);
                     continue;
                 }
                 if (SUCCEEDED(hr) && res) {
                     ComPtr<ID3D11Texture2D> tex;
                     if (SUCCEEDED(res.As(&tex)) && tex) {
-                        d3d_ctx->CopyResource(staging.Get(), tex.Get());
-                        if (SUCCEEDED(d3d_ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-                            staging_mapped = true;
-                            cap_ptr = static_cast<const uint8_t *>(mapped.pData);
-                            cap_w = dupl_w;
-                            cap_h = dupl_h;
-                            cap_pitch = mapped.RowPitch;
-                            got_frame = true;
+                        if (use_h264 && encoder.gpu_active() && gpu_copy) {
+                            d3d_ctx->CopyResource(gpu_copy.Get(), tex.Get());
+                            dupl->ReleaseFrame();
+                            has_gpu_last_frame = true;
+                            std::vector<uint8_t> annex_b;
+                            bool is_kf = false, has_ps = false;
+                            if (encoder.encode_gpu_texture(d3d_dev.Get(), d3d_ctx.Get(), gpu_copy.Get(), dupl_w, dupl_h, annex_b, is_kf, has_ps)) {
+                                last_capture = std::chrono::steady_clock::now();
+                                static_refine_pending = true;
+                                send_yr_h264(annex_b, cur_stream_w, cur_stream_h, is_kf, has_ps, ++video_seq);
+                                encoded_gpu = true;
+                            } else {
+                                // GPU VRAM encode failed — fall back seamlessly to CPU staging path.
+                                encoder.disable_gpu();
+                                d3d_ctx->CopyResource(staging.Get(), gpu_copy.Get());
+                                if (SUCCEEDED(d3d_ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                                    staging_mapped = true;
+                                    cap_ptr = static_cast<const uint8_t *>(mapped.pData);
+                                    cap_w = dupl_w;
+                                    cap_h = dupl_h;
+                                    cap_pitch = mapped.RowPitch;
+                                    got_frame = true;
+                                }
+                            }
+                        } else {
+                            d3d_ctx->CopyResource(staging.Get(), tex.Get());
+                            dupl->ReleaseFrame();
+                            if (SUCCEEDED(d3d_ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                                staging_mapped = true;
+                                cap_ptr = static_cast<const uint8_t *>(mapped.pData);
+                                cap_w = dupl_w;
+                                cap_h = dupl_h;
+                                cap_pitch = mapped.RowPitch;
+                                got_frame = true;
+                            }
                         }
+                    } else {
+                        dupl->ReleaseFrame();
                     }
-                    dupl->ReleaseFrame();
-                } else if (force_kf && !last_nv12.empty() && use_h264) {
-                    last_capture = std::chrono::steady_clock::now();
-                    // Static screen + explicit keyframe request: re-encode cached frame immediately.
+                } else if ((force_kf || do_static_refine) && use_h264) {
+                    if (do_static_refine) {
+                        uint32_t burst_br = std::max(target_br, (static_cast<uint64_t>(cur_stream_w) * cur_stream_h > 1920ull * 1080ull) ? 20000000u : 14000000u);
+                        encoder.update_bitrate(burst_br);
+                    }
                     std::vector<uint8_t> annex_b;
                     bool is_kf = false, has_ps = false;
-                    if (encoder.encode_nv12(last_nv12.data(), last_nv12.size(), annex_b, is_kf, has_ps)) {
+                    bool ok = false;
+                    if (encoder.gpu_active() && has_gpu_last_frame && gpu_copy) {
+                        ok = encoder.encode_gpu_texture(d3d_dev.Get(), d3d_ctx.Get(), gpu_copy.Get(), dupl_w, dupl_h, annex_b, is_kf, has_ps);
+                    } else if (!last_nv12.empty()) {
+                        ok = encoder.encode_nv12(last_nv12.data(), last_nv12.size(), annex_b, is_kf, has_ps);
+                    }
+                    if (do_static_refine) {
+                        encoder.update_bitrate(target_br);
+                        static_refine_pending = false;
+                    }
+                    if (ok) {
+                        last_capture = std::chrono::steady_clock::now();
                         send_yr_h264(annex_b, cur_stream_w, cur_stream_h, is_kf, has_ps, ++video_seq);
                     }
                     continue;
                 }
             } else {
-                if (capture_gdi_frame(bgra_buf, cap_w, cap_h, cursor_mode == 0)) {
+                if (gdi_cap.capture(target_.rect, bgra_buf, cap_w, cap_h, cursor_mode == 0)) {
                     cap_ptr = bgra_buf.data();
                     cap_pitch = cap_w * 4;
                     got_frame = true;
@@ -1404,7 +2076,7 @@ private:
                 std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max<uint32_t>(1, fps_for_quality(quality))));
             }
 
-            if (!got_frame || !cap_ptr) continue;
+            if (encoded_gpu || !got_frame || !cap_ptr) continue;
 
             if (use_h264) {
                 size_t nv12_sz = static_cast<size_t>(cur_stream_w) * cur_stream_h * 3 / 2;
@@ -1419,11 +2091,14 @@ private:
                 std::vector<uint8_t> annex_b;
                 bool is_kf = false, has_ps = false;
                 if (encoder.encode_nv12(last_nv12.data(), last_nv12.size(), annex_b, is_kf, has_ps)) {
+                    static_refine_pending = true;
                     send_yr_h264(annex_b, cur_stream_w, cur_stream_h, is_kf, has_ps, ++video_seq);
                 }
             } else {
                 std::vector<uint8_t> jpeg;
                 float q = zoomed ? 0.78f : 0.68f;
+                if (quality == YURI_RD_QUALITY_HIGH) q = std::max(q, 0.82f);
+                else if (quality == YURI_RD_QUALITY_SAVER) q = std::min(q, 0.45f);
                 bool encoded = encode_bgra_jpeg_wic(wic.Get(), cap_ptr, cap_w, cap_h, cap_pitch, q, jpeg);
                 if (staging_mapped) {
                     d3d_ctx->Unmap(staging.Get(), 0);
@@ -1440,8 +2115,10 @@ private:
         }
 
         encoder.reset();
+        gdi_cap.reset();
         dupl.Reset();
         staging.Reset();
+        gpu_copy.Reset();
         d3d_ctx.Reset();
         d3d_dev.Reset();
         wic.Reset();
@@ -1504,6 +2181,10 @@ private:
     bool reconfig_pending_ = false;
     bool force_keyframe_ = true;
     bool awaiting_ack_ = false;
+    bool video_pending_ = false;
+    bool last_drain_congested_ = false;
+    bool lock_on_disconnect_ = false;
+    double rate_scale_ = 1.0;
 
     DisplayTarget target_;
     YuriRdReadyCb ready_cb_ = nullptr;
@@ -1997,6 +2678,16 @@ void yuri_rd_session_set_cursor_mode(void *handle, uint8_t cursor_mode) {
 void yuri_rd_session_set_quality(void *handle, uint8_t quality_preset, uint32_t max_pixel_w, uint32_t max_pixel_h) {
     if (!handle) return;
     static_cast<WinRemoteDesktopSession *>(handle)->set_quality(quality_preset, max_pixel_w, max_pixel_h);
+}
+
+void yuri_rd_session_set_video_pending(void *handle, uint8_t pending, double delay) {
+    if (!handle) return;
+    static_cast<WinRemoteDesktopSession *>(handle)->set_video_pending(pending != 0, delay);
+}
+
+void yuri_rd_session_set_lock_on_disconnect(void *handle, uint8_t enabled) {
+    if (!handle) return;
+    static_cast<WinRemoteDesktopSession *>(handle)->set_lock_on_disconnect(enabled != 0);
 }
 
 void yuri_rd_session_force_keyframe(void *handle) {
