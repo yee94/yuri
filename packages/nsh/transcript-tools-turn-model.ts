@@ -74,6 +74,7 @@ export function isEmptyInitialAssistantRow(row: NativeBodyRow | undefined): bool
     m.cards.length === 0 &&
     m.files.length === 0 &&
     !m.error &&
+    !m.projectionInfo?.error &&
     (!m.content || !m.content.some(p =>
       p.type === 'tool' ||
       p.type === 'file' ||
@@ -81,6 +82,9 @@ export function isEmptyInitialAssistantRow(row: NativeBodyRow | undefined): bool
       p.type === 'compaction' ||
       ((p.type === 'text' || p.type === 'reasoning') && typeof p.text === 'string' && p.text.trim().length > 0))),
   );
+}
+export function hasNativeTurnErrorSource(row: NativeBodyRow, executionError?: string): boolean {
+  return !!row.tail.error || !!row.tail.projectionInfo?.error || (row.isLastTurn && !!executionError);
 }
 export function nativeTurnInterruption(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
   const last = row.turn?.assistantMessageIds.at(-1), atLast = !last || row.tail.id === last;
@@ -104,7 +108,7 @@ export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: 
   if (turn?.hasConfirmedFinalBody || turn?.turnIdleOutcome || checkpoint?.status === 'failed' || checkpoint?.reason === 'manual' && checkpoint.status === 'completed') return null;
   if (state.sending && !state.pendingID && !state.live) return specific('chat.assistantStatus.sendingMessage');
   if (state.live && state.retry && !state.permission) { const { attempt, at, next } = state.retry, dl = at ?? next; return { ...specific('chat.assistantStatus.retrying'), retry: { attempt: typeof attempt === 'number' && Number.isFinite(attempt) ? attempt : undefined, next: typeof dl === 'number' && Number.isFinite(dl) ? dl : undefined } }; }
-  if (turn?.completionDisposition === 'abnormal' || row?.tail.error || state.executionFailed) return null;
+  if (turn?.completionDisposition === 'abnormal' || row?.tail.error || row?.tail.projectionInfo?.error || state.executionFailed) return null;
   if (state.live && state.permission) return { ...specific('chat.assistantStatus.waitingForPermission'), waiting: true };
   if (checkpoint) return !state.live ? null : checkpoint.status === 'running' ? specific('chat.activity.compacting') : parsed();
   if (state.live && turn?.activityPresentationKind === 'compaction') return specific('chat.activity.compacting');

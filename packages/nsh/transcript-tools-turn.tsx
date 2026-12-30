@@ -275,7 +275,12 @@ export const NativeSessionReplyFooter = (props: { followsChanges?: boolean; chil
 export function NativeTurnInterruption(props: { row: NativeBodyRow; executionError?: string }) {
   const p = computed(() => nativeTurnInterruption(props.row, key => t(key), props.executionError));
   const color = () => nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground');
-  return <If when={!!p()}><View class={`min-h-5 flex-row items-center gap-1.5${props.row.head.role === 'assistant' ? ' my-1.5' : ''}`}><Icon name={p()!.icon} size={14} color={color()} /><Text class="shrink min-w-0 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), color: color(), numberOfLines: 1 }}>{p()!.text}</Text></View></If>;
+  return <If when={p()}>{interruption => (
+    <View class={`min-h-5 flex-row items-center gap-1.5${props.row.head.role === 'assistant' ? ' my-1.5' : ''}`}>
+      <Icon name={interruption().icon} size={14} color={color()} />
+      <Text class="shrink min-w-0 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), color: color(), numberOfLines: 1 }}>{interruption().text}</Text>
+    </View>
+  )}</If>;
 }
 export function NativeTurnError(props: { row: NativeBodyRow; executionError?: string }) {
   const p = computed(() => nativeTurnError(props.row, key => t(key), props.executionError));

@@ -1390,6 +1390,8 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.executionError()).toBe('Provider rejected'); expect(chat.error()).toBe('Provider rejected');
     emit('session.execution.started', { sessionID: 's' });
     expect(chat.executionError()).toBe(''); expect(chat.error()).toBe(''); expect(chat.busy()).toBe(true);
+    emit('session.execution.failed', { sessionID: 's', error: { name: 'APIError', data: { message: '429 Quota exceeded' } } });
+    expect(chat.executionError()).toBe('429 Quota exceeded'); expect(chat.error()).toBe('429 Quota exceeded');
   });
   it('publishes retry/transport state and clears retry only on resumed output or authority', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();

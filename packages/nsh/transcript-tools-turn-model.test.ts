@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applySessionContent, messageFrom, messagesFrom, type Message } from './model';
 import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnPresentation } from './transcript-tools-turn-model';
-import { createNativePendingHeaders, isEmptyInitialAssistantRow, nativeTurnError, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
+import { createNativePendingHeaders, hasNativeTurnErrorSource, isEmptyInitialAssistantRow, nativeTurnError, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnInterruption } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { createHost } from './tests/transcript-host.js';
 const message = (raw: Record<string, unknown>) => messageFrom(raw)!;
@@ -217,13 +217,51 @@ describe('authoritative native turn identity and settle metadata', () => {
   });
   it('surfaces fatal assistant errors inline while keeping user interruptions muted', () => {
     const fatal = message({ id: 'a-err', type: 'assistant', error: { type: 'provider.auth', message: 'Invalid API key' }, time: { completed: 20 } });
+    const quota = message({ id: 'a-quota', type: 'assistant', error: { type: 'provider.quota', status: 429, message: 'Quota exceeded' }, time: { completed: 20 } });
+    const quotaNoMessage = message({ id: 'a-quota-structured', type: 'assistant', error: { type: 'provider.quota', status: 429 }, time: { completed: 20 } });
+    const rateLimit = message({ id: 'a-rate', type: 'assistant', error: { type: 'provider.rate-limit', status: 429, message: 'Too many requests' }, time: { completed: 20 } });
+    const infoUnavailable = message({ id: 'a-info', type: 'assistant', error: { type: 'compaction.unavailable', message: 'Nothing to compact yet' }, time: { completed: 20 } });
     const stopped = message({ id: 'a-stop', type: 'assistant', error: { type: 'aborted', message: 'Session interrupted by user' }, time: { completed: 20 } });
+    const normal = message({ id: 'a-ok', type: 'assistant', content: [{ type: 'text', text: 'Done' }], finish: 'stop' });
+
     expect(nativeTurnError(nativeBodyRows([fatal])[0]!, key => key)).toMatchObject({
       text: 'chat.response.auth',
       rawMessage: 'Invalid API key',
       variant: 'error',
     });
+    expect(nativeTurnError(nativeBodyRows([quota])[0]!, key => key)).toMatchObject({
+      text: 'chat.response.quota',
+      rawMessage: 'Quota exceeded',
+      detail: 'provider.quota · 429',
+      variant: 'error',
+    });
+    const structuredRow = nativeBodyRows([quotaNoMessage])[0]!;
+    expect(hasNativeTurnErrorSource(structuredRow)).toBe(true);
+    expect(isEmptyInitialAssistantRow(structuredRow)).toBe(false);
+    expect(nativeSessionReplyStatus(structuredRow, { live: true, sending: false, sessionID: 'ses_1', translate: key => key })).toBeNull();
+    expect(nativeTurnError(structuredRow, key => key)).toMatchObject({
+      text: 'chat.response.quota',
+      detail: 'provider.quota · 429',
+      variant: 'error',
+    });
+    expect(nativeTurnError(nativeBodyRows([rateLimit])[0]!, key => key)).toMatchObject({
+      text: 'chat.response.rateLimit',
+      rawMessage: 'Too many requests',
+      detail: 'provider.rate-limit · 429',
+      variant: 'error',
+    });
+    expect(nativeTurnError(nativeBodyRows([infoUnavailable])[0]!, key => key)).toMatchObject({
+      text: 'chat.response.compactionUnavailable',
+      variant: 'info',
+    });
     expect(nativeTurnError(nativeBodyRows([stopped])[0]!, key => key)).toBeUndefined();
+    expect(hasNativeTurnErrorSource(nativeBodyRows([normal])[0]!)).toBe(false);
+    expect(hasNativeTurnErrorSource(nativeBodyRows([normal])[0]!, 'Provider 429 quota exceeded')).toBe(true);
+    expect(nativeTurnError(nativeBodyRows([normal])[0]!, key => key, 'Provider 429 quota exceeded')).toMatchObject({
+      text: 'chat.response.failed',
+      rawMessage: 'Provider 429 quota exceeded',
+      variant: 'error',
+    });
   });
   it('never collapses a normal user row 28pt gap when suppressTailGap is set', () => {
     const u1 = message({ id: 'u1', type: 'user', text: 'Hello' });

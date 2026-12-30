@@ -5,10 +5,13 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultNativeToolThemeTokens, nativeTypographyStyle } from './appearance-core';
+import { messageFrom } from './model';
+import { nativeBodyRows } from './transcript-body-model';
+import * as realTurnModel from './transcript-tools-turn-model';
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
-function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }) {
+function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark'; realModel?: boolean }) {
   let listener: (() => void) | undefined;
   const disposals: Array<() => void> = [];
   const signal = <T,>(initial: T) => {
@@ -39,7 +42,10 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
   const palette = options.desktop ? defaultNativeToolThemeTokens(scheme) : undefined;
 
   const Fragment = 'Fragment';
-  const If = (props: Record<string, unknown>) => (props.when ? props.children : props.else);
+  const If = (props: Record<string, unknown>) => {
+    if (!props.when) return props.else;
+    return typeof props.children === 'function' ? (props.children as (value: () => unknown) => unknown)(() => props.when) : props.children;
+  };
   const Each = (props: Record<string, unknown>) => {
     const items = (props.of as unknown[]) ?? [];
     const render = props.children as (item: () => unknown, index: () => number) => unknown;
@@ -133,7 +139,9 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
           nativeToolPaletteTokens: () => palette,
         };
       }
-      if (id === './transcript-tools-turn-model') return { nativeTurnError: () => null, nativeTurnInterruption: () => null, nativeTurnModelName: () => '' };
+      if (id === './transcript-tools-turn-model') {
+        return options.realModel ? realTurnModel : { nativeTurnError: () => null, nativeTurnInterruption: () => null, nativeTurnModelName: () => '' };
+      }
       if (id === './i18n') return { language: () => 'zh-CN', t: (k: string) => k };
       if (id === './glass-surface') return { androidMotionInFlight: navigating };
       if (id === './text-motion') return { NativeShimmerText: 'NativeShimmerText' };
@@ -160,6 +168,8 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
       ) => { displayed: () => { turnID?: string; label: string } | null; paintedLabel: () => string; opacity: unknown; heightChanged: () => void; hidden: () => boolean };
       NativeSessionReplyStatus: (props: Record<string, unknown>) => Node;
       NativeTurnHeader: (props: Record<string, unknown>) => Node;
+      NativeTurnError: (props: Record<string, unknown>) => Node;
+      NativeTurnInterruption: (props: Record<string, unknown>) => Node;
     },
     collect,
     lifecycle,
@@ -393,5 +403,61 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     expect(presentation.displayed()?.label).toBe('正在思考');
     expect(presentation.paintedLabel()).toBe('正在思考');
     h.dispose();
+  });
+
+  it('renders NativeTurnError on mobile for provider 429 quota/rate-limit, info, and live execution errors while leaving muted interruptions to NativeTurnInterruption', () => {
+    const h = loadTurnModule({ desktop: false, scheme: 'dark', realModel: true });
+    try {
+      const user = messageFrom({ id: 'u-1', type: 'user', text: 'Hello' })!;
+      const quotaAssistant = messageFrom({
+        id: 'a-quota',
+        type: 'assistant',
+        parentID: 'u-1',
+        error: { type: 'provider.quota', status: 429, message: 'Quota exceeded for model' },
+      })!;
+      const quotaRow = nativeBodyRows([user, quotaAssistant]).at(-1)!;
+      const quotaErrorNodes = h.collect(h.exports.NativeTurnError({ row: quotaRow }));
+      const quotaInterruptNodes = h.collect(h.exports.NativeTurnInterruption({ row: quotaRow }));
+      expect(quotaErrorNodes.find(n => n.props.testID === `turn-error-${quotaRow.key}`)).toBeDefined();
+      expect(quotaErrorNodes.some(n => n.type === 'Text' && n.children.includes('chat.response.quota'))).toBe(true);
+      expect(quotaErrorNodes.some(n => n.type === 'Text' && n.children.includes('Quota exceeded for model'))).toBe(true);
+      expect(quotaInterruptNodes).toHaveLength(0);
+
+      const infoAssistant = messageFrom({
+        id: 'a-info',
+        type: 'assistant',
+        parentID: 'u-1',
+        error: { type: 'compaction.unavailable', message: 'Nothing to compact yet' },
+      })!;
+      const infoRow = nativeBodyRows([user, infoAssistant]).at(-1)!;
+      const infoErrorNodes = h.collect(h.exports.NativeTurnError({ row: infoRow }));
+      expect(infoErrorNodes.find(n => n.props.testID === `turn-error-${infoRow.key}`)).toBeDefined();
+      expect(infoErrorNodes.some(n => n.type === 'Text' && n.children.includes('chat.response.compactionUnavailable'))).toBe(true);
+
+      const stoppedAssistant = messageFrom({
+        id: 'a-stop',
+        type: 'assistant',
+        parentID: 'u-1',
+        error: { type: 'aborted', message: 'Session interrupted by user' },
+      })!;
+      const stoppedRow = nativeBodyRows([user, stoppedAssistant]).at(-1)!;
+      expect(h.collect(h.exports.NativeTurnError({ row: stoppedRow }))).toHaveLength(0);
+      expect(h.collect(h.exports.NativeTurnInterruption({ row: stoppedRow })).some(n => n.type === 'Text' && n.children.includes('chat.response.stopped'))).toBe(true);
+
+      const userOnlyRow = nativeBodyRows([user]).at(-1)!;
+      const liveErrorNodes = h.collect(h.exports.NativeTurnError({ row: userOnlyRow, executionError: '429 Too Many Requests' }));
+      expect(liveErrorNodes.find(n => n.props.testID === `turn-error-${userOnlyRow.key}`)).toBeDefined();
+      expect(liveErrorNodes.some(n => n.type === 'Text' && n.children.includes('429 Too Many Requests'))).toBe(true);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('wires mobile chat-page to render NativeTurnError alongside NativeTurnInterruption behind hasNativeTurnErrorSource and shared executionError toasts', () => {
+    const chatPage = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-page.tsx'), 'utf8');
+    expect(chatPage).toContain('hasNativeTurnErrorSource');
+    expect(chatPage).toContain('<NativeTurnInterruption');
+    expect(chatPage).toContain('<NativeTurnError');
+    expect(chatPage).toContain('createExecutionErrorNoticeTracker');
   });
 });
