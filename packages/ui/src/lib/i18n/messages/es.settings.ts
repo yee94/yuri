@@ -1155,6 +1155,7 @@ export const settingsDict = {
   "settings.yuri.archivedSessions.actions.view": "Ver archivadas",
   "settings.yuri.archivedSessions.actions.preview": "Vista previa",
   "settings.yuri.archivedSessions.actions.restore": "Restaurar",
+  "settings.yuri.archivedSessions.allProjects": "Todos los proyectos",
   "settings.yuri.archivedSessions.otherProjects": "Otros",
   "settings.yuri.archivedSessions.dialog.title": "Sesiones archivadas",
   "settings.yuri.archivedSessions.dialog.description": "Selecciona un proyecto para ver sus sesiones archivadas.",

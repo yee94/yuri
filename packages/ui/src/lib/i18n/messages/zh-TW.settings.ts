@@ -1152,6 +1152,7 @@
   'settings.yuri.archivedSessions.actions.view': '查看已封存',
   'settings.yuri.archivedSessions.actions.preview': '預覽',
   'settings.yuri.archivedSessions.actions.restore': '還原',
+  'settings.yuri.archivedSessions.allProjects': '所有專案',
   'settings.yuri.archivedSessions.otherProjects': '其他',
   'settings.yuri.archivedSessions.dialog.title': '已封存工作階段',
   'settings.yuri.archivedSessions.dialog.description': '選擇一個專案以查看其已封存工作階段。',

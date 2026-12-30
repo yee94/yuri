@@ -1155,6 +1155,7 @@ export const settingsDict = {
   'settings.yuri.archivedSessions.actions.view': '查看已归档',
   'settings.yuri.archivedSessions.actions.preview': '预览',
   'settings.yuri.archivedSessions.actions.restore': '恢复',
+  'settings.yuri.archivedSessions.allProjects': '全部项目',
   'settings.yuri.archivedSessions.otherProjects': '其他',
   'settings.yuri.archivedSessions.dialog.title': '已归档会话',
   'settings.yuri.archivedSessions.dialog.description': '选择一个项目以查看其已归档会话。',

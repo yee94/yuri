@@ -1,3 +1,4 @@
+import * as archiveOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,7 +196,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   Object.defineProperty(context, 'generation', { get: generation });
   vm.runInContext(ts.transpileModule(captureDeclaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, context);
   const captureHostOperation = operationExports.captureHostOperation!;
-  modules['./state'] = { captureHostOperation, captureHostRequest: () => runtime.bindRequest(scope()), epoch: generation, app: { connection, runtimeScope: scope }, loadConnections() { throw new Error('Page must not acquire root authority'); } };
+  modules['./state'] = { captureHostOperation, captureHostRequest: () => runtime.bindRequest(scope()), epoch: generation, app: { connection, runtimeScope: scope, projects: () => [] }, loadConnections() { throw new Error('Page must not acquire root authority'); } };
   const loadKit = (mods: Record<string, unknown>) => {
     const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
     const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
@@ -208,6 +209,10 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
     return run('index.ts');
   };
+  modules['../ui/src/components/session/sidebar/sessionOwnership'] = archiveOwnership;
+  modules['../ui/src/lib/pathNormalization'] = { normalizePath: (path: string) => path };
+  Object.assign(modules['./state'] as object, { sessionIndexCheckouts: () => new Map() });
+  modules['./projects-presentation'] = { configuredProjectIcon: () => undefined };
   modules['./kit'] = loadKit(modules);
   modules['./appearance-colors'] = modules.nsh;
   modules['./native-action-menu'] = { NativeActionMenuButton: 'NativeActionMenuButton' };

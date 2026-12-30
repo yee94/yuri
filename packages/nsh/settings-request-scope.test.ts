@@ -1,3 +1,5 @@
+import * as archiveOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
+import * as projectColors from './settings-projects-core';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,7 +126,7 @@ function productionPages() {
       return result;
     }) });
   });
-  Object.assign(modules['./state'] as object, { captureHostOperation, app: { connection: () => ({ id: connection }), runtimeScope: () => selected } });
+  Object.assign(modules['./state'] as object, { captureHostOperation, app: { connection: () => ({ id: connection }), runtimeScope: () => selected, projects: () => [] } });
   const loadKit = (mods: Record<string, unknown>) => {
     const nshMod = { batch: (fn: () => void) => fn(), computed: (fn: (prev?: unknown) => unknown) => { let v: unknown; return () => (v = fn(v)); }, host: { on: () => () => {} }, Storage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, ...(mods.nsh as object) };
     const kitMods: Record<string, unknown> = { nsh: nshMod, '../confirm-dialog': mods['./confirm-dialog'] ?? { showNativeConfirm: async () => ({ action: 'cancel' }) }, '../state': mods['./state'], '../settings-protocol': mods['./settings-protocol'], '../model': mods['./model'] ?? {}, '../runtime-scope': mods['./runtime-scope'] ?? {}, '../runtime': mods['./runtime'] ?? { observeRemoteEvents: () => () => {} } };
@@ -137,6 +139,12 @@ function productionPages() {
     for (const name of ['store', 'scope', 'primitives', 'query', 'form']) kitMods[`./${name}`] = run(`${name}.ts`);
     return run('index.ts');
   };
+  modules['../ui/src/components/session/sidebar/sessionOwnership'] = archiveOwnership;
+  modules['../ui/src/lib/pathNormalization'] = { normalizePath: (path: string) => path };
+  Object.assign(modules['./state'] as object, { sessionIndexCheckouts: () => new Map() });
+  modules['./projects-icon'] = { NativeProjectIcon: 'NativeProjectIcon' };
+  modules['./projects-presentation'] = { configuredProjectIcon: () => undefined };
+  modules['./settings-projects-core'] = projectColors;
   modules['./kit'] = loadKit(modules);
   const controls = evaluate<typeof import('./settings-controls')>('settings-controls.tsx');
   modules['./settings-controls'] = controls;

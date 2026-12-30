@@ -702,6 +702,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               };
             }
             body = { ok: true, model: sessionModel };
+          } else if (p === '/api/yuri/sessions/other_archive/archive' && input.method === 'PUT' && input.body?.archivedAt === 0 && input.body?.directory === '/workspace/other') {
+            body = { session: { id: 'other_archive', directory: '/workspace/other', time: { updated: Date.now() } } };
           } else if (p.startsWith('/api/session/wt_archived_early/message')) {
             body = {
               data: [
@@ -828,7 +830,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               } : {
                 data: [
                   { id: 'wt_archived_early', title: 'Early archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 300_000, archived: Date.now() - 250_000 } },
-                  { id: 'wt_archived_second', title: 'Second archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 900_000, settled: Date.now() - 800_000 }, metadata: { yuri: { scheduledTask: { taskID: 'job', visible: true } } } },
+                  { id: 'wt_archived_second', title: 'Second archived session', location: { directory: '/worktrees/topic' }, time: { updated: Date.now() - 900_000, settled: Date.now() - 800_000 }, metadata: { yuri: { workspaceId: 'proj_1', worktree: { branch: 'refs/heads/fix/archive' }, scheduledTask: { taskID: 'job', visible: true } } } },
+                  { id: 'other_archive', title: 'Another project', directory: '/workspace/other', time: { archived: Date.now() - 400_000 } },
                 ],
                 cursor: { next: 'archive-next' },
               };
@@ -1786,17 +1789,44 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("Archived sessions");
       await app.press("id:desktop-settings-nav-general");
       await app.press("id:desktop-settings-nav-archived-sessions");
-      await app.press("label:yuri");
       await app.waitFor("Early archived session");
       await app.waitFor("Second archived session");
-      // Project path appears only once in the project header, not repeated on each session row.
-      expect(app.texts().filter(item => item === "/workspace/yuri").length).toBe(1);
-      // Session row keeps preview and restore actions inline on the right without stacking.
+      await app.waitFor("id:archived-session-row-wt_archived_early >> id:native-project-image");
+      await app.waitFor("id:archived-session-meta-wt_archived_second >> id:native-project-image");
+      await app.waitFor("text:fix/archive");
+      expect(app.texts().some(text => text.includes('/worktrees/topic'))).toBe(true);
+      const other = app.layout("id:archived-session-preview-other_archive");
+      const second = app.layout("id:archived-session-preview-wt_archived_second");
       const previewBox = app.layout("id:archived-session-preview-wt_archived_early");
       const restoreBox = app.layout("id:archived-session-restore-wt_archived_early");
-      expect(previewBox && restoreBox && Math.abs(previewBox.y - restoreBox.y) <= 2 && restoreBox.x > previewBox.x).toBe(true);
+      expect(previewBox.y < other.y && other.y < second.y).toBe(true);
+      expect(previewBox.x === other.x && other.x === second.x && restoreBox.x > previewBox.x).toBe(true);
+      const checkFilterAlignment = () => {
+        const search = app.layout('id:archived-sessions-search');
+        const filter = app.layout('id:archived-sessions-project-filter');
+        expect(filter.height).toBe(search.height);
+        expect(filter.y).toBe(search.y);
+      };
+      checkFilterAlignment();
+      await app.hover('id:archived-sessions-project-filter');
+      checkFilterAlignment();
+      await app.press("id:archived-sessions-project-filter");
+      checkFilterAlignment();
+      await app.type("label:Search projects...", "Yuri");
+      await app.waitFor("role:option[Yuri Workspace] >> id:native-project-image");
+      await app.waitFor("role:option[other]", { state: "gone" });
+      await app.press("role:option[Yuri Workspace]");
+      await app.waitFor("id:archived-sessions-project-filter >> id:native-project-image");
+      checkFilterAlignment();
+      await app.waitFor("Another project", { state: "gone" });
+      expect(app.shows("Second archived session")).toBe(true);
+      await app.press("id:archived-sessions-project-filter");
+      await app.press("role:option[All projects]");
+      await app.waitFor("Another project");
+      await app.press("id:archived-session-restore-other_archive");
+      await app.waitFor("Another project", { state: "gone" });
       // Search filters sessions inside the project cleanly.
-      await app.type("id:archived-sessions-search-input", "Second");
+      await app.type("id:archived-sessions-search-input", "fix/archive");
       await app.waitFor("Early archived session", { state: "gone" });
       await app.waitFor("Second archived session");
       await app.press("id:archived-sessions-search-clear");
@@ -1809,11 +1839,11 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("Archived preview prompt");
       await app.waitFor("Archived preview reply");
       await app.waitFor("id:archived-session-restore");
-      // Going back from preview returns directly to the same project's archived list.
+      // Returning from preview keeps the archive accessible.
       await app.press("id:desktop-settings-back");
       await app.waitFor("Early archived session");
       await app.waitFor("Second archived session");
-    `, { platform: 'macos' });
+    `, { platform: 'macos', projectArtwork: true });
   }, 60_000);
 
   test('collapses and reopens sidebar and bottom terminal smoothly without layout conflict', () => {

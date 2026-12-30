@@ -459,15 +459,14 @@ test('Archived sessions opens the project and preview, then retries restore by v
   nativeTest([
     'await app.waitFor("text:Archived sessions");',
     'await app.press("text:Archived sessions");',
-    'await app.waitFor("role:button[archived-worktree]");',
-    'await app.press("role:button[archived-worktree]");',
+    'await app.waitFor("id:archived-sessions-project-filter");',
     'await app.waitFor("text:Archived fixture session");',
-    'await app.press("text:Preview");',
+    'await app.press("id:archived-session-preview-archived-fixture");',
     'await app.waitFor("text:Archived fixture transcript");',
     'await app.press("id:archived-session-restore");',
     'await app.waitFor("text:Failed to restore session");',
     'await app.press("id:archived-session-restore");',
-    'await app.waitFor("text:Back to projects");',
+    'await app.waitFor("text:Archived sessions");',
     'expect(app.shows("text:Archived fixture transcript")).toBe(false);',
   ]);
 }, 45_000);

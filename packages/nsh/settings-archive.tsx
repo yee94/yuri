@@ -2,8 +2,15 @@ import { computed, platform, Scroll, Text, View } from 'nsh';
 import { Button, Input, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
-import { nativeChatTextStyle, nativeCodeTextViewStyles, nativeDensity } from './appearance';
-import { messagesFrom, record, text, type Message, type Row } from './model';
+import { app, sessionIndexCheckouts } from './state';
+import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { NativeProjectIcon } from './projects-icon';
+import { configuredProjectIcon } from './projects-presentation';
+import { resolveProjectAccentColor } from './settings-projects-core';
+import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import { nativeAppearance, nativeChatTextStyle, nativeCodeTextViewStyles, nativeDensity } from './appearance';
+import { colorScheme } from './appearance-colors';
+import { list, messagesFrom, record, text, unwrap, type Message, type Project, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
   createStore,
@@ -13,6 +20,7 @@ import {
   SettingsHeaderIconButton,
   SettingsPageActions,
   SettingsRow,
+  SettingsSelect,
   SettingsSpinner,
   settingsCardStyle,
   settingsPageContent,
@@ -27,7 +35,6 @@ import {
   desktopButtonHoverStyle,
   desktopButtonStyle,
   desktopGlassDividerColor,
-  desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopIconButtonHoverStyle,
   desktopIconButtonStyle,
@@ -35,6 +42,11 @@ import {
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const MIN_DISPLAY_EPOCH_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
+const ARCHIVE_PAGE_SIZE = 50;
+
+function archivePath(path: string) {
+  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~').replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~');
+}
 
 function normalizeTimestamp(raw: unknown): number {
   const num = Number(raw);
@@ -65,14 +77,6 @@ function formatCompactDateTime(ms: number): string {
   return `${datePart} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
-function formatArchivePath(raw: string): string {
-  if (!raw) return '';
-  return raw
-    .replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
-    .replace(/^\/home\/[^/]+(?=\/|$)/, '~')
-    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~');
-}
-
 function shortSessionTag(session: Row): string {
   const id = text(session.id).trim();
   if (!id) return '';
@@ -89,7 +93,9 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     selected: {} as Row,
     messages: [] as Message[],
     messageCursor: null as string | null,
-    selectedProject: !props.entity && props.target === 'archive-project' && props.directory ? props.directory : null as string | null,
+    selectedProject: '',
+    limit: ARCHIVE_PAGE_SIZE,
+    canonicalRoots: new Map<string, string>(),
     query: '',
     restoringId: null as string | null,
   });
@@ -97,8 +103,11 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     initial?.request ?? (async () => { throw new Error('Runtime changed'); }),
     initial?.current ?? (() => false),
   );
+  let rootsRequested = false;
   state.observeOperation(op => {
     restoreArchive.replaceLane(op);
+    rootsRequested = false;
+    setS({ canonicalRoots: new Map(), restoringId: null });
     if (op) void load(false, op);
   });
 
@@ -137,13 +146,24 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
         for (const row of settingsRows(body.data)) if (visibleArchivedSettingsSession(row)) merged.set(row.id, row);
         cursor = next;
         setS({ sessions: [...merged.values()], cursor });
+        if (!rootsRequested && catalog().unresolved) {
+          rootsRequested = true;
+          void lane.request('/api/project').then(value => {
+            if (!lane.current()) return;
+            const roots = new Map<string, string>();
+            for (const project of list(unwrap(value))) {
+              const id = text(project.id), root = text(project.canonical);
+              if (id && root) roots.set(id, root);
+            }
+            if (roots.size) setS('canonicalRoots', roots);
+          }).catch(() => { /* Directory labels remain usable without canonical checkout data. */ });
+        }
         state.ready.set(true);
-        if (merged.size > before && !s.query().trim() && (!s.selectedProject() || archivedByProject().has(s.selectedProject()!))) break;
+        if (merged.size > before && !s.query().trim() && !s.selectedProject()) break;
       } while (cursor);
     }
     state.ready.set(true);
   }, op);
-  void load();
 
   const restore = (session: Row, op: SettingsOperation | null = state.operation()) => !op?.current() ? Promise.resolve() : state.perform(async () => {
     const id = text(session.id) || null;
@@ -160,51 +180,44 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     if (props.entity) props.onBack();
   }, op);
 
-  const archivedByProject = computed(() => {
-    const groups = new Map<string, Row[]>();
-    for (const session of s.sessions()) {
-      const p = directory(session);
-      const list = groups.get(p);
-      if (list) list.push(session);
-      else groups.set(p, [session]);
-    }
-    for (const list of groups.values()) {
-      list.sort((a, b) => sessionTimestamp(b) - sessionTimestamp(a));
-    }
-    return groups;
+  const catalog = computed(() => {
+    const registered = app.projects();
+    const byId = new Map(registered.map(project => [project.id, project]));
+    const sessions = s.sessions().map(row => ({ id: text(row.id), directory: directory(row), metadata: row.metadata, projectID: text(row.projectID), row }));
+    const owners = createSessionOwnershipIndex(sessions, registered.map(p => ({ id: p.id, normalizedPath: p.path, paths: p.paths })), new Map(), false, [], s.canonicalRoots());
+    const choices = new Map<string, string>();
+    const checkouts = sessionIndexCheckouts();
+    const rows = sessions.map(({ id, directory: path, row }) => {
+      const owner = owners.bySessionId.get(id);
+      const project = owner && byId.get(owner.projectId);
+      const key = project ? `project:${project.id}` : `path:${path}`;
+      const name = project?.name || projectLabel(path);
+      choices.set(key, name);
+      const metadata = record(row.metadata), yuri = record(metadata.yuri);
+      const saved = text(record(yuri.worktree).branch) || text(yuri.branch) || text(metadata.branch);
+      const ref = (saved.trim() || checkouts.get(normalizePath(path) ?? path)?.branch || '').replace(/^(?:refs\/)?heads\//, '');
+      const branch = ref === 'HEAD' ? '' : ref;
+      const shortPath = archivePath(path);
+      return { row, key, name, project, branch, shortPath, stamp: sessionTimestamp(row),
+        search: [sessionTitle(row), id, name, path, shortPath, branch].join('\n').toLowerCase() };
+    });
+    // Registered projects may have archives beyond the current history page.
+    for (const project of registered) choices.set(`project:${project.id}`, project.name);
+    rows.sort((a, b) => b.stamp - a.stamp);
+    const items = [...choices].map(([value, title]) => ({ value, title })).sort((a, b) => a.title.localeCompare(b.title));
+    return { rows, byId, unresolved: owners.unresolvedOpenCodeProjectIds.length > 0,
+      items: [{ value: '', title: t('settings.yuri.archivedSessions.allProjects') }, ...items] };
   });
-
-  const projects = computed(() =>
-    [...archivedByProject().entries()]
-      .sort((a, b) => sessionTimestamp(b[1][0] ?? {}) - sessionTimestamp(a[1][0] ?? {}))
-      .map(([path]) => path),
-  );
-
-  const normalizedQuery = computed(() => s.query().trim().toLowerCase());
-  const hasQuery = () => normalizedQuery().length > 0;
-
-  const projectSessions = computed(() => {
-    const rows = archivedByProject().get(s.selectedProject() ?? '') ?? [];
-    const q = normalizedQuery();
-    if (!q) return rows;
-    return rows.filter(item => sessionTitle(item).toLowerCase().includes(q) || text(item.id).toLowerCase().includes(q));
+  void load();
+  const results = computed(() => {
+    const query = s.query().trim().toLowerCase(), project = s.selectedProject();
+    return catalog().rows.filter(({ key, search }) => (!project || key === project) && (!query || search.includes(query)));
   });
-
-  const searchResults = computed(() => {
-    const q = normalizedQuery();
-    if (!q) return [];
-    return [...s.sessions()]
-      .filter(item => {
-        const dir = directory(item);
-        return (
-          sessionTitle(item).toLowerCase().includes(q) ||
-          text(item.id).toLowerCase().includes(q) ||
-          projectLabel(dir).toLowerCase().includes(q) ||
-          dir.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => sessionTimestamp(b) - sessionTimestamp(a));
-  });
+  const displayed = computed(() => results().slice(0, s.limit()));
+  const filter = (selectedProject: string, query: string) => {
+    setS({ selectedProject, query, limit: ARCHIVE_PAGE_SIZE });
+    if ((selectedProject || query.trim()) && s.cursor() && !state.busy()) void load(true);
+  };
 
   /** Show a subtle short session tag only when multiple visible rows share the same title & displayed minute. */
   const duplicateTitleMinutes = (rows: readonly Row[]) => {
@@ -216,9 +229,8 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     return counts;
   };
 
-  const sessionMetaLine = (session: Row, dupCounts: ReadonlyMap<string, number>, includeProject: boolean) => {
+  const sessionMetaLine = (session: Row, dupCounts: ReadonlyMap<string, number>) => {
     const parts: string[] = [];
-    if (includeProject) parts.push(projectLabel(directory(session)));
     const stamp = formatCompactDateTime(sessionTimestamp(session));
     if (stamp) parts.push(stamp);
     const key = `${sessionTitle(session)}\0${stamp}`;
@@ -233,10 +245,21 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     props.onOpen({ page: 'archived-sessions', entity: text(session.id), directory: directory(session),
       ...(Number(record(session.time).settled) > 0 && !record(session.time).archived ? { target: 'settled' } : {}) });
 
-  const selectProject = (path: string) => setS({ selectedProject: path, query: '' });
-  const backToProjects = () => setS({ selectedProject: null, query: '' });
-
   const palette = () => settingsPalette();
+  const projectColor = (key?: string) => {
+    const dark = colorScheme() === 'dark';
+    return resolveProjectAccentColor(key, nativeAppearance.current()?.webTheme?.[dark ? 'dark' : 'light']?.colors,
+      { dark, mutedForeground: palette().secondaryLabel });
+  };
+  const projectIcon = (project: Project | undefined, size: number, all = false) => (
+    <View class="shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+      <NativeProjectIcon project={project} active={state.current()} size={size}
+        fallback={<Icon name={all ? 'folders' : configuredProjectIcon(project?.icon) ?? 'folder-3'} size={size}
+          color={projectColor(project?.color)} />} />
+    </View>
+  );
+  const subtitleStyle = () => ({ ...settingsType('helper'), fontSize: isDesktop() ? 11.5 : 12, lineHeight: 16,
+    color: palette().secondaryLabel, numberOfLines: 1, textOverflow: 'ellipsis' as const });
   const roleLabel = (role: string) =>
     role === 'user'
       ? t('contextSidebar.stats.user')
@@ -244,15 +267,15 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
         ? t('contextSidebar.stats.assistant')
         : role;
 
+  const filterSize = isDesktop() ? { height: 32, borderRadius: 8 } : { height: 38, borderRadius: 11 };
   const renderSearchBar = () => (
-    <If when={s.sessions().length > 0}>
+    <View class="flex-row items-center min-w-0" style={{ gap: 8 }}>
       <View
         testID="archived-sessions-search"
-        class="flex-row items-center min-w-0"
+        class="flex-1 flex-row items-center min-w-0"
         style={isDesktop()
           ? {
-              height: 32,
-              borderRadius: 8,
+              ...filterSize,
               borderWidth: 0.5,
               borderColor: desktopGlassDividerColor(),
               backgroundColor: desktopGlassInsetFill(),
@@ -260,8 +283,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
               gap: 7,
             }
           : {
-              height: 38,
-              borderRadius: 11,
+              ...filterSize,
               backgroundColor: palette().inset,
               paddingHorizontal: 12,
               gap: 8,
@@ -274,7 +296,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
           style={{
             ...nativeChatTextStyle('uiLabel'),
             fontSize: isDesktop() ? 12.5 : 14,
-            height: isDesktop() ? 30 : 36,
+            height: filterSize.height - 2,
             paddingHorizontal: 0,
             paddingVertical: 0,
             borderWidth: 0,
@@ -282,16 +304,13 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
             placeholderColor: palette().secondaryLabel,
           }}
           value={s.query()}
-          onChange={e => {
-            setS('query', e.value);
-            if (e.value.trim() && s.cursor() && !state.busy()) void load(true);
-          }}
+          onChange={e => filter(s.selectedProject(), e.value)}
           autoCapitalize="none"
           autoCorrect={false}
           placeholder={t('mobile.sessions.search.placeholder')}
           accessibilityLabel={t('mobile.sessions.search.placeholder')}
         />
-        <If when={hasQuery()}>
+        <If when={!!s.query()}>
           <Button
             testID="archived-sessions-search-clear"
             accessibilityLabel={t('settings.view.search.clear')}
@@ -300,22 +319,29 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
               : { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: palette().inset }}
             hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined}
             activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
-            onPress={() => setS('query', '')}
+            onPress={() => filter(s.selectedProject(), '')}
           >
             <Icon name="close" size={12} color={palette().secondaryLabel} />
           </Button>
         </If>
       </View>
-    </If>
+      <View class="shrink-0 min-w-0" style={{ maxWidth: '42%' }}>
+        <SettingsSelect testID="archived-sessions-project-filter" searchable mobileSheet={!isDesktop()}
+          triggerSize={filterSize}
+          renderIcon={value => projectIcon(value.startsWith('project:') ? catalog().byId.get(value.slice(8)) : undefined, 15, !value)}
+          label={t('chat.chatInput.draftPicker.searchProjects')} value={s.selectedProject()}
+          items={catalog().items} onChange={value => filter(value, s.query())} />
+      </View>
+    </View>
   );
 
-  const renderSessionRows = (rows: () => Row[], includeProject: boolean) => {
-    const dupCounts = computed(() => duplicateTitleMinutes(rows()));
-    return (
-      <Each of={rows()} key={item => `${directory(item)}:${text(item.id)}`}>
-        {(session, i) => {
+  const dupCounts = computed(() => duplicateTitleMinutes(displayed().map(item => item.row)));
+  const renderSessionRows = () => (
+      <Each of={displayed()} key={item => text(item.row.id)}>
+        {(item, i) => {
+          const session = () => item().row;
           const id = () => text(session().id);
-          const meta = () => sessionMetaLine(session(), dupCounts(), includeProject);
+          const meta = () => sessionMetaLine(session(), dupCounts());
           const isRestoring = () => s.restoringId() === id();
           const rowDisabled = () => state.busy();
           return (
@@ -331,8 +357,9 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
                 hoverStyle={isDesktop() ? { backgroundColor: palette().rowHover } : undefined}
               >
                 <Button
+                  testID={`archived-session-preview-${id()}`}
                   class="flex-1 min-w-0 flex-col items-start active:opacity-70"
-                  style={{ gap: 2 }}
+                  style={{ gap: 4 }}
                   accessibilityLabel={sessionTitle(session())}
                   onPress={() => openPreview(session())}
                 >
@@ -343,28 +370,29 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
                       lineHeight: isDesktop() ? 19 : 20,
                       fontWeight: '500',
                       color: palette().label,
-                      numberOfLines: isDesktop() ? 1 : 2,
+                      numberOfLines: 1,
                       textOverflow: 'ellipsis',
                     }}
                   >
                     {sessionTitle(session())}
                   </Text>
-                  <If when={!!meta()}>
-                    <View class="flex-row items-center min-w-0" style={{ gap: 4 }}>
-                      <Icon name="time" size={11} color={palette().secondaryLabel} opacity={0.8} />
-                      <Text
-                        style={{
-                          ...settingsType('helper'),
-                          fontSize: 11.5,
-                          lineHeight: 15,
-                          color: palette().secondaryLabel,
-                          fontVariant: ['tabular-nums'],
-                          numberOfLines: 1,
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {meta()}
-                      </Text>
+                  <View testID={`archived-session-meta-${id()}`} class="flex-row items-center min-w-0 w-full" style={{ gap: 5 }}>
+                    {projectIcon(item().project, 14)}
+                    <Text style={{ ...subtitleStyle(), maxWidth: '33%' }}>{item().name}</Text>
+                    <If when={!!item().branch}>
+                      <Icon name="git-branch" size={12} color={palette().secondaryLabel} />
+                      <Text class="shrink min-w-0" style={{ ...subtitleStyle(), maxWidth: '30%' }}>{item().branch}</Text>
+                    </If>
+                    <If when={isDesktop() && !!item().shortPath}>
+                      <Text class="shrink min-w-0" style={subtitleStyle()}>{`·  ${item().shortPath}`}</Text>
+                    </If>
+                    <If when={!!meta()}>
+                      <Text class="shrink-0" style={{ ...subtitleStyle(), fontVariant: ['tabular-nums'] }}>{`·  ${meta()}`}</Text>
+                    </If>
+                  </View>
+                  <If when={!isDesktop() && !!item().shortPath}>
+                    <View class="min-w-0 w-full">
+                      <Text style={subtitleStyle()}>{item().shortPath}</Text>
                     </View>
                   </If>
                 </Button>
@@ -372,40 +400,16 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
                   <If
                     when={isDesktop()}
                     else={() => (
-                      <>
                         <SettingsActionButton
-                          compact
-                          label={t('settings.yuri.archivedSessions.actions.preview')}
-                          onPress={() => openPreview(session())}
-                        />
-                        <SettingsActionButton
+                          testID={`archived-session-restore-${id()}`}
                           compact
                           disabled={rowDisabled()}
                           spinning={isRestoring()}
                           label={t('settings.yuri.archivedSessions.actions.restore')}
                           onPress={() => { void restore(session()); }}
                         />
-                      </>
                     )}
                   >
-                    <Button
-                      testID={`archived-session-preview-${id()}`}
-                      accessibilityLabel={t('settings.yuri.archivedSessions.actions.preview')}
-                      style={{
-                        ...desktopButtonStyle('ghost', 'sm'),
-                        height: 26,
-                        paddingHorizontal: 8,
-                        gap: 4,
-                      }}
-                      hoverStyle={desktopButtonHoverStyle('ghost')}
-                      activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                      onPress={() => openPreview(session())}
-                    >
-                      <Icon name="eye" size={12.5} color={palette().secondaryLabel} />
-                      <Text style={{ fontSize: 12, fontWeight: '500', color: palette().secondaryLabel }}>
-                        {t('settings.yuri.archivedSessions.actions.preview')}
-                      </Text>
-                    </Button>
                     <Button
                       testID={`archived-session-restore-${id()}`}
                       accessibilityLabel={t('settings.yuri.archivedSessions.actions.restore')}
@@ -435,8 +439,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
           );
         }}
       </Each>
-    );
-  };
+  );
 
   const renderEmptyState = (message: string) => (
     <View
@@ -487,249 +490,24 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
         </View>
       </If>
 
-      {/* List & Project Views */}
       <If when={!props.entity && (state.ready() || s.sessions().length > 0)}>
-        {/* Project List View */}
-        <If when={s.selectedProject() === null}>
-          {renderSearchBar()}
-          <If when={hasQuery()}>
-            <If
-              when={searchResults().length > 0}
-              else={() => renderEmptyState(t('commandPalette.empty.noResults'))}
-            >
-              <SettingsGroup
-                label={t(
-                  searchResults().length === 1
-                    ? 'settings.yuri.archivedSessions.dialog.sessionCountSingle'
-                    : 'settings.yuri.archivedSessions.dialog.sessionCountPlural',
-                  { count: searchResults().length },
-                )}
-              >
-                {renderSessionRows(searchResults, true)}
-              </SettingsGroup>
-            </If>
-          </If>
-          <If when={!hasQuery() && projects().length > 0}>
-            <SettingsGroup description={t('settings.yuri.archivedSessions.dialog.description')}>
-              <Each of={projects()} key={p => p}>
-                {(p, i) => {
-                  const count = () => archivedByProject().get(p())?.length ?? 0;
-                  const latestStamp = () => formatCompactDateTime(sessionTimestamp(archivedByProject().get(p())?.[0] ?? {}));
-                  const compactPath = () => formatArchivePath(p());
-                  return (
-                    <SettingsRow layout="flush" separated={i() > 0} dividerInset={isDesktop() ? 0 : nativeDensity().settings.navigationDividerInset}>
-                      <Button
-                        class="flex-row items-center min-w-0 active:bg-accent"
-                        style={{
-                          paddingHorizontal: isDesktop() ? 14 : nativeDensity().settings.row.paddingHorizontal,
-                          paddingVertical: isDesktop() ? 10 : 11,
-                          gap: 11,
-                        }}
-                        hoverStyle={isDesktop() ? { backgroundColor: palette().rowHover } : undefined}
-                        accessibilityLabel={projectLabel(p())}
-                        onPress={() => selectProject(p())}
-                      >
-                        <View
-                          accessible={false}
-                          class="shrink-0 items-center justify-center"
-                          style={{
-                            width: isDesktop() ? 28 : 32,
-                            height: isDesktop() ? 28 : 32,
-                            borderRadius: isDesktop() ? 7 : 8,
-                            backgroundColor: isDesktop() ? desktopGlassInsetFill() : palette().inset,
-                          }}
-                        >
-                          <Icon name="folder-3" size={isDesktop() ? 15 : 16} color={palette().secondaryLabel} />
-                        </View>
-                        <View class="flex-1 min-w-0" style={{ gap: 2 }}>
-                          <Text
-                            style={{
-                              ...settingsType('label'),
-                              fontSize: isDesktop() ? 13.5 : undefined,
-                              lineHeight: isDesktop() ? 19 : 20,
-                              fontWeight: '500',
-                              color: palette().label,
-                              numberOfLines: 1,
-                              textOverflow: 'ellipsis',
-                            }}
-                          >
-                            {projectLabel(p())}
-                          </Text>
-                          <If when={!!compactPath()}>
-                            <Text
-                              style={{
-                                ...settingsType('helper'),
-                                fontSize: 11.5,
-                                lineHeight: 15,
-                                color: palette().secondaryLabel,
-                                numberOfLines: 1,
-                                textOverflow: 'ellipsis',
-                              }}
-                            >
-                              {compactPath()}
-                            </Text>
-                          </If>
-                        </View>
-                        <View class="shrink-0 flex-row items-center" style={{ gap: 8 }}>
-                          <View class="items-end" style={{ gap: 1 }}>
-                            <If when={!s.cursor()}>
-                              <Text
-                                style={{
-                                  ...settingsType('helper'),
-                                  fontSize: 12,
-                                  lineHeight: 16,
-                                  fontWeight: '500',
-                                  color: palette().value,
-                                  fontVariant: ['tabular-nums'],
-                                }}
-                              >
-                                {t(
-                                  count() === 1
-                                    ? 'settings.yuri.archivedSessions.dialog.sessionCountSingle'
-                                    : 'settings.yuri.archivedSessions.dialog.sessionCountPlural',
-                                  { count: count() },
-                                )}
-                              </Text>
-                            </If>
-                            <If when={!!latestStamp()}>
-                              <Text
-                                style={{
-                                  ...settingsType('helper'),
-                                  fontSize: 11,
-                                  lineHeight: 14,
-                                  color: palette().secondaryLabel,
-                                  opacity: 0.8,
-                                  fontVariant: ['tabular-nums'],
-                                }}
-                              >
-                                {latestStamp()}
-                              </Text>
-                            </If>
-                          </View>
-                          <Icon name="arrow-right-s" size={15} color={palette().chevron} />
-                        </View>
-                      </Button>
-                    </SettingsRow>
-                  );
-                }}
-              </Each>
-            </SettingsGroup>
-          </If>
-          <If when={!hasQuery() && state.ready() && !s.sessions().length}>
-            {renderEmptyState(t('settings.yuri.archivedSessions.dialog.empty'))}
-          </If>
+        {renderSearchBar()}
+        <If when={displayed().length > 0}>
+          <SettingsGroup>{renderSessionRows()}</SettingsGroup>
         </If>
-
-        {/* Project Detail Archived Sessions View */}
-        <If when={s.selectedProject() !== null}>
-          <View class="flex-col min-w-0" style={{ gap: 10 }}>
-            <View class="flex-row items-center justify-between min-w-0" style={{ gap: 10 }}>
-              <Button
-                testID="archived-sessions-back-to-projects"
-                class="flex-row items-center shrink-0 active:opacity-70"
-                style={isDesktop()
-                  ? {
-                      height: 28,
-                      paddingLeft: 4,
-                      paddingRight: 9,
-                      borderRadius: 7,
-                      gap: 3,
-                    }
-                  : { minHeight: 32, paddingRight: 8, gap: 3 }}
-                hoverStyle={isDesktop() ? { backgroundColor: desktopGlassHoverFill() } : undefined}
-                activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
-                onPress={backToProjects}
-              >
-                <Icon name="arrow-left-s" size={16} color={palette().secondaryLabel} />
-                <Text style={{ fontSize: isDesktop() ? 12.5 : 14, fontWeight: '500', color: palette().secondaryLabel }}>
-                  {t('settings.yuri.archivedSessions.dialog.backToProjects')}
-                </Text>
-              </Button>
-              <If when={!s.cursor()}>
-                <Text
-                  style={{
-                    ...settingsType('helper'),
-                    fontSize: 12,
-                    color: palette().secondaryLabel,
-                    fontVariant: ['tabular-nums'],
-                  }}
-                >
-                  {t(
-                    projectSessions().length === 1
-                      ? 'settings.yuri.archivedSessions.dialog.sessionCountSingle'
-                      : 'settings.yuri.archivedSessions.dialog.sessionCountPlural',
-                    { count: projectSessions().length },
-                  )}
-                </Text>
-              </If>
-            </View>
-
-            <View class="flex-row items-center min-w-0" style={{ gap: 10, paddingHorizontal: 2 }}>
-              <View
-                accessible={false}
-                class="shrink-0 items-center justify-center"
-                style={{
-                  width: isDesktop() ? 30 : 34,
-                  height: isDesktop() ? 30 : 34,
-                  borderRadius: 8,
-                  backgroundColor: isDesktop() ? desktopGlassInsetFill() : palette().inset,
-                }}
-              >
-                <Icon name="folder-3" size={isDesktop() ? 15 : 17} color={palette().secondaryLabel} />
-              </View>
-              <View class="flex-1 min-w-0" style={{ gap: 1 }}>
-                <Text
-                  style={{
-                    ...settingsType('label'),
-                    fontSize: isDesktop() ? 15 : 16,
-                    lineHeight: 20,
-                    fontWeight: '600',
-                    color: palette().label,
-                    numberOfLines: 1,
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {projectLabel(s.selectedProject() ?? '')}
-                </Text>
-                <If when={!!formatArchivePath(s.selectedProject() ?? '')}>
-                  <Text
-                    style={{
-                      ...settingsType('helper'),
-                      fontSize: 11.5,
-                      lineHeight: 15,
-                      color: palette().secondaryLabel,
-                      numberOfLines: 1,
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {formatArchivePath(s.selectedProject() ?? '')}
-                  </Text>
-                </If>
-              </View>
-            </View>
-
-            {renderSearchBar()}
-
-            <If
-              when={projectSessions().length > 0}
-              else={() => renderEmptyState(hasQuery() ? t('commandPalette.empty.noResults') : t('settings.yuri.archivedSessions.dialog.emptyProject'))}
-            >
-              <SettingsGroup>
-                {renderSessionRows(projectSessions, false)}
-              </SettingsGroup>
-            </If>
-          </View>
+        <If when={!displayed().length && !state.busy() && !s.cursor()}>
+          {renderEmptyState(s.query().trim() ? t('commandPalette.empty.noResults') : s.selectedProject()
+            ? t('settings.yuri.archivedSessions.dialog.emptyProject') : t('settings.yuri.archivedSessions.dialog.empty'))}
         </If>
-
-        <If when={!!s.cursor()}>
+        <If when={!!s.cursor() || results().length > s.limit()}>
           <View class="items-center" style={{ paddingTop: 4 }}>
-            <SettingsActionButton
-              compact
-              disabled={state.busy()}
-              spinning={state.busy()}
+            <SettingsActionButton compact disabled={state.busy()} spinning={state.busy()}
               label={t('sessions.scheduledTasks.history.loadMore')}
-              onPress={() => { void load(true); }}
-            />
+              onPress={() => {
+                const more = results().length <= s.limit() && !!s.cursor();
+                setS('limit', s.limit() + ARCHIVE_PAGE_SIZE);
+                if (more) void load(true);
+              }} />
           </View>
         </If>
       </If>

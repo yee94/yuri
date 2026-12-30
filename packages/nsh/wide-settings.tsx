@@ -286,7 +286,7 @@ export function WideSettingsView(props: WideSettingsPageProps) {
     }
     const r = activeRoute();
     if (r.entity || r.create) {
-      setUi('route', { page: r.page, directory: r.directory, ...(r.page === 'archived-sessions' ? { target: 'archive-project' } : {}) });
+      setUi('route', { page: r.page, directory: r.directory });
       return;
     }
     if (isSecondaryNonSidebarPage()) {

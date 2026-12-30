@@ -1277,6 +1277,7 @@ export const settingsDict = {
   'settings.yuri.archivedSessions.actions.view': 'Pokaż zarchiwizowane',
   'settings.yuri.archivedSessions.actions.preview': 'Podgląd',
   'settings.yuri.archivedSessions.actions.restore': 'Przywróć',
+  'settings.yuri.archivedSessions.allProjects': 'Wszystkie projekty',
   'settings.yuri.archivedSessions.otherProjects': 'Inne',
   'settings.yuri.archivedSessions.dialog.title': 'Zarchiwizowane sesje',
   'settings.yuri.archivedSessions.dialog.description': 'Wybierz projekt, aby zobaczyć jego zarchiwizowane sesje.',

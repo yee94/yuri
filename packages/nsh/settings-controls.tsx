@@ -881,13 +881,22 @@ export function SettingsCodeEditor(props: {
   );
 }
 
-export function SettingsSelect(props: { mobileSheet?: boolean; label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; testID?: string }) {
+export function SettingsSelect(props: { mobileSheet?: boolean; label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; renderIcon?: (value: string) => JSX.Element; triggerSize?: { height: number; borderRadius: number }; testID?: string }) {
   const open = signal(false);
-  const controlStyle = () => (settingsWideSurface() ? WIDE_SETTINGS_DENSITY.control : nativeDensity().settings.control);
+  const controlStyle = () => {
+    const base = settingsWideSurface() ? WIDE_SETTINGS_DENSITY.control : nativeDensity().settings.control;
+    return props.triggerSize ? { ...base, ...props.triggerSize, minHeight: props.triggerSize.height } : base;
+  };
   const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: controlStyle().borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
+    renderItem={props.renderIcon ? entry => <View class="flex-row items-center flex-1 min-w-0" style={{ gap: 8 }}>
+      {props.renderIcon?.(entry.value)}
+      <Text class="flex-1 min-w-0" style={{ ...settingsType('label'), color: settingsPalette().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>{entry.title}</Text>
+      <If when={entry.value === props.value}><Icon name="check" size={isDesktop() ? 14 : 18} color={settingsPalette().label} /></If>
+    </View> : undefined}
     settingsMenu={!props.mobileSheet} class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...controlStyle(), borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
+      {props.renderIcon?.(props.value)}
       <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
       <Icon name={isDesktop() || settingsWideSurface() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />
     </View>} />;

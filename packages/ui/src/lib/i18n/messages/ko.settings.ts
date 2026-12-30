@@ -1155,6 +1155,7 @@ export const settingsDict = {
   'settings.yuri.archivedSessions.actions.view': '보관함 보기',
   'settings.yuri.archivedSessions.actions.preview': '미리보기',
   'settings.yuri.archivedSessions.actions.restore': '복원',
+  'settings.yuri.archivedSessions.allProjects': '모든 프로젝트',
   'settings.yuri.archivedSessions.otherProjects': '기타',
   'settings.yuri.archivedSessions.dialog.title': '보관된 세션',
   'settings.yuri.archivedSessions.dialog.description': '프로젝트를 선택해 보관된 세션을 확인하세요.',

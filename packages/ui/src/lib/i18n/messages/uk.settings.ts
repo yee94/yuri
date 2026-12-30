@@ -1155,6 +1155,7 @@ export const settingsDict = {
   "settings.yuri.archivedSessions.actions.view": "Переглянути архів",
   "settings.yuri.archivedSessions.actions.preview": "Перегляд",
   "settings.yuri.archivedSessions.actions.restore": "Відновити",
+  "settings.yuri.archivedSessions.allProjects": "Усі проєкти",
   "settings.yuri.archivedSessions.otherProjects": "Інше",
   "settings.yuri.archivedSessions.dialog.title": "Архівовані сесії",
   "settings.yuri.archivedSessions.dialog.description": "Виберіть проєкт, щоб переглянути його архівовані сесії.",
