@@ -9,8 +9,8 @@ const tailKey = '\u0000session-reply-tail';
 
 type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number; moved: boolean; translationPaused?: () => boolean };
 type LayoutChange = { netDelta: number; scrollDelta: number };
-/** Upper bound on upward shrink translation so folding a tall reasoning/Activity turn never throws rows off-screen. */
-const MAX_SHRINK_COMPENSATION = 240;
+/** Large stream batches and folds can move the virtualized window beyond the mounted rows. */
+const MAX_REPLY_COMPENSATION = 240;
 
 /**
  * The List applies the final footprint in reading order. Native translation bridges its visual displacement.
@@ -25,13 +25,15 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
   const rows = new Map<string, Row>(), launching = new Set<Row>(), pending = new Map<string, { delta: number; apply: () => void }>(), observers = new Set<{ key: string; listener: (delta: number, change: LayoutChange) => void }>(), directShrinkRows = new Set<string>();
   let measuredViewport: TranscriptViewport | undefined, estimatedViewport: TranscriptViewport | undefined, frame: number | undefined, launch: number | undefined;
 
+  function resetRow(row: Row) {
+    if (!row.moved && row.bias === 0) return;
+    launching.delete(row);
+    row.bias = 0; row.moved = false; row.value.setOffset(0); row.value.set(0);
+  }
   function resetTranslations() {
     if (launch !== undefined) cancelAnimationFrame(launch);
     launch = undefined; launching.clear();
-    for (const row of rows.values()) {
-      if (!row.moved && row.bias === 0) continue;
-      row.bias = 0; row.moved = false; row.value.setOffset(0); row.value.set(0);
-    }
+    for (const row of rows.values()) resetRow(row);
   }
   function cancel() {
     if (frame !== undefined) cancelAnimationFrame(frame);
@@ -45,20 +47,21 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     if (active()) for (const [key, { delta }] of updates) { const pos = position(key); if (pos !== undefined && delta !== 0) { changes.push({ position: pos, delta }); netDelta += delta; } }
     if (changes.length) { const m = metrics?.(); if (m && (m.contentHeight !== measuredViewport?.contentHeight || m.viewportHeight !== measuredViewport.viewportHeight)) measuredViewport = estimatedViewport = { ...m }; }
     const compensate = changes.length > 0 && (!metrics || !!estimatedViewport), scrollDelta = bottomScrollDelta(netDelta, estimatedViewport);
-    const maxShrinkCompensation = estimatedViewport ? Math.min(MAX_SHRINK_COMPENSATION, estimatedViewport.viewportHeight * 0.35) : MAX_SHRINK_COMPENSATION;
-    const skipLargeShrink = scrollDelta < 0 && -scrollDelta > maxShrinkCompensation;
+    const maxCompensation = estimatedViewport ? Math.min(MAX_REPLY_COMPENSATION, estimatedViewport.viewportHeight * 0.35) : MAX_REPLY_COMPENSATION;
     // Native scroll metrics can arrive after the next height commit has already been queued.
     if (estimatedViewport) estimatedViewport = { ...estimatedViewport, contentHeight: Math.max(0, estimatedViewport.contentHeight + netDelta) };
     const upward = (key: string) => { const idx = position(key); return idx === undefined ? 0 : scrollDelta - changes.reduce((p, c) => c.position < idx ? p + c.delta : p, 0); };
     batch(() => {
       for (const [, { apply }] of updates) apply();
       if (!compensate) return;
-      if (skipLargeShrink) {
+      if (Math.abs(scrollDelta) > maxCompensation) {
         resetTranslations();
       } else {
         for (const row of rows.values()) {
           if (row.translationPaused?.()) continue;
           const delta = upward(row.key);
+          // Opposing height changes can cancel in scrollDelta while moving a row between them by screens.
+          if (Math.abs(delta) > maxCompensation) { resetRow(row); continue; }
           // Adds the displacement to the shown position without resetting its sampled value or speed.
           if (Math.abs(delta) < .5) continue;
           row.bias += delta;

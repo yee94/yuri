@@ -159,6 +159,41 @@ describe('reply motion in reading order', () => {
     expect(await offsets()).toEqual([-38, -38, -38, -38]);
   });
 
+  it('settles a multi-screen first batch without translating the newly visible reply out of view', async () => {
+    const { motion, offsets, rows } = setup(5_000);
+    const commit = vi.fn();
+    motion.schedule('reply', 2_320, commit);
+    motion.schedule(tail, -38, () => {});
+    tick();
+    expect(commit).toHaveBeenCalledOnce();
+    expect(await offsets()).toEqual([0, 0, 0, 0]);
+    tick();
+    expect(rows[1].translateY.spring).not.toHaveBeenCalled();
+    motion.schedule('reply', 22, () => {});
+    tick();
+    expect(await offsets()).toEqual([22, 22, 0, 0]);
+  });
+
+  it('checks individual row displacement when simultaneous changes cancel in the list total', async () => {
+    const { motion, offsets } = setup(5_000);
+    motion.schedule('reply', 1_500, () => {});
+    motion.schedule('later', -1_480, () => {});
+    tick();
+    expect(await offsets()).toEqual([20, 20, 0, 0]);
+  });
+
+  it('cancels an unlaunched spring on a small viewport when streaming crosses its compensation limit', async () => {
+    const { motion, offsets, rows, viewport } = setup(900);
+    viewport.viewportHeight = 400;
+    motion.schedule('reply', 24, () => {});
+    tick();
+    expect(await offsets()).toEqual([24, 24, 0, 0]);
+    motion.schedule('reply', 150, () => {});
+    tick();
+    expect(await offsets()).toEqual([0, 0, 0, 0]);
+    expect(rows[1].translateY.spring).not.toHaveBeenCalled();
+  });
+
   it('keeps the media row free of reply displacement while applying it to earlier rows', async () => {
     const { motion } = setup(900);
     let paused = true;
