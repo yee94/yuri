@@ -1,0 +1,49 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.9-beta.11",
+  "platforms": {
+    "macos-aarch64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.11/Yuri-0.4.9-beta.11-mac-arm64.tar.gz",
+      "sha256": "3675e29fee9d4238662504fc0f31c3a6703ed83a2b8da4511f9a786198d02dac",
+      "size": 120769807,
+      "deltas": [
+        {
+          "from": "0.4.9-beta.10",
+          "base": "fdae9207e316a7aac5c9113136fbbc3fd383a35be737833314d1707797793020",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.11/Yuri-0.4.9-beta.11-macos-aarch64.from-0.4.9-beta.10.patch",
+          "sha256": "ac3c34fc9579252f6b4dbbf1ae60222394e69e8387a82b5923432e22a1b01ee7",
+          "size": 11579084,
+          "result": "aff6bdfa7e0fe74559343954fb719ef30c6bc310612b398390732bb6f086d7a2"
+        }
+      ]
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.11/Yuri-0.4.9-beta.11-win-x64.zip",
+      "sha256": "d54d62317f5f8cd9933c83e64a5c2ea4c6d106305f239cab1f537e31b0e2fffe",
+      "size": 144522640,
+      "deltas": [
+        {
+          "from": "0.4.9-beta.10",
+          "base": "9891ee4cbfbbd007dc9b600b8e2c9a7c388d095d2402b54a736ecf652b188ca9",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.11/Yuri-0.4.9-beta.11-windows-x86_64.from-0.4.9-beta.10.patch",
+          "sha256": "0946015bb0e5cd3d740dfa29ffb4e3bf46130da918458dc8faff71922c199503",
+          "size": 14365277,
+          "result": "5c318d8965a0c02d4e01f9a98b99ece6a89e7d71520bcbc163df7361bd3f97a4"
+        }
+      ]
+    }
+  },
+  "package": {
+    "version": "0.4.9-beta.11",
+    "build": 1344,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/101/bundles/yuri-nsh-desktop-beta-1344.nshpkg",
+    "sha256": "1e69d805a63651d3e46827e64087ab30662ea6f54fd6c0558222d32538d747db",
+    "size": 6235259,
+    "minRuntime": "0.12.0",
+    "parts": [
+      "diff",
+      "editor",
+      "term"
+    ]
+  }
+}
