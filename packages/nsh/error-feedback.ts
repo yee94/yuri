@@ -54,6 +54,47 @@ export function feedbackDiagnosticCode(raw: string): string | undefined {
   if (KNOWN_DIAGNOSTIC_CODES.has(trimmed)) return trimmed;
   return trimmed.match(/^HTTP [45]\d{2}\b/)?.[0];
 }
+
+export function resolveNativeChatErrorNotice(
+  raw: string,
+  translate: (key: I18nKey) => string,
+  executionError = false,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/\bHTTP\s+(401|403)\b/.test(trimmed)) return translate(feedbackErrorKey({ status: 401 }));
+  if (/\bHTTP\s+(502|503|504)\b/.test(trimmed)) return translate(feedbackErrorKey({ status: 503 }));
+  if (/\bHTTP\s+\d{3}\b/i.test(trimmed) || /^[a-z0-9_.:-]+$/i.test(trimmed)) {
+    return translate(feedbackErrorKey({ message: trimmed }));
+  }
+  const firstLine = trimmed.split('\n', 1)[0]?.trim() ?? '';
+  if (executionError && firstLine.length > 0 && firstLine.length <= 160) {
+    return firstLine;
+  }
+  if (!trimmed.includes('\n') && /[\u4e00-\u9fff]/.test(firstLine) && firstLine.length <= 160) {
+    return firstLine;
+  }
+  return translate(feedbackErrorKey({ message: trimmed }));
+}
+
+/** Deduplicates live execution error toasts across reactive ticks until the error clears. */
+export function createExecutionErrorNoticeTracker(translate: (key: I18nKey) => string) {
+  let lastNotified = '';
+  return {
+    consume(raw: string, canNotify: () => boolean): string | null {
+      if (!raw) {
+        lastNotified = '';
+        return null;
+      }
+      if (raw === lastNotified || !canNotify()) return null;
+      lastNotified = raw;
+      return resolveNativeChatErrorNotice(raw, translate, true) || null;
+    },
+    reset() {
+      lastNotified = '';
+    },
+  };
+}
 // Only known diagnostics and numeric HTTP statuses may reach the notice.
 export function feedbackDetails(error: unknown, t: (key: I18nKey) => string): FeedbackDetails {
   const failure = error && typeof error === 'object' ? error as { message?: unknown; status?: unknown } : {};

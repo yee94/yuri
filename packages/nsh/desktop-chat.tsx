@@ -245,7 +245,7 @@ import {
   DesktopTranscriptFindBar,
 } from './desktop-transcript-find';
 import { sameAttachment } from './drafts';
-import { feedbackDiagnosticCode, feedbackErrorKey } from './error-feedback';
+import { createExecutionErrorNoticeTracker, feedbackDiagnosticCode, resolveNativeChatErrorNotice } from './error-feedback';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
 import { createNativeHistoryFocus } from './history-focus';
 import { createNativeHistoryList } from './history-list';
@@ -340,6 +340,7 @@ import {
 } from './transcript-tools-turn';
 import {
   createNativePendingHeaders,
+  hasNativeTurnErrorSource,
   isEmptyInitialAssistantRow,
   nativeRowTurnPresentation,
   nativeSessionReplyStatus,
@@ -382,24 +383,6 @@ type DesktopAssistantPreviewState = {
   error?: string;
   lease?: string;
 };
-
-function resolveDesktopChatErrorNotice(raw: string, executionError = false): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/\bHTTP\s+(401|403)\b/.test(trimmed)) return t(feedbackErrorKey({ status: 401 }));
-  if (/\bHTTP\s+(502|503|504)\b/.test(trimmed)) return t(feedbackErrorKey({ status: 503 }));
-  if (/\bHTTP\s+\d{3}\b/i.test(trimmed) || /^[a-z0-9_.:-]+$/i.test(trimmed)) {
-    return t(feedbackErrorKey({ message: trimmed }));
-  }
-  const firstLine = trimmed.split('\n', 1)[0]?.trim() ?? '';
-  if (executionError && firstLine.length > 0 && firstLine.length <= 160) {
-    return firstLine;
-  }
-  if (!trimmed.includes('\n') && /[\u4e00-\u9fff]/.test(firstLine) && firstLine.length <= 160) {
-    return firstLine;
-  }
-  return t(feedbackErrorKey({ message: trimmed }));
-}
 
 function releaseResourceLease(lease: string | undefined) {
   if (!lease) return;
@@ -1945,17 +1928,16 @@ export function DesktopChat(props: DesktopChatProps) {
       raw === t('chat.chatInput.toast.queueOperationFailed') ||
       raw === t('chat.chatInput.toast.queueOperationStatusUnknown')
     ) return;
-    const notice = resolveDesktopChatErrorNotice(raw);
+    const notice = resolveNativeChatErrorNotice(raw, t);
     if (notice) showActionToast(notice, 'error', { description: feedbackDiagnosticCode(raw) });
   }
 
-  let lastNotifiedChatError = '';
+  const executionErrorNotice = createExecutionErrorNoticeTracker(t);
   effect(() => {
-    const raw = chat.executionError();
-    if (!raw) { lastNotifiedChatError = ''; return; }
-    if (coldHistoryError() || !viewActive() || raw === lastNotifiedChatError) return;
-    lastNotifiedChatError = raw;
-    const notice = resolveDesktopChatErrorNotice(raw, true);
+    const notice = executionErrorNotice.consume(
+      chat.executionError(),
+      () => !coldHistoryError() && viewActive(),
+    );
     if (notice) untracked(() => showActionToast(notice, 'error'));
   });
 
@@ -5107,8 +5089,12 @@ export function DesktopChat(props: DesktopChatProps) {
                                   <If
                                     when={
                                       session &&
-                                      (!!row().tail.error ||
-                                        (row().isLastTurn && chat.active() && !readOnlyPrompt() && !!chat.executionError()))
+                                      hasNativeTurnErrorSource(
+                                        row(),
+                                        row().isLastTurn && chat.active() && !readOnlyPrompt()
+                                          ? chat.executionError()
+                                          : undefined,
+                                      )
                                     }
                                   >
                                     <NativeTurnInterruption

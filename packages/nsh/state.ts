@@ -2891,7 +2891,8 @@ export function createChat(target: ChatTarget, dependencies: {
       latestStatusClock = event.created ?? latestStatusClock; liveRevision++;
       setPub({ busy: status, retry: event.type === 'session.retry.scheduled' ? event.body : null });
       if (event.type === 'session.execution.failed' || event.type === 'session.error') {
-        const msg = text(record(event.body.error).message) || text(event.body.error) || text(event.body.message);
+        const errorObj = record(event.body.error);
+        const msg = text(errorObj.message) || text(record(errorObj.data).message) || text(event.body.error) || text(event.body.message);
         setPub({ executionError: msg, ...(msg ? { error: msg } : {}) });
       } else if (event.type === 'session.execution.started' || event.type === 'session.execution.succeeded') setPub({ ...(pub.executionError() ? { error: '' } : {}), executionError: '' });
       if (isSession && TERMINAL_SESSION_EVENTS.has(event.type)) batch(() => { publishStream(); clearStreamingSelection(false); });

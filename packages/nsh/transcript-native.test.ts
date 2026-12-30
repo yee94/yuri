@@ -222,7 +222,10 @@ test.each(['macos', 'android'])('production session keeps the transcript readabl
   run([
     'await app.waitFor("text:Historical answer");',
     'await app.clock.runFor(1000);',
-    'expect(app.texts().join("\\n")).not.toMatch(/HTTP 503|OpenCode service unavailable|Provider authentication failed|Fixture provider diagnostic|provider\\.auth/);',
+    'expect(app.texts().join("\\n")).not.toMatch(/HTTP 503|OpenCode service unavailable/);',
+    'expect(app.shows("id:turn-error-history-answer")).toBe(true);',
+    'expect(app.texts().join("\\n")).toContain("Provider authentication failed");',
+    'expect(app.texts().join("\\n")).toContain("Fixture provider diagnostic");',
     'expect(app.shows("text:Historical answer")).toBe(true);',
     'expect(app.shows("id:composer")).toBe(true);',
   ], host, true, platform);
@@ -384,16 +387,18 @@ test('production transcript status follows reasoning, tool, retry, resumed text 
   ], liveStatusHost());
 }, 75_000);
 
-test('production session settles a live OpenCode failure without printing it above the history or in the turn', () => {
+test('production session settles a live OpenCode failure and surfaces the execution error inline and via toast (android)', () => {
   run([
     'await app.type("id:composer", "Fail during model execution");',
     'await app.press("id:send");',
-    'await app.waitFor("text:Thinking");',
+    'await app.waitFor("id:turn-error-submitted-reply");',
     'await app.waitUntil(() => !app.shows("id:session-reply-status"));',
-    'expect(app.texts().join("\\n")).not.toMatch(/Fixture live execution diagnostic|provider\\.transport/);',
+    'expect(app.shows("id:chat-toast")).toBe(true);',
+    'expect(app.texts().join("\\n")).toContain("Execution failed");',
+    'expect(app.texts().join("\\n")).toContain("Fixture live execution diagnostic");',
     'expect(app.shows("text:Fail during model execution")).toBe(true);',
     'expect(app.shows("id:chat-send-retry")).toBe(false);',
-  ], liveStatusHost(0, false, 0, true));
+  ], liveStatusHost(0, false, 0, true), false, 'android');
 }, 75_000);
 
 test('opening a production session with an assistant-only tail automatically loads its user message', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createErrorFeedback, feedbackDetails, feedbackDiagnosticCode, feedbackErrorKey, feedbackGeometry, type ErrorFeedback } from './error-feedback';
+import { createErrorFeedback, createExecutionErrorNoticeTracker, feedbackDetails, feedbackDiagnosticCode, feedbackErrorKey, feedbackGeometry, resolveNativeChatErrorNotice, type ErrorFeedback } from './error-feedback';
 
 const deferred = () => { let resolve!: () => void, reject!: (error: unknown) => void; const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function fixture() {
@@ -106,5 +106,48 @@ describe('error feedback recovery contract', () => {
     expect(feedbackDiagnosticCode('HTTP 502: upstream timeout')).toBe('HTTP 502');
     expect(feedbackDiagnosticCode('private /Users/alice/secret.md token=abc')).toBeUndefined();
     expect(feedbackDiagnosticCode('attachment_upload_failed:HTTP 200')).toBeUndefined();
+  });
+
+  it('resolves chat error notices consistently for provider execution errors and technical diagnostics', () => {
+    const t = (key: string) => key;
+    expect(resolveNativeChatErrorNotice('   ', t, true)).toBe('');
+    expect(resolveNativeChatErrorNotice('HTTP 401 Unauthorized', t, true)).toBe('native.feedback.authorization');
+    expect(resolveNativeChatErrorNotice('HTTP 503 Service Unavailable', t, true)).toBe('native.feedback.connection');
+    expect(resolveNativeChatErrorNotice('HTTP 500 Internal Server Error', t, false)).toBe('native.feedback.operation');
+    expect(resolveNativeChatErrorNotice('host_scope_stale', t, true)).toBe('native.feedback.connection');
+    expect(resolveNativeChatErrorNotice('You exceeded your current quota (429)\nstack trace', t, true)).toBe('You exceeded your current quota (429)');
+    expect(resolveNativeChatErrorNotice('You exceeded your current quota (429)', t, false)).toBe('native.feedback.operation');
+    expect(resolveNativeChatErrorNotice('提供商配额已用尽', t, false)).toBe('提供商配额已用尽');
+    expect(resolveNativeChatErrorNotice('x'.repeat(161), t, true)).toBe('native.feedback.operation');
+  });
+
+  it('deduplicates execution error toasts, suppresses inactive/cold states, and skips canNotify when empty', () => {
+    const t = (key: string) => key;
+    const tracker = createExecutionErrorNoticeTracker(t);
+    const canNotify = vi.fn(() => true);
+
+    expect(tracker.consume('', canNotify)).toBeNull();
+    expect(canNotify).not.toHaveBeenCalled();
+
+    let active = false;
+    let coldHistoryError = false;
+    const gate = () => !coldHistoryError && active;
+
+    // Inactive page suppresses without consuming the error.
+    expect(tracker.consume('Quota exceeded for model', gate)).toBeNull();
+    // Becoming active delivers once, then deduplicates.
+    active = true;
+    expect(tracker.consume('Quota exceeded for model', gate)).toBe('Quota exceeded for model');
+    expect(tracker.consume('Quota exceeded for model', gate)).toBeNull();
+
+    // Cold history failure suppresses until cleared.
+    coldHistoryError = true;
+    expect(tracker.consume('Rate limit reached', gate)).toBeNull();
+    coldHistoryError = false;
+    expect(tracker.consume('Rate limit reached', gate)).toBe('Rate limit reached');
+
+    // Clearing executionError allows the same message to notify again on a future turn.
+    expect(tracker.consume('', gate)).toBeNull();
+    expect(tracker.consume('Rate limit reached', gate)).toBe('Rate limit reached');
   });
 });

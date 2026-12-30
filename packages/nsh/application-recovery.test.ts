@@ -24,6 +24,8 @@ import { createReadSWR } from './read-swr';
 import { projectHomeDensityGeometry } from './projects-presentation';
 import { createChatComposerCommands } from './chat-composer-commands';
 import { createBtwGenerate, createBtwOwner } from './chat-btw-model';
+import { createExecutionErrorNoticeTracker } from './error-feedback';
+import { hasNativeTurnErrorSource } from './transcript-tools-turn-model';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
@@ -566,7 +568,9 @@ describe('application stable display and replaceable operation owners (no engine
       createNativeTranscriptHistory: historyFactory,
       createNativeHistoryRows: () => () => rows, createNativeHistoryFocus: () => ({ cancel: () => {}, focus: () => {} }),
       createNativeHistoryList: () => ({ keys: () => [], indexOf: () => undefined, observe: () => () => undefined }),
+      hasNativeTurnErrorSource,
       nativeRowTurnPresentation: () => ({}), nativeSessionRowGap: () => 0, createNativePendingHeaders: () => () => new Set(), isEmptyInitialAssistantRow: () => false,
+      createExecutionErrorNoticeTracker,
       createNativeTurnModelNames: () => () => '',
       attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), report: vi.fn(), reportOwnedError: vi.fn(),
       record: model.record, text: model.text, t: (key: string) => key,

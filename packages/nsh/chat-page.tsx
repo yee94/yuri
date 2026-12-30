@@ -68,6 +68,7 @@ import { NativeComposerSend } from './composer-send';
 import { mobilePressClass } from './mobile-press-motion';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { deviceChatPreferences } from './settings-preferences-device';
+import { createExecutionErrorNoticeTracker } from './error-feedback';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { claimMobileComposerAnchor, getGlobalSpeech } from './global-speech';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
@@ -110,8 +111,8 @@ import { nativeMessageEntry, nativeMessageRole, type NativeBodyRow } from './tra
 import { NativeTurnChangesCard } from './transcript-changes';
 import { turnChangesMessageID, turnChangesSignature, workspaceTurnChange } from './transcript-changes-model';
 import { TranscriptSearchBar } from './transcript-search-bar';
-import { createNativeReplyStatusPresentation, createNativeTurnModelNames, NativeSessionReplyStatus, NativeTurnInterruption, NativeTurnHeader } from './transcript-tools-turn';
-import { createNativePendingHeaders, isEmptyInitialAssistantRow, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
+import { createNativeReplyStatusPresentation, createNativeTurnModelNames, NativeSessionReplyStatus, NativeTurnError, NativeTurnInterruption, NativeTurnHeader } from './transcript-tools-turn';
+import { createNativePendingHeaders, hasNativeTurnErrorSource, isEmptyInitialAssistantRow, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
 import { ResourceCard } from './workspace-surfaces';
 
 export type ChatPageProps = {
@@ -656,6 +657,14 @@ export function Chat(props: ChatPageProps) {
   });
   const reconnectingOrOffline = () => session && !(app.authExpired?.() ?? false) && !(app.relayAuthFailed?.() ?? false) && (!operations.current() || (!remote && !(app.online?.() ?? true)) || chat.streamState() === 'connecting' || chat.streamState() === 'disconnected');
   const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading() && !reconnectingOrOffline();
+  const executionErrorNotice = createExecutionErrorNoticeTracker(t);
+  effect(() => {
+    const notice = executionErrorNotice.consume(
+      chat.executionError(),
+      () => !coldHistoryError() && operations.current() && chat.active(),
+    );
+    if (notice) untracked(() => setPageUi('toast', { kind: 'error', title: notice }));
+  });
   const transcriptListReady = () => !coldHistoryError() && !openingHistory() && (hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending());
 
   const sessionSheet = createSessionSwitcherSheet(() => session && !embedded && (ios || androidSession) && operations.current() && chat.active() && lifecycle() === 'active' && isRouteOnTop() && overlays.sheetSwipeAllowed(), armed => Haptics.impact(armed ? 'medium' : 'light'));
@@ -860,7 +869,10 @@ export function Chat(props: ChatPageProps) {
                         </AssistantTranscriptRow>
                         <If when={session && nativeUserActionsVisible(row())}><If when={dispatch.failedMessageID() === row().head.id} else={renderActions()}><NativeFailedUserActions message={item} editDisabled={!dispatch.canEditFailedSend()} onEdit={dispatch.editFailedSend} /></If></If>
                         <If when={hasPendingHeader()}><View style={{ marginTop: 28 }}>{renderTurnHeader(row)}</View></If>
-                        <If when={session}><NativeTurnInterruption row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
+                        <If when={session && hasNativeTurnErrorSource(row(), row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined)}>
+                          <NativeTurnInterruption row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} />
+                          <NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} />
+                        </If>
                         <If when={cardTurn()}>{turn => <View class={row().head.role === 'assistant' ? 'mt-2' : ''}><NativeTurnChangesCard turn={turn()} disclosure={rowDisclosures(`changes:${turn().turnId}`, () => signal(false))} target={props.target} directories={workspaceDirectories()} operation={operations.operation} onOpen={src => openTurnChanges(src, row())} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} onRevert={readOnlyPrompt() ? undefined : messageID => { const snap = turn(), sig = turnChangesSignature(snap); return revertTurnChanges(messageID, () => { const v = cardTurn(); return !!v && v.turnId === snap.turnId && turnChangesSignature(v) === sig; }); }} /></View>}</If>
                         <If when={session && followedByStatus() && row().head.role === 'assistant'}>{renderReplyStatus()}</If>
                         <If when={hasReplyFooter()}>{renderActions(() => !!cardTurn())}</If>
