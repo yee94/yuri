@@ -64,19 +64,19 @@ export function patchNshBaseTerminalCellPress(nshBaseDir, { root, dependency }) 
 
   editFile(nshBaseDir, 'src/term/vt.rs', [
     [
-      `    modes: TerminalModes,
+      `    mouse: (Option<TerminalMouseTracking>, bool),
     events: Vec<TerminalEmulatorEvent>,
 }`,
-      `    modes: TerminalModes,
+      `    mouse: (Option<TerminalMouseTracking>, bool),
     events: Vec<TerminalEmulatorEvent>,
     cwd: Option<String>,
 }`,
     ],
     [
-      `                modes: TerminalModes::default(),
+      `                mouse: (None, false),
                 events: Vec::new(),
             },`,
-      `                modes: TerminalModes::default(),
+      `                mouse: (None, false),
                 events: Vec::new(),
                 cwd: None,
             },`,
@@ -100,24 +100,13 @@ export function patchNshBaseTerminalCellPress(nshBaseDir, { root, dependency }) 
 }`,
     ],
     [
+      `    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {`,
       `    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        if let [b"0" | b"2", title, ..] = params {
-            self.events.push(TerminalEmulatorEvent::Title(
-                String::from_utf8_lossy(title).into_owned(),
-            ));
-        }
-    }`,
-      `    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        if let [b"0" | b"2", title, ..] = params {
-            self.events.push(TerminalEmulatorEvent::Title(
-                String::from_utf8_lossy(title).into_owned(),
-            ));
-        } else if let [b"7", uri, ..] = params
-            && let Some(dir) = parse_osc7_cwd(uri)
+        if let [b"7", uri @ ..] = params
+            && let Some(dir) = parse_osc7_cwd(&uri.join(&b';'))
         {
             self.cwd = Some(dir);
-        }
-    }`,
+        }`,
     ],
     [
       `/// A row as runs, its trailing default blanks left out.`,
@@ -368,11 +357,9 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
     }`,
     ],
     [
-      `    /// What of the hidden input's text was sent.
-    sink_text: Rc<RefCell<SinkText>>,
+      `    scrolled_back: Signal<bool>,
 }`,
-      `    /// What of the hidden input's text was sent.
-    sink_text: Rc<RefCell<SinkText>>,
+      `    scrolled_back: Signal<bool>,
     /// Unique identifier for this mounted terminal instance.
     term_id: u64,
     /// Most recent left mouse-up hit inside a virtualized row, consumed by outer \`on_press\`.
@@ -400,11 +387,9 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
     fn write(&self, bytes: &[u8]) {`,
     ],
     [
-      `        rows_frame: signal(Bounds::default()),
-        sink_text: Rc::default(),
+      `        scrolled_back: signal(false),
     };`,
-      `        rows_frame: signal(Bounds::default()),
-        sink_text: Rc::default(),
+      `        scrolled_back: signal(false),
         term_id: NEXT_TERMINAL_ID.fetch_add(1, Ordering::Relaxed),
         last_row_hit: Rc::new(Cell::new(None)),
         hover_link: signal(None),
@@ -431,6 +416,7 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
     ],
     [
       `    let (layout_term, press_term) = (term.clone(), term.clone());
+    let (tracking, mouse_term) = (term.mouse_tracking, term.clone());
     view()
         .overflow_hidden()
         .font_family(family)
@@ -438,6 +424,7 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
         .text_color(move || foreground(props))
         .on_press(move |_: &PressEvent| press_term.focus())`,
       `    let (layout_term, press_term, leave_term) = (term.clone(), term.clone(), term.clone());
+    let (tracking, mouse_term) = (term.mouse_tracking, term.clone());
     let (press_cw, press_lh) = (cell_width, lh);
     let rows_hover_link = term.hover_link;
     view()

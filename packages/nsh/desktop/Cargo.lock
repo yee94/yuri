@@ -338,6 +338,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -872,6 +873,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -1123,6 +1125,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1147,6 +1155,43 @@ dependencies = [
  "cfg-if",
  "libc",
 ]
+
+[[package]]
+name = "filtra"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
+dependencies = [
+ "filtra_core",
+ "filtra_kernels",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
+dependencies = [
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_kernels"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
+dependencies = [
+ "fearless_simd",
+ "filtra_core",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
 
 [[package]]
 name = "find-msvc-tools"
@@ -1488,14 +1533,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.12.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "read-fonts",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -2301,8 +2347,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-base"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "chrono",
  "html5ever",
@@ -2334,11 +2380,12 @@ dependencies = [
 
 [[package]]
 name = "nsh-core"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "cap-std",
  "crc32fast",
+ "filtra",
  "flate2",
  "futures-util",
  "gif",
@@ -2353,6 +2400,7 @@ dependencies = [
  "ordered-float",
  "percent-encoding",
  "resvg",
+ "roxmltree",
  "rust-i18n",
  "rustc-hash 2.1.5",
  "rustls",
@@ -2367,6 +2415,7 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-linebreak",
  "unicode-properties",
+ "unicode-segmentation",
  "ureq",
  "url",
  "windows-sys 0.61.2",
@@ -2375,8 +2424,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-dev"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -2388,8 +2437,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-engine"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -2418,8 +2467,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-gpu"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "js-sys",
  "log",
@@ -2433,16 +2482,15 @@ dependencies = [
 
 [[package]]
 name = "nsh-i18n"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 
 [[package]]
 name = "nsh-js"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "futures-util",
- "getrandom 0.4.4",
  "icu_normalizer",
  "libc",
  "log",
@@ -2464,8 +2512,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-macros"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -2477,8 +2525,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-package"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2492,8 +2540,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-apple"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "block2",
  "cc",
@@ -2518,8 +2566,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-macos"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -2549,8 +2597,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-platform-windows"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "cc",
  "crossbeam-channel",
@@ -2575,8 +2623,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-testing"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -2592,8 +2640,8 @@ dependencies = [
 
 [[package]]
 name = "nsh-updater"
-version = "0.11.0"
-source = "git+https://github.com/longbridge/nsh?rev=02c8f4fbae450c705340178e1ce34e49a44961c8#02c8f4fbae450c705340178e1ce34e49a44961c8"
+version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh?rev=7b4d3a743925613d6b709ed111032741c7f49383#7b4d3a743925613d6b709ed111032741c7f49383"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3256,9 +3304,9 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quickjs-jit"
-version = "0.15.3"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01581d3951cc9cedf06010a2eefd706bec0f3982c4a716858f8702d9b6950c3b"
+checksum = "48487f1ec2ccc6ec81a9a77e979d3848c0081ffecc773aa5950c1adcbd1ea85b"
 dependencies = [
  "quickjs-jit-core",
  "quickjs-jit-macro",
@@ -3266,9 +3314,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-core"
-version = "0.15.3"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fa65319e1ac5bdd978a7f43182dd7159a41360bc5b99641dd37230ec45847b9"
+checksum = "3781a2d0c45db2b7543ae16b86747b463bcf38861514495af5294067e9b35492"
 dependencies = [
  "async-lock",
  "half",
@@ -3279,9 +3327,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-macro"
-version = "0.15.3"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa1c2cbf41c04874d54796c7bbc0d3128dc4e41d9035c8ef40659287d6a99939"
+checksum = "30f1ffae2df36220c7b5c319b425814ca0b153b63b3386df11751ea5d52f0ec1"
 dependencies = [
  "convert_case",
  "indexmap",
@@ -3294,9 +3342,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-stdlib"
-version = "0.15.3"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "194636e38eda3b4142c65a263b6f4a3f513decf8badd7a583e95df812dca5055"
+checksum = "40da8fa07d5d3a042ca6e56ebfd889d9fb7d468781b26fedc0d2d414492f4164"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3353,9 +3401,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-sys"
-version = "0.15.3"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "799b2000a4ae845191d883d37cc64d2a4b359243e6a6801ff1d90b4918e5981d"
+checksum = "b080a8d1fd3ce6ccfe918aa99f09d574a1fdb8ecfc6461aeaae5f435a342d3af"
 dependencies = [
  "bindgen",
  "cc",
@@ -3529,13 +3577,16 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.41.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
+ "foldhash 0.2.0",
  "font-types",
  "once_cell",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -3632,11 +3683,11 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "resvg"
-version = "0.48.1"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67e3803f97b999e80cbf7c6ecdd07a8102204d92e1633cf48783720c521196bd"
+checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
- "bytemuck",
+ "filtra",
  "gif",
  "image-webp",
  "log",
@@ -3702,14 +3753,16 @@ dependencies = [
 
 [[package]]
 name = "rsa"
-version = "0.10.0-rc.19"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33405e321e16ef941ca66e254f6904c3aafd3c7ff001fb88bf11c73eb75c2b85"
+checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
 dependencies = [
  "const-oid",
  "crypto-bigint",
+ "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
+ "hmac",
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
@@ -4177,12 +4230,15 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skrifa"
-version = "0.44.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
+ "once_cell",
  "read-fonts",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -4816,12 +4872,13 @@ dependencies = [
 
 [[package]]
 name = "usvg"
-version = "0.48.1"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
+checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
 dependencies = [
  "base64 0.23.1",
  "data-url",
+ "filtra_types",
  "fontdb",
  "harfrust",
  "imagesize",

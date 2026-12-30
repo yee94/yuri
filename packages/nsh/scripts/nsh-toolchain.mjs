@@ -5,16 +5,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const nshVersion = '0.11.0';
-export const nshRevision = '02c8f4fbae450c705340178e1ce34e49a44961c8';
+export const nshVersion = '0.12.0';
+export const nshRevision = '7b4d3a743925613d6b709ed111032741c7f49383';
 export const nshCliReleaseArchives = {
   'macos-ARM64': {
     asset: 'nsh-macos-arm64.tar.gz',
-    sha256: '0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c',
+    sha256: '630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2',
   },
   'win-x64': {
     asset: 'nsh-windows-x86_64.zip',
-    sha256: '3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6',
+    sha256: 'd2301b25c0356f74ff3fdbcf738a527f0eaec168ede43b5263639e7460073430',
   },
 };
 const nshExecutableName = process.platform === 'win32' ? 'nsh.exe' : 'nsh';

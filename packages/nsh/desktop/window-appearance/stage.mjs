@@ -89,20 +89,9 @@ export function stageWindowAppearance(env, args) {
         }
     }`, `    /// \`bounds\` in view \`id\` moved by where the view is in its root view.
     fn page_bounds(&self, id: NodeId, bounds: Bounds<Points>) -> Bounds<Points> {
-        let (page, scale) = self
-            .key(id)
-            .ok()
-            .and_then(|key| {
-                let node = &self.nodes[key as usize];
-                if !(node.created || node.culled) || node.layout.is_none() || !valid(&node.frame) {
-                    return None;
-                }
-                let origin = self.page_origin(key);
-                origin.in_tree.then_some((
-                    point(Points(origin.offset.0), Points(origin.offset.1)),
-                    origin.scale,
-                ))
-            })
+        let (page, scale) = self.key(id).ok()
+            .and_then(|key| self.shown(key))
+            .map(|(shown, scale)| (shown.origin, scale))
             .unwrap_or((Point::default(), 1.0));
         Bounds {
             origin: point(
@@ -114,198 +103,8 @@ export function stageWindowAppearance(env, args) {
                 Points(bounds.size.height.0 * scale),
             ),
         }
-    }
-
-    /// \`id\`'s visual bounds in its root view with its frame size scaled by any
-    /// enclosing scroll zoom (matching \`page_bounds\`), plus that cumulative scale.
-    pub(super) fn measure_bounds_scaled(&self, id: NodeId) -> Option<(Bounds<Points>, f32)> {
-        let key = self.key(id).ok()?;
-        let node = &self.nodes[key as usize];
-        if !(node.created || node.culled) || node.layout.is_none() || !valid(&node.frame) {
-            return None;
-        }
-        let origin = self.page_origin(key);
-        if !origin.in_tree {
-            return None;
-        }
-        Some((
-            Bounds {
-                origin: point(Points(origin.offset.0), Points(origin.offset.1)),
-                size: Size::new(
-                    Points(node.frame.size.width.0 * origin.scale),
-                    Points(node.frame.size.height.0 * origin.scale),
-                ),
-            },
-            origin.scale,
-        ))
     }`]]);
-  edit('nsh-core/src/core/overlay.rs', [
-    [`            OverlayAnchor::Node(id) => self.measure(id).map(|m| Bounds {
-                origin: m.page,
-                size: m.frame.size,
-            }),
-            OverlayAnchor::Content(id) => self.content_bounds(self.content_anchor(id)),
-            OverlayAnchor::Beside { node, edges } => {
-                match (self.measure(node), self.measure(edges)) {
-                    (Some(n), Some(e)) => Some(if config.placement.is_horizontal() {
-                        rect(
-                            e.page.x.0,
-                            n.page.y.0,
-                            e.frame.size.width.0,
-                            n.frame.size.height.0,
-                        )
-                    } else {
-                        rect(
-                            n.page.x.0,
-                            e.page.y.0,
-                            n.frame.size.width.0,
-                            e.frame.size.height.0,
-                        )
-                    }),
-                    (Some(n), None) => Some(Bounds {
-                        origin: n.page,
-                        size: n.frame.size,
-                    }),
-                    _ => None,
-                }
-            }`, `            OverlayAnchor::Node(id) => self.measure_bounds_scaled(id).map(|(b, _)| b),
-            OverlayAnchor::Content(id) => self.content_bounds(self.content_anchor(id)),
-            OverlayAnchor::Beside { node, edges } => {
-                match (
-                    self.measure_bounds_scaled(node),
-                    self.measure_bounds_scaled(edges),
-                ) {
-                    (Some((n, _)), Some((e, _))) => Some(if config.placement.is_horizontal() {
-                        rect(
-                            e.origin.x.0,
-                            n.origin.y.0,
-                            e.size.width.0,
-                            n.size.height.0,
-                        )
-                    } else {
-                        rect(
-                            n.origin.x.0,
-                            e.origin.y.0,
-                            n.size.width.0,
-                            e.size.height.0,
-                        )
-                    }),
-                    (Some((n, _)), None) => Some(n),
-                    _ => None,
-                }
-            }`],
-    [`    fn content_bounds(&self, id: NodeId) -> Option<Bounds<Points>> {
-        let own = self.measure(id)?;
-        let key = self.key(id).ok()?;
-        let mut out: Option<(f32, f32, f32, f32)> = None;
-        let count = self.nodes[key as usize].children.len();
-        for i in 0..count {
-            let c = self.nodes[key as usize].children[i];
-            if !self.own_child(key, c) {
-                continue;
-            }
-            let n = &self.nodes[c as usize];
-            if n.is_overlay() || n.layout.is_none() {
-                continue;
-            }
-            let Some(m) = self.measure(n.id) else {
-                continue;
-            };
-            let (x0, y0) = (m.page.x.0, m.page.y.0);
-            let (x1, y1) = (x0 + m.frame.size.width.0, y0 + m.frame.size.height.0);
-            out = Some(match out {
-                None => (x0, y0, x1, y1),
-                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
-            });
-        }
-        Some(match out {
-            // Around the children, and the view's own padding and border
-            // around them (a trigger draws those too), within its frame.
-            Some((x0, y0, x1, y1)) => {
-                let l = self.rounded_layout(self.nodes[key as usize].layout?);
-                let (left, top) = (own.page.x.0, own.page.y.0);
-                let (right, bottom) =
-                    (left + own.frame.size.width.0, top + own.frame.size.height.0);
-                let size = self.layout.style(self.nodes[key as usize].layout?).size;
-                let auto = taffy::Dimension::auto();
-                let (x0, x1) = if size.width == auto {
-                    (
-                        (x0 - l.padding.left - l.border.left).max(left),
-                        (x1 + l.padding.right + l.border.right).min(right),
-                    )
-                } else {
-                    (left, right)
-                };
-                let (y0, y1) = if size.height == auto {
-                    (
-                        (y0 - l.padding.top - l.border.top).max(top),
-                        (y1 + l.padding.bottom + l.border.bottom).min(bottom),
-                    )
-                } else {
-                    (top, bottom)
-                };
-                rect(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-            }
-            None => Bounds {
-                origin: own.page,
-                size: own.frame.size,
-            },
-        })
-    }`, `    fn content_bounds(&self, id: NodeId) -> Option<Bounds<Points>> {
-        let (own, scale) = self.measure_bounds_scaled(id)?;
-        let key = self.key(id).ok()?;
-        let mut out: Option<(f32, f32, f32, f32)> = None;
-        let count = self.nodes[key as usize].children.len();
-        for i in 0..count {
-            let c = self.nodes[key as usize].children[i];
-            if !self.own_child(key, c) {
-                continue;
-            }
-            let n = &self.nodes[c as usize];
-            if n.is_overlay() || n.layout.is_none() {
-                continue;
-            }
-            let Some((m, _)) = self.measure_bounds_scaled(n.id) else {
-                continue;
-            };
-            let (x0, y0) = (m.origin.x.0, m.origin.y.0);
-            let (x1, y1) = (x0 + m.size.width.0, y0 + m.size.height.0);
-            out = Some(match out {
-                None => (x0, y0, x1, y1),
-                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
-            });
-        }
-        Some(match out {
-            // Around the children, and the view's own padding and border
-            // around them (a trigger draws those too), within its frame.
-            Some((x0, y0, x1, y1)) => {
-                let l = self.rounded_layout(self.nodes[key as usize].layout?);
-                let (left, top) = (own.origin.x.0, own.origin.y.0);
-                let (right, bottom) = (left + own.size.width.0, top + own.size.height.0);
-                let size = self.layout.style(self.nodes[key as usize].layout?).size;
-                let auto = taffy::Dimension::auto();
-                let (x0, x1) = if size.width == auto {
-                    (
-                        (x0 - (l.padding.left + l.border.left) * scale).max(left),
-                        (x1 + (l.padding.right + l.border.right) * scale).min(right),
-                    )
-                } else {
-                    (left, right)
-                };
-                let (y0, y1) = if size.height == auto {
-                    (
-                        (y0 - (l.padding.top + l.border.top) * scale).max(top),
-                        (y1 + (l.padding.bottom + l.border.bottom) * scale).min(bottom),
-                    )
-                } else {
-                    (top, bottom)
-                };
-                rect(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-            }
-            None => own,
-        })
-    }`],
-  ]);
+  // NSH 0.12 already uses shown bounds for node, content and beside anchors.
   edit('nsh-core/src/core/classes.rs', [
     ['    /// Sets the environment class variants depend on', methods + '\n    /// Sets the environment class variants depend on'],
     ['env: self.class_env,', 'env: self.window_environment(key),', 3],
@@ -348,10 +147,10 @@ export function stageWindowAppearance(env, args) {
     // Do not auto-reveal focused descendants inside non-scrollable Scroll views (such as the
     // desktop zoom viewport root), otherwise focus in an overflowing pane scrolls the whole
     // window off-origin with no manual way for the user to scroll back.
-    edit('nsh-platform-macos/src/scroll.rs', [[`        let (base, p, lims, dims) = {
+    edit('nsh-platform-macos/src/scroll.rs', [[`        let (base, p, lims, lead, dims) = {
             let state = view.state();
             let Some(s) = &state.scroll else { continue };
-            let base = match s.live.phase {`, `        let (base, p, lims, dims) = {
+            let base = match s.live.phase {`, `        let (base, p, lims, lead, dims) = {
             let state = view.state();
             let Some(s) = &state.scroll else { continue };
             if !s.behavior.enabled {

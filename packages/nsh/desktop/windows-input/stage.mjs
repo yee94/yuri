@@ -26,9 +26,10 @@ export function stageWindowsInput(env, args = []) {
       ? `git = "${dependency[1]}", rev = "${dependency[2]}"`
       : `path = "${path.join(root, dir).replaceAll('\\', '/')}"`);
   writeFileSync(path.join(out, 'Cargo.toml'), `[workspace]\nresolver = "3"\nmembers = ["crates/${name}", "crates/nsh-base"]\n${shared}`);
-  // The upstream text_input test module includes this font by relative path.
-  const font = 'examples/gallery/fonts/Pacifico-Regular.ttf';
-  cpSync(path.join(root, font), path.join(out, font));
+  // The upstream text and text_input tests include these fonts by relative path.
+  for (const font of ['examples/gallery/fonts/Pacifico-Regular.ttf', 'crates/nsh-platform-web/tests/fonts/AdwaitaSans-Var-Subset.ttf']) {
+    cpSync(path.join(root, font), path.join(out, font));
+  }
   cpSync(original, crate, { recursive: true });
   const base = path.join(out, 'crates/nsh-base');
   cpSync(path.join(root, 'crates/nsh-base'), base, { recursive: true });
@@ -119,7 +120,7 @@ export function stageWindowsInput(env, args = []) {
             let _ = ENVIRONMENTS.try_with(|envs| envs.borrow_mut().remove(&folder));
             super::gui_network::discard(folder);
         }`);
-  inject('native/web.rs', '                let state = match &env {', '                if !envs.contains_key(&key) { return Vec::new(); }');
+  // NSH 0.12's answer_environment only completes pending profiles, ignoring late replies after removal.
   inject('native/web_scheme.rs', '    options(&registrations(folder, Registrations::fix))', `    if let Some(args) = super::gui_network::arguments(folder) {
         let options = CoreWebView2EnvironmentOptions::default();
         // SAFETY: the environment has not been published to WebView2 yet.
@@ -137,7 +138,7 @@ export function stageWindowsInput(env, args = []) {
   inject('native.rs', '    /// Draws the component in its view', `    /// Optional formatting for the next sibling input.
     fn input_decorations(&self) -> Option<Rc<crate::DecorationPlan>> { None }`);
   inject('richedit.rs', '    /// Runs `f` with RichEdit', '    pub(crate) fn document(&self) -> Option<windows::Win32::UI::Controls::RichEdit::ITextDocument> { use windows::core::Interface; self.services.cast().ok() }');
-  inject('image.rs', '/// Decodes the first frame of an encoded image with WIC', `pub(crate) fn input_icon(bytes: &[u8]) -> Option<Arc<Frame>> { decode_wic(bytes, 96).ok()?.frames().first().cloned() }
+  inject('image.rs', '/// Decodes the first frame of an encoded image (an icon\'s that fits) with', `pub(crate) fn input_icon(bytes: &[u8]) -> Option<Arc<Frame>> { decode_wic(bytes, 96).ok()?.frames().first().cloned() }
 pub(crate) fn input_bgra(width: u32, height: u32, data: Vec<u8>) -> Arc<Frame> { Frame::new(Pixels { width, height, data }) }`);
   mkdirSync(path.join(src, 'text_input'), { recursive: true });
   cpSync(path.join(here, 'inline.rs'), path.join(src, 'text_input/inline.rs'));
@@ -146,7 +147,7 @@ pub(crate) fn input_bgra(width: u32, height: u32, data: Vec<u8>) -> Arc<Frame> {
   inject('text_input.rs', '    reported_text: RefCell<String>,', '    inline: inline::State,');
   inject('text_input.rs', '                reported_text: RefCell::default(),', '                inline: Default::default(),');
   inject('text_input.rs', '    input.reported_text.replace(text.clone());', '    input.inline.edited(&input.reported_text.borrow(), &text);');
-  inject('text_input.rs', '        input.with_editor(|e| e.set_text(text));', '        input.inline.reset_document();');
+  inject('text_input.rs', '    input.with_editor(|e| e.set_text(text));', '    input.inline.reset_document();');
   inject('text_input.rs', '        let twips = 1440.0 / richedit::dpi(surface.hwnd());', '        self.inline.invalidate();');
   inject('text_input.rs', '        let needs_record =', '        self.inline.prepare(self, e, &key);');
   inject('text_input.rs', '            if self.drawn.borrow().as_ref().is_some_and(|d| d.key == key)', '            self.inline.layout(self, e, cx);');

@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1
   throw new Error('Usage: node build-ota-sdk.mjs ios | android [arm64-v8a] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '22a43f32f5fac5b3c96f397f5e32047b8d1344b47e557d6a038e87c9a9dd3d7f';
+const archiveHash = 'e0e0a1a3ce2ee6357f92e8b977e42a2648cd93507a5b459531c0ce71d6da7758';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -73,23 +73,23 @@ edit('crates/nsh-core/src/core/list.rs', `        if threshold != self.follow_en
             }
             self.dirty = true;
         }`);
-edit('crates/nsh-core/src/core/list.rs', `            if bottom && !self.anchored_end.is_nan() && self.last_row_being_measured() {
-                // One scroll, to where the row really ends: scrolling by
-                // its estimate first would overshoot and be clamped back.
-                self.anchored_end += kept;
+edit('crates/nsh-core/src/core/list.rs',
+  'if bottom && !self.anchored_end.is_nan() && self.last_row_being_measured() {',
+  'if !self.anchored_end.is_nan() && self.last_row_being_measured() {');
+// Keep NSH's viewport clamp and bottom-aligned terminal shrink. Only forward
+// transcripts must ignore a negative follow step after the platform overscrolls.
+edit('crates/nsh-core/src/core/list.rs', `            if grew && !opening && delta <= 0.0 {
+                self.offset = end;
                 return 0.0;
-            }`, `            if !self.anchored_end.is_nan() && self.last_row_being_measured() {
-                // One scroll, to where the row really ends: scrolling by
-                // its estimate first would overshoot and be clamped back.
-                self.anchored_end += kept;
-                return 0.0;
+            }`, `            if !opening && delta <= 0.0 {
+                if grew {
+                    self.offset = end;
+                    return 0.0;
+                }
+                if !bottom {
+                    return 0.0;
+                }
             }`);
-edit('crates/nsh-core/src/core/list.rs', `            let delta = end - self.offset;
-            if self.follow_end_animated && self.follow_end.is_some() && !opening {`, `            let delta = end - self.offset;
-            if !opening && delta <= 0.0 {
-                return 0.0;
-            }
-            if self.follow_end_animated && self.follow_end.is_some() && !opening {`);
 
 if (platform === 'android') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', `    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
@@ -131,7 +131,7 @@ if (platform === 'android') {
     }`);
   edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'int glassFlags = b.getInt(); boolean nativeGlass = (glassFlags & 2) != 0;');
   // Bypass NSH's generic blur and glass renderer. The provider owns the Android material.
-  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, fx, density);', `decor.setBlur(v, 0);
+  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, fx, density, fx.glass != 0 && night());', `decor.setBlur(v, 0);
             if (nativeGlass || decor.androidGlass != null) AndroidGlass.update(v, decor, nativeGlass, background, glassFlags);`);
   edit(`${androidJava}/Mounter.java`, '        boolean sheetScrollHandoff = b.getInt() != 0;', `        boolean sheetScrollHandoff = b.getInt() != 0;
         boolean hasOverlayAnchor = b.getInt() != 0;
@@ -205,8 +205,8 @@ if (platform === 'android') {
     '        if (androidGlass == null || !androidGlass.hasHeaderBlur()) drawGradients(canvas, b);');
   edit(`${androidJava}/Decor.java`, '        if (!bordersAbove) drawBorders(canvas);',
     '        if (!bordersAbove && (androidGlass == null || !androidGlass.suppressesBorder())) drawBorders(canvas);');
-  edit(`${androidJava}/Decor.java`, 'view.setClipToOutline(clip && !byLayer',
-    'view.setClipToOutline((clip || (androidGlass != null && androidGlass.provider.clipOutline && !androidGlass.hasHeaderBlur())) && !byLayer');
+  edit(`${androidJava}/Decor.java`, 'view.setClipToOutline(clips && !byLayer',
+    'view.setClipToOutline((clips || (androidGlass != null && androidGlass.provider.clipOutline && !androidGlass.hasHeaderBlur())) && !byLayer');
   // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
         e.shadows = new float[shadows * 5];
@@ -457,8 +457,8 @@ if (platform === 'android') {
         if (horizontal) {
             shift = v.getPaddingBottom() - (barBottom + keyboardPadding + sheetPadding);`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
-    '            boolean intercept = enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);',
-    '            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);\n            boolean intercept = enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);');
+    '            boolean intercept = enabled && !jsBlocked && !gateBlocked && !waits(e) && super.onInterceptTouchEvent(e);',
+    '            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);\n            boolean intercept = enabled && !jsBlocked && !gateBlocked && !waits(e) && super.onInterceptTouchEvent(e);');
   // Dismiss host keyboard on modal show, ignore dying host IME insets when no modal editor has focus,
   // and prevent host IME exit insets from lifting a newly shown modal sheet to its largest detent (98%)
   // and snapping back to 72%.
@@ -479,11 +479,11 @@ if (platform === 'android') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
     `        @Override
         public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-            int ime = keyboardHeight(insets);
+            int ime = mounter.keyboardHeight(this, insets);
             if (ime != keyboard) {`,
     `        @Override
         public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-            int rawIme = keyboardHeight(insets);
+            int rawIme = mounter.keyboardHeight(this, insets);
             View focus = findFocus();
             int ime = (rawIme > 0 && focus != null && focus.onCheckIsTextEditor()) ? rawIme : 0;
             if (ime != keyboard) {`);
@@ -634,7 +634,7 @@ impl Detents {
                 modal.show();
                 shownModals.remove(modal);
                 shownModals.add(modal);
-                modal.statusBar(Math.max(barStyle, 0), barHidden, night());
+                modal.statusBar(dialogBarStyle(), dialogBarHidden(), night());
             } else {
                 modal.dismiss();
                 shownModals.remove(modal);
@@ -649,7 +649,7 @@ impl Detents {
                 modal.show();
                 shownModals.remove(modal);
                 shownModals.add(modal);
-                modal.statusBar(Math.max(barStyle, 0), barHidden, night());
+                modal.statusBar(dialogBarStyle(), dialogBarHidden(), night());
             } else {
                 modal.dismiss();
                 shownModals.remove(modal);
@@ -764,39 +764,10 @@ impl Detents {
         if (visible && animator.isPaused()) {`);
   // Mark empty-frame display:none Box subtrees (0x0 without overflow or shader) as GONE so HWUI skips
   // syncing thousands of hidden descendant RenderNodes during prepareTree.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    /** \`visibility: hidden\`. */
-    boolean hidden;
-
-    /** Hides \`view\` while it is turned away, with \`backfaceVisibility: hidden\`,
-     * or \`visibility: hidden\`. */
-    void applyBackface(View view) {
-        boolean away = hidden;
-        if (backfaceHidden && !away) {
-            double rx = Math.toRadians(view.getRotationX()), ry = Math.toRadians(view.getRotationY());
-            away = Math.cos(rx) * Math.cos(ry) < 0;
-        }
-        int visibility = away ? View.INVISIBLE : View.VISIBLE;
-        if (view.getVisibility() != visibility) view.setVisibility(visibility);
-    }`, `    /** \`visibility: hidden\`. */
-    boolean hidden;
-    /** Hidden by an empty 0x0 Box frame (\`display: none\`). */
-    boolean collapsed;
-
-    /** Hides \`view\` while it is turned away, with \`backfaceVisibility: hidden\`,
-     * or \`visibility: hidden\`, or collapsed to an empty 0x0 frame. */
-    void applyBackface(View view) {
-        if (collapsed) {
-            if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
-            return;
-        }
-        boolean away = hidden;
-        if (backfaceHidden && !away) {
-            double rx = Math.toRadians(view.getRotationX()), ry = Math.toRadians(view.getRotationY());
-            away = Math.cos(rx) * Math.cos(ry) < 0;
-        }
-        int visibility = away ? View.INVISIBLE : View.VISIBLE;
-        if (view.getVisibility() != visibility) view.setVisibility(visibility);
-    }`);
+  edit(`${androidJava}/Decor.java`, '    boolean hidden;', `    boolean hidden;
+    boolean collapsed;`);
+  edit(`${androidJava}/Decor.java`, 'int visibility = away ? View.INVISIBLE : View.VISIBLE;',
+    'int visibility = collapsed ? View.GONE : away ? View.INVISIBLE : View.VISIBLE;');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `    /** Places \`v\` at its frame right away (no layout pass). */
     static void place(View v) {
         Frame f = frame(v);
@@ -804,7 +775,7 @@ impl Detents {
         f.width = w;
         f.height = h;
         v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
-        v.layout(f.left, f.top, f.right, f.bottom);
+        layOut(v, f);
     }`, `    /** Updates collapsed GONE visibility for 0x0 Box subtrees that do not overflow or host a shader. */
     void syncCollapsed() {
         Frame f = frame(this);
@@ -830,7 +801,7 @@ impl Detents {
         f.width = w;
         f.height = h;
         v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
-        v.layout(f.left, f.top, f.right, f.bottom);
+        layOut(v, f);
         if (v instanceof Box) ((Box) v).syncCollapsed();
     }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                        ((Box) v).overflow = some
@@ -918,7 +889,7 @@ impl Detents {
   // Avoid offscreen saveLayer on undecorated Box wrappers with disjoint non-overlapping children.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `    @Override
     public boolean hasOverlappingRendering() {
-        if (decor.hasOuterShadows()) return false;
+        if (decor.hasOuterShadows() || decor.hasVisibleOutline()) return false;
         if (getClass() == Box.class
                 && getChildCount() == 0
                 && !hasShader()
@@ -930,7 +901,7 @@ impl Detents {
         return true;
     }`, `    @Override
     public boolean hasOverlappingRendering() {
-        if (decor.hasOuterShadows()) return false;
+        if (decor.hasOuterShadows() || decor.hasVisibleOutline()) return false;
         if (getClass() == Box.class
                 && !hasShader()
                 && getForeground() == null
@@ -1013,12 +984,12 @@ impl Detents {
         }
         if (v instanceof Box) ((Box) v).syncWillNotDraw();`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (colors) {
-                    decor.fill = lerpColor(from.fill, fill, t);
-                    for (int i = 0; i < 4; i++) decor.borderColors[i] = lerpColor(from.borderColors[i], borders[i], t);
+                    decor.fill = tween.color(0);
+                    for (int i = 0; i < 4; i++) decor.borderColors[i] = tween.color(1 + i);
                     filled(v);
                 }`, `                if (colors) {
-                    decor.fill = lerpColor(from.fill, fill, t);
-                    for (int i = 0; i < 4; i++) decor.borderColors[i] = lerpColor(from.borderColors[i], borders[i], t);
+                    decor.fill = tween.color(0);
+                    for (int i = 0; i < 4; i++) decor.borderColors[i] = tween.color(1 + i);
                     if (v instanceof Box) ((Box) v).syncWillNotDraw();
                     filled(v);
                 }`);
@@ -1082,6 +1053,7 @@ import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        if (retired) return false;
         // Under a sibling that takes touches there, the touch is that one's (Box.covered).
         if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && Box.covered(this)) return false;
         if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && decor.clipsOut(this, e.getX(), e.getY())) {
@@ -1326,6 +1298,7 @@ import android.view.animation.DecelerateInterpolator;`);
 
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        if (retired) return false;
         int action = e.getActionMasked();
         // Under a sibling that takes touches there, the touch is that one's (Box.covered).
         if (action == MotionEvent.ACTION_DOWN && Box.covered(this)) return false;

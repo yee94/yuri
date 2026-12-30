@@ -6,10 +6,10 @@
 
 ## 工具链与构建
 
-需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.11.0 `02c8f4f`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 优先下载并校验固定哈希的官方 CLI 发布包（无对应发布包时自动回退源码编译）。TSX 单独编译可直接使用预编译 CLI。
+需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.12.0 `7b4d3a7`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 优先下载并校验固定哈希的官方 CLI 发布包（无对应发布包时自动回退源码编译）。TSX 单独编译可直接使用预编译 CLI。
 
 ```sh
-# 默认先查找 .nsh/toolchain/nightly-02c8f4f/bin/nsh，再查找 PATH；也可以显式指定。
+# 默认先查找 .nsh/toolchain/nightly-7b4d3a7/bin/nsh，再查找 PATH；也可以显式指定。
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
 export NSH_DIST="/path/to/nsh"
@@ -85,7 +85,7 @@ Android SDK 构建和 APK 打包固定使用 `arm64-v8a`。本地只生成 `pack
 
 macOS 和 Windows 正式包复用 Linux 的 `runtimeOnly` 依赖过滤，排除 Gateway 依赖中的 TypeScript 声明文件及其映射、JavaScript Source Map。运行时源码、原生模块、许可证和资源保留。开发包保留依赖中的调试文件。
 
-桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.11.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
+桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.12.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
 
 macOS 正式版和开发版分别在 `Contents/Resources` 和 `desktop/target/Resources` 放置两套图标。`scripts/macos-app-light.icns` 打包为默认的 `icon.icns`，`scripts/macos-app.icns` 打包为 `icon-dark.icns`，对应仓库 `assets/brand/yuri/yuri-b-icon-{light,dark}-1024.png`。访达和未启动时使用白底图标。运行时，`desktop-application.tsx` 将聚焦工作区的实际浅深色通过 `desktop.appIcon` 同步到 Dock。切回浅色时，正式版恢复 `Info.plist` 声明的默认图标，开发版直接加载白底资源。
 
@@ -133,7 +133,7 @@ NSH 的 iOS、Android、macOS 和 Windows 复用 Yuri 的 `yuri://` 路由。可
 
 已授权连接的 NSH 桌面可从移动端「关于 → 更新当前实例」更新。目标桌面使用自身配置的签名更新源，优先提供可安装的完整桌面版本，也支持只有 OTA 的发布。确认后由目标桌面下载、验证并重启，移动端重连后读取此次任务的结果。完整安装包更新桌面和内置服务，OTA 更新桌面客户端。
 
-1. 用 `node packages/nsh/scripts/build-ota-sdk.mjs ios` 和 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从同一个锁定的 nightly 提交构建 SDK，分别将输出目录设为对应构建的 `NSH_DIST`。`NSH_BIN` 指向该提交的 CLI，签名包的最低运行时字段为 `0.9.0`，原生壳兼容性由 OTA 代际检查。SDK 构建需要 Rust 和目标平台工具链。Android 可在命令后指定 ABI 做单设备验证，生产 APK 默认构建全部 ABI。
+1. 用 `node packages/nsh/scripts/build-ota-sdk.mjs ios` 和 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从同一个锁定的 NSH 发布提交构建 SDK，分别将输出目录设为对应构建的 `NSH_DIST`。`NSH_BIN` 指向该提交的 CLI，签名包的最低运行时版本取自 `nsh-toolchain.mjs` 的 `nshVersion`，原生壳兼容性由 OTA 代际检查。SDK 构建需要 Rust 和目标平台工具链。Android 构建目标为 `arm64-v8a`。
 2. 配置 `YURI_NSH_OTA_BASE=https://<EdgeOne>/nsh-ota/<壳代际>`、`YURI_NSH_OTA_MANIFEST_KEY`、`YURI_NSH_OTA_PACKAGE_ROOT`、`YURI_NSH_RELEASE_VERSION`、`YURI_NSH_RELEASE_BUILD`，走原有 iOS／Android 构建入口。商店分发若只提供原生更新，构建时设置 `YURI_NSH_OTA_FEED_ONLY=1`，客户端仍可检查签名清单并打开安装入口。iOS 分发签名使用 `NSH_IOS_SIGNING_MODE=app-store`、`NSH_SIGN_IDENTITY` 和正式 profile。Android 直装分发使用 `NSH_ANDROID_KEYSTORE`、`NSH_ANDROID_KEY_ALIAS`、`NSH_ANDROID_STORE_PASSWORD` 和 `NSH_ANDROID_KEY_PASSWORD`。
 3. 用 `nsh keygen` 分别建立清单签名密钥、离线包根密钥和发布密钥。用 `nsh certify` 将发布密钥授权给 `com.yee94.yuri.nsh`。GitHub Actions `Yuri NSH OTA` 使用 `YURI_NSH_OTA_MANIFEST_SECRET`、`YURI_NSH_OTA_RELEASE_SECRET` 和 `YURI_NSH_OTA_RELEASE_CERT` Secrets，根私钥保留离线。仓库变量 `YURI_NSH_OTA_EPOCH` 对应壳代际，`YURI_NSH_OTA_SHELL_FINGERPRINT` 记录构建该代际安装包时运行 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 得到的值。安装目标由 `YURI_NSH_IOS_INSTALL_URL`、`YURI_NSH_ANDROID_INSTALL_URL` 提供。
 4. 上线时先发布两个渠道的初始签名清单。原生桥、能力声明和 SDK 变更需要提高壳代际并先发布安装器。完整发布会同步更新同渠道所有已发布旧壳清单，让旧壳直接跳到最新安装器。纯 TSX／包内资源走 OTA。构建号跨渠道严格递增。若要把已经成功启动的新包回退到较早内容，以更高构建号重新签发较早内容并发布到目标渠道。Beta 切回 stable 时，只有 stable 提供更高构建号的稳定包，客户端才会提示应用该包。
