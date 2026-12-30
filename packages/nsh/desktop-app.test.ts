@@ -775,7 +775,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             const sid = p.split('/')[3].split('?')[0];
             const found = createdSessions.find(s => s.id === sid);
             body = { data: { id: sid, title: found?.title || sid, execution: { type: 'idle' }, model: sessionModel, agent: 'build' } };
-          } else if (p.startsWith('/api/session?')) {
+          } else if (p.startsWith('/api/session?') || p.startsWith('/api/yuri/session-index/archives?')) {
             if (pagedSessions && p.includes('directory=%2Fworkspace%2Fyuri') && p.includes('cursor=cur_page_2') && !p.includes('search=')) {
               body = {
                 data: [
@@ -822,13 +822,15 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                   cursor: { next: 'global_p2' },
                 };
               }
-            } else if (p.includes('archived=true')) {
-              body = {
+            } else if (p.startsWith('/api/yuri/session-index/archives?')) {
+              body = p.includes('cursor=archive-next') ? {
+                data: [{ id: 'later', title: 'Previously settled job', location: { directory: '/workspace/yuri' }, time: { settled: 1000 } }], cursor: {},
+              } : {
                 data: [
                   { id: 'wt_archived_early', title: 'Early archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 300_000, archived: Date.now() - 250_000 } },
-                  { id: 'wt_archived_second', title: 'Second archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 900_000, archived: Date.now() - 800_000 } },
+                  { id: 'wt_archived_second', title: 'Second archived session', location: { directory: '/workspace/yuri' }, time: { updated: Date.now() - 900_000, settled: Date.now() - 800_000 }, metadata: { yuri: { scheduledTask: { taskID: 'job', visible: true } } } },
                 ],
-                cursor: {},
+                cursor: { next: 'archive-next' },
               };
             } else {
               body = {
@@ -1782,6 +1784,8 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-command-palette", { state: "gone" });
       await app.waitFor("id:desktop-settings-window");
       await app.waitFor("Archived sessions");
+      await app.press("id:desktop-settings-nav-general");
+      await app.press("id:desktop-settings-nav-archived-sessions");
       await app.press("label:yuri");
       await app.waitFor("Early archived session");
       await app.waitFor("Second archived session");
@@ -1795,6 +1799,9 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.type("id:archived-sessions-search-input", "Second");
       await app.waitFor("Early archived session", { state: "gone" });
       await app.waitFor("Second archived session");
+      await app.press("id:archived-sessions-search-clear");
+      await app.type("id:archived-sessions-search-input", "Previously");
+      await app.waitFor("Previously settled job");
       await app.press("id:archived-sessions-search-clear");
       await app.waitFor("Early archived session");
       // Clicking preview opens the archived transcript with localized roles and restore button.

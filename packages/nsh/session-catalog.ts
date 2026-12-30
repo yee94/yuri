@@ -125,6 +125,7 @@ function sameSessionSummary(a: Session, b: Session): boolean {
     a.archivedAt !== b.archivedAt ||
     a.settledAt !== b.settledAt ||
     a.parentID !== b.parentID ||
+    a.fork?.sessionID !== b.fork?.sessionID ||
     a.projectID !== b.projectID ||
     a.model?.providerID !== b.model?.providerID ||
     a.model?.id !== b.model?.id ||

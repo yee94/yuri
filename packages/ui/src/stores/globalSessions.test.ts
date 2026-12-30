@@ -236,6 +236,17 @@ describe('listGlobalSessionPages', () => {
     expect(isVisibleGlobalSession({ title: '[Feature] Ordinary chat' } as never)).toBe(true)
   })
 
+  test('only actual forks ignore inherited scheduled visibility', () => {
+    const source = { title: '[Scheduled] Review (fork #1)', metadata: { yuri: { scheduledTask: { taskID: 'task' } } } }
+    const fork = { ...source, fork: { sessionID: 'source' } }
+    expect(isVisibleGlobalSession(source)).toBe(false)
+    expect(isVisibleGlobalSession({ ...source, fork: { sessionID: ' ' } })).toBe(false)
+    expect(isVisibleGlobalSession(fork)).toBe(true)
+    expect(isVisibleGlobalSession({ ...fork, title: 'New title' })).toBe(true)
+    expect(isVisibleGlobalSession({ ...fork, title: '[Assistant] Internal' })).toBe(false)
+    expect(isVisibleGlobalSession({ ...fork, parentID: 'parent' })).toBe(false)
+  })
+
   test('hides subagent sessions with a parentID from the sidebar catalog', () => {
     expect(isVisibleGlobalSession({
       title: 'SA-1 事项总结梳理 (@explorer subagent)',

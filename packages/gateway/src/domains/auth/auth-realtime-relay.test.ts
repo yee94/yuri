@@ -720,6 +720,20 @@ describe('notifications', () => {
     await vi.waitFor(() => expect(h.notifications.unread.snapshot().sessions.task).toMatchObject({ unreadCount: 1, scheduledTaskKey: '["","t1"]' }));
   });
 
+  it('delivers fork completion as ordinary chat even with scheduled notifications disabled', async () => {
+    const delivered: unknown[] = [];
+    const h = await harness({
+      config: { onDesktopNotification: (payload) => delivered.push(payload.sessionId) },
+      notifications: { loadSession: async () => ({ title: '[Scheduled] Review (fork #1)', fork: { sessionID: 'source' },
+        metadata: { yuri: { scheduledTask: { taskID: 'job', runId: 'r' } } } }) },
+    });
+    await h.auth.settings.update(current => ({ ...current, notifyOnScheduledTasks: false, notifyOnCompletion: true }));
+    await h.publish({ type: 'session.execution.succeeded', properties: { sessionID: 'fork' } });
+    await vi.waitFor(() => expect(delivered).toEqual(['fork']));
+    expect(h.notifications.unread.snapshot().sessions.fork?.unreadCount).toBe(1);
+    expect(h.notifications.unread.snapshot().sessions.fork?.scheduledTaskKey).toBeUndefined();
+  });
+
   it('filters legacy scheduled failures but still asks for permission', async () => {
     const delivered: unknown[] = [];
     const h = await harness({

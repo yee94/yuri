@@ -1,6 +1,7 @@
 import { createSessionStatusEventFence, eventBusy, eventSessionID, record, type RuntimeEvent, type Session } from './model';
 import { createProjectsBlocking, isProjectsBlockingEvent, isProjectsBlockingRefreshEvent, projectsBlockingSessionID, type ProjectsAttentionRequest, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { createProjectsUnread } from './projects-unread';
+import { hasForkSource } from '../ui/src/lib/session-retention-policy';
 
 type UnreadRequest = Parameters<typeof createProjectsUnread>[0]['request'];
 type AttentionSession = Pick<Session, 'id' | 'parentID' | 'directory'>;
@@ -113,7 +114,7 @@ export function createProjectsAttentionSource(input: { attention: ReturnType<typ
       else if (session) {
         const scheduledMeta = record(record(indexed?.metadata?.yuri).scheduledTask);
         const hiddenScheduled = Boolean(scheduledMeta.taskID) && scheduledMeta.visible !== true;
-        const awaitClassification = terminalEvents.has(event.type) && (!indexed || indexed.title?.startsWith('[Scheduled] ') || hiddenScheduled);
+        const awaitClassification = terminalEvents.has(event.type) && (!indexed || (!hasForkSource(indexed) && (indexed.title?.startsWith('[Scheduled] ') || hiddenScheduled)));
         input.attention.ingest(key, event, session, awaitClassification);
       }
     },

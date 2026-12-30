@@ -9,7 +9,7 @@ import { CanonicalEventBus } from '../../core/event-bus.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import type { GatewayRouter } from '../../core/router.ts';
 import { projectSessionMessage, projectSessionMessages, type MessageRecord } from './message-projection.ts';
-import { SessionProjector, type SessionIndexApi } from './session-index.ts';
+import { forkSourceID, SessionProjector, type SessionIndexApi } from './session-index.ts';
 import {
   SessionUpstream, bodyRoute, canonical, createSerialQueue, errorStatus, isNotFound, isPlainObject, json,
   openCodeClient, readJsonFile, route, writeJsonFile, writeJsonText, type Json, type SessionUpstreamService,
@@ -231,14 +231,14 @@ const isSystemOwnedSession = (session: Json): boolean => {
   if (yuri.smallModel?.purpose || yuri.llm?.purpose) return true;
   if (yuri.assigned?.from === 'contact') return false;
   if (yuri.assistant?.assistantID && yuri.assistantTrigger?.visible !== true) return true;
-  if (yuri.scheduledTask?.taskID && yuri.scheduledTask?.visible !== true) return true;
+  if (yuri.scheduledTask?.taskID && yuri.scheduledTask?.visible !== true && !forkSourceID(session)) return true;
   return false;
 };
 
 /** Automation-created visible sessions keep their script-provided title unless refreshed manually. */
 const hasAutomationManagedTitle = (session: Json): boolean => {
   const yuri = session.metadata?.yuri;
-  return Boolean(yuri?.scheduledTask?.taskID || yuri?.assistantTrigger?.triggerId);
+  return Boolean((yuri?.scheduledTask?.taskID && !forkSourceID(session)) || yuri?.assistantTrigger?.triggerId);
 };
 
 const stripSystemReminders = (text: string) => (text.includes('<system-reminder>')

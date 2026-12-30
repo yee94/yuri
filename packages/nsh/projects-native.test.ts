@@ -452,7 +452,7 @@ test('Projects archive Undo floats above the list and restores the session or op
     'const undo = toast + "-undo";',
     'async function archive() {',
     '  await app.press("id:project-session-menu-fixture_extra_1");',
-    '  await app.press("id:projects-session-option-archive");',
+    '  await app.press("text:Archive");',
     '  await app.waitFor(undo);',
     '  await app.waitFor(row, {state:"gone"});',
     '}',

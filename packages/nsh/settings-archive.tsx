@@ -21,7 +21,7 @@ import {
   settingsType,
   type SettingsOperation,
 } from './settings-controls';
-import { createSettingsArchiveRestore, settingsObject, settingsRows, visibleArchivedSettingsSession } from './settings-protocol';
+import { createSettingsArchiveRestore, readArchivePage, settingsObject, settingsRows, visibleArchivedSettingsSession } from './settings-protocol';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -46,6 +46,7 @@ function sessionTimestamp(session: Row): number {
   const time = record(session.time);
   return (
     normalizeTimestamp(time.archived) ||
+    normalizeTimestamp(time.settled) ||
     normalizeTimestamp(time.updated) ||
     normalizeTimestamp(time.created) ||
     normalizeTimestamp(session.archivedAt) ||
@@ -88,7 +89,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     selected: {} as Row,
     messages: [] as Message[],
     messageCursor: null as string | null,
-    selectedProject: !props.entity && props.directory ? props.directory : null as string | null,
+    selectedProject: !props.entity && props.target === 'archive-project' && props.directory ? props.directory : null as string | null,
     query: '',
     restoringId: null as string | null,
   });
@@ -123,13 +124,22 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
         messageCursor: page.cursor,
       });
     } else {
-      const body = settingsObject(await lane.request(`/api/session?limit=100&archived=true${older && s.cursor() ? '&cursor=' + encodeURIComponent(s.cursor() || '') : ''}`));
-      if (!lane.current()) return;
-      const rows = settingsRows(body.data).filter(visibleArchivedSettingsSession);
-      setS({
-        sessions: older ? [...s.sessions(), ...rows.filter(i => !s.sessions().some(p => p.id === i.id))] : rows,
-        cursor: text(record(body.cursor).next) || null,
-      });
+      let cursor = older ? s.cursor() : null;
+      const seen = new Set<string>();
+      const merged = new Map((older ? s.sessions() : []).map(row => [row.id, row]));
+      do {
+        if (cursor) seen.add(cursor);
+        const body = await readArchivePage(lane.request, cursor, true);
+        if (!lane.current()) return;
+        const next = text(record(body.cursor).next) || null;
+        if (next && seen.has(next)) throw new Error('Repeated archive cursor');
+        const before = merged.size;
+        for (const row of settingsRows(body.data)) if (visibleArchivedSettingsSession(row)) merged.set(row.id, row);
+        cursor = next;
+        setS({ sessions: [...merged.values()], cursor });
+        state.ready.set(true);
+        if (merged.size > before && !s.query().trim() && (!s.selectedProject() || archivedByProject().has(s.selectedProject()!))) break;
+      } while (cursor);
     }
     state.ready.set(true);
   }, op);
@@ -139,7 +149,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
     const id = text(session.id) || null;
     setS('restoringId', id);
     try {
-      await restoreArchive(session);
+      await restoreArchive(session, props.target === 'settled');
     } catch {
       throw new Error(t('settings.yuri.archivedSessions.toast.restoreFailed'));
     } finally {
@@ -188,6 +198,7 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
         const dir = directory(item);
         return (
           sessionTitle(item).toLowerCase().includes(q) ||
+          text(item.id).toLowerCase().includes(q) ||
           projectLabel(dir).toLowerCase().includes(q) ||
           dir.toLowerCase().includes(q)
         );
@@ -219,7 +230,8 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
   };
 
   const openPreview = (session: Row) =>
-    props.onOpen({ page: 'archived-sessions', entity: text(session.id), directory: directory(session) });
+    props.onOpen({ page: 'archived-sessions', entity: text(session.id), directory: directory(session),
+      ...(Number(record(session.time).settled) > 0 && !record(session.time).archived ? { target: 'settled' } : {}) });
 
   const selectProject = (path: string) => setS({ selectedProject: path, query: '' });
   const backToProjects = () => setS({ selectedProject: null, query: '' });
@@ -270,7 +282,10 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
             placeholderColor: palette().secondaryLabel,
           }}
           value={s.query()}
-          onChange={e => setS('query', e.value)}
+          onChange={e => {
+            setS('query', e.value);
+            if (e.value.trim() && s.cursor() && !state.busy()) void load(true);
+          }}
           autoCapitalize="none"
           autoCorrect={false}
           placeholder={t('mobile.sessions.search.placeholder')}

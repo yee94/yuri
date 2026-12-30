@@ -102,7 +102,7 @@ export function referenceCandidates(kind: ReferenceKind, response: unknown, quer
   for (const entry of rows) {
     const row = record(entry);
     if (kind === 'agent' && (row.hidden === true || row.mode === 'primary') || isPathKind(kind) && row.type !== kind) continue;
-    if (kind === 'session' && !isVisibleGlobalSession({ title: text(row.title), metadata: record(row.metadata) }, { includeChildren: true })) continue;
+    if (kind === 'session' && !isVisibleGlobalSession({ title: text(row.title), metadata: record(row.metadata), fork: row.fork }, { includeChildren: true })) continue;
     const value = text(isPathKind(kind) ? row.path : kind === 'agent' ? row.name : row.id), label = kind === 'session' ? text(row.title) || value : kind === 'skill' ? text(row.name) || value : value;
     if (!value || (!`${value} ${label}`.toLowerCase().includes(needle) && !isPathKind(kind) && kind !== 'session')) continue;
     const workspaceId = kind === 'session' ? readSessionWorkspaceId({ metadata: row.metadata }) ?? undefined : undefined;

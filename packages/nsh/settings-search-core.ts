@@ -5,6 +5,7 @@ type SearchPage =
   | 'notifications'
   | 'voice'
   | 'usage'
+  | 'archived-sessions'
   | 'projects'
   | 'plugins'
   | 'instances'
@@ -90,6 +91,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
 
     // Connections & Usage
     ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch ssh 实例 服务器 切换 连接'],
+    ['archived-sessions', 'archived-sessions.list', 'settings.page.archivedSessions.title', 'archive restore history 归档 恢复 历史会话'],
     ['instances', 'instances.add', 'mobile.instances.addTitle', 'add pairing QR link 配对 扫码 链接'],
     ['usage', 'usage.header-menu', 'settings.usage.page.options.showInHeader', 'usage quota header menu visibility 用量 额度 顶栏 显隐', 'settings.usage.page.options.showInHeaderTooltip'],
     ['usage', 'usage.auto-refresh', 'settings.usage.sidebar.field.autoRefresh', 'usage quota auto refresh interval 用量 额度 自动刷新 刷新间隔'],

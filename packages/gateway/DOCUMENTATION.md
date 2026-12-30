@@ -4,6 +4,12 @@
 
 ## Memory bounds
 
+`GET /api/yuri/session-index/archives` reads up to 500 upstream root sessions per page, projects Host archive stamps (including explicit zero), then filters visible archives. `tasks=true` joins manual task settlements for the same runtime and page, including tasks outside directory heads. Follow the cursor even on filtered empty pages. Restoring an evicted task retrieves its record before clearing settlement and retains the active override without changing its activity timestamp.
+
+Execution start and completion advance activity ordering while preserving manual settlement. New user input, including a queued user message, can lift an older settlement even when it shares a pending session read with an execution event.
+
+An upstream `fork.sessionID` makes the branch independent of copied `scheduledTask` ownership and the `[Scheduled]` title prefix. The index preserves this identity in `fork_session_id`, including across lightweight updates. Startup replays the bounded history pass once to recover previously hidden forks. Original scheduled runs and other system visibility rules are unchanged.
+
 Concurrent session-index GETs share the SQLite snapshot and projection while both runtime and revision match. Completed reads are released.
 
 Session summaries stream in directory and activity order with settlement overrides joined by runtime and session. The directory catalog controls display order, including empty directories. Sibling paths share ancestor checkout probes within a single projection.

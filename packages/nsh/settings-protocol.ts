@@ -1,4 +1,4 @@
-import type { Row } from './model';
+import { sessionArchiveTime, type Row } from './model';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 
 export type SettingsRequest = (path: string, method?: string, body?: unknown) => Promise<unknown>;
@@ -43,15 +43,33 @@ export function settingsAuthorizationCode(value: string): string {
 }
 
 export function visibleArchivedSettingsSession(value: Row): boolean {
-  if (!(Number(asRecord(value.time).archived) > 0) || value.parentID) return false;
-  return isVisibleGlobalSession({ title: typeof value.title === 'string' ? value.title : '', metadata: asRecord(value.metadata) });
+  const time = asRecord(value.time);
+  if (!(Number(time.archived) > 0 || Number(time.settled) > 0) || value.parentID) return false;
+  return isVisibleGlobalSession({ title: typeof value.title === 'string' ? value.title : '', metadata: asRecord(value.metadata), fork: value.fork });
+}
+
+export async function readArchivePage(request: SettingsRequest, cursor: string | null, tasks: boolean, directory?: string) {
+  const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+  try {
+    return settingsObject(await request(scopedSettingsPath(`/api/yuri/session-index/archives?tasks=${tasks}${suffix}`, directory)));
+  } catch (error) {
+    if (asRecord(error).status !== 404) throw error;
+    // Older Hosts proxy the upstream page unchanged. Its archived filter misses Yuri stamps.
+    const page = settingsObject(await request(scopedSettingsPath(`/api/session?parentID=null&limit=500&order=desc${suffix}`, directory)));
+    const data = settingsRows(page.data).flatMap(row => {
+      const time = asRecord(row.time);
+      const archived = sessionArchiveTime(row);
+      return Number(archived) > 0 ? [{ ...row, time: { ...time, archived } }] : [];
+    });
+    return { ...page, data };
+  }
 }
 
 export function createSettingsArchiveRestore(send: SettingsRequest, current: () => boolean) {
   const transport = createSettingsLaneOwner(send, current);
   const pending = new Set<string>(), flights = new Map<string, object>();
   const dirOf = (session: Row) => asRecord(session.location).directory || session.directory;
-  const restore = async (session: Row): Promise<void> => {
+  const restore = async (session: Row, taskPreview = false): Promise<void> => {
     const lane = transport.capture();
     if (!lane?.current()) throw new Error('Runtime changed');
     const id = session.id, directory = dirOf(session);
@@ -62,11 +80,16 @@ export function createSettingsArchiveRestore(send: SettingsRequest, current: () 
     const verify = (value: unknown) => {
       const result = settingsObject(value);
       if (result.id !== id || dirOf(result) !== directory || !result.time || typeof result.time !== 'object' || Array.isArray(result.time)) throw new Error('Invalid restored session identity');
-      const archived = asRecord(result.time).archived;
+      const archived = asRecord(asRecord(asRecord(result.metadata).yuri).archive).archivedAt ?? asRecord(result.time).archived;
       if (archived !== undefined && archived !== null && (typeof archived !== 'number' || !Number.isFinite(archived) || archived < 0)) throw new Error('Invalid restored archive state');
       return !(typeof archived === 'number' && archived > 0);
     };
     try {
+      const time = asRecord(session.time);
+      if (taskPreview || (Number(time.settled) > 0 && !(Number(time.archived) > 0))) {
+        await lane.request(`/api/yuri/session-index/session/${encodeURIComponent(id)}/settle`, 'DELETE');
+        return;
+      }
       if (!pending.has(key)) {
         pending.add(key);
         const response = await lane.request(`/api/yuri/sessions/${encodeURIComponent(id)}/archive`, 'PUT', { archivedAt: 0, directory });

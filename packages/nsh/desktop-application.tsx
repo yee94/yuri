@@ -1385,7 +1385,7 @@ function YuriDesktopShell(props: {
     if (!lane?.current()) return;
     const target = runWithDesktopWindowState(winState, () => app.sessions().find(item => item.id === active.id))
       ?? { id: active.id, title: active.title ?? '', directory: active.directory, updated: 0 };
-    await runWithDesktopWindowState(winState, () => archiveDesktopSessions(lane, [target], { settle: true }));
+    await runWithDesktopWindowState(winState, () => archiveDesktopSessions(lane, [target], { settle: desktopState.sidebarView() === 'tasks' }));
   };
 
   const switchAssistantBySlot = (index: number) => {

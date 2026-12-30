@@ -561,7 +561,7 @@ test('uses scoped Hub summaries for the visible directory, pages archive separat
   const readPage = vi.fn(async (_, path: string) => {
     if (path.startsWith('/api/git/worktrees')) return [];
     if (path.includes('search=')) return page([{ ...session('found', '/repo', 11), title: 'Needle' }, session('outside', '/outside', 12)]);
-    if (path.includes('archived=true')) {
+    if (path.startsWith('/api/yuri/session-index/archives?tasks=false') && path.includes('directory=%2Frepo')) {
       return path.includes('cursor=older')
         ? page([{ ...session('old', '/repo', 5), time: { archived: 8, updated: 5 } }])
         : page([], 'older');

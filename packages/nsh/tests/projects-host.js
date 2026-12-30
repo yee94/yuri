@@ -164,7 +164,7 @@ export function createHost(player) {
     else if (path.startsWith('/api/git/check?')) body = { isGitRepository: true };
     else if (path === '/api/git/status?directory=%2Frepo&mode=light') body = { current: 'main' };
     else if (path.startsWith('/api/git/worktrees')) body = [{ path: '/repo', branch: 'main', name: 'repo' }, { path: '/repo/first', branch: 'native-first-branch', name: 'first' }, { path: '/repo/second', branch: 'native-second-branch', name: 'second' }];
-    else if (path === '/api/session?limit=30&archived=true') {
+    else if (path === '/api/yuri/session-index/archives?tasks=true') {
       archiveHeadReads++;
       body = { data: restoreWrites ? [] : [{ ...session, id: 'archived-head', title: 'Archived head', time: { archived: 300 } }], cursor: { next: 'archive/+next' } };
     }
@@ -172,7 +172,7 @@ export function createHost(player) {
       if (++restoreReads === 1) return { status: 503, body: { error: 'fixture read-back unavailable' } };
       body = { data: { ...session, id: 'archived-head' } };
     }
-    else if (path === '/api/session?limit=30&archived=true&cursor=archive%2F%2Bnext') {
+    else if (path === '/api/yuri/session-index/archives?tasks=true&cursor=archive%2F%2Bnext') {
       if (!failedArchivePage) { failedArchivePage = true; return { status: 503, body: { error: 'fixture archive page unavailable' } }; }
       body = { data: [{ ...session, id: 'archived-tail', title: 'Archived tail', location: { directory: '/repo/first' }, time: { archived: 100 } }], cursor: { next: null } };
     }

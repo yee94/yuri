@@ -1,13 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSettingsArchiveRestore, createSettingsTransaction, integrationPayload, integrationSettingsPath, readSettingsCollection, scopedSettingsPath, settingsAuthorizationCode, settingsMutation, settingsObject, visibleArchivedSettingsSession } from './settings-protocol';
+import { createSettingsArchiveRestore, createSettingsTransaction, integrationPayload, integrationSettingsPath, readArchivePage, readSettingsCollection, scopedSettingsPath, settingsAuthorizationCode, settingsMutation, settingsObject, visibleArchivedSettingsSession } from './settings-protocol';
 
 describe('native settings wire contracts', () => {
+  it('falls back only for an older Host and respects explicit archive and restore stamps', async () => {
+    const send = vi.fn().mockRejectedValueOnce({ status: 404 }).mockResolvedValueOnce({ data: [
+      { id: 'saved', metadata: { yuri: { archive: { archivedAt: 90 } } } },
+      { id: 'restored', time: { archived: 12 }, metadata: { yuri: { archive: { archivedAt: 0 } } } },
+    ], cursor: { next: 'next' } });
+    expect(await readArchivePage(send, 'a/b', false, '/repo')).toMatchObject({ data: [{ id: 'saved', time: { archived: 90 } }], cursor: { next: 'next' } });
+    expect(send.mock.calls[1][0]).toContain('cursor=a%2Fb&directory=%2Frepo');
+    send.mockRejectedValueOnce({ status: 503 });
+    await expect(readArchivePage(send, null, true)).rejects.toMatchObject({ status: 503 });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+  it('restores a manually settled scheduled task without writing session archive metadata', async () => {
+    const row = { id: 'task', directory: '/repo', metadata: { yuri: { scheduledTask: { taskID: 'job', visible: true } } }, time: { settled: 42 } };
+    expect(visibleArchivedSettingsSession(row)).toBe(true);
+    const send = vi.fn().mockResolvedValue(undefined);
+    await createSettingsArchiveRestore(send, () => true)(row);
+    expect(send.mock.calls).toEqual([['/api/yuri/session-index/session/task/settle', 'DELETE']]);
+  });
   it('keeps archived catalog ownership identical to mobile rather than promoting system sessions', () => {
     expect(visibleArchivedSettingsSession({ time: { archived: 0 } })).toBe(false);
     expect(visibleArchivedSettingsSession({ time: { archived: 1 }, parentID: 'parent' })).toBe(false);
     expect(visibleArchivedSettingsSession({ time: { archived: 1 }, metadata: { yuri: { assistant: { assistantID: 'bot' } } } })).toBe(false);
     expect(visibleArchivedSettingsSession({ time: { archived: 1 }, metadata: { yuri: { assigned: { from: 'contact' }, assistant: { assistantID: 'bot' } } } })).toBe(true);
     expect(visibleArchivedSettingsSession({ time: { archived: 1 }, title: '[Scheduled] hidden' })).toBe(false);
+    expect(visibleArchivedSettingsSession({ time: { archived: 1 }, title: '[Scheduled] hidden (fork #1)', fork: { sessionID: 'job' }, metadata: { yuri: { scheduledTask: { taskID: 't' } } } })).toBe(true);
     expect(visibleArchivedSettingsSession({ time: { archived: 1 }, title: 'Real project session' })).toBe(true);
   });
   it('keeps the official integration response envelope and location query', () => {

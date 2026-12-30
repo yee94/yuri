@@ -100,6 +100,16 @@ function fixture() {
 }
 
 describe('desktop session archive and delete undo', () => {
+  it('keeps task shortcut archives in project history through completion and undo', async () => {
+    const f = fixture();
+    await f.archiveDesktopSessions(f.lane, [f.sessions()[0]], { settle: true });
+    expect(f.visible()).toEqual(['a', 'b', 'c']);
+    expect(f.sessions()[0].settledAt).toBeGreaterThan(0);
+    f.toasts[0].options?.action?.onPress();
+    await vi.runAllTimersAsync();
+    expect(f.sessions()[0].settledAt).toBeUndefined();
+    expect(f.requests).toEqual(['POST /api/yuri/session-index/session/a/settle', 'DELETE /api/yuri/session-index/session/a/settle']);
+  });
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 

@@ -9,6 +9,7 @@ import { CanonicalEventBus, CanonicalEventBusLive } from '../../core/event-bus.t
 import { GatewayRouter } from '../../core/router.ts';
 import { SqliteManagerLive, openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { registerSessionIndexRoutes } from './session-index.ts';
+import { projectSessionWithMetadata } from './metadata-and-folders.ts';
 import {
   QUEUE_LIMITS, SessionUpstreamLive, SessionsDomainLive, createContentSearch, createConversations, createMessageQueueService,
   createSessionFolders, createSessionIndex, createSessionMetadata, createSessionTitles, createTranscriptCache, registerSessionRoutes, resolveTranscriptCacheDbPath,
@@ -49,6 +50,100 @@ const codeOf = (action: () => unknown): string | undefined => {
 };
 
 describe('session index', () => {
+  it('recovers scheduled forks from history and preserves them after completion, rename and restart', async () => {
+    const db = await memoryDb();
+    const source = { id: 'job', directory: '/repo', title: '[Scheduled] Review', time: { updated: 100 }, metadata: { yuri: { scheduledTask: { taskID: 't', runId: 'r' } } } };
+    const fork = { ...source, id: 'chat', title: '[Scheduled] Review (fork #1)', fork: { sessionID: source.id } };
+    const upstream = upstreamOf(() => Response.json({ data: [source, fork] }));
+    const options = { db, upstream, now: () => 200 };
+    const index = createSessionIndex(options);
+    db.prepare('INSERT INTO session_index_meta(key, value) VALUES (?, ?)').run(
+      `history_backfill:model_project_ref_v2:${index.runtimeKey()}`, JSON.stringify({ complete: true, cursor: null, cutoff: 0 }));
+    index.upsert({ id: 'recent', directory: '/other', time: { updated: 90_000 } });
+    index.enqueue([], { startup: true });
+    await index.whenIdle();
+    const repo = (owner: typeof index) => owner.snapshot().directories.find((d: Json) => d.directory === '/repo')?.sessions;
+    expect(repo(index)).toMatchObject([{ id: 'chat', fork: { sessionID: 'job' } }]);
+    index.setSettled('chat');
+    index.upsert({ ...fork, fork: undefined, time: { updated: 201 } });
+    index.rename('chat', '[Scheduled] Review (fork #2)', 201);
+    await index.ingestEvent({ id: 'e', seq: 1, instanceId: 'local', sessionId: 'chat', type: 'turn.completed', timestamp: 202, properties: {} });
+    await index.stop();
+    const restarted = createSessionIndex(options);
+    expect(repo(restarted)).toMatchObject([{ id: 'chat', time: { settled: 200 }, fork: { sessionID: 'job' } }]);
+    expect((await restarted.archivePage(null, true)).data.map(r => r.id)).toEqual(['chat']);
+    await restarted.stop();
+  });
+  it('applies a user message sharing an in-flight completion lookup', async () => {
+    const fetch = vi.fn(() => Response.json({ data: { id: 'job', directory: '/repo', time: { updated: 101 } } }));
+    const index = createSessionIndex({ db: await memoryDb(), upstream: upstreamOf(fetch), now: () => 100 });
+    index.setSettled('job');
+    await Promise.all([index.adopt('job'), index.adopt('job', 130)]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(index.findBySessionId('job')?.activityUpdatedAt).toBe(130);
+    expect(index.snapshot().directories[0].sessions[0].time.settled).toBeUndefined();
+    await index.stop();
+  });
+  it('keeps a scheduled task settled through completion, but reopens it on a new user message', async () => {
+    const task = { id: 'job', directory: '/repo', time: { updated: 101 }, metadata: { yuri: { scheduledTask: { taskID: 'task', visible: true } } } };
+    const index = createSessionIndex({ db: await memoryDb(), upstream: upstreamOf(() => Response.json({ data: task })), now: () => 100 });
+    const base = { seq: 1, id: 'event', instanceId: 'local', sessionId: task.id, properties: {} };
+    index.setSettled(task.id);
+    for (const type of ['session.execution.started', 'session.execution.succeeded', 'turn.completed']) {
+      await index.ingestEvent({ ...base, type, timestamp: 120 });
+      expect(index.snapshot().directories[0].sessions[0].time.settled).toBe(100);
+      expect(index.findBySessionId(task.id)?.activityUpdatedAt).toBe(120);
+    }
+    await index.ingestEvent({ ...base, type: 'message.updated', timestamp: 130, properties: { info: { role: 'user', time: { created: 130 } } } });
+    expect(index.snapshot().directories[0].sessions[0].time.settled).toBeUndefined();
+    await index.stop();
+  });
+  it('restores an evicted task without forging activity or losing its override on a failed read', async () => {
+    let fail = true;
+    const upstream = upstreamOf(() => fail ? new Response(null, { status: 503 }) : Response.json({ data: {
+      id: 'older', directory: '/repo', time: { updated: 2 }, metadata: { yuri: { scheduledTask: { taskID: 'job', visible: true } } },
+    } }));
+    const index = createSessionIndex({ db: await memoryDb(), upstream });
+    index.setSettled('older');
+    for (let i = 0; i < 21; i++) index.upsert({ id: `new-${i}`, directory: '/repo', time: { updated: 100 + i } });
+    const router = new GatewayRouter();
+    registerSessionIndexRoutes(router, index, upstream);
+    const restore = () => Effect.runPromise(router.handle(new Request('http://gateway/api/yuri/session-index/session/older/settle', { method: 'DELETE' })));
+    expect((await restore()).status).toBe(503);
+    fail = false;
+    expect((await restore()).status).toBe(204);
+    index.upsert({ id: 'latest', directory: '/repo', time: { updated: 200 } });
+    const row = index.snapshot().directories[0].sessions.find((s: Json) => s.id === 'older');
+    expect(row.time.updated).toBe(2);
+    expect(row.time.settled).toBeUndefined();
+    await index.stop();
+  });
+  it('finds Host archives and manually settled scheduled tasks beyond the directory head', async () => {
+    const scheduled = { yuri: { scheduledTask: { taskID: 'job', visible: true } } };
+    const upstream = upstreamOf(url => {
+      expect(url.searchParams.has('archived')).toBe(false);
+      if (url.searchParams.has('cursor')) return Response.json({ data: [], cursor: {} });
+      return Response.json({ data: [
+        { id: 'task', metadata: scheduled },
+        { id: 'host', metadata: { yuri: { ...scheduled.yuri, archive: { archivedAt: 42 } } } },
+        { id: 'native', time: { archived: 21 } },
+        { id: 'restored', time: { archived: 21 }, metadata: { yuri: { archive: { archivedAt: 0 } } } },
+        { id: 'hidden', metadata: { yuri: { scheduledTask: { taskID: 'job' } } } },
+        { id: 'child', parentID: 'host', time: { archived: 22 } },
+      ].map(row => ({ directory: '/repo', ...row })), cursor: { next: 'later' } });
+    });
+    const index = createSessionIndex({ db: await memoryDb(), upstream, now: () => 90,
+      projectSession: row => projectSessionWithMetadata(row, undefined) });
+    index.setSettled('task');
+    index.setSettled('hidden');
+    const router = new GatewayRouter();
+    registerSessionIndexRoutes(router, index, upstream);
+    const read = async () => (await Effect.runPromise(router.handle(new Request('http://gateway/api/yuri/session-index/archives?tasks=true')))).json();
+    expect((await read()).data).toMatchObject([{ id: 'task', time: { settled: 90 } }, { id: 'host', time: { archived: 42 } }, { id: 'native' }]);
+    index.clearSettled('task');
+    expect((await read()).data.map((r: Json) => r.id)).toEqual(['host', 'native']);
+    await index.stop();
+  });
   it('streams directory heads once with independent activity order, settlement and empty directories', async () => {
     const db = await memoryDb();
     const index = createSessionIndex({ db, upstream: upstreamOf(() => Response.json({})), now: () => 100 });
@@ -1111,7 +1206,7 @@ describe('session titles', () => {
   });
 
   it('refreshes a fork once on its first send', async () => {
-    const { session, titles, enqueue, refreshState } = await setup({ title: 'Parent (fork #1)', fork: { sessionID: 'ses_parent' } });
+    const { session, titles, enqueue, refreshState } = await setup({ title: 'Parent (fork #1)', fork: { sessionID: 'ses_parent' }, metadata: { yuri: { scheduledTask: { taskID: 't' } } } });
     const generator = vi.fn(async () => 'Parent (fork #1)');
     titles.setGenerator(generator);
     enqueue();

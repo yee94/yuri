@@ -25,7 +25,7 @@ export function searchSessionsFrom(payload: unknown): SearchSession[] {
   return data.flatMap(raw => {
     const row = record(raw), id = text(row.id), directory = text(record(row.location).directory) || text(row.directory);
     const metadata = record(row.metadata);
-    if (!isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata })) return [];
+    if (!isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata, fork: row.fork })) return [];
     if (!id || !directory) throw new Error('Invalid session search identity');
     const projectID = text(row.projectID).trim() || undefined;
     const worktree = readSessionWorktreeMetadata({ metadata });

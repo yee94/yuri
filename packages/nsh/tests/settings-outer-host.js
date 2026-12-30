@@ -79,7 +79,7 @@ export function createHost() {
     }
     const writeMethod = path === '/api/config/providers/model' || path === '/api/behavior/agents-md' || path === '/api/config/settings' || path === '/fixture/providers/preflight';
     if (method !== 'GET' && !(writeMethod && method === 'PUT')) throw new Error('Unexpected outer settings method');
-    if (path === '/api/session?limit=100&archived=true') return { status: 200, body: { data: archiveRestored ? [] : [archivedSession()] } };
+    if (path === '/api/yuri/session-index/archives?tasks=true') return { status: 200, body: { data: archiveRestored ? [] : [archivedSession()] } };
     if (path === '/api/session/archived-fixture?directory=%2Ffixture%2Fproject' && !archiveRestored) return { status: 200, body: archivedSession() };
     if (path === `/api/session/archived-fixture?directory=${encodeURIComponent(archiveDirectory)}` && archiveRestored) {
       if (failArchiveVerification) {

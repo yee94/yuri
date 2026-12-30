@@ -13,6 +13,7 @@ const t = (key: keyof typeof en) => en[key];
 describe('Native Settings field search (streamlined 3-group layout)', () => {
   it('indexes streamlined General, AI & Models, OpenCode, and About fields without ghost entries', () => {
     const ids = new Set(settingsSearchItems.map(item => item.id));
+    expect(searchSettingsFields('归档', t).some(item => item.page === 'archived-sessions')).toBe(true);
     // Core retained fields
     expect(ids.has('appearance.theme-mode')).toBe(true);
     expect(ids.has('appearance.light-theme')).toBe(true);

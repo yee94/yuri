@@ -1298,6 +1298,7 @@ export async function startGatewayServer(
         sess.location && typeof sess.location === 'object' ? (sess.location as Record<string, unknown>) : undefined;
       return {
         id: sessionId,
+        fork: sess.fork,
         parentID: typeof sess.parentID === 'string' ? sess.parentID : null,
         title: typeof sess.title === 'string' ? sess.title : undefined,
         metadata: sess.metadata && typeof sess.metadata === 'object' ? sess.metadata as Record<string, unknown> : undefined,

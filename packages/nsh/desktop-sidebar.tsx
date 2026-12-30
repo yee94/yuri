@@ -31,7 +31,7 @@ import {
   type ScopeLaneController,
 } from './kit';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
-import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionsFrom, text, unwrap, type ChatTarget, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
+import { id as randomId, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionArchiveTime, sessionsFrom, text, unwrap, type ChatTarget, type Message, type Project, type ProjectSortOrder, type RemoteProjectDraftTarget, type Row, type Session } from './model';
 import { mergeDirectoryPagedSessions } from './session-catalog';
 import { resolveActiveProjectsAttention } from './desktop-host-pool';
 import {
@@ -2045,9 +2045,8 @@ export function DesktopSidebar(props: {
     const visibleRaw = rawData.filter(item => {
       const row = record(item);
       if (text(row.parentID)) return false;
-      const archived = Number(record(row.time).archived);
-      if (Number.isFinite(archived) && archived > 0) return false;
-      return isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata: record(row.metadata) });
+      if (sessionArchiveTime(row)) return false;
+      return isVisibleGlobalSession({ title: text(row.title), parentID: text(row.parentID), metadata: record(row.metadata), fork: row.fork });
     });
     const parsed: Session[] = [];
     for (const item of visibleRaw) {
@@ -5421,7 +5420,7 @@ export function DesktopSidebar(props: {
       </List>
 
       {/* Settled Tasks Shelf pinned outside main list directly above SidebarFooter */}
-      <If when={desktopState.sidebarView() === 'tasks' && settledTaskSessions().length > 0}>
+      <If when={desktopState.sidebarView() === 'tasks'}>
         <View
           testID="desktop-sidebar-settled-shelf"
           style={{ flexShrink: 0, paddingHorizontal: 10, paddingTop: 4, paddingBottom: 2 }}
@@ -5442,6 +5441,7 @@ export function DesktopSidebar(props: {
             }}
             hoverStyle={{ backgroundColor: p().hover }}
             onPress={() => {
+              if (!settledTaskSessions().length) return desktopOpenSettings({ page: 'archived-sessions' });
               desktopConfigureDisclosureLayout(200);
               desktopState.settledShelfOpen.set(!desktopState.settledShelfOpen());
             }}
@@ -5484,10 +5484,10 @@ export function DesktopSidebar(props: {
                 color: p().dark ? 'rgba(237, 237, 237, 0.50)' : 'rgba(33, 33, 33, 0.52)',
               }}
             >
-              {String(settledTaskSessions().length)}
+              {settledTaskSessions().length ? String(settledTaskSessions().length) : ''}
             </Text>
           </Button>
-          <If when={desktopState.settledShelfOpen()}>
+          <If when={desktopState.settledShelfOpen() && settledTaskSessions().length > 0}>
             <List
               testID="desktop-sidebar-settled-list"
               ref={node => {
@@ -5534,6 +5534,10 @@ export function DesktopSidebar(props: {
                 );
               }}
             </List>
+            <Button testID="desktop-sidebar-all-archives" onPress={() => desktopOpenSettings({ page: 'archived-sessions' })}
+              style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8 }} hoverStyle={{ backgroundColor: p().hover }}>
+              <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('settings.yuri.archivedSessions.actions.view')}</Text>
+            </Button>
           </If>
         </View>
       </If>

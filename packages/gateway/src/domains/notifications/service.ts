@@ -12,7 +12,7 @@ import { AuthSecurityService, type AuthSecurity } from '../auth/service.ts';
 import { isSyncReplica } from '../realtime/projection.ts';
 import { createPushRelaySignerLoader } from '../relay/identity.ts';
 import { DEFAULT_RELAY_URL } from '../relay/service.ts';
-import { isVisibleSession } from '../sessions/session-index.ts';
+import { forkSourceID, isVisibleSession } from '../sessions/session-index.ts';
 import { createFamilyCompletionGate } from './family-gate.ts';
 import { createHostLiveActivity } from './live-activity.ts';
 import { createNativeNotificationStream, type NotificationPayload } from './native-stream.ts';
@@ -42,6 +42,7 @@ const RESOLVED_REQUEST_TYPES = new Set([
 ]);
 
 export interface SessionMeta {
+  readonly fork?: unknown;
   readonly parentID?: string | null;
   readonly directory?: string;
   readonly title?: string;
@@ -68,6 +69,7 @@ type Body = Record<string, unknown>;
 const bag = (value: unknown): Body => (value && typeof value === 'object' ? (value as Body) : {});
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
 function scheduledTaskKey(session: SessionMeta): string | undefined {
+  if (forkSourceID(session)) return undefined;
   const task = bag(bag(session.metadata?.yuri).scheduledTask);
   if (str(task.taskID)) return task.visible === true ? undefined : JSON.stringify([str(task.projectId), task.taskID]);
   return session.title?.startsWith('[Scheduled] ') ? 'legacy' : undefined;
@@ -359,7 +361,7 @@ const makeNotifications = (
     const liveDescribed = new Map<string, object>();
     const liveMeta = (session: SessionMeta) => ({
       title: session.title,
-      visible: !session.parentID && isVisibleSession({ title: session.title, metadata: session.metadata }),
+      visible: !session.parentID && isVisibleSession(session),
     });
     const describeLiveSession = (id: string) => {
       if (liveDescribed.has(id)) return;
@@ -479,6 +481,7 @@ const makeNotifications = (
         const info = bag(event.properties.info);
         const previous = meta.get(id);
         const next: SessionMeta = {
+          fork: info.fork ?? previous?.fork,
           parentID: str(info.parentID) || previous?.parentID || null,
           directory: str(info.directory) || event.directory || previous?.directory,
           title: str(info.title) || previous?.title,

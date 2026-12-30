@@ -12,7 +12,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { androidFlatSurface } from './glass-surface';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
-import { errMsg, activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
+import { errMsg, activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, sessionActivityAt, sessionArchiveTime, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
 import { app, captureHostRequest, createSession, epoch, invalidateSessionHistoryValidation, prefetchSessionHistory, sessionIndexSnapshot, sessionWork } from './state';
 import { createReadSWR } from './read-swr';
@@ -47,7 +47,7 @@ import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import { orderPinnedSessions, orderScopedSessions, orderTaskSessions, PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
-import { createSettingsArchiveRestore } from './settings-protocol';
+import { createSettingsArchiveRestore, readArchivePage } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { ProjectsPagination, ProjectsPinnedSubtitle, ProjectsRenameSheet, ProjectsRowMenu, ProjectsSidebarRenameInput, ProjectsSidebarTrailingStatus, ProjectsSidebarUnreadDot, ProjectsTasksEmpty, projectsSidebarRowInset, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
@@ -143,9 +143,10 @@ function treeOrderFrom(value: unknown, directory: string): WorktreeOrder {
 function sessionFrom(value: unknown, directory = ''): ProjectSession {
   const r = record(value), time = record(r.time), path = text(record(r.location).directory) || text(r.directory) || directory;
   if (!text(r.id) || !path) throw new Error('Invalid session identity');
+  const archivedAt = sessionArchiveTime(r);
   return {
-    id: text(r.id), title: text(r.title), directory: path, updated: Number(time.updated) || Number(time.created) || 0, parentID: text(r.parentID) || undefined, pinned: !!time.pinned, archived: Number(time.archived) > 0,
-    ...(text(r.projectID) ? { projectID: text(r.projectID) } : {}), ...(r.metadata ? { metadata: record(r.metadata) } : {}), ...(Number(time.archived) > 0 ? { archivedAt: Number(time.archived) } : {}),
+    id: text(r.id), title: text(r.title), directory: path, updated: Number(time.updated) || Number(time.created) || 0, parentID: text(r.parentID) || undefined, pinned: !!time.pinned, archived: archivedAt > 0,
+    ...(text(r.projectID) ? { projectID: text(r.projectID) } : {}), ...(r.metadata ? { metadata: record(r.metadata) } : {}), ...(archivedAt ? { archivedAt } : {}),
     ...(typeof time.settled === 'number' && Number.isFinite(time.settled) && time.settled > 0 ? { settledAt: time.settled } : {}),
     created: Number(time.created) || 0, changes: formatSessionChangeCounts(readSessionChangeSummary(r)) ?? undefined,
     activity: Number(record(record(record(r.metadata).yuri).titleRefresh).activityUpdatedAt) || Number(time.updated) || Number(time.created) || 0,
@@ -163,7 +164,7 @@ export function orderedProjectSessions(rows: ProjectSession[], scope: string, sn
 }
 const visibleSession = (value: unknown) => {
   const r = record(value);
-  return isVisibleGlobalSession({ title: text(r.title), parentID: text(r.parentID), metadata: record(r.metadata) });
+  return isVisibleGlobalSession({ title: text(r.title), parentID: text(r.parentID), metadata: record(r.metadata), fork: r.fork });
 };
 export function projectsSessionPage(payload: unknown, directory = ''): Page {
   const v = record(payload); if (!Array.isArray(v.data)) throw new Error('Invalid session page');
@@ -1254,9 +1255,9 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
 
   async function restoreArchive(row: ProjectSession) {
     const op = archiveLane.lane(), key = taskArchiveKey(row);
-    if (!op?.current() || st.archiveBusy() || st.restoring() || !row.archived || !st.archives()?.sessions.some(s => s.id === row.id && s.directory === row.directory)) return;
+    if (!op?.current() || st.archiveBusy() || st.restoring() || !(row.archived || row.settledAt) || !st.archives()?.sessions.some(s => s.id === row.id && s.directory === row.directory)) return;
     setSt({ restoring: key, retryRestore: new Set([...st.retryRestore(), key]) });
-    try { await restoreArchived(row); const page = st.archives(); if (!op.current() || !page) return; const nextRetry = new Set(st.retryRestore()); nextRetry.delete(key); setSt({ archives: { ...page, sessions: page.sessions.filter(s => s.id !== row.id || s.directory !== row.directory) }, retryRestore: nextRetry }); }
+    try { await restoreArchived(row, !row.archived); const page = st.archives(); if (!op.current() || !page) return; const nextRetry = new Set(st.retryRestore()); nextRetry.delete(key); setSt({ archives: { ...page, sessions: page.sessions.filter(s => s.id !== row.id || s.directory !== row.directory) }, retryRestore: nextRetry }); }
     catch {} finally { if (op.current()) setSt('restoring', null); }
   }
   async function loadArchive(reset: boolean) {
@@ -1264,8 +1265,8 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const cursor = reset ? null : st.archives()?.cursor; if (!reset && !cursor) return;
     setSt('archiveBusy', true);
     try {
-      const page = projectsSessionPage(await op.request(`/api/session?limit=${taskPageSize}&archived=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)); if (!op.current()) return;
-      if (page.sessions.some(r => !r.archived) || (cursor && page.cursor === cursor)) throw new Error('Invalid archived session page');
+      const page = projectsSessionPage(await readArchivePage(op.request, cursor ?? null, true)); if (!op.current()) return;
+      if (page.sessions.some(r => !r.archived && !r.settledAt) || (cursor && page.cursor === cursor)) throw new Error('Invalid archived session page');
       const prior = st.archives()?.sessions ?? [], retained = reset ? prior.filter(r => st.retryRestore().has(taskArchiveKey(r))) : prior;
       setSt({ archives: { sessions: merge(retained, page.sessions), cursor: page.cursor }, archiveFailure: null, ...(reset ? {} : { archiveLimit: st.archiveLimit() + taskPageSize }) });
     } catch { if (op.current()) setSt('archiveFailure', reset ? 'refresh' : 'more'); } finally { if (op.current()) setSt('archiveBusy', false); }
@@ -1292,7 +1293,13 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const orderedActive = filter === 'active'
       ? orderedProjectSessions(activeNatural, TASK_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet], controller.taskActivity)
       : activeNatural;
-    return filter === 'archived' ? merge(settled, st.archives()?.sessions ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
+    const history = filter === 'archived' ? st.archives()?.sessions.filter(row => {
+      if (row.archived) return true;
+      if (b[row.directory]?.indexed?.has(row.id) || pinnedSet.has(row.id) || liveSet.has(row.id)) return false;
+      const blocking = readProjectsBlocking(blkMap, row.directory, row.id);
+      return !blocking.hasPendingQuestion && !blocking.hasPendingPermission;
+    }) : undefined;
+    return filter === 'archived' ? merge(settled, history ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
       : [...orderedProjectSessions(pinnedRows, PINNED_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet]), ...orderedActive];
   });
   const remotePage = computed(() => props.active && props.remote?.entries().find(e => { const s = props.remote!.state(e.key); return s.online && !s.loading && s.hasMore; }));
@@ -1350,7 +1357,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const actions: TaskRailAction[] = [], pending = controller.pending(), running = live().has(row.id), pinned = pins().has(row.id), unread = isUnread(row);
     if (!row.parentID && !running) actions.push({ id: 'read', icon: unread ? 'mail-open' : 'mail', label: unread ? 'sessions.sidebar.session.swipe.markRead' : 'sessions.sidebar.session.swipe.markUnread', accessibilityLabel: unread ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread' });
     if (!isArchived()) actions.push({ id: 'pin', icon: pinned ? 'unpin' : 'pushpin', label: pinned ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin', disabled: pending.includes(row.id) });
-    if (row.archived) {
+    if (row.archived || (isArchived() && row.settledAt && !controller.buckets()[row.directory]?.indexed?.has(row.id))) {
       const retry = st.retryRestore().has(taskArchiveKey(row));
       actions.push({ id: 'restore', icon: retry ? 'refresh' : 'undo-2', label: retry ? 'layout.browserProvider.retry' : 'sessions.sidebar.session.menu.unsettle', disabled: !archiveLane.current() || st.archiveBusy() || !!st.restoring(), fullSwipe: !retry });
     } else if (controller.taskSettleSupported() && controller.buckets()[row.directory]?.indexed?.has(row.id)) {

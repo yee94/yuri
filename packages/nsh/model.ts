@@ -14,7 +14,7 @@ export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().t
 
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay' | 'ssh'; sshHostId?: string; authorizationID?: string; transportID?: string };
 export type Project = { id: string; name: string; path: string; paths?: string[]; label?: string; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
-export type Session = { id: string; title: string; directory: string; updated: number; created?: number; settledAt?: number; archivedAt?: number; parentID?: string; projectID?: string; model?: { providerID: string; id: string; variant?: string }; metadata?: Row };
+export type Session = { id: string; title: string; directory: string; updated: number; created?: number; settledAt?: number; archivedAt?: number; parentID?: string; fork?: Row; projectID?: string; model?: { providerID: string; id: string; variant?: string }; metadata?: Row };
 /** A remote project a new session drafts into; kept here so pure model consumers never load the remote catalog's runtime graph. */
 export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string; hubProjectId?: string }>;
 export type ChatTarget = { id: string; title: string; directory: string } & ({ kind: 'session'; remote?: RemoteRuntimeTarget; remoteProject?: RemoteProjectDraftTarget } | { kind: 'assistant'; remote?: never; remoteProject?: never });
@@ -146,6 +146,13 @@ export function sessionActivityAt(session: Pick<Session, 'updated' | 'created' |
   return 0;
 }
 
+/** A Host stamp of zero explicitly restores a session archived upstream. */
+export function sessionArchiveTime(session: Row): number {
+  const stamp = record(record(record(session.metadata).yuri).archive).archivedAt;
+  const value = typeof stamp === 'number' ? stamp : record(session.time).archived;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 export function sessionsFrom(snapshot: unknown): Session[] {
   const v = record(snapshot);
   if (v.available !== true || !Array.isArray(v.directories)) throw new Error('Session index unavailable');
@@ -153,7 +160,7 @@ export function sessionsFrom(snapshot: unknown): Session[] {
     const time = record(s.time);
     const created = typeof time.created === 'number' && Number.isFinite(time.created) && time.created > 0 ? time.created : undefined;
     const settledAt = typeof time.settled === 'number' && Number.isFinite(time.settled) && time.settled > 0 ? time.settled : undefined;
-    const archivedAt = typeof time.archived === 'number' && Number.isFinite(time.archived) && time.archived > 0 ? time.archived : undefined;
+    const archivedAt = sessionArchiveTime(s) || undefined;
     const rawModel = record(s.model);
     const modelProviderID = text(rawModel.providerID).trim();
     const modelID = (text(rawModel.id) || text(rawModel.modelID)).trim();
@@ -166,6 +173,7 @@ export function sessionsFrom(snapshot: unknown): Session[] {
       ...(created !== undefined ? { created } : {}),
       ...(settledAt !== undefined ? { settledAt } : {}),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
+      ...(s.fork ? { fork: record(s.fork) } : {}),
       parentID: text(s.parentID) || undefined, ...(text(s.projectID) ? { projectID: text(s.projectID) } : {}), ...(model ? { model } : {}), ...(s.metadata ? { metadata: record(s.metadata) } : {}),
     };
   })).filter(s => !s.parentID).sort((a, b) => b.updated - a.updated);

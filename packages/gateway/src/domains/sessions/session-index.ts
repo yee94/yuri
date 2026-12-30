@@ -23,18 +23,23 @@ const timestamp = (value: unknown): number => (typeof value === 'number' && Numb
 const bounded = (value: unknown, max = 512): string | null =>
   typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
 
+/** Forks copy the source title and metadata, but are independent of its scheduled run. */
+export const forkSourceID = (session: { fork?: unknown }): string | null =>
+  isPlainObject(session.fork) ? bounded(session.fork.sessionID) : null;
+
 /** Same visibility contract as the sidebar: subagent workers, hidden scheduled/trigger/script, assistant and LLM helpers stay out. */
 export const isVisibleSession = (session: Json | null | undefined): boolean => {
   if (!session) return false;
   if (session.title === 'smartfetch-secondary') return false;
-  if (typeof session.title === 'string' && BACKGROUND_TITLE.test(session.title)) return false;
+  if (typeof session.title === 'string' && BACKGROUND_TITLE.test(session.title)
+    && !(session.title.startsWith('[Scheduled]') && forkSourceID(session))) return false;
   const yuri = session.metadata?.yuri;
   if (!isPlainObject(yuri)) return true;
   if (yuri.worker?.parentSessionID) return false;
   if (yuri.script?.visible === false) return false;
   if (yuri.smallModel?.purpose || yuri.llm?.purpose) return false;
   if (yuri.assistant?.assistantID && yuri.assigned?.from !== 'contact' && yuri.assistantTrigger?.visible !== true) return false;
-  if (yuri.scheduledTask?.taskID && yuri.scheduledTask?.visible !== true) return false;
+  if (yuri.scheduledTask?.taskID && yuri.scheduledTask?.visible !== true && !forkSourceID(session)) return false;
   return true;
 };
 
@@ -82,6 +87,7 @@ interface SummaryRow {
   status: string | null;
   status_changed_at: number;
   parent_id: string | null;
+  fork_session_id: string | null;
   has_children: number;
   assistant_id: string | null;
   assistant_name: string | null;
@@ -94,7 +100,7 @@ interface SummaryRow {
 const COLUMNS: Array<keyof SummaryRow> = [
   'session_id', 'directory', 'title', 'created_at', 'updated_at', 'activity_updated_at', 'archived_at', 'status',
   'status_changed_at', 'parent_id', 'has_children', 'assistant_id', 'assistant_name', 'model_json', 'worktree_json',
-  'workspace_id', 'project_id',
+  'workspace_id', 'project_id', 'fork_session_id',
 ];
 
 export interface SessionIndexOptions {
@@ -150,6 +156,7 @@ const initializeSchema = (db: SqliteDb) => {
   };
   db.transaction(() => {
     addColumns('session_summary', [
+      ['fork_session_id', 'TEXT'],
       ['pinned_at', 'INTEGER'], ['model_json', 'TEXT'], ['model_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
       ['model_sequence', 'INTEGER'], ['worktree_json', 'TEXT'], ['workspace_id', 'TEXT'], ['project_id', 'TEXT'],
     ]);
@@ -253,6 +260,8 @@ export const createSessionIndex = ({
     const res = db.prepare(
       `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ?
          AND session_id NOT IN (SELECT session_id FROM session_pin WHERE runtime_key = ?)
+         AND NOT EXISTS (SELECT 1 FROM session_settle t WHERE t.runtime_key = session_summary.runtime_key
+           AND t.session_id = session_summary.session_id AND t.override = 'active')
          AND session_id IN (
            SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ?
              AND session_id NOT IN (SELECT session_id FROM session_pin WHERE runtime_key = ?)
@@ -322,6 +331,7 @@ export const createSessionIndex = ({
       status: null,
       status_changed_at: 0,
       parent_id: bounded(session.parentID),
+      fork_session_id: forkSourceID(session),
       has_children: session.hasChildren ? 1 : 0,
       assistant_id: bounded(assistant?.assistantID),
       assistant_name: bounded(assistant?.name),
@@ -343,6 +353,7 @@ export const createSessionIndex = ({
     worktree_json: row.worktree_json ?? (row.directory === previous.directory ? previous.worktree_json : null),
     workspace_id: row.workspace_id ?? previous.workspace_id,
     project_id: row.project_id ?? previous.project_id,
+    fork_session_id: row.fork_session_id ?? previous.fork_session_id,
   } : row;
 
   const findRow = (sessionID: string) => db.prepare(
@@ -362,6 +373,11 @@ export const createSessionIndex = ({
   };
 
   const upsert = (session: Json): boolean => {
+    if (session?.fork === undefined && typeof session?.id === 'string'
+      && (session.metadata?.yuri?.scheduledTask?.taskID || (typeof session.title === 'string' && session.title.startsWith('[Scheduled]')))) {
+      const source = findRow(session.id)?.fork_session_id;
+      if (source) session = { ...session, fork: { sessionID: source } };
+    }
     if (!isVisibleSession(session) || session.time?.archived) return typeof session?.id === 'string' && remove(session.id);
     const row = toRow(session);
     if (!row) return false;
@@ -421,15 +437,18 @@ export const createSessionIndex = ({
     return true;
   };
 
+  const touchActivity = (sessionID: string, at: number, key = runtimeKey()): boolean =>
+    db.prepare(
+      'UPDATE session_summary SET activity_updated_at = ? WHERE runtime_key = ? AND session_id = ? AND activity_updated_at < ?',
+    ).run(at, key, sessionID, at).changes > 0;
+
   /** A newer user activity advances ordering and lifts an older settle override. */
   const touchUserActivity = (sessionID: string, at: number): boolean => {
     const key = runtimeKey();
-    const touched = db.prepare(
-      'UPDATE session_summary SET activity_updated_at = ? WHERE runtime_key = ? AND session_id = ? AND activity_updated_at < ?',
-    ).run(at, key, sessionID, at).changes;
+    const touched = touchActivity(sessionID, at, key);
     const expired = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ? AND settled_at < ?')
       .run(key, sessionID, at).changes;
-    return touched + expired > 0;
+    return touched || expired > 0;
   };
 
   const toSession = (row: SummaryRow): Json => {
@@ -453,6 +472,7 @@ export const createSessionIndex = ({
         },
       },
       ...(row.parent_id ? { parentID: row.parent_id } : {}),
+      ...(row.fork_session_id ? { fork: { sessionID: row.fork_session_id } } : {}),
       ...(row.has_children ? { hasChildren: true } : {}),
     };
   };
@@ -540,6 +560,34 @@ export const createSessionIndex = ({
     return { data: payload.data, next: typeof next === 'string' && next ? next : null };
   };
 
+  // OpenCode's archived filter runs before Host metadata is applied. Read root pages
+  // without that filter, including sessions evicted from the directory head.
+  const archivePage = async (cursor: string | null, includeTasks: boolean, directory?: string) => {
+    const key = runtimeKey();
+    const page = await listPage({ parentID: 'null', limit: '500', order: 'desc',
+      ...(directory ? { directory } : {}), ...(cursor ? { cursor } : {}) });
+    if (cursor && page.next === cursor) throw new Error('Repeated archive cursor');
+    const sessions = await projectMany(page.data);
+    if (key !== runtimeKey() || stopped) throw new Error('Runtime changed');
+    const settled = new Map<string, number>();
+    if (includeTasks) {
+      const rows = db.prepare(`SELECT session_id, settled_at FROM session_settle
+        WHERE runtime_key = ? AND override = 'settled' AND session_id IN (SELECT value FROM json_each(?))`)
+        .iterate<{ session_id: string; settled_at: number }>(key, JSON.stringify(sessions.map(s => s.id)));
+      for (const row of rows) settled.set(row.session_id, row.settled_at);
+    }
+    const data: Json[] = [];
+    for (const session of sessions) {
+      const archived = timestamp(session.time?.archived);
+      const task = settled.get(session.id);
+      if (!(archived > 0 || task) || session.parentID || !isVisibleSession(session)) continue;
+      const path = session.location?.directory ?? session.directory;
+      if (!path || isAssistantWorkspace(path) || (directory && path !== directory)) continue;
+      data.push({ ...session, time: archived > 0 ? session.time : { ...session.time, settled: task } });
+    }
+    return { data, cursor: { next: page.data.length ? page.next : null } };
+  };
+
   /** Replaces a directory only on proof of completeness; otherwise the previous snapshot stays, marked partial. */
   const refreshDirectory = async (directory: string): Promise<'completed' | 'discarded'> => {
     const key = runtimeKey();
@@ -590,10 +638,11 @@ export const createSessionIndex = ({
 
   const reconcileDirectoryRows = (key: string, directory: string, rows: SummaryRow[], hasMore: boolean, nextCursor: string | null = null) => {
     const previous = new Map(rowsFor(key, directory).map((row) => [row.session_id, row]));
-    const pinnedIds = hasMore
+    const retainedIds = hasMore
       ? new Set(
-          db.prepare('SELECT session_id FROM session_pin WHERE runtime_key = ?')
-            .all<{ session_id: string }>(key)
+          db.prepare(`SELECT session_id FROM session_pin WHERE runtime_key = ?
+            UNION ALL SELECT session_id FROM session_settle WHERE runtime_key = ? AND override = 'active'`)
+            .all<{ session_id: string }>(key, key)
             .map((entry) => entry.session_id),
         )
       : null;
@@ -615,9 +664,9 @@ export const createSessionIndex = ({
       insertRow(key, mergeRow(row, existing));
       insertedIds.add(row.session_id);
     }
-    if (pinnedIds && pinnedIds.size > 0) {
+    if (retainedIds && retainedIds.size > 0) {
       for (const [sessionId, prevRow] of previous) {
-        if (!insertedIds.has(sessionId) && pinnedIds.has(sessionId)) {
+        if (!insertedIds.has(sessionId) && retainedIds.has(sessionId)) {
           insertRow(key, prevRow);
         }
       }
@@ -655,7 +704,8 @@ export const createSessionIndex = ({
   /** One bounded 30-day pass; each page and its cursor commit together so failures resume. */
   const backfill = async () => {
     const key = runtimeKey();
-    const metaKey = `history_backfill:model_project_ref_v2:${key}`;
+    // Revisit recent history once so previously filtered scheduled forks are recovered.
+    const metaKey = `history_backfill:fork_source_v3:${key}`;
     const stored = db.prepare('SELECT value FROM session_index_meta WHERE key = ?').get<{ value: string }>(metaKey);
     const progress: { cutoff: number; cursor: string | null; complete: boolean } = stored
       ? JSON.parse(stored.value)
@@ -794,7 +844,11 @@ export const createSessionIndex = ({
   /** Brings a session the index does not hold back in (outside the newest-20 window, or resumed from history). */
   const adopt = (sessionID: string, activityAt?: number): Promise<boolean> => {
     const running = adopting.get(sessionID);
-    if (running) return running;
+    if (running) {
+      if (activityAt === undefined || !Number.isFinite(activityAt) || activityAt <= 0) return running;
+      const key = runtimeKey();
+      return running.then(adopted => key === runtimeKey() && (touchUserActivity(sessionID, activityAt) || adopted));
+    }
     const work = (async () => {
       const explicitActivity = typeof activityAt === 'number' && Number.isFinite(activityAt) && activityAt > 0
         ? Math.trunc(activityAt)
@@ -822,10 +876,31 @@ export const createSessionIndex = ({
     return work;
   };
 
+  // An explicitly restored task can be older than the bounded directory head.
+  // Retrieve it before changing the override so a failed read leaves it recoverable.
+  const restoreTask = async (sessionID: string) => {
+    const key = runtimeKey();
+    if (findRow(sessionID)) return writeSettle(sessionID, 'active');
+    const url = new URL(`/api/session/${encodeURIComponent(sessionID)}`, upstream.apiBaseUrl() ?? 'http://opencode.internal');
+    const response = await upstream.fetch(url, { signal: AbortSignal.timeout(6_000) });
+    if (response.status === 404) return false;
+    if (!response.ok) throw new Error('Session read failed');
+    const payload = await response.json() as Json;
+    const session = await projectSession(payload.data ?? payload);
+    if (stopped || runtimeKey() !== key) throw new Error('Runtime changed');
+    if (session.id !== sessionID || session.parentID || session.time?.archived || !toRow(session)) return false;
+    return db.transaction(() => {
+      writeSettle(sessionID, 'active');
+      if (!findRow(sessionID)) upsert(session);
+      if (!findRow(sessionID)) throw new Error('Task unavailable');
+      return true;
+    });
+  };
+
   const rename = (sessionID: string, title: string, at: number): boolean => {
     const row = findRow(sessionID);
     if (!row || row.updated_at > at) return false;
-    if (!isVisibleSession({ title })) return remove(sessionID);
+    if (!isVisibleSession({ title, fork: { sessionID: row.fork_session_id } })) return remove(sessionID);
     return db.prepare('UPDATE session_summary SET title = ?, updated_at = ? WHERE runtime_key = ? AND session_id = ? AND title != ?')
       .run(title, at, runtimeKey(), sessionID, title).changes > 0;
   };
@@ -878,6 +953,12 @@ export const createSessionIndex = ({
       .run(status, at, runtimeKey(), sessionID, at, status).changes > 0;
   };
 
+  // Runtime activity changes ordering, but does not imply another user turn.
+  const executionActivity = async (id: string, at: number) => {
+    const adopted = !findRow(id) && await adopt(id).catch(() => false);
+    return touchActivity(id, at) || adopted;
+  };
+
   /** Applies canonical runtime events; unknown sessions are never fabricated from partial payloads. */
   const ingestEvent = async (event: CanonicalEvent): Promise<void> => {
     const type = event.type.replace(/\.\d+$/, '');
@@ -902,7 +983,7 @@ export const createSessionIndex = ({
       if (info?.id) changed = upsert(await projectSession(info));
       else if (type === 'session.created' || !findRow(sessionID)) {
         const at = timestamp(properties.created) || timestamp(event.timestamp) || now();
-        changed = await adopt(sessionID, at).catch(() => false);
+        changed = await adopt(sessionID, type === 'session.created' ? at : undefined).catch(() => false);
       }
     } else if (type === 'session.forked') {
       const at = timestamp(properties.created) || timestamp(event.timestamp) || now();
@@ -912,23 +993,19 @@ export const createSessionIndex = ({
     else if (type === 'session.status') changed = updateStatus(sessionID, properties.status?.type ?? properties.status, event.timestamp);
     else if (type === 'session.execution.started') {
       const statusChanged = updateStatus(sessionID, 'busy', event.timestamp);
-      const activityChanged = findRow(sessionID) ? touchUserActivity(sessionID, event.timestamp) : await adopt(sessionID, event.timestamp).catch(() => false);
+      const activityChanged = await executionActivity(sessionID, event.timestamp);
       changed = statusChanged || activityChanged;
     } else if (type === 'session.retry.scheduled') changed = updateStatus(sessionID, 'retry', event.timestamp);
     else if (type === 'session.execution.succeeded') {
       const idleChanged = updateStatus(sessionID, 'idle', event.timestamp);
-      const activityChanged = findRow(sessionID)
-        ? touchUserActivity(sessionID, event.timestamp)
-        : await adopt(sessionID, event.timestamp).catch(() => false);
+      const activityChanged = await executionActivity(sessionID, event.timestamp);
       changed = idleChanged || activityChanged;
     } else if (type === 'session.execution.failed' || type === 'session.idle' || type === 'session.error') {
       changed = updateStatus(sessionID, 'idle', event.timestamp);
     } else if (type === 'session.execution.interrupted') {
       changed = updateStatus(sessionID, properties.reason === 'shutdown' ? 'busy' : 'idle', event.timestamp);
     } else if (type === 'turn.completed') {
-      changed = findRow(sessionID)
-        ? touchUserActivity(sessionID, event.timestamp)
-        : await adopt(sessionID, event.timestamp).catch(() => false);
+      changed = await executionActivity(sessionID, event.timestamp);
     } else if (type === 'session.inbox.enqueued') {
       const item = isPlainObject(properties.item) ? properties.item : undefined;
       if (!item || item.type === 'user' || item.role === 'user') {
@@ -950,6 +1027,7 @@ export const createSessionIndex = ({
   return {
     runtimeKey,
     currentRevision: () => revision,
+    archivePage,
     snapshot,
     upsert,
     remove,
@@ -977,6 +1055,7 @@ export const createSessionIndex = ({
     isPinned,
     setSettled: (sessionID: string, options: { unpin?: boolean } = {}) => writeSettle(sessionID, 'settled', options.unpin),
     clearSettled: (sessionID: string) => writeSettle(sessionID, 'active'),
+    restoreTask,
     touchUserActivity,
     updateStatus,
     rename,
@@ -1217,6 +1296,13 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     });
   };
 
+  router.get(`${base}/archives`, route(async ({ query }) => {
+    try {
+      return json(await index.archivePage(query.get('cursor'), query.get('tasks') === 'true', query.get('directory') || undefined));
+    } catch {
+      return unavailable();
+    }
+  }));
   router.get(base, route(async (ctx) => {
     const runtime = index.runtimeKey();
     const rev = index.currentRevision();
@@ -1315,5 +1401,13 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
   }));
   mutate('delete', 'pin', (id) => index.clearPinned(id));
   mutate('post', 'settle', (id, query) => index.setSettled(id, { unpin: query.get('unpin') === 'true' }));
-  mutate('delete', 'settle', (id) => index.clearSettled(id));
+  router.delete(`${base}/session/:id/settle`, route(async ({ params }) => {
+    try {
+      if (!await index.restoreTask(params.id!)) return notFound(params.id!);
+      index.publishChange();
+      return noContent();
+    } catch {
+      return unavailable();
+    }
+  }));
 };

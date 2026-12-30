@@ -8,6 +8,12 @@ const commands: ProjectSearchCommand[] = Array.from({ length: 10 }, (_, index) =
 const projects = Array.from({ length: 10 }, (_, index) => ({ id: `p${index}`, name: `needle ${index}`, path: `/project/${index}` }));
 
 describe('native search matches Web grouping contracts', () => {
+  it('shows real scheduled forks and keeps the source, lookalikes and workers hidden', () => {
+    const root = { ...session('source'), title: '[Scheduled] Review (fork #1)', metadata: { yuri: { scheduledTask: { taskID: 'job' } } } };
+    const fork = { ...root, id: 'fork', fork: { sessionID: root.id } };
+    expect(searchSessionsFrom({ data: [root, fork, { ...fork, id: 'child', parentID: 'fork' },
+      { ...fork, id: 'renamed', title: 'Discuss review' }, { ...fork, id: 'worker', metadata: { yuri: { worker: { parentSessionID: 'fork' } } } }] }).map(s => s.id)).toEqual(['fork', 'renamed']);
+  });
   it('merges title/body hits once per session, retaining title order and the newest exact message with deterministic ties', () => {
     const sessions = [session('s2'), session('s1'), session('s2')];
     const messages = [hit('s1', 'm1', 10), hit('s3', 'm3', 5), hit('s1', 'm2', 10), hit('s1', 'old', 9), hit('s3', 'm4', 6)];

@@ -376,7 +376,7 @@ function DesktopSettingsWindowBody(props: {
   function handleBack() {
     const r = activeRoute();
     if (r.entity || r.create) {
-      desktopState.settingsRoute.set({ page: r.page, directory: r.directory });
+      desktopState.settingsRoute.set({ page: r.page, directory: r.directory, ...(r.page === 'archived-sessions' ? { target: 'archive-project' } : {}) });
       return;
     }
     desktopState.settingsOpen.set(false);

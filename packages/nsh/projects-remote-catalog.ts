@@ -5,7 +5,8 @@ import { readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { ProjectSortOrder } from '../ui/src/lib/projectOrder';
-import { nameOf, record, text, type RemoteProjectDraftTarget, type Row } from './model';
+import { nameOf, record, sessionArchiveTime, text, type RemoteProjectDraftTarget, type Row } from './model';
+import { readArchivePage } from './settings-protocol';
 import { createReadSWR } from './read-swr';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { mergeSearchConversations, searchMessagesFrom, type SearchMessage, type SearchSession } from './projects-search-core';
@@ -89,8 +90,9 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
     const r = record(input), time = record(r.time), yuri = record(record(r.metadata).yuri), id = text(r.id), title = text(r.title), path = text(record(r.location).directory) || text(r.directory) || directory;
     if (!id) throw new Error('Invalid remote session identity');
     const rawMetadata = r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata) ? (r.metadata as Row) : undefined;
-    if (!path || text(r.parentID).trim() !== parentId || (Number(time.archived) > 0) !== archived
-      || !isVisibleGlobalSession({ title, metadata: rawMetadata }, { includeChildren: true })) return [];
+    const archivedAt = sessionArchiveTime(r);
+    if (!path || text(r.parentID).trim() !== parentId || (archivedAt > 0) !== archived
+      || !isVisibleGlobalSession({ title, metadata: rawMetadata, fork: r.fork }, { includeChildren: true })) return [];
     const updated = Number(time.updated) || Number(time.created) || 0;
     const rawModel = record(r.model);
     const modelProviderID = text(rawModel.providerID).trim();
@@ -101,7 +103,7 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
       : undefined;
     const rawBranch = (text(record(yuri.worktree).branch) || text(yuri.branch) || text(record(r.metadata).branch)).trim();
     const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch : undefined;
-    return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt: Number(time.archived) || 0, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined, ...(branch ? { branch } : {}), ...(model ? { model } : {}), ...(rawMetadata ? { metadata: rawMetadata } : {}) }];
+    return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined, ...(branch ? { branch } : {}), ...(model ? { model } : {}), ...(rawMetadata ? { metadata: rawMetadata } : {}) }];
   });
   return { rows, cursor: text(record(value.cursor).next) || null };
 }
@@ -248,7 +250,8 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       let cursor = more ? prev!.cursor : null, pages = more ? prev!.pages : 0;
       const rows = more ? [...prev!.rows] : [], limit = more ? 1 : prev?.pages || 1;
       for (let i = 0; i < limit && valid(); i++) {
-        const res = await cap.readPage(t, `/api/session?directory=${encodeURIComponent(dir)}&parentID=null&limit=20&order=desc${cap.archived ? '&archived=true' : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+        const res = cap.archived ? await readArchivePage(path => cap.readPage(t, path), cursor, false, dir)
+          : await cap.readPage(t, `/api/session?directory=${encodeURIComponent(dir)}&parentID=null&limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
         if (!valid()) return;
         const page = readRemoteSessionPage(res, dir, cap.archived);
         rows.push(...page.rows); pages++; cursor = cursor === page.cursor ? null : page.cursor; if (!cursor) break;

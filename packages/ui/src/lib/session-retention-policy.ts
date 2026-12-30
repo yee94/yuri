@@ -5,18 +5,24 @@ export const RETENTION_DEFAULT_DAYS = 30;
 export const RETENTION_KEEP_RECENT = 5;
 export const RETENTION_DAY_MS = 24 * 60 * 60 * 1000;
 
-type VisibilitySession = { title?: string | null; parentID?: string | null; metadata?: Record<string, unknown> | null };
+type VisibilitySession = { title?: string | null; parentID?: string | null; metadata?: Record<string, unknown> | null; fork?: unknown };
 type PolicySession = VisibilitySession & { id: string; share?: unknown; time?: { updated?: number; created?: number } };
 
 const HIDDEN_SESSION_TITLES = new Set(['smartfetch-secondary']);
 const BACKGROUND_SESSION_TITLE = /^\[(?:Scheduled|Assistant|yuri-llm)\]/;
 const nonEmptySystemID = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
+// Match the Host's forkSourceID. A copied title alone never establishes lineage.
+export const hasForkSource = (session: Pick<VisibilitySession, 'fork'>): boolean => {
+  const source = (session.fork as { sessionID?: unknown } | null)?.sessionID;
+  return typeof source === 'string' && source.length <= 512 && source.trim().length > 0;
+};
+
 /**
  * System sessions are isolated by authoritative Yuri metadata only.
  * Title prefixes are human-facing labels and never participate in this check.
  */
-export const isSystemOwnedSession = (session: Pick<VisibilitySession, 'metadata'>): boolean => {
+export const isSystemOwnedSession = (session: Pick<VisibilitySession, 'metadata' | 'fork'>): boolean => {
   const metadata = session.metadata;
   if (!metadata || typeof metadata !== 'object') return false;
   const yuri = metadata.yuri;
@@ -37,13 +43,14 @@ export const isSystemOwnedSession = (session: Pick<VisibilitySession, 'metadata'
   if (nonEmptySystemID(record.llm?.purpose)) return true;
   if (record.assigned?.from === 'contact') return false;
   if (nonEmptySystemID(record.assistant?.assistantID) && record.assistantTrigger?.visible !== true) return true;
-  if (nonEmptySystemID(record.scheduledTask?.taskID) && record.scheduledTask?.visible !== true) return true;
+  if (nonEmptySystemID(record.scheduledTask?.taskID) && record.scheduledTask?.visible !== true && !hasForkSource(session)) return true;
   return false;
 };
 
 export const isVisibleGlobalSession = (session: VisibilitySession, options: { includeChildren?: boolean } = {}): boolean => {
   if (session.title && HIDDEN_SESSION_TITLES.has(session.title)) return false;
-  if (session.title && BACKGROUND_SESSION_TITLE.test(session.title)) return false;
+  if (session.title && BACKGROUND_SESSION_TITLE.test(session.title)
+    && !(session.title.startsWith('[Scheduled]') && hasForkSource(session))) return false;
   // Subagent/child sessions never belong in the sidebar root catalog. They
   // load only when the user expands a parent tree node; promoting orphans
   // (parent archived, system-owned, or simply missing from this list) is how

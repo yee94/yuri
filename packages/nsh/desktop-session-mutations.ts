@@ -160,43 +160,32 @@ function showArchiveUndoToast(batch: ArchiveBatch, failedCount: number) {
   });
 }
 
-/**
- * Archives optimistically, then offers undo. `settle` also moves the first row to the task shelf,
- * as the Electron archive shortcut does; failure and undo restore it.
- */
+/** Task shortcuts move rows to the shelf without hiding project history. */
 export async function archiveDesktopSessions(
   lane: MutationLane,
   sessions: readonly Session[],
   options?: { settle?: boolean },
 ): Promise<void> {
-  const rows = sessions.filter(row => !row.archivedAt);
+  const taskOnly = options?.settle && sessionIndexSupportsTaskSettle();
+  const rows = sessions.filter(row => !row.archivedAt && !(taskOnly && row.settledAt));
   if (rows.length === 0 || !lane.current()) return;
   const scope = captureScope(lane);
-  const settleId = options?.settle && sessionIndexSupportsTaskSettle() && !rows[0].settledAt ? rows[0].id : null;
   const archivedAt = Date.now();
-  const archivedPatch = (row: Session): Partial<Session> =>
-    ({ archivedAt, ...(row.id === settleId ? { settledAt: archivedAt } : {}) });
+  const archivedPatch: Partial<Session> = taskOnly ? { settledAt: archivedAt } : { archivedAt };
   // Switch before patching: the order still contains the rows that are about to leave.
   openDesktopSessionAfterArchive(new Set(rows.map(row => row.id)));
-  patchSessions(new Map(rows.map(row => [row.id, archivedPatch(row)])));
+  patchSessions(new Map(rows.map(row => [row.id, archivedPatch])));
 
-  const settle = settleId
-    ? writeSettle(lane, settleId, true).then(() => true, () => false)
-    : Promise.resolve(false);
-  const results = await Promise.allSettled(rows.map(row => writeArchive(lane, row, archivedAt)));
-  const settled = await settle;
+  const results = await Promise.allSettled(rows.map(row => taskOnly ? writeSettle(lane, row.id, true) : writeArchive(lane, row, archivedAt)));
   if (!lane.current()) return;
 
   scope.run(() => {
     const done = rows.filter((_, index) => results[index].status === 'fulfilled');
     const failed = rows.filter((_, index) => results[index].status === 'rejected');
     patchSessions(new Map([
-      ...done.map(row => [row.id, archivedPatch(row)] as const),
+      ...done.map(row => [row.id, archivedPatch] as const),
       ...failed.map(row => [row.id, { archivedAt: row.archivedAt, settledAt: row.settledAt }] as const),
     ]));
-    if (settled && settleId && !done.some(row => row.id === settleId)) {
-      void writeSettle(lane, settleId, false).catch(() => {});
-    }
     refreshQuietly();
     if (done.length === 0) {
       desktopShowToast(
@@ -212,8 +201,8 @@ export async function archiveDesktopSessions(
     const merged = previous && previous.lane === lane && previous.deadline > Date.now() ? previous : null;
     const batch: ArchiveBatch = {
       ...scope,
-      rows: [...(merged?.rows.filter(row => !done.some(next => next.id === row.id)) ?? []), ...done],
-      settledIds: new Set([...(merged?.settledIds ?? []), ...(settled && settleId ? [settleId] : [])]),
+      rows: [...(merged?.rows.filter(row => !done.some(next => next.id === row.id)) ?? []), ...done.map(row => ({ ...row, ...archivedPatch }))],
+      settledIds: new Set([...(merged?.settledIds ?? []), ...(taskOnly ? done.map(row => row.id) : [])]),
       deadline: Date.now() + DESKTOP_SESSION_UNDO_MS,
     };
     archiveBatches.set(scope.window, batch);
@@ -254,14 +243,15 @@ async function restoreArchivedDesktopSessions(
     }])));
   });
   const results = await Promise.allSettled(rows.map(async row => {
-    await writeArchive(lane, row, 0);
+    if (row.archivedAt || !settledIds.has(row.id)) await writeArchive(lane, row, 0);
     if (settledIds.has(row.id)) await writeSettle(lane, row.id, false);
   }));
   if (!lane.current()) return;
   scope.run(() => {
     const failed = rows.filter((_, index) => results[index].status === 'rejected');
     if (failed.length > 0) {
-      patchSessions(new Map(failed.map(row => [row.id, { archivedAt: row.archivedAt || Date.now() }])));
+      patchSessions(new Map(failed.map(row => [row.id, settledIds.has(row.id) && !row.archivedAt
+        ? { settledAt: Date.now() } : { archivedAt: row.archivedAt || Date.now() }])));
       desktopShowToast(failedMessage(failed.length), 'error');
     }
     refreshQuietly();
