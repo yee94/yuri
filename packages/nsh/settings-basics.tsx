@@ -5,10 +5,9 @@ import { nativeChatTextStyle } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { connectErrorKey } from './mobile-init-model';
-import { text, type Connection, type Row } from './model';
+import { text, type Row } from './model';
 import { native } from './runtime';
-import { app, loadConnections, switchConnection } from './state';
+import { app } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { confirmSettingsAction, createStore, SettingsActionButton, SettingsCodeEditor, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSpinner, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPalette, settingsWideSurface, type SettingsHostOperation, type SettingsOperation } from './settings-controls';
 import { settingsObject } from './settings-protocol';
@@ -54,67 +53,6 @@ function optionTitle(key: string, value: string) {
   return label ? t(label) : value === 'openai' ? 'OpenAI' : value;
 }
 
-function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<typeof settingsPageLifetime>; active: () => boolean; target?: string; onReveal: (node: ViewRef) => void }) {
-  const { state } = props;
-  const [s, setS] = createStore({ switchingId: null as string | null, failure: null as { id: string; message: string } | null });
-  let alive = true;
-  const active = () => alive && props.active();
-  const disabled = () => !active() || !state.current() || state.busy() || !!s.switchingId();
-  cleanup(() => { alive = false; });
-
-  async function selectConnection(connection: Connection) {
-    const { id } = connection;
-    if (disabled() || app.connection()?.id === id || !app.connections().some(saved => saved.id === id)) return;
-    setS({ switchingId: id, failure: null });
-    try { await switchConnection(id); }
-    catch (error) { if (!active()) return; if (app.connection()?.id !== id) { setS('failure', { id, message: t(connectErrorKey(error)) }); return; } }
-    finally { if (alive) setS('switchingId', null); }
-    // Home owns recovery once the native selection commits.
-    if (active() && app.connection()?.id === id) props.onBack();
-  }
-  const removeConnection = (id: string, label: string) => state.perform(async op => {
-    if (!(await confirmSettingsAction({ title: t('mobile.instances.confirmDeleteAria', { label }), cancelLabel: t('mobile.instances.cancelEdit'), confirmLabel: t('mobile.instances.delete'), confirmId: 'delete', current: op.current }))) return;
-    await native('connection.remove', { id });
-    if (op.current()) await loadConnections();
-  });
-
-  const isDesktop = () => platform?.desktop === true;
-  const isCompactSurface = () => isDesktop() || settingsWideSurface();
-  const rowAction = () => isCompactSurface()
-    ? 'size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40'
-    : 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
-  return <>
-    <SettingsErrorToast testID="settings-instances-error" title={s.failure()?.message || null} />
-    <SettingsTarget id="instances.manage" target={props.target} onReveal={props.onReveal}><SettingsGroup>
-      <If when={state.ready() && !app.connections().length}><SettingsRow layout="stacked"><Text class="text-center text-xs" style={{ color: token('muted-foreground') }}>{t('mobile.connect.saved.empty')}</Text></SettingsRow></If>
-      <Each of={app.connections()} key={c => c.id}>{(c, index) => {
-        const selected = () => app.connection()?.id === c().id, connecting = () => s.switchingId() === c().id, connected = () => selected() && app.online();
-        const status = () => t(connecting() ? 'mobile.connect.connecting' : connected() ? 'mobile.instances.status.connected' : 'mobile.instances.status.saved');
-        return <SettingsRow testID={`connection-row-${c().id}`} separated={index() > 0}>
-          <Button testID={`connection-switch-${c().id}`} hoverStyle={{ backgroundColor: token('accent') }} class={isCompactSurface() ? 'flex-1 min-w-0 h-9 px-2 flex-row items-center gap-2.5 rounded-md' : 'flex-1 min-w-0 min-h-11 flex-row items-center gap-3 rounded-xl'} activeStyle={{ backgroundColor: token('accent') }} disabled={disabled() || selected()} accessibilityLabel={t('desktopHostSwitcher.actions.switchToAria', { instance: c().label })} accessibilityDescription={status()} onPress={() => { void selectConnection(c()); }}>
-            <View class={isCompactSurface() ? 'size-7 shrink-0 items-center justify-center rounded-md' : 'size-9 shrink-0 items-center justify-center rounded-xl'} style={{ backgroundColor: token('accent') }}><Icon name="server" size={isCompactSurface() ? 15 : 18} /></View>
-            <View class="flex-1 min-w-0">
-              <Text style={{ color: token('foreground'), ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{c().label}</Text>
-              <Text style={{ fontSize: 12, lineHeight: 16, color: token(connected() && !connecting() ? 'success' : 'muted-foreground') }}>{status()}</Text>
-            </View>
-          </Button>
-          <View class="flex-row shrink-0 items-center gap-0.5">
-            <If when={connecting()} else={() => <If when={!!props.onEditConnection}><Button testID={`connection-edit-${c().id}`} class={rowAction()} disabled={disabled()} accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(c().id)}><Icon name="edit" size={isCompactSurface() ? 15 : 18} color={token('muted-foreground')} /></Button></If>}>
-              <View class={rowAction()}><SettingsSpinner active={active()} size={isCompactSurface() ? 15 : 18} color={token('muted-foreground')} /></View>
-            </If>
-            <Button testID={`connection-delete-${c().id}`} class={rowAction()} disabled={disabled()} accessibilityLabel={t('mobile.instances.deleteAria', { label: c().label })} onPress={() => { const { id, label } = c(); void removeConnection(id, label); }}><Icon name="delete-bin" size={isCompactSurface() ? 15 : 18} color={token('muted-foreground')} /></Button>
-          </View>
-        </SettingsRow>;
-      }}</Each>
-    </SettingsGroup></SettingsTarget>
-    <SettingsGroup label={t('settings.swarm.page.title')} description={t('settings.swarm.login.inviteHint')}>
-      <SettingsRow layout="stacked"><View class={isCompactSurface() ? 'flex-row flex-wrap items-center gap-2' : 'gap-3'}>
-        <SettingsActionButton testID="settings-instances-swarm-invite" disabled={disabled()} icon="scan-2" label={t('settings.swarm.login.invite')} onPress={() => props.onOpen({ page: 'swarm', target: 'swarm.invite' })} />
-      </View></SettingsRow>
-    </SettingsGroup>
-  </>;
-}
-
 export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null }) {
   if (props.page === 'appearance' || props.page === 'chat') return <SettingsPreferences {...props} />;
   if (props.page === 'about') return <SettingsAbout target={props.target} active={props.active} />;
@@ -127,7 +65,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   const reveal = (node: ViewRef) => { void navigation.reveal(node); };
   const fieldsDisabled = () => state.busy() || s.behaviorReadback() !== null;
   const pageFields = settingsBasicFields(props.page);
-  const supported = ['instances', 'assistants', 'summary-ai'].includes(props.page) || !!pageFields.length;
+  const supported = ['assistants', 'summary-ai'].includes(props.page) || !!pageFields.length;
   const voiceCurrent = () => props.page === 'voice' && props.active === true && lifecycle() === 'active' && state.current();
   const catalogProvider = () => props.target === 'voice.sayVoice' ? 'say' : props.target === 'voice.browserVoice' ? 'browser' : s.data().voiceProvider ?? speechDefaults.voiceProvider;
   const catalogVoiceKey = () => catalogProvider() === 'say' ? 'sayVoice' : 'browserVoice';
@@ -181,8 +119,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   };
   const load = (captured = state.operation()) => state.perform(async op => {
     if (voice) { await voice.load(); return; }
-    if (props.page === 'instances') await loadConnections();
-    else if (props.page === 'assistants' || props.page === 'summary-ai') { /* These pages own their loading or navigation. */ }
+    if (props.page === 'assistants' || props.page === 'summary-ai') { /* These pages own their loading or navigation. */ }
     else if (supported) {
       const result = settingsObject(await op.request(props.page === 'voice' ? '/api/voice/settings' : '/api/config/settings'));
       if (!op.current()) return;
@@ -383,7 +320,6 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     <If when={props.page === 'sessions' || props.page === 'summary-ai'}><SettingsDefaults {...props} onReveal={reveal} /></If>
     <If when={props.page === 'sessions'}><SettingsSessions operation={state.operation} active={pageActive} target={props.target} onReveal={reveal} /></If>
     <If when={props.page === 'sessions' && !!props.retention}><SettingsSessionRetentionSection controller={props.retention!} active={props.active === true} target={props.target} onReveal={reveal} /></If>
-    <If when={props.page === 'instances'}><SettingsConnections {...props} state={state} active={pageActive} onReveal={reveal} /></If>
     <If when={props.page === 'assistants'}><SettingsField layout="stacked"><SettingsActionButton label={t('mobile.tabs.assistant')} onPress={() => props.onAssistants?.()} /></SettingsField></If>
     <If when={props.page === 'behavior' && state.ready()}>
       <SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={reveal}><SettingsGroup label={t('settings.behavior.page.section.systemPrompt')}>

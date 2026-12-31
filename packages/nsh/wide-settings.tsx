@@ -7,7 +7,6 @@ import { openBotEditor, retentionController, settingsCallbacks } from './app-nav
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { token } from './appearance-colors';
 import { AssistantSettings } from './assistants-settings';
-import { NativeConnectionEditor } from './connection-editor';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createScopeLane, createStore } from './kit';
@@ -63,7 +62,6 @@ const MASTER_DETAIL_EMPTY_HINTS: Partial<Record<SettingsPageID, { title: I18nKey
 const SIDEBAR_PAGE_IDS = new Set<SettingsPageID>(SETTINGS_ENTRIES.map(e => e.page));
 
 const EXTRA_TITLES: Partial<Record<SettingsPageID, I18nKey>> = {
-  instances: 'mobile.settings.switchInstance',
   assistants: 'settings.page.assistants.title',
   'archived-sessions': 'settings.page.archivedSessions.title',
   'usage-insights': 'usageInsights.title',
@@ -133,7 +131,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
     route: initial,
     previousPage: (SIDEBAR_PAGE_IDS.has(initial.page) ? initial.page : 'general') as SettingsPageID,
     search: '',
-    editingConnectionId: null as string | null,
     quotaCredentialsTarget: null as QuotaCredentialsTarget | null,
     collectionNav: { blocked: false, back: () => undefined } as SettingsCollectionNavigation,
     measuredContentWidth: 0,
@@ -162,7 +159,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
       lastConnectionId = nextId;
       untracked(() => {
         setUi({
-          editingConnectionId: null,
           quotaCredentialsTarget: null,
           collectionNav: { blocked: false, back: () => undefined },
         });
@@ -207,7 +203,7 @@ export function WideSettingsView(props: WideSettingsPageProps) {
     }).filter(group => group.items.length > 0);
   });
 
-  const isSubOverlayOpen = () => ui.editingConnectionId() !== null || ui.quotaCredentialsTarget() !== null;
+  const isSubOverlayOpen = () => ui.quotaCredentialsTarget() !== null;
   const isAssistantsPage = () => activePage() === 'assistants';
   const useMasterDetail = () => !isSubOverlayOpen() && !isAssistantsPage() && wideSettingsUsesMasterDetail(win().width, activePage());
   const isSubEntity = () => Boolean(activeRoute().entity || activeRoute().create);
@@ -251,7 +247,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
     const normalized = normalizeInitialRoute(next);
     const prev = activePage();
     setUi({
-      editingConnectionId: null,
       quotaCredentialsTarget: null,
       ...(SIDEBAR_PAGE_IDS.has(prev) && !SIDEBAR_PAGE_IDS.has(normalized.page) ? { previousPage: prev } : {}),
       route: normalized,
@@ -330,8 +325,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
   const sidebarSelectedFill = () => (dark() ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.08)');
   const sidebarSurfaceFill = () => (dark() ? 'rgba(255, 255, 255, 0.025)' : 'rgba(15, 23, 42, 0.028)');
   const sidebarSearchFill = () => (dark() ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.055)');
-  const connLabel = () => app.connection()?.label?.trim() || widePageTitle('instances');
-  const online = () => app.online();
 
   const masterListWidth = () => wideSettingsMasterListWidth(contentWidth());
   const detailPaneWidth = () => ui.measuredDetailWidth() > 0
@@ -347,7 +340,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
     onOpen: (next: SettingsRoute) => applyRoute({ ...next, directory: next.directory ?? activeRoute().directory }),
     onBack: handleStepBack,
     onConnect: props.onConnect,
-    onEditConnection: (id: string) => setUi('editingConnectionId', id),
     onAssistants: () => applyRoute({ page: 'assistants', directory: activeRoute().directory }),
     onManageQuotaCredentials: (provider: QuotaCredentialProvider, providerName: string, directory?: string) => {
       setUi('quotaCredentialsTarget', { provider, providerName, directory });
@@ -370,7 +362,7 @@ export function WideSettingsView(props: WideSettingsPageProps) {
             borderRightColor: dividerColor(),
           }}
         >
-          {/* Sidebar Header: Back/Close + Title + Connection Status Pill */}
+          {/* Sidebar Header: Back/Close + Title */}
           <View
             class="shrink-0 flex-row items-center justify-between"
             style={{
@@ -412,46 +404,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
                 {t('settings.view.home.title')}
               </Text>
             </View>
-            <Button
-              testID="wide-settings-instance-pill"
-              accessibilityLabel={widePageTitle('instances')}
-              class="flex-row items-center min-w-0"
-              style={{
-                height: 24,
-                maxWidth: 112,
-                paddingHorizontal: 8,
-                borderRadius: 999,
-                gap: 5,
-                backgroundColor: online() ? palette().onlineBg : palette().offlineBg,
-                ...mobilePressTransition('icon'),
-              }}
-              activeStyle={mobilePressActiveStyle('icon')}
-              onPress={() => { void navigateCategory('instances'); }}
-            >
-              <View
-                accessible={false}
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  flexShrink: 0,
-                  backgroundColor: online() ? palette().onlineDot : palette().offlineDot,
-                }}
-              />
-              <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: '600',
-                  lineHeight: 14,
-                  color: online() ? palette().onlineText : palette().offlineText,
-                  numberOfLines: 1,
-                  textOverflow: 'ellipsis',
-                  flexShrink: 1,
-                }}
-              >
-                {connLabel()}
-              </Text>
-            </Button>
           </View>
 
           {/* Compact Search Input */}
@@ -619,17 +571,6 @@ export function WideSettingsView(props: WideSettingsPageProps) {
                             >
                               {t(item().title)}
                             </Text>
-                            <If when={item().page === 'instances'}>
-                              <View
-                                accessible={false}
-                                style={{
-                                  width: 7,
-                                  height: 7,
-                                  borderRadius: 3.5,
-                                  backgroundColor: online() ? palette().onlineDot : palette().offlineDot,
-                                }}
-                              />
-                            </If>
                             <If when={!!badge()}>
                               <Text
                                 style={{
@@ -680,36 +621,7 @@ export function WideSettingsView(props: WideSettingsPageProps) {
               active
               contentPaddingHorizontal={() => wideSettingsContentHorizontalPadding(contentWidth())}
             >
-              {/* Inline Connection Editor Sub-View */}
-              <If when={ui.editingConnectionId() !== null}>
-                <Each of={ui.editingConnectionId() ? [ui.editingConnectionId()!] : []} key={id => id}>
-                  {idAccessor => (
-                    <DesktopNavPageProvider
-                      embedded
-                      topInset={topInset()}
-                      dividerColor={dividerColor()}
-                      showTitle
-                      headerHeight={44}
-                      onPop={() => setUi('editingConnectionId', null)}
-                      backTestID="wide-settings-connection-back"
-                    >
-                      <NativeConnectionEditor
-                        id={idAccessor()}
-                        active={props.active}
-                        current={() => props.active}
-                        onCancel={() => setUi('editingConnectionId', null)}
-                        onSaved={snapshot => {
-                          app.connections.set(snapshot.connections);
-                          setUi('editingConnectionId', null);
-                        }}
-                      />
-                    </DesktopNavPageProvider>
-                  )}
-                </Each>
-              </If>
-
-              {/* Inline Quota Credentials Sub-View */}
-              <If when={ui.editingConnectionId() === null && ui.quotaCredentialsTarget() !== null}>
+              <If when={ui.quotaCredentialsTarget() !== null}>
                 <Each
                   of={ui.quotaCredentialsTarget() ? [ui.quotaCredentialsTarget()!] : []}
                   key={target => `${target.provider}:${target.directory ?? ''}`}

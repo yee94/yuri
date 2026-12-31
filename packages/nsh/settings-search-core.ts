@@ -9,7 +9,6 @@ type SearchPage =
   | 'archived-sessions'
   | 'projects'
   | 'plugins'
-  | 'instances'
   | 'providers'
   | 'summary-ai'
   | 'behavior'
@@ -99,7 +98,6 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['voice', 'voice.voiceProvider', 'settings.voice.page.field.messageReadAloudButton', 'voice output tts read aloud volcengine 语音 朗读 火山引擎 音色'],
 
     // Connections & Usage
-    ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch 实例 服务器 切换 连接'],
     ['archived-sessions', 'archived-sessions.list', 'settings.page.archivedSessions.title', 'archive restore history 归档 恢复 历史会话'],
     ['usage', 'usage.header-menu', 'settings.usage.page.options.showInHeader', 'usage quota header menu visibility 用量 额度 顶栏 显隐', 'settings.usage.page.options.showInHeaderTooltip'],
     ['usage', 'usage.auto-refresh', 'settings.usage.sidebar.field.autoRefresh', 'usage quota auto refresh interval 用量 额度 自动刷新 刷新间隔'],

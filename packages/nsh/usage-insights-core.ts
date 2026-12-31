@@ -15,7 +15,8 @@ const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinit
 const stringIds = (v: unknown) => (Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined);
 const currencyScale = (usd: number, currency: UsageAnalyticsCurrency, nonNeg = false) => ({ amount: (fin(usd) ? (nonNeg ? Math.max(0, usd) : usd) : 0) * (currency === 'CNY' ? USD_TO_CNY_RATE : 1), sym: currency === 'CNY' ? '¥' : '$' });
 
-export type UsageInsightsSegment = 'overview' | 'limits';
+export type UsageInsightsSegment = 'overview' | 'limits' | 'memory';
+const DEFAULT_USAGE_SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'];
 export type UsageLimitsFilter = 'all' | 'low' | 'magpie';
 export type UsageOrbTone = 'idle' | 'calm' | 'active' | 'warm' | 'peak';
 export type QuotaCard = { id: QuotaProviderId; result: ProviderResult; rows: ReturnType<typeof usageAccountRows>; models: Array<[string, UsageWindows]>; hasLowQuota: boolean; isMagpie: boolean };
@@ -92,16 +93,43 @@ export function formatInsightsShare(share: number): string {
 }
 
 /** Maps a horizontal pager scroll offset to the nearest Usage & Limits segment. */
-export const resolveUsageSegmentFromOffset = (offsetX: number, pageWidth: number): UsageInsightsSegment =>
-  (fin(offsetX) && fin(pageWidth) && pageWidth > 0 && offsetX >= pageWidth / 2 ? 'limits' : 'overview');
+export function resolveUsageSegmentFromOffset(
+  offsetX: number,
+  pageWidth: number,
+  segments: readonly UsageInsightsSegment[] = DEFAULT_USAGE_SEGMENTS,
+): UsageInsightsSegment {
+  if (!fin(offsetX) || !fin(pageWidth) || pageWidth <= 0 || segments.length === 0) return segments[0] ?? 'overview';
+  const index = clampNum(Math.floor((offsetX + pageWidth / 2) / pageWidth), 0, segments.length - 1);
+  return segments[index] ?? segments[0] ?? 'overview';
+}
 
 /** Target horizontal pager scroll offset for a Usage & Limits segment. */
-export const usageSegmentOffsetX = (segment: UsageInsightsSegment, pageWidth: number): number => (fin(pageWidth) && pageWidth > 0 && segment === 'limits' ? pageWidth : 0);
+export function usageSegmentOffsetX(
+  segment: UsageInsightsSegment,
+  pageWidth: number,
+  segments: readonly UsageInsightsSegment[] = DEFAULT_USAGE_SEGMENTS,
+): number {
+  if (!fin(pageWidth) || pageWidth <= 0) return 0;
+  const index = segments.indexOf(segment);
+  return index > 0 ? index * pageWidth : 0;
+}
 
-/** Blends the two tabs' vertical scroll positions across a horizontal swipe so OuterHeader collapse stays continuous. */
-export function interpolateUsageHeaderScrollY(overviewY: number, limitsY: number, offsetX: number, pageWidth: number): number {
-  const o = fin(overviewY) ? Math.max(0, overviewY) : 0, l = fin(limitsY) ? Math.max(0, limitsY) : 0;
-  return !fin(offsetX) || !fin(pageWidth) || pageWidth <= 0 ? o : o + (l - o) * clampNum(offsetX / pageWidth, 0, 1);
+/** Blends the tabs' vertical scroll positions across a horizontal swipe so OuterHeader collapse stays continuous. */
+export function interpolateUsageHeaderScrollY(
+  overviewY: number,
+  limitsY: number,
+  offsetX: number,
+  pageWidth: number,
+  memoryY?: number,
+): number {
+  const o = fin(overviewY) ? Math.max(0, overviewY) : 0;
+  const l = fin(limitsY) ? Math.max(0, limitsY) : 0;
+  if (!fin(offsetX) || !fin(pageWidth) || pageWidth <= 0) return o;
+  if (fin(memoryY) && offsetX > pageWidth) {
+    const m = Math.max(0, memoryY);
+    return l + (m - l) * clampNum((offsetX - pageWidth) / pageWidth, 0, 1);
+  }
+  return o + (l - o) * clampNum(offsetX / pageWidth, 0, 1);
 }
 
 /** Resolves a local x coordinate across `count` equally spaced slots with `gap` into a clamped slot index. */

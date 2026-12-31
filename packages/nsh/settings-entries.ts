@@ -7,7 +7,6 @@ export type SettingsPageID =
   | 'usage'
   | 'projects'
   | 'plugins'
-  | 'instances'
   | 'providers'
   | 'summary-ai'
   | 'behavior'
@@ -47,7 +46,6 @@ const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID,
   ['usage', 'settings.page.usage.title', 'general', 'bar-chart-2'],
   ['archived-sessions', 'settings.page.archivedSessions.title', 'general', 'archive'],
   ['plugins', 'settings.page.plugins.title', 'general', 'code-box'],
-  ['instances', 'mobile.connect.saved.title', 'general', 'server'],
   ['providers', 'settings.page.providers.title', 'ai', 'cloud'],
   ['summary-ai', 'settings.nsh.page.defaultsSummary.title', 'ai', 'ai-generate-2'],
   ['behavior', 'settings.behavior.page.title', 'ai', 'brain'],

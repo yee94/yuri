@@ -35,7 +35,7 @@ export { SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
 type IconName = Parameters<typeof Icon>[0]['name'];
 export type SettingsRoute = { page: SettingsPageID; entity?: string; create?: boolean; target?: string; directory?: string; collectionDraft?: SettingsCollectionDraft };
 export type SettingsCallbacks = SettingsCollectionCallbacks & {
-  onOpen: (route: SettingsRoute) => void; onBack: () => void; onConnect: () => void; onEditConnection?: (id: string) => void;
+  onOpen: (route: SettingsRoute) => void; onBack: () => void; onConnect: () => void;
   registerHeader?: SettingsHeaderRegistration; onProjects?: () => void; onAssistants?: () => void;
   onManageQuotaCredentials?: (provider: QuotaCredentialProvider, providerName: string, directory?: string) => void;
   onAppearanceChange?: (value: 'system' | 'light' | 'dark') => void;
@@ -43,7 +43,7 @@ export type SettingsCallbacks = SettingsCollectionCallbacks & {
 
 const settingsGroups = (['general', 'ai', 'engine'] as const).map(group => ({
   group,
-  entries: SETTINGS_ENTRIES.filter(e => e.group === group && e.page !== 'instances'),
+  entries: SETTINGS_ENTRIES.filter(e => e.group === group),
 }));
 const settingsGroupTitleKey: Record<'general' | 'ai' | 'engine', I18nKey> = {
   general: 'settings.nsh.group.general',
@@ -52,7 +52,6 @@ const settingsGroupTitleKey: Record<'general' | 'ai' | 'engine', I18nKey> = {
 };
 const settingsTitles = new Map<SettingsPageID, I18nKey>([
   ...SETTINGS_ENTRIES.map(e => [e.page, e.title] as const),
-  ['instances', 'mobile.settings.switchInstance'],
   ['assistants', 'settings.page.assistants.title'],
   ['archived-sessions', 'settings.page.archivedSessions.title'],
   ['usage-insights', 'usageInsights.title'],
@@ -72,28 +71,6 @@ function entryTrailingValue(page: SettingsPageID): string | undefined {
   if (page === 'assistants') return app.bots().length > 0 ? String(app.bots().length) : undefined;
   if (page !== 'about') return undefined;
   try { const v = runningPackage()?.version ?? shellInfo()?.version; return v ? (v.startsWith('v') ? v : `v${v}`) : undefined; } catch { return undefined; }
-}
-
-function SettingsInstanceHeroCard(props: { onOpen: (route: SettingsRoute) => void }) {
-  const palette = () => settingsPalette(), conn = () => app.connection(), online = () => app.online();
-  const statusLabel = () => !online() ? t('mobile.connect.connecting') : t(conn()?.transport === 'relay' ? 'mobile.instances.status.connectedRelay' : conn()?.transport === 'direct' ? 'mobile.instances.status.connectedDirect' : 'mobile.instances.status.connected');
-  return <View class="overflow-hidden" style={settingsCardStyle(26)}>
-    <Button testID="settings-nav-instances" class="flex-row items-center min-w-0" style={{ paddingHorizontal: 16, paddingVertical: 14, minHeight: 80, gap: 14 }}
-      hoverStyle={{ backgroundColor: palette().rowHover }} focusVisibleStyle={{ outlineColor: token('ring'), outlineWidth: 2 }}
-      accessibilityLabel={pageTitle('instances')} onPress={() => props.onOpen({ page: 'instances' })}>
-      <SettingsIconTile icon="server" gradient={SETTINGS_ICON_TONES.instances} size={52} iconSize={24} radius={16} statusDotColor={online() ? palette().onlineDot : palette().offlineDot} />
-      <View class="flex-1 min-w-0" style={{ gap: 3 }}>
-        <View class="flex-row items-center min-w-0" style={{ gap: 8 }}>
-          <Text style={{ ...nativeChatTextStyle('uiLabel'), fontSize: 17, fontWeight: '600', lineHeight: 22, color: palette().label, numberOfLines: 1, flexShrink: 1 }}>{conn()?.label?.trim() || pageTitle('instances')}</Text>
-          <View class="shrink-0 items-center justify-center" style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: online() ? palette().onlineBg : palette().offlineBg }}>
-            <Text style={{ fontSize: 11, fontWeight: '600', lineHeight: 15, color: online() ? palette().onlineText : palette().offlineText, numberOfLines: 1 }}>{statusLabel()}</Text>
-          </View>
-        </View>
-        <Text style={{ ...nativeChatTextStyle('micro'), fontSize: 13, lineHeight: 18, color: palette().secondaryLabel, numberOfLines: 1 }}>{pageTitle('instances')}</Text>
-      </View>
-      <Icon name="arrow-right-s" size={18} color={palette().chevron} />
-    </Button>
-  </View>;
 }
 
 function SettingsNavigationRow(props: { title: string; description?: string; value?: string; page?: SettingsPageID; icon?: IconName; selected?: boolean; separated: boolean; testID?: string; rowRef?: (node: ViewRef) => void; onPress: () => void }) {
@@ -175,7 +152,6 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
         </View></If>
       </View>
       <If when={hasQuery()} else={() => <>
-        <SettingsInstanceHeroCard onOpen={props.onOpen} />
         <Each of={settingsGroups} key={g => g.group}>{g => <SettingsGroup label={t(settingsGroupTitleKey[g().group])}>
           <Each of={g().entries} key={e => e.page}>{(e, i) => <SettingsNavigationRow testID={`settings-nav-${e().page}`} page={e().page} title={pageTitle(e().page)} value={entryTrailingValue(e().page)} icon={e().icon} separated={i() > 0} onPress={() => { if (e().page === 'assistants' && props.onAssistants) props.onAssistants(); else props.onOpen({ page: e().page }); }} />}</Each>
         </SettingsGroup>}</Each>

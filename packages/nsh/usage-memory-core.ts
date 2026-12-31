@@ -14,16 +14,41 @@ export type MemoryPage = { items: Entry[]; total: number; projects: string[]; ag
 const base = '/api/yuri/swarm/automation/knowledge';
 export const policyPath = `${base}/policy`;
 export const statuses = ['open', 'in_progress', 'blocked', 'done', 'archived'] as const;
-export const ranges = ['day', 'week', 'month'] as const;
+export const ranges = ['day', 'week', 'month', 'quarter'] as const;
 export type Period = typeof ranges[number];
 export function period(unit: Period, date = new Date(), shift = 0) {
   const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  if (unit === 'month') d.setMonth(d.getMonth() + shift, 1);
-  else d.setDate(d.getDate() + (unit === 'week' ? shift * 7 - (d.getDay() + 6) % 7 : shift));
+  if (unit === 'quarter') {
+    const startMonth = Math.floor(d.getMonth() / 3) * 3 + shift * 3;
+    d.setFullYear(d.getFullYear(), startMonth, 1);
+  } else if (unit === 'month') {
+    d.setMonth(d.getMonth() + shift, 1);
+  } else {
+    d.setDate(d.getDate() + (unit === 'week' ? shift * 7 - (d.getDay() + 6) % 7 : shift));
+  }
   const start = d.getTime();
-  if (unit === 'month') d.setMonth(d.getMonth() + 1);
+  if (unit === 'quarter') d.setMonth(d.getMonth() + 3);
+  else if (unit === 'month') d.setMonth(d.getMonth() + 1);
   else d.setDate(d.getDate() + (unit === 'week' ? 7 : 1));
   return { start, end: d.getTime() };
+}
+
+export function formatMemoryDate(time: number) {
+  const d = new Date(time);
+  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function formatPeriodLabel(unit: Period, range: { start: number; end: number }) {
+  const startDate = new Date(range.start);
+  const endDate = new Date(range.end - 1);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (unit === 'day') return formatMemoryDate(range.start);
+  if (unit === 'month') return `${startDate.getFullYear()}.${pad(startDate.getMonth() + 1)}`;
+  if (unit === 'quarter') {
+    const q = Math.floor(startDate.getMonth() / 3) + 1;
+    return `${startDate.getFullYear()} Q${q} · ${pad(startDate.getMonth() + 1)}.${pad(startDate.getDate())} – ${pad(endDate.getMonth() + 1)}.${pad(endDate.getDate())}`;
+  }
+  return `${formatMemoryDate(range.start)} – ${formatMemoryDate(range.end - 1)}`;
 }
 
 export function memoryPath(tab: MemoryKind, f: MemoryFilter) {
