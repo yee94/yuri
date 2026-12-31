@@ -1,6 +1,7 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 
 type SearchPage =
+  | 'swarm'
   | 'general'
   | 'notifications'
   | 'voice'
@@ -61,6 +62,14 @@ export function prepareCollectionSearchTarget(page: string, target?: string): { 
 export const settingsSearchItems: readonly SettingsSearchItem[] = [
   ...collectionSearchItems,
   ...toItems([
+    // Swarm (Account, Device Approvals & Permissions, Services & Traffic, Folio Sync, Shared Config)
+    ['swarm', 'swarm.account', 'settings.swarm.account.section', 'swarm tandem account sign in register sign out 账号 登录 注册 退出 蜂群'],
+    ['swarm', 'swarm.devices', 'settings.swarm.devices.section', 'swarm devices approve reject revoke permission fleet access 设备 审批 批准 拒绝 撤销 权限 授权'],
+    ['swarm', 'swarm.services', 'settings.swarm.services.section', 'swarm services traffic routing direct relay latency 服务 流量 选路 直连 中继 延迟'],
+    ['swarm', 'swarm.sync', 'settings.swarm.sync.section', 'swarm folio sync scope hosted relay transit 同步 分区 托管 中继 密文'],
+    ['swarm', 'swarm.config', 'settings.swarm.config.section', 'swarm yuri.jsonc shared config import opencode 配置 共享配置 导入'],
+    ['swarm', 'swarm.migration', 'settings.swarm.migration.section', 'swarm legacy migration inventory cutover rollback retire pairing relay 旧网络 迁移 盘点 切换 回退 退出旧配对'],
+
     // General (Appearance + Typography & Layout + Chat core)
     ['general', 'appearance.theme-mode', 'settings.yuri.visual.section.colorMode', 'theme dark light system 主题 深色 浅色 外观'],
     ['general', 'appearance.light-theme', 'settings.yuri.visual.field.lightTheme', 'light theme color palette 浅色 主题 配色'],

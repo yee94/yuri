@@ -2,6 +2,7 @@ import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { Icon } from './Icon';
 
 export type SettingsPageID =
+  | 'swarm'
   | 'general'
   | 'usage'
   | 'projects'
@@ -39,6 +40,7 @@ export type SettingsEntry = {
 };
 
 const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID, IconName])[] = [
+  ['swarm', 'settings.swarm.page.title', 'general', 'devices-connected'],
   ['general', 'settings.nsh.page.general.title', 'general', 'settings-2'],
   ['notifications', 'settings.page.notifications.title', 'general', 'notification-3'],
   ['voice', 'settings.page.voice.title', 'general', 'mic'],

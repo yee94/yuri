@@ -1,0 +1,718 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildSwarmProviderSecretEntries,
+  createSwarmSettingsController,
+  diffSharedConfigPatch,
+  formatSwarmBytes,
+  mergeSwarmTrafficSnapshots,
+  parseJsoncObject,
+  parseSwarmConfigProviders,
+  parseSwarmConfigSecrets,
+  parseSwarmConfigSnapshot,
+  parseSwarmPendingRequests,
+  parseSwarmServices,
+  parseSwarmStatus,
+  parseSwarmSyncStatus,
+  parseSwarmTraffic,
+  SWARM_AUTHORIZABLE_SERVICES,
+  swarmTabForTarget,
+  toggleAllowedServicePreservingExisting,
+  type SwarmRequest,
+} from './settings-swarm-core';
+
+function httpError(status: number, message = `HTTP ${status}`) {
+  return Object.assign(new Error(message), { status });
+}
+
+describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', () => {
+  it('parses real /api/yuri/swarm/status with membershipEpoch, workspaceReady, and 11 services including usage/config/knowledge without dropping unknown saved services', () => {
+    const parsed = parseSwarmStatus({
+      available: true,
+      connected: true,
+      workspaceReady: true,
+      accountState: 'active',
+      membershipEpoch: 3,
+      pendingCount: 1,
+      self: {
+        issuerId: 'issuer-1',
+        accountId: 'acct-1',
+        networkId: 'net-1',
+        appId: 'yuri',
+        deviceId: 'dev-mac',
+        instanceId: 'inst-mac',
+      },
+      devices: [
+        {
+          deviceId: 'dev-mac',
+          name: 'MacBook Pro',
+          online: true,
+          services: ['catalog', 'session', 'provider', 'usage'],
+          access: 'full',
+          allowedServices: ['catalog', 'folio', 'usage', 'config', 'knowledge', 'future-service'],
+          policyRevision: 4,
+        },
+      ],
+    });
+
+    expect(parsed.available).toBe(true);
+    expect(parsed.connected).toBe(true);
+    expect(parsed.workspaceReady).toBe(true);
+    expect(parsed.accountState).toBe('active');
+    expect(parsed.membershipEpoch).toBe(3);
+    expect(parsed.self?.deviceId).toBe('dev-mac');
+    expect(parsed.devices[0]).toMatchObject({
+      access: 'full',
+      allowedServices: ['catalog', 'folio', 'usage', 'config', 'knowledge', 'future-service'],
+      policyRevision: 4,
+    });
+    expect(SWARM_AUTHORIZABLE_SERVICES).toEqual([
+      'catalog',
+      'folio',
+      'session',
+      'workspace',
+      'plugin',
+      'provider',
+      'worker',
+      'desktop',
+      'clipboard',
+      'usage',
+      'config',
+      'knowledge',
+    ]);
+
+    // Toggling one service must never drop existing or future saved services
+    const added = toggleAllowedServicePreservingExisting(['folio', 'future-service'], 'config');
+    expect(added).toEqual(['folio', 'future-service', 'config']);
+    const removed = toggleAllowedServicePreservingExisting(added, 'folio');
+    expect(removed).toEqual(['future-service', 'config']);
+
+    // clipboard requires desktop: cannot enable alone, allowed with desktop, removed when desktop is turned off
+    expect(toggleAllowedServicePreservingExisting(['folio', 'future-service'], 'clipboard')).toEqual([
+      'folio',
+      'future-service',
+    ]);
+    const withDesktop = toggleAllowedServicePreservingExisting(['folio', 'future-service'], 'desktop');
+    const withClipboard = toggleAllowedServicePreservingExisting(withDesktop, 'clipboard');
+    expect(withClipboard).toEqual(['folio', 'future-service', 'desktop', 'clipboard']);
+    const withoutDesktop = toggleAllowedServicePreservingExisting(withClipboard, 'desktop');
+    expect(withoutDesktop).toEqual(['folio', 'future-service']);
+  });
+
+  it('parses GET /api/yuri/swarm/account/pending requests', () => {
+    const pending = parseSwarmPendingRequests({
+      requests: [
+        {
+          requestId: 'req-123',
+          appId: 'yuri',
+          networkId: 'net-1',
+          deviceIdentity: 'dev-b',
+          displayName: 'Linux Box',
+          expiresAt: 1900000000000,
+        },
+      ],
+    });
+    expect(pending).toEqual([
+      {
+        requestId: 'req-123',
+        appId: 'yuri',
+        networkId: 'net-1',
+        deviceIdentity: 'dev-b',
+        displayName: 'Linux Box',
+        expiresAt: 1900000000000,
+      },
+    ]);
+  });
+
+  it('parses YQ ConfigSnapshot and computes exact section-level diff for POST /api/yuri/swarm/config/patch', () => {
+    const snapshot = parseSwarmConfigSnapshot({
+      desiredRevision: 'rev:a=1',
+      appliedRevision: 'rev:a=1',
+      config: {
+        version: 1,
+        providers: {
+          work: { baseURL: 'http://127.0.0.1:3425', enabled: true },
+          old: { baseURL: 'http://127.0.0.1:9999', enabled: true },
+        },
+        plugins: {},
+        agents: {},
+        skills: {},
+        commands: {},
+        mcp: {},
+        preferences: { theme: 'dark', obsolete: true },
+      },
+      localBindings: {},
+      conflicts: [],
+      status: {
+        desiredRevision: 'rev:a=1',
+        appliedRevision: 'rev:a=1',
+        state: 'synced',
+        servingInstances: ['inst-mac'],
+        pendingRebuild: false,
+        conflicts: [],
+        items: [],
+      },
+    });
+    expect(snapshot.state).toBe('synced');
+    expect(snapshot.servingInstances).toEqual(['inst-mac']);
+
+    const edited = parseJsoncObject(`{
+      // updated providers
+      "version": 1,
+      "providers": {
+        "work": { "baseURL": "http://127.0.0.1:3425", "enabled": false },
+        "added": { "baseURL": "https://api.example.com", "enabled": true }
+      },
+      "plugins": {},
+      "agents": {},
+      "skills": {},
+      "commands": {},
+      "mcp": {},
+      "preferences": { "theme": "light" }
+    }`);
+    expect(edited).not.toBeNull();
+    const diff = diffSharedConfigPatch(snapshot.document, edited!);
+    expect(diff).toEqual({
+      providers: {
+        work: { baseURL: 'http://127.0.0.1:3425', enabled: false },
+        added: { baseURL: 'https://api.example.com', enabled: true },
+        old: null,
+      },
+      preferences: { theme: 'light', obsolete: null },
+    });
+  });
+
+  it('parses provider traffic records and helper formatting', () => {
+    const traffic = parseSwarmTraffic({
+      records: [
+        {
+          callId: 'c1',
+          providerId: 'work',
+          sourceInstanceId: 'inst-a',
+          targetInstanceId: 'inst-b',
+          transport: 'direct',
+          outcome: 'succeeded',
+          selectionReason: 'local_unhealthy_direct_selected',
+          bytesSent: 512,
+          bytesReceived: 2048,
+          firstByteMs: 88,
+          durationMs: 240,
+        },
+      ],
+    });
+    expect(traffic.entries).toHaveLength(1);
+    expect(traffic.entries[0]).toMatchObject({
+      callId: 'c1',
+      operation: 'provider:work',
+      sourceDevice: 'inst-a',
+      targetDevice: 'inst-b',
+      transport: 'direct',
+      status: 'completed',
+      reason: 'local_unhealthy_direct_selected',
+      firstByteMs: 88,
+    });
+    expect(traffic.summary).toEqual({
+      activeStreams: 0,
+      bytesSent: 512,
+      bytesReceived: 2048,
+    });
+
+    // Merging authoritative /api/yuri/swarm/traffic with /api/yuri/swarm/provider/traffic preserves both
+    const monitorTraffic = parseSwarmTraffic({
+      summary: { activeStreams: 2, bytesSent: 4096, bytesReceived: 8192, retransmits: 1 },
+      entries: [
+        {
+          callId: 'c1',
+          operation: 'provider.open',
+          sourceDevice: 'Mac',
+          targetDevice: 'Linux',
+          transport: 'direct',
+          status: 'completed',
+          bytesSent: 512,
+          bytesReceived: 2048,
+        },
+        {
+          callId: 'sync-1',
+          operation: 'folio.sync',
+          sourceDevice: 'Mac',
+          targetDevice: 'Linux',
+          transport: 'relay',
+          status: 'completed',
+          bytesSent: 128,
+          bytesReceived: 256,
+        },
+      ],
+    });
+    const merged = mergeSwarmTrafficSnapshots(monitorTraffic, traffic)!;
+    expect(merged.summary).toEqual({ activeStreams: 2, bytesSent: 4096, bytesReceived: 8192, retransmits: 1 });
+    expect(merged.entries).toHaveLength(2);
+    expect(merged.entries[0]).toMatchObject({
+      callId: 'c1',
+      operation: 'provider.open',
+      reason: 'local_unhealthy_direct_selected',
+      firstByteMs: 88,
+      durationMs: 240,
+      detail: { providerId: 'work', selectionReason: 'local_unhealthy_direct_selected' },
+    });
+    expect(merged.entries[1]?.callId).toBe('sync-1');
+
+    expect(parseSwarmServices({ services: [] })).toEqual([]);
+    expect(parseSwarmSyncStatus({ state: 'idle', hosted: { enabled: false }, allowRelayTransit: true, scopes: [] }).state).toBe('idle');
+    expect(formatSwarmBytes(2048)).toBe('2.0 KB');
+    expect(swarmTabForTarget('swarm.config')).toBe('config');
+  });
+});
+
+describe('createSwarmSettingsController real YN / YQ / permissions flows', () => {
+  it('captures one-time accountRecoveryKey on register and keeps pending joinRequestId until claimDecision activates', async () => {
+    const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+    let accountState: 'signed_out' | 'pending' | 'active' = 'signed_out';
+    let epoch = 0;
+
+    const request: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      calls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/account/register' && method === 'POST') {
+        accountState = 'active';
+        epoch = 1;
+        return {
+          state: 'active',
+          self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-a', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' },
+          membershipEpoch: 1,
+          networkId: 'net-a',
+          accountRecoveryKey: 'rk_once_secret_123',
+        };
+      }
+      if (path === '/api/yuri/swarm/account/signOut' && method === 'POST') {
+        accountState = 'signed_out';
+        return { signedOut: true };
+      }
+      if (path === '/api/yuri/swarm/account/signIn' && method === 'POST') {
+        accountState = 'pending';
+        return {
+          state: 'pending',
+          joinRequest: {
+            requestId: 'jr-99',
+            appId: 'yuri',
+            networkId: 'net-a',
+            deviceIdentity: 'dev-b',
+            displayName: 'B',
+            expiresAt: 1900000000000,
+          },
+        };
+      }
+      if (path === '/api/yuri/swarm/account/claimDecision' && method === 'POST') {
+        accountState = 'active';
+        epoch = 2;
+        return {
+          state: 'active',
+          self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-a', appId: 'yuri', deviceId: 'dev-b', instanceId: 'inst-b' },
+          membershipEpoch: 2,
+        };
+      }
+      if (path === '/api/yuri/swarm/account/recover' && method === 'POST') {
+        accountState = 'active';
+        epoch = 3;
+        return {
+          state: 'active',
+          self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-a', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' },
+          membershipEpoch: 3,
+        };
+      }
+      if (path === '/api/yuri/swarm/account/pending' && method === 'GET') {
+        return {
+          requests: [
+            { requestId: 'jr-100', appId: 'yuri', networkId: 'net-a', deviceIdentity: 'dev-c', displayName: 'C', expiresAt: 1900000000000 },
+          ],
+        };
+      }
+      if (path === '/api/yuri/swarm/account/approve' && method === 'POST') {
+        epoch += 1;
+        return { requestId: 'jr-100', decision: 'approved', membershipEpoch: epoch };
+      }
+      if (path === '/api/yuri/swarm/account/reject' && method === 'POST') {
+        return { requestId: 'jr-101', decision: 'rejected', membershipEpoch: epoch };
+      }
+      if (path === '/api/yuri/swarm/account/revoke' && method === 'POST') {
+        epoch += 1;
+        return { revokedDeviceId: 'dev-old', membershipEpoch: epoch };
+      }
+      if (path === '/api/yuri/swarm/status' && method === 'GET') {
+        return {
+          available: true,
+          connected: accountState === 'active',
+          workspaceReady: accountState === 'active',
+          accountState,
+          membershipEpoch: epoch,
+          ...(accountState === 'active'
+            ? {
+                self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-a', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' },
+                devices: [{ deviceId: 'dev-a', name: 'A', online: true, services: ['catalog'], access: 'off', allowedServices: [], policyRevision: 0 }],
+              }
+            : { devices: [] }),
+        };
+      }
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({ request, current: () => true });
+
+    // Register requires accountId and exposes one-time recovery key
+    await expect(controller.register({ accountId: '  ' })).rejects.toThrow('ACCOUNT_ID_REQUIRED');
+    const reg = await controller.register({ accountId: 'alice', displayName: 'Mac A' });
+    expect(reg.accountRecoveryKey).toBe('rk_once_secret_123');
+    expect(controller.state().recoveryCredentials).toEqual({
+      accountId: 'alice',
+      networkId: 'net-a',
+      accountRecoveryKey: 'rk_once_secret_123',
+      membershipEpoch: 1,
+    });
+    expect(controller.state().pendingRequests).toHaveLength(1);
+
+    // Approve / Reject / Revoke send joinRequestId / targetDeviceId + expectedEpoch
+    await controller.approveJoinRequest('jr-100');
+    await controller.rejectJoinRequest('jr-101');
+    await controller.revokeDevice('dev-old');
+    expect(calls.find(c => c.path === '/api/yuri/swarm/account/approve')?.body).toEqual({
+      joinRequestId: 'jr-100',
+      expectedEpoch: 1,
+    });
+    expect(calls.find(c => c.path === '/api/yuri/swarm/account/reject')?.body).toEqual({
+      joinRequestId: 'jr-101',
+      expectedEpoch: 2,
+    });
+    expect(calls.find(c => c.path === '/api/yuri/swarm/account/revoke')?.body).toEqual({
+      targetDeviceId: 'dev-old',
+      expectedEpoch: 2,
+    });
+
+    controller.acknowledgeRecoveryCredentials();
+    expect(controller.state().recoveryCredentials).toBeNull();
+
+    // Sign out then sign in on a new device -> keeps pending joinRequestId -> claimDecision activates
+    await controller.signOut(true);
+    await expect(controller.signIn({ accountId: 'alice', networkId: '' })).rejects.toThrow('NETWORK_ID_REQUIRED');
+    const signed = await controller.signIn({ accountId: 'alice', networkId: 'net-a', displayName: 'B' });
+    expect(signed.state).toBe('pending');
+    expect(controller.state().pendingJoinRequest?.requestId).toBe('jr-99');
+
+    const claimed = await controller.claimDecision();
+    expect(claimed.state).toBe('active');
+    expect(controller.state().pendingJoinRequest).toBeNull();
+    expect(calls.find(c => c.path === '/api/yuri/swarm/account/claimDecision')?.body).toEqual({
+      joinRequestId: 'jr-99',
+    });
+
+    // Recover requires accountId, networkId, accountRecoveryKey, expectedEpoch
+    await expect(
+      controller.recover({ accountId: 'alice', networkId: 'net-a', accountRecoveryKey: '', expectedEpoch: 2 }),
+    ).rejects.toThrow('RECOVERY_KEY_REQUIRED');
+    await controller.recover({
+      accountId: 'alice',
+      networkId: 'net-a',
+      accountRecoveryKey: 'rk_once_secret_123',
+      expectedEpoch: 2,
+      displayName: 'Recovered Mac',
+    });
+    expect(calls.find(c => c.path === '/api/yuri/swarm/account/recover')?.body).toEqual({
+      accountId: 'alice',
+      networkId: 'net-a',
+      accountRecoveryKey: 'rk_once_secret_123',
+      expectedEpoch: 2,
+      displayName: 'Recovered Mac',
+    });
+  });
+
+  it('uses real YQ /api/yuri/swarm/config routes, sync/trigger fallback, and PATCH permissions with usage/config/knowledge preserving existing grants', async () => {
+    const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+    let storedAllowed = ['folio', 'usage', 'future-cap'];
+    let storedAccess = 'read-only';
+    let storedRev = 0;
+
+    const request: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      calls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/status') {
+        return {
+          available: true,
+          connected: true,
+          workspaceReady: true,
+          membershipEpoch: 2,
+          self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-a', appId: 'yuri', deviceId: 'dev-1', instanceId: 'inst-1' },
+          devices: [
+            {
+              deviceId: 'dev-2',
+              name: 'Desk',
+              online: true,
+              services: ['folio', 'usage', 'config'],
+              access: storedAccess,
+              allowedServices: storedAllowed,
+              policyRevision: storedRev,
+            },
+          ],
+        };
+      }
+      if (path === '/api/yuri/swarm/account/pending') return { requests: [] };
+      if (path === '/api/yuri/swarm/permissions' && method === 'PATCH') {
+        const req = body as { access: string; allowedServices: string[]; expectedRevision: number };
+        storedAccess = req.access;
+        storedAllowed = [...req.allowedServices];
+        storedRev = req.expectedRevision + 1;
+        return { access: storedAccess, allowedServices: storedAllowed, policyRevision: storedRev };
+      }
+      if (path === '/api/yuri/swarm/sync/trigger' && method === 'POST') {
+        return { state: 'synced', peersAttempted: 1, peersSucceeded: 1, peersSkippedUnauthorized: 0, pushedOps: 2, pulledOps: 1, gaps: 0 };
+      }
+      if (path === '/api/yuri/swarm/config' && method === 'GET') {
+        return {
+          desiredRevision: 'rev:a=1',
+          appliedRevision: 'rev:a=1',
+          config: {
+            version: 1,
+            providers: { work: { baseURL: 'http://127.0.0.1:3425', enabled: true } },
+            plugins: {},
+            agents: {},
+            skills: {},
+            commands: {},
+            mcp: {},
+            preferences: {},
+          },
+          localBindings: {},
+          conflicts: [],
+          status: {
+            desiredRevision: 'rev:a=1',
+            appliedRevision: 'rev:a=1',
+            state: 'synced',
+            servingInstances: ['inst-1'],
+            pendingRebuild: false,
+            conflicts: [],
+            items: [],
+          },
+        };
+      }
+      if (path === '/api/yuri/swarm/config/patch' && method === 'POST') {
+        return {
+          ok: true,
+          revision: 'rev:a=2',
+          appliedRevision: 'rev:a=2',
+          deduplicated: false,
+          conflicts: [],
+          status: {
+            desiredRevision: 'rev:a=2',
+            appliedRevision: 'rev:a=2',
+            state: 'synced',
+            servingInstances: ['inst-1'],
+            pendingRebuild: false,
+            conflicts: [],
+            items: [],
+          },
+        };
+      }
+      if (path === '/api/yuri/swarm/config/file/reconcile' && method === 'POST') {
+        return { ok: true, changed: false, revision: 'rev:a=2', pendingRebuild: false };
+      }
+      if (path === '/api/yuri/swarm/config/native-import/preview' && method === 'GET') {
+        return {
+          readonly: true,
+          sourceFiles: ['~/.config/opencode/opencode.jsonc'],
+          items: [
+            {
+              id: 'native:provider:work',
+              kind: 'provider',
+              sourcePath: '~/.config/opencode/opencode.jsonc',
+              value: { baseURL: 'http://127.0.0.1:3425' },
+              strippedSecretFields: ['apiKey'],
+              warnings: [],
+            },
+          ],
+        };
+      }
+      if (path === '/api/yuri/swarm/config/native-import/apply' && method === 'POST') {
+        return {
+          ok: true,
+          revision: 'rev:a=3',
+          appliedRevision: 'rev:a=3',
+          deduplicated: false,
+          conflicts: [],
+          status: {
+            desiredRevision: 'rev:a=3',
+            appliedRevision: 'rev:a=3',
+            state: 'synced',
+            servingInstances: ['inst-1'],
+            pendingRebuild: false,
+            conflicts: [],
+            items: [],
+          },
+        };
+      }
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({ request, current: () => true });
+    await controller.refreshAll();
+
+    // Derived services from real status.devices when /services returns 404
+    expect(controller.state().servicesPhase).toBe('ready');
+    expect(controller.state().services.map(s => s.service)).toEqual(['folio', 'usage', 'config']);
+
+    // Update permission including config + knowledge while preserving existing usage & unknown saved grant
+    const nextAllowed = toggleAllowedServicePreservingExisting(
+      toggleAllowedServicePreservingExisting(controller.state().status!.devices[0]!.allowedServices, 'config'),
+      'knowledge',
+    );
+    await controller.updateDevicePermission('dev-2', {
+      access: 'delegate',
+      allowedServices: nextAllowed,
+    });
+    expect(calls.find(c => c.path === '/api/yuri/swarm/permissions')?.body).toEqual({
+      deviceId: 'dev-2',
+      expectedRevision: 0,
+      access: 'delegate',
+      allowedServices: ['folio', 'usage', 'future-cap', 'config', 'knowledge'],
+    });
+
+    // Trigger sync even when /sync/status returns 404
+    const syncRes = await controller.triggerSync();
+    expect(syncRes).toMatchObject({ state: 'synced', peersAttempted: 1, peersSucceeded: 1, pushedOps: 2, pulledOps: 1 });
+    expect(controller.state().lastSyncTrigger).toMatchObject({ state: 'synced', pushedOps: 2 });
+
+    // Save edited yuri.jsonc -> POST /api/yuri/swarm/config/patch with exact changes
+    await controller.saveConfig(`{
+      "version": 1,
+      "providers": { "work": { "baseURL": "http://127.0.0.1:4000", "enabled": true } },
+      "plugins": {},
+      "agents": {},
+      "skills": {},
+      "commands": {},
+      "mcp": {},
+      "preferences": {}
+    }`);
+    const patchCall = calls.find(c => c.path === '/api/yuri/swarm/config/patch');
+    expect(patchCall?.method).toBe('POST');
+    expect(patchCall?.body).toMatchObject({
+      scope: 'shared',
+      baseRevision: 'rev:a=1',
+      source: 'ui',
+      changes: {
+        providers: { work: { baseURL: 'http://127.0.0.1:4000', enabled: true } },
+      },
+    });
+
+    await controller.reconcileConfigFile();
+    expect(calls.some(c => c.path === '/api/yuri/swarm/config/file/reconcile' && c.method === 'POST')).toBe(true);
+
+    await controller.loadImportPreview();
+    expect(controller.state().importPreview?.items[0]).toMatchObject({
+      id: 'native:provider:work',
+      category: 'provider',
+      stripsCredentials: true,
+    });
+    await controller.applyImport(['native:provider:work']);
+    expect(calls.find(c => c.path === '/api/yuri/swarm/config/native-import/apply')?.method).toBe('POST');
+  });
+
+  it('manages Provider secrets and per-device grants via /config/providers, /config/secrets, and /config/secrets/grants without exposing plaintext', async () => {
+    const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+    let storedSecret = false;
+    let grantedDevices: string[] = [];
+
+    const request: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      calls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/config/providers' && method === 'GET') {
+        return {
+          providers: [
+            {
+              providerId: 'work',
+              baseURL: 'http://127.0.0.1:3425',
+              secretRef: 'provider/work',
+              credentialVersion: storedSecret ? 1 : 0,
+              bindingRevision: 'rev-1',
+              bindingHash: 'hash-work-1',
+              enabled: true,
+              suspended: false,
+              localAuthorized: storedSecret,
+            },
+          ],
+        };
+      }
+      if (path === '/api/yuri/swarm/config/secrets' && method === 'GET') {
+        return {
+          secrets: storedSecret
+            ? [
+                {
+                  secretRef: 'provider/work',
+                  purpose: 'provider',
+                  credentialVersion: 1,
+                  hasLocalValue: true,
+                  authorizedDevices: [...grantedDevices],
+                  bindingHash: 'hash-work-1',
+                },
+              ]
+            : [],
+        };
+      }
+      if (path === '/api/yuri/swarm/config/secrets' && method === 'POST') {
+        storedSecret = true;
+        return {
+          secretRef: 'provider/work',
+          purpose: 'provider',
+          credentialVersion: 1,
+          hasLocalValue: true,
+          authorizedDevices: [],
+          bindingHash: 'hash-work-1',
+        };
+      }
+      if (path === '/api/yuri/swarm/config/secrets/grants' && method === 'POST') {
+        const payload = body as { secretRef: string; deviceId: string; action?: string };
+        if (payload.action === 'revoke') {
+          grantedDevices = grantedDevices.filter(d => d !== payload.deviceId);
+          return { revoked: true };
+        }
+        if (!grantedDevices.includes(payload.deviceId)) grantedDevices.push(payload.deviceId);
+        return { grant: { secretRef: payload.secretRef, deviceId: payload.deviceId, revoked: false } };
+      }
+      if (path === '/api/yuri/swarm/config' && method === 'GET') {
+        return {
+          desiredRevision: 'rev-1',
+          appliedRevision: 'rev-1',
+          config: { version: 1, providers: { work: { baseURL: 'http://127.0.0.1:3425', apiKey: { secretRef: 'provider/work' } } } },
+          status: { state: 'synced', servingInstances: [], pendingRebuild: false, conflicts: [], items: [] },
+        };
+      }
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({ request, current: () => true });
+    await controller.refreshConfig();
+
+    const before = buildSwarmProviderSecretEntries(controller.state().configProviders, controller.state().configSecrets);
+    expect(before).toEqual([
+      {
+        secretRef: 'provider/work',
+        providerIds: ['work'],
+        baseURL: 'http://127.0.0.1:3425',
+        bindingHash: 'hash-work-1',
+        credentialVersion: 0,
+        hasLocalValue: false,
+        authorizedDevices: [],
+      },
+    ]);
+
+    await controller.putConfigSecret({ secretRef: 'provider/work', value: 'write-only-token', providerId: 'work' });
+    await controller.setSecretDeviceGrant({ secretRef: 'provider/work', deviceId: 'dev-b', granted: true, bindingHash: 'hash-work-1' });
+    expect(calls.find(c => c.path === '/api/yuri/swarm/config/secrets/grants')?.body).toEqual({
+      secretRef: 'provider/work',
+      deviceId: 'dev-b',
+      bindingHash: 'hash-work-1',
+    });
+    expect(controller.state().configSecrets[0]?.authorizedDevices).toEqual(['dev-b']);
+
+    await controller.setSecretDeviceGrant({ secretRef: 'provider/work', deviceId: 'dev-b', granted: false });
+    expect(calls.filter(c => c.path === '/api/yuri/swarm/config/secrets/grants')[1]?.body).toEqual({
+      secretRef: 'provider/work',
+      deviceId: 'dev-b',
+      action: 'revoke',
+    });
+    expect(controller.state().configSecrets[0]?.authorizedDevices).toEqual([]);
+
+    expect(parseSwarmConfigProviders({ providers: [] })).toEqual([]);
+    expect(parseSwarmConfigSecrets({ secrets: [] })).toEqual([]);
+  });
+});

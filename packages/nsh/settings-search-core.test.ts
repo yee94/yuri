@@ -40,6 +40,11 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(ids.has('opencode.global-config')).toBe(true);
     expect(ids.has('opencode.mcp')).toBe(true);
     expect(ids.has('about.clear-cache')).toBe(true);
+    expect(ids.has('swarm.account')).toBe(true);
+    expect(ids.has('swarm.devices')).toBe(true);
+    expect(ids.has('swarm.services')).toBe(true);
+    expect(ids.has('swarm.sync')).toBe(true);
+    expect(ids.has('swarm.config')).toBe(true);
 
     // Ghost / removed fields must not be indexed
     expect(ids.has('appearance.pwa-install-name')).toBe(false);
@@ -65,6 +70,10 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(searchSettingsFields('approval', t).map(item => item.page)).toContain('notifications');
     expect(searchSettingsFields('助手', t).map(item => item.page)).toContain('assistants');
     expect(searchSettingsFields('assistant', t).map(item => item.page)).toContain('assistants');
+    expect(searchSettingsFields('tandem', t).map(item => item.page)).toContain('swarm');
+    expect(searchSettingsFields('folio', t).map(item => item.id)).toContain('swarm.sync');
+    expect(searchSettingsFields('yuri.jsonc', t).map(item => item.id)).toContain('swarm.config');
+    expect(searchSettingsFields('流量', t).map(item => item.id)).toContain('swarm.services');
   });
 
   it('groups search matches preserving first-seen page order', () => {

@@ -141,6 +141,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-provider-removal': providerRemoval, '../web/shared/custom-provider-protocol': providerProtocols,
     './settings-quota-credentials': { SettingsQuotaCredentials: 'SettingsQuotaCredentials' }, './settings-quota-credentials-core': { quotaCredentialProviderFor: () => null },
     './settings-integration': { SettingsIntegration: 'SettingsIntegration' },
+    './settings-swarm': { SettingsSwarm: 'SettingsSwarm' },
     './settings-collections': { SettingsCollection: 'SettingsCollection' }, './settings-git': { SettingsGit: 'SettingsGit' },
     './settings-usage': { SettingsUsage: 'SettingsUsage' }, './usage-insights': { UsageInsightsPage: 'UsageInsightsPage' }, './settings-archive': { SettingsArchive: 'SettingsArchive' },
     './settings-magic-prompts': { SettingsMagicPrompts: 'SettingsMagicPrompts' }, './settings-projects': { SettingsProjectsPage: 'SettingsProjectsPage' },
