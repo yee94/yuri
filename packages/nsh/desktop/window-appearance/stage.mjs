@@ -157,6 +157,124 @@ export function stageWindowAppearance(env, args) {
                 continue;
             }
             let base = match s.live.phase {`]]);
+    // In window model v2 the standalone host container window starts borderless with
+    // deferred chrome and never hosts visible UI; Dock reopen must not order it front
+    // when all workspace windows are hidden, otherwise closing the reopened workspace
+    // exposes a 1280x800 borderless black block that cannot be closed with Cmd+W.
+    edit('nsh-platform-macos/src/app.rs', [
+      [`            match dock_reopen(
+                running
+                    .as_ref()
+                    .is_some_and(|(_, surface)| surface.engine_running()),
+                running.is_some(),
+                visible,
+            ) {`, `            match dock_reopen(
+                running
+                    .as_ref()
+                    .is_some_and(|(_, surface)| surface.engine_running()),
+                running.is_some(),
+                visible,
+                running
+                    .as_ref()
+                    .is_some_and(|(_, surface)| surface.main_window.deferred_chrome.get()),
+            ) {`],
+      [`pub(crate) fn dock_reopen(
+    engine_alive: bool,
+    runner_alive: bool,
+    any_window_visible: bool,
+) -> DockReopen {
+    if !runner_alive {
+        DockReopen::Relaunch
+    } else if !engine_alive {
+        DockReopen::Restart
+    } else {
+        DockReopen::Deliver {
+            show_host: !any_window_visible,
+        }
+    }
+}`, `pub(crate) fn dock_reopen(
+    engine_alive: bool,
+    runner_alive: bool,
+    any_window_visible: bool,
+    deferred_host_chrome: bool,
+) -> DockReopen {
+    if !runner_alive {
+        DockReopen::Relaunch
+    } else if !engine_alive {
+        DockReopen::Restart
+    } else {
+        DockReopen::Deliver {
+            show_host: !any_window_visible && !deferred_host_chrome,
+        }
+    }
+}`],
+      [`    #[test]
+    fn dock_reopen_restarts_a_dead_engine_and_shows_a_hidden_host() {
+        use super::{DockReopen, dock_reopen};
+
+        assert_eq!(dock_reopen(false, false, false), DockReopen::Relaunch);
+        assert_eq!(dock_reopen(false, false, true), DockReopen::Relaunch);
+        assert_eq!(dock_reopen(false, true, false), DockReopen::Restart);
+        assert_eq!(dock_reopen(false, true, true), DockReopen::Restart);
+        assert_eq!(
+            dock_reopen(true, true, false),
+            DockReopen::Deliver { show_host: true }
+        );
+        assert_eq!(
+            dock_reopen(true, true, true),
+            DockReopen::Deliver { show_host: false }
+        );
+    }`, `    #[test]
+    fn dock_reopen_restarts_a_dead_engine_and_shows_a_hidden_host() {
+        use super::{DockReopen, dock_reopen};
+
+        assert_eq!(dock_reopen(false, false, false, false), DockReopen::Relaunch);
+        assert_eq!(dock_reopen(false, false, true, false), DockReopen::Relaunch);
+        assert_eq!(dock_reopen(false, true, false, false), DockReopen::Restart);
+        assert_eq!(dock_reopen(false, true, true, false), DockReopen::Restart);
+        assert_eq!(
+            dock_reopen(true, true, false, false),
+            DockReopen::Deliver { show_host: true }
+        );
+        assert_eq!(
+            dock_reopen(true, true, true, false),
+            DockReopen::Deliver { show_host: false }
+        );
+    }
+
+    #[test]
+    fn dock_reopen_keeps_deferred_host_hidden_when_no_windows_are_visible() {
+        use super::{DockReopen, dock_reopen};
+
+        assert_eq!(dock_reopen(false, false, false, true), DockReopen::Relaunch);
+        assert_eq!(dock_reopen(false, true, false, true), DockReopen::Restart);
+        assert_eq!(
+            dock_reopen(true, true, false, true),
+            DockReopen::Deliver { show_host: false }
+        );
+        assert_eq!(
+            dock_reopen(true, true, true, true),
+            DockReopen::Deliver { show_host: false }
+        );
+
+        // SAFETY: detached test surface used only to inspect \`main_window.deferred_chrome\`.
+        let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        let surface = crate::surface::Surface::detached_for_tests(
+            mtm,
+            nsh_engine::Environment::default(),
+        );
+        assert!(!surface.main_window.deferred_chrome.get());
+        assert_eq!(
+            dock_reopen(true, true, false, surface.main_window.deferred_chrome.get()),
+            DockReopen::Deliver { show_host: true }
+        );
+        surface.main_window.deferred_chrome.set(true);
+        assert_eq!(
+            dock_reopen(true, true, false, surface.main_window.deferred_chrome.get()),
+            DockReopen::Deliver { show_host: false }
+        );
+    }`],
+    ]);
   }
   if (dependency) writeFileSync(stamp, revision);
   return config;
