@@ -105,6 +105,14 @@ export function createHost() {
       if (name === 'connection.list') return scope.connection(input);
       if (name === 'settings.fixture.scope') return scope.control(input);
       if (name === 'camera.canScan') return false;
+      if (name === 'desktop.ssh.saved') return { hosts: [
+        { label: 'Linux Build', host: 'build.example.test', user: 'dev', port: 2222 },
+        { host: 'studio-mac' }, { host: 'lab-server' },
+      ], partial: false };
+      if (name === 'desktop.ssh.deploy') {
+        if (input.owner !== 'dev-self' || input.host !== 'build.example.test' || input.user !== 'dev' || input.port !== 2200) throw new Error('wrong deployment');
+        return { deviceId: 'dev-build', instanceId: 'inst-build' };
+      }
       if (name === 'desktop.remoteDesktop.status') {
         return { supported: true, enabled: true, ready: true, screenRecording: 'granted', accessibility: true, lockOnDisconnect: true };
       }

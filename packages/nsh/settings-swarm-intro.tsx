@@ -62,7 +62,7 @@ export function MobileDownloadHint() {
   </Button>;
 }
 
-export function SyncDialog(props: { title: string; testID: string; close?: () => void; closeTestID?: string; children: JSX.Element }) {
+export function SyncDialog(props: { title: string; testID: string; close?: () => void; closeTestID?: string; children: JSX.Element; footer?: JSX.Element }) {
   const fill = { position: 'absolute' as const, top: 0, bottom: 0, left: 0, right: 0 };
   return <Overlay margin={0} style={fill} onCancel={() => props.close?.()}>
     <View class="flex-1 items-center justify-center" style={{ padding: 18 }}>
@@ -78,9 +78,10 @@ export function SyncDialog(props: { title: string; testID: string; close?: () =>
             </Button>
           </If>
         </View>
-        <Scroll style={{ maxHeight: Math.max(160, windowSize().height - 152) }} contentStyle={{ gap: 14 }} keyboardShouldPersistTaps="always">
+        <Scroll style={{ maxHeight: Math.max(160, windowSize().height - (props.footer ? 200 : 152)) }} contentStyle={{ gap: 14 }} keyboardShouldPersistTaps="always">
           {props.children}
         </Scroll>
+        {props.footer}
       </View>
     </View>
   </Overlay>;

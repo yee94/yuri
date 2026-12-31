@@ -11,6 +11,8 @@ import { settingsDict as ptBR } from '../ui/src/lib/i18n/messages/pt-BR.settings
 import { settingsDict as uk } from '../ui/src/lib/i18n/messages/uk.settings';
 
 const SWARM_SUFFIXES = [
+  'nodes.invite', 'nodes.saved', 'nodes.advanced', 'nodes.user', 'nodes.port',
+  'nodes.identityFile', 'nodes.proxyJump', 'nodes.partial', 'nodes.invalid',
   'page.title',
   'profile.title', 'profile.description', 'profile.local', 'profile.peer', 'profile.conflict', 'profile.remote',
   'tabs.account',

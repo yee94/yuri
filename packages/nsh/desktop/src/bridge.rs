@@ -5054,6 +5054,12 @@ pub fn register(
 
     {
         let srv = Arc::clone(&local_server);
+        handle_async(host, "desktop.ssh.saved", rt.clone(), |call| async move {
+            match tokio::task::spawn_blocking(crate::ssh::saved_hosts).await {
+                Ok(result) => call.resolve(result),
+                Err(_) => call.reject("ssh_config_unavailable"),
+            }
+        });
         handle_async(host, "desktop.ssh.deploy", rt.clone(), move |call| {
             let local = srv.ready_info();
             let data = call.data().clone();

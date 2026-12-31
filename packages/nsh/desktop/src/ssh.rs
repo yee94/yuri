@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+mod saved;
+pub use saved::saved_hosts;
 const DEFAULT_REMOTE_PORT: u16 = 3456;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

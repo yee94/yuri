@@ -160,7 +160,7 @@ async function runRealNshUiAgainstGateway(opts: {
         web: { host: './live-gateway-host.js' },
         capabilities: {
           clipboard: true,
-          host: ['connection.list', 'runtime.request', 'settings.fixture.scope', 'settings.fixture.scopeAudit', 'camera.canScan', 'camera.scan'],
+          host: ['connection.list', 'runtime.request', 'settings.fixture.scope', 'settings.fixture.scopeAudit', 'camera.canScan', 'camera.scan', 'desktop.ssh.saved'],
         },
       }),
     );
@@ -264,6 +264,7 @@ mount(LiveMobileApp);
   return {
     async call(name, input) {
       if (name === 'camera.canScan') return ${opts.surface === 'mobile'};
+      if (name === 'desktop.ssh.saved') return { hosts: [], partial: false };
       if (name === 'camera.scan') return ${JSON.stringify(opts.scanLink ?? '')};
       if (name === 'connection.list') {
         return {
@@ -618,12 +619,15 @@ try {
     locale: 'zh-CN',
     steps: [
       'await app.setViewport(1180, 820);',
-      'await app.waitFor("id:settings-swarm-invite-create");',
+      'await app.waitFor("id:swarm-device-add");',
+      'await app.press("id:swarm-device-add");',
       'await app.waitFor("id:swarm-add-ssh");',
       'await app.press("id:swarm-add-ssh");',
       'await app.waitFor("id:swarm-deploy");',
-      'await app.press("id:swarm-add-ssh");',
+      'await app.press("id:swarm-ssh-close");',
       'await app.waitFor("id:swarm-deploy", { state: "gone" });',
+      'await app.press("id:swarm-device-add");',
+      'await app.waitFor("id:settings-swarm-invite-create");',
       'await app.press("id:settings-swarm-invite-create");',
       'await app.waitFor("id:settings-swarm-invite-qr");',
       'await app.waitFor("id:swarm-mobile-download");',

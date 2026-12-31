@@ -188,6 +188,7 @@
       "desktop.remoteDesktop.setDisplayMode",
       "desktop.remoteDesktop.setLockOnDisconnect",
       "desktop.remoteDesktop.requestPermission",
+      "desktop.ssh.saved",
       "desktop.ssh.deploy",
       "desktop.browserProxy.resolve",
       "desktop.browserProxy.release",

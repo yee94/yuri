@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const EXTRA_CAPS = ['swarm.fixture.mode', 'swarm.fixture.calls', 'desktop.remoteDesktop.status'];
+const EXTRA_CAPS = ['swarm.fixture.mode', 'swarm.fixture.calls', 'desktop.remoteDesktop.status', 'desktop.ssh.saved', 'desktop.ssh.deploy'];
 const FIXTURE_RECOVERY_BUNDLE =
   'YR1:alice:net-personal:1:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const FIXTURE_INVITE = `yuri://login?issuer=${'a'.repeat(64)}&ticket=${'c'.repeat(64)}`;
@@ -49,6 +49,42 @@ test('the free node opens a compact dialog and copying closes it without another
   ], 40000, EXTRA_CAPS, 'macos');
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 45000);
+
+test('desktop adds a device by invitation or explicit SSH deployment from a saved host', () => {
+  const result = runSettingsEngineFixture(root, 'settings-swarm-fixture.tsx', 'tests/settings-swarm-host.js', [
+    'await app.setViewport(1100, 850);',
+    'await app.press("id:swarm-fixture-open-wide");',
+    'await app.waitFor("id:settings-swarm-auth-invite");',
+    'expect(app.shows("id:swarm-device-add")).toBe(false);',
+    `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(FIXTURE_INVITE)});`,
+    'await app.press("id:settings-swarm-auth-submit");',
+    'await app.waitFor("id:swarm-device-add");',
+    'expect(app.shows("id:swarm-add-ssh")).toBe(false);',
+    'await app.press("id:swarm-device-add");',
+    'await app.waitFor("id:swarm-add-ssh");',
+    'expect(app.shows("id:settings-swarm-invite-create")).toBe(true);',
+    'await app.press("id:swarm-add-ssh");',
+    'await app.waitFor("id:swarm-ssh-saved-0");',
+    'expect(app.enabled("id:swarm-deploy")).toBe(false);',
+    'await app.press("id:swarm-ssh-saved-0");',
+    'expect(app.value("id:swarm-ssh-host")).toBe("build.example.test");',
+    'await app.press("id:swarm-ssh-advanced");',
+    'await app.waitFor("id:swarm-ssh-port");',
+    'expect(app.value("id:swarm-ssh-port")).toBe("2222");',
+    'await app.clear("id:swarm-ssh-port");',
+    'await app.type("id:swarm-ssh-port", "99999");',
+    'expect(app.enabled("id:swarm-deploy")).toBe(false);',
+    'await app.clear("id:swarm-ssh-port");',
+    'await app.type("id:swarm-ssh-port", "2200");',
+    'await app.press("id:swarm-deploy");',
+    'await app.waitFor("id:swarm-ssh-dialog", {state:"gone"});',
+    'await app.press("id:swarm-device-add");',
+    'await app.waitFor("id:settings-swarm-invite-create");',
+    'await app.press("id:settings-swarm-invite-create");',
+    'await app.waitFor("id:settings-swarm-invite-qr");',
+  ], 45000, EXTRA_CAPS, 'macos');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 55000);
 
 test('desktop checks node versions and waits for each restart before updating the next available node', () => {
   const result = runSettingsEngineFixture(root,'settings-swarm-fixture.tsx','tests/settings-swarm-host.js',[

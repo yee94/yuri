@@ -9,7 +9,7 @@ import { assistantQRMatrix } from './assistants-qr';
 import { NetworkRates } from './settings-swarm-traffic';
 import { MobileDownloadHint, SyncCopyField, SyncDialog, SyncIntro, SyncLoginHelp, SyncSecurity } from './settings-swarm-intro';
 import { nativeAccountLane } from './settings-swarm-native';
-import { createSwarmUpdates, DeployNode } from './settings-swarm-nodes';
+import { AddDeviceMenu, createSwarmUpdates } from './settings-swarm-nodes';
 import { createLazyComponent } from './lazy-component';
 import { listSwarmDesktopTargets, type SwarmDesktopTarget } from './swarm-desktop';
 import { AGENT_HOST_ACCESS_LEVELS, DESCRIPTION_MAX_LENGTH, type AgentHostAccess } from './desktop-host-profile-core';
@@ -1335,12 +1335,16 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                     <SettingsActionButton compact desktopPrimary testID="swarm-update" label={t('settings.swarm.nodes.update')}
                       spinning={updates.updating()} disabled={updates.updating() || updates.checking()} onPress={() => { void updates.update(); }} />
                   </If>
-                  <SettingsHeaderIconButton testID="settings-swarm-invite-create" placement="group"
+                  <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'} else={() => <SettingsHeaderIconButton testID="settings-swarm-invite-create" placement="group"
                     accessibilityLabel={t('settings.swarm.login.invite')} active={!!st().loginTicket}
                     disabled={busy() || !st().status?.connected}
                     onPress={() => { if (st().loginTicket) lane.controller.clearLoginTicket(); else void handleCreateLoginTicket(); }}>
                     <Icon name={st().loginTicket ? 'close' : 'add'} size={18} color={p().label} />
-                  </SettingsHeaderIconButton>
+                  </SettingsHeaderIconButton>}>
+                    <AddDeviceMenu operation={lane.lifetime.operation()} owner={selfDeviceId() ?? ''}
+                      disabled={busy() || !st().status?.connected || !selfDeviceId()}
+                      invite={() => { void handleCreateLoginTicket(); }} joined={() => { void lane.controller.refreshStatus(); }} />
+                  </If>
                 </View>
               }>
                 <If when={(st().status?.devices.length ?? 0) === 0}>
@@ -1470,9 +1474,6 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                     );
                   }}
                 </Each>
-                <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
-                  <DeployNode operation={lane.lifetime.operation()} owner={selfDeviceId() ?? ''} joined={() => { void lane.controller.refreshStatus(); }} />
-                </If>
               </SettingsGroup>
               {/* Subtle sign out at bottom */}
               <SettingsGroup>
