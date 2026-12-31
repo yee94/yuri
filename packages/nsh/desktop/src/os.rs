@@ -276,6 +276,36 @@ pub fn open_notification_settings() -> Result<(), String> {
     }
 }
 
+pub(crate) fn open_external_url(url: &url::Url) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use nsh_platform_windows::windows::{
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+            core::{HSTRING, PCWSTR, w},
+        };
+        // SAFETY: the validated URL and verb remain valid UTF-16 strings for the call.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(url.as_str()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        result.0 as isize > 32
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+        Command::new(opener)
+            .arg(url.as_str())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
 pub fn open_in_external_app(
     directory: &str,
     app: Option<&str>,

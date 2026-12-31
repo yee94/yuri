@@ -11,7 +11,7 @@ use tokio::runtime::Handle;
 use url::Url;
 
 use crate::bridge::{BridgeState, perform_http_raw};
-use crate::os::{open_in_external_app, random_uuid};
+use crate::os::{open_external_url, random_uuid};
 use crate::store::DraftFileStore;
 
 #[derive(Clone)]
@@ -641,6 +641,17 @@ async fn handle_connection(
     .await
 }
 
+fn open_plugin_url(raw: &str) -> Result<Value, (u16, String)> {
+    let url = Url::parse(raw).map_err(|_| (400, "GUI_PLUGIN_INVALID_URL".to_owned()))?;
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return Err((403, "GUI_PLUGIN_UNSUPPORTED_SCHEME".to_owned()));
+    }
+    if !open_external_url(&url) {
+        return Err((500, "GUI_PLUGIN_OPEN_FAILED".to_owned()));
+    }
+    Ok(json!({ "ok": true, "value": true }))
+}
+
 fn handle_storage_prompt(
     raw_body: &[u8],
     state: &Arc<Mutex<BridgeState>>,
@@ -760,15 +771,7 @@ fn handle_storage_prompt(
                     .and_then(|v| v.get("url"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let parsed = Url::parse(url_str)
-                    .map_err(|_| (400, "GUI_PLUGIN_INVALID_URL".to_owned()))?;
-                let scheme = parsed.scheme().to_ascii_lowercase();
-                if scheme != "http" && scheme != "https" && scheme != "mailto" {
-                    return Err((403, "GUI_PLUGIN_UNSUPPORTED_SCHEME".to_owned()));
-                }
-                open_in_external_app(url_str, None, None)
-                    .map_err(|_| (500, "GUI_PLUGIN_OPEN_FAILED".to_owned()))?;
-                return Ok(json!({ "ok": true, "value": true }));
+                return open_plugin_url(url_str);
             }
             "toast.show" => {
                 return Ok(json!({ "ok": true, "value": random_uuid() }));
@@ -944,6 +947,41 @@ async fn proxy_loopback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_url_rejects_paths_and_unsupported_schemes() {
+        assert_eq!(open_plugin_url("/tmp").unwrap_err().0, 400);
+        for url in ["file:///tmp", "javascript:alert(1)", "data:text/plain,test"] {
+            assert_eq!(open_plugin_url(url).unwrap_err().0, 403);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "opens the system browser"]
+    async fn plugin_url_opens_session_in_browser() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/dashboard/#/sessions/fixture");
+        assert_eq!(
+            open_plugin_url(&url).unwrap(),
+            json!({"ok": true, "value": true})
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut stream).await.unwrap();
+                let body = b"<title>Yuri</title><script>if(location.pathname+location.hash==='/dashboard/#/sessions/fixture')fetch('/verified').then(()=>document.body.textContent='Yuri session link verified')</script>";
+                write_response(&mut stream, 200, "text/html", &[], body)
+                    .await
+                    .unwrap();
+                if request.target == "/verified" {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn desktop_gui_catalog_can_reach_network_bridge_with_production_grants() {
