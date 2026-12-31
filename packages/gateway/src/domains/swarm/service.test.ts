@@ -1,0 +1,70 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect, it } from 'vitest';
+import type { Network } from './contracts.ts';
+import { createSwarmService } from './service.ts';
+
+it('restores the verified device, restricts grants to members and closes the workspace on logout', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'swarm-restore-'));
+  const self = { issuerId: 'issuer', networkId: 'n', accountId: 'a', appId: 'yuri', deviceId: 'local', instanceId: 'server' };
+  let network: Network | null = { self, list: () => [], publish: () => () => {}, request: async () => new Response() };
+  const closed: string[] = [];
+  let offline = false;
+  let notify!: (event: { network: Network | null }) => void;
+  const service = createSwarmService(root, {
+    ready: async () => {}, getNetwork: () => network,
+    status: async () => ({ available: true, connected: !!network, self: network?.self, reason: offline ? 'offline_direct' : undefined,
+      devices: network ? [{ deviceId: 'mobile' }] : [] }),
+    onIdentityChange(listener) { notify = listener; return () => closed.push('subscription'); },
+    async handleHttp() { network = null; notify({ network }); return Response.json({ signedOut: true }); },
+    async close() { closed.push('network'); },
+  }, async () => ({ handle: async () => Response.json({ available: true }), close() { closed.push('features'); } }));
+  const send = (name: string, method = 'GET', data?: unknown) => service.handle(new Request(`http://local/api/yuri/swarm/${name}`, {
+    method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+  }));
+  try {
+    expect(await (await send('status')).json()).toMatchObject({ connected: true, workspaceReady: true });
+    const update = (deviceId: string) => send('permissions', 'PATCH', { deviceId, access: 'off', allowedServices: ['catalog'], expectedRevision: 0 });
+    expect((await update('unknown')).status).toBe(403);
+    offline = true;
+    expect((await update('mobile')).status).toBe(403);
+    offline = false;
+    expect((await update('mobile')).status).toBe(200);
+    expect(await (await send('status')).json()).toMatchObject({ devices: [{ deviceId: 'mobile', allowedServices: ['catalog'], policyRevision: 1 }] });
+    expect((await send('catalog/page')).status).toBe(200);
+    expect((await send('account/signOut', 'POST', {})).status).toBe(200);
+    expect(closed).toEqual(['features']);
+    expect((await send('catalog/page')).status).toBe(503);
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+  expect(closed).toEqual(['features', 'subscription', 'network']);
+});
+
+it('reports a confirmed revocation during status refresh without returning the retired device list', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'swarm-revoke-'));
+  const network: Network = {
+    self: { issuerId: 'issuer', networkId: 'n', accountId: 'a', appId: 'yuri', deviceId: 'local', instanceId: 'server' },
+    list: () => [], publish: () => () => {}, request: async () => new Response(),
+  };
+  let notify!: (event: { network: Network | null }) => void;
+  const service = createSwarmService(root, {
+    ready: async () => {}, getNetwork: () => network,
+    async status() {
+      notify({ network: null });
+      return { connected: false, available: true, reason: 'revoked', devices: [] };
+    },
+    onIdentityChange(listener) { notify = listener; return () => {}; },
+    handleHttp: async () => new Response(), close: async () => {},
+  }, async () => ({ handle: async () => new Response(), close() {} }));
+  try {
+    const response = await service.handle(new Request('http://local/api/yuri/swarm/status'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ connected: false, reason: 'revoked', workspaceReady: false, devices: [] });
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

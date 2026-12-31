@@ -1,6 +1,6 @@
 import { guard } from 'radashi';
 import type { GatewayConfigData, RemoteDesktopAdapter, RemoteDesktopSession } from '../../core/config.ts';
-import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
+import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { json, route } from '../workspace/http.ts';
 import { createVideoFlow, isDependentVideoStream } from './remote-desktop-video.ts';
 
@@ -405,10 +405,57 @@ function isInputMessage(msg: RemoteDesktopClientMessage): boolean {
   );
 }
 
-interface ActiveRemoteDesktopConnection {
-  readonly ws: GatewayWebSocket;
+export interface RemoteDesktopCapability {
+  readonly supported: boolean;
+  readonly enabled: boolean;
+  readonly platform?: string;
+  readonly protocolVersion?: number;
+  readonly codecs?: readonly string[];
+  readonly virtualDisplay?: boolean;
+}
+
+export interface RemoteDesktopTransport {
+  send(data: string | Uint8Array): void | number | boolean;
+  close(code?: number, reason?: string): void;
+  getBufferedAmount?: () => number;
+}
+
+export interface OpenRemoteDesktopSessionOptions {
   readonly clientId?: string;
+  readonly ownerKey?: string;
+  readonly signal?: AbortSignal;
+  readonly allowClipboard?: () => boolean;
+  readonly onClosed?: (code?: string) => void;
+}
+
+export type RemoteDesktopHandleResult =
+  | { readonly ok: true; readonly pong?: { readonly type: 'pong'; readonly ts?: number }; readonly dropped?: 'rate_limited' }
+  | { readonly ok: false; readonly code: 'closed' | 'invalid_message' | 'clipboard_denied' };
+
+export interface RemoteDesktopSessionHandle {
+  handleMessage(rawOrMsg: string | RemoteDesktopClientMessage): RemoteDesktopHandleResult;
+  releaseHeldInputs(): void;
+  rebindTransport(next: RemoteDesktopTransport, options?: { readonly requestKeyframe?: boolean }): boolean;
+  detachTransport(): void;
+  touch(): void;
+  close(errorCode?: string, wsCode?: number): void;
+  readonly closed: boolean;
+  readonly ownerKey?: string;
+}
+
+export type OpenRemoteDesktopSessionResult =
+  | { readonly ok: true; readonly session: RemoteDesktopSessionHandle }
+  | { readonly ok: false; readonly code: 'unsupported' | 'disabled' | 'occupied' };
+
+interface ActiveRemoteDesktopConnection {
+  transport: RemoteDesktopTransport | null;
+  readonly clientId?: string;
+  readonly ownerKey?: string;
+  readonly allowClipboard: () => boolean;
+  readonly onClosed?: (code?: string) => void;
   readonly abort: AbortController;
+  readonly externalSignal?: AbortSignal;
+  onExternalAbort?: () => void;
   session: RemoteDesktopSession | null;
   pending: RemoteDesktopClientMessage[];
   queue: Promise<void>;
@@ -416,6 +463,8 @@ interface ActiveRemoteDesktopConnection {
   iceCount: number;
   inputWindowStart: number;
   inputWindowCount: number;
+  readonly heldKeys: Set<string>;
+  pointerHeld: boolean;
   closed: boolean;
   closeWith: (code?: string, wsCode?: number) => void;
 }
@@ -431,14 +480,34 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
 
   const getAdapter = (): RemoteDesktopAdapter | undefined => deps.config.remoteDesktopAdapter;
 
-  const sendErrorAndClose = (ws: GatewayWebSocket, code: string, wsCode = 1008) => {
+  const getCapability = (): RemoteDesktopCapability => {
+    const adapter = getAdapter();
+    const supported = Boolean(adapter?.supported);
+    const enabled = Boolean(supported && adapter?.enabled);
+    const codecs = Array.isArray(adapter?.codecs)
+      ? adapter.codecs.filter((c): c is string => typeof c === 'string' && c.length > 0)
+      : undefined;
+    return {
+      supported,
+      enabled,
+      ...(typeof adapter?.platform === 'string' && adapter.platform ? { platform: adapter.platform } : {}),
+      ...(typeof adapter?.protocolVersion === 'number' && Number.isFinite(adapter.protocolVersion)
+        ? { protocolVersion: adapter.protocolVersion }
+        : {}),
+      ...(codecs !== undefined ? { codecs } : {}),
+      ...(typeof adapter?.virtualDisplay === 'boolean' ? { virtualDisplay: adapter.virtualDisplay } : {}),
+    };
+  };
+
+  const sendErrorAndClose = (transport: RemoteDesktopTransport | null, code: string, wsCode = 1008) => {
+    if (!transport) return;
     try {
-      ws.send(JSON.stringify({ type: 'error', code }));
+      transport.send(JSON.stringify({ type: 'error', code }));
     } catch {
       // Ignore broken socket
     }
     try {
-      ws.close(wsCode, code);
+      transport.close(wsCode, code);
     } catch {
       // Ignore already closed socket
     }
@@ -447,6 +516,9 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
   const cleanupConnection = (conn: ActiveRemoteDesktopConnection, errorCode?: string, wsCode = 1000) => {
     if (conn.closed) return;
     conn.closed = true;
+    if (conn.externalSignal && conn.onExternalAbort) {
+      conn.externalSignal.removeEventListener('abort', conn.onExternalAbort);
+    }
     if (conn.idleTimer) {
       clearTimeout(conn.idleTimer);
       conn.idleTimer = null;
@@ -455,28 +527,45 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
     if (active === conn) {
       active = null;
     }
-    try {
-      conn.abort.abort();
-    } catch {
-      // Ignore abort errors
-    }
+    const hadHeldInputs = conn.heldKeys.size > 0 || conn.pointerHeld;
+    conn.heldKeys.clear();
+    conn.pointerHeld = false;
     const session = conn.session;
     conn.session = null;
     if (session) {
+      if (hadHeldInputs) {
+        try {
+          void session.handle({ type: 'release' });
+        } catch {
+          // Ignore release errors during teardown
+        }
+      }
       try {
         session.close();
       } catch {
         // Ignore teardown errors
       }
     }
+    try {
+      conn.abort.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    const transport = conn.transport;
+    conn.transport = null;
     if (errorCode) {
-      sendErrorAndClose(conn.ws, errorCode, wsCode);
-    } else {
+      sendErrorAndClose(transport, errorCode, wsCode);
+    } else if (transport) {
       try {
-        conn.ws.close(wsCode);
+        transport.close(wsCode);
       } catch {
         // Ignore already closed socket
       }
+    }
+    try {
+      conn.onClosed?.(errorCode);
+    } catch {
+      // Ignore observer callback errors
     }
   };
 
@@ -503,28 +592,286 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
     });
   };
 
+  const releaseHeldInputsOn = (conn: ActiveRemoteDesktopConnection) => {
+    if (conn.closed) return;
+    if (conn.heldKeys.size === 0 && !conn.pointerHeld) return;
+    conn.heldKeys.clear();
+    conn.pointerHeld = false;
+    const releaseMsg: RemoteDesktopClientMessage = { type: 'release' };
+    if (conn.session) {
+      forwardMessage(conn, releaseMsg);
+    } else if (conn.pending.length < 32) {
+      conn.pending.push(releaseMsg);
+    }
+  };
+
+  function openSession(
+    transport: RemoteDesktopTransport,
+    options: OpenRemoteDesktopSessionOptions = {},
+  ): OpenRemoteDesktopSessionResult {
+    const adapter = getAdapter();
+    if (!adapter?.supported) {
+      return { ok: false, code: 'unsupported' };
+    }
+    if (!adapter.enabled) {
+      return { ok: false, code: 'disabled' };
+    }
+    if (active && !active.closed) {
+      return { ok: false, code: 'occupied' };
+    }
+
+    const abort = new AbortController();
+    const allowClipboard = options.allowClipboard ?? (() => true);
+    const conn: ActiveRemoteDesktopConnection = {
+      transport,
+      clientId: options.clientId,
+      ownerKey: options.ownerKey,
+      allowClipboard,
+      onClosed: options.onClosed,
+      abort,
+      externalSignal: options.signal,
+      onExternalAbort: undefined,
+      session: null,
+      pending: [],
+      queue: Promise.resolve(),
+      idleTimer: null,
+      iceCount: 0,
+      inputWindowStart: Date.now(),
+      inputWindowCount: 0,
+      heldKeys: new Set(),
+      pointerHeld: false,
+      closed: false,
+      closeWith: (code, wsCode) => cleanupConnection(conn, code, wsCode),
+    };
+    const onExternalAbort = () => {
+      cleanupConnection(conn, 'authentication_required', 4001);
+    };
+    if (options.signal) {
+      conn.onExternalAbort = onExternalAbort;
+    }
+    active = conn;
+    if (options.signal) {
+      if (options.signal.aborted) {
+        cleanupConnection(conn, 'authentication_required', 4001);
+        return {
+          ok: true,
+          session: {
+            handleMessage: () => ({ ok: false, code: 'closed' }),
+            releaseHeldInputs: () => {},
+            rebindTransport: () => false,
+            detachTransport: () => {},
+            touch: () => {},
+            close: () => {},
+            get closed() {
+              return true;
+            },
+            ownerKey: conn.ownerKey,
+          },
+        };
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    rearmIdleTimer(conn);
+
+    const flow = createVideoFlow(() => conn.transport?.getBufferedAmount?.() ?? 0, () => {
+      if (conn.closed || !conn.transport) return;
+      if (conn.session) forwardMessage(conn, { type: 'keyframe', congested: true });
+      else conn.pending.push({ type: 'keyframe', congested: true });
+    });
+    abort.signal.addEventListener('abort', flow.cancel, { once: true });
+
+    const sendToClient = (payload: Record<string, unknown> | Uint8Array | ArrayBuffer): boolean => {
+      if (conn.closed) return false;
+      if (payload instanceof Uint8Array || payload instanceof ArrayBuffer) {
+        const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_REMOTE_DESKTOP_FRAME_BYTES) {
+          return false;
+        }
+        const video = isDependentVideoStream(bytes);
+        if (!conn.transport) {
+          if (video) flow.recover();
+          return false;
+        }
+        if (video && flow.admit(bytes) === undefined) return false;
+        const sent = guard(() => conn.transport!.send(bytes) !== false) ?? false;
+        if (video && !sent) flow.recover();
+        return sent;
+      }
+      if (!isPlainRecord(payload)) return false;
+      let outgoing: Record<string, unknown> = payload;
+      if (outgoing.type === 'clipboard' && !conn.allowClipboard()) {
+        return false;
+      }
+      if (outgoing.type === 'ready' && !conn.allowClipboard()) {
+        outgoing = { ...outgoing, clipboardChunks: false };
+      }
+      if (!conn.transport) return false;
+      return guard(() => {
+        const serialized = JSON.stringify(outgoing);
+        if (Buffer.byteLength(serialized, 'utf8') > MAX_REMOTE_DESKTOP_SIGNAL_BYTES) return false;
+        return conn.transport!.send(serialized) !== false;
+      }) ?? false;
+    };
+
+    const onEnded = (code?: string) => {
+      cleanupConnection(conn, typeof code === 'string' && code ? code : 'desktop_ended', 1011);
+    };
+
+    void Promise.resolve()
+      .then(() =>
+        adapter.start({
+          send: sendToClient,
+          onEnded,
+          signal: abort.signal,
+          zoomQuality: true,
+        }),
+      )
+      .then((session) => {
+        if (conn.closed || active !== conn) {
+          try {
+            session.close();
+          } catch {
+            // Ignore late close error
+          }
+          return;
+        }
+        conn.session = session;
+        const queued = conn.pending;
+        conn.pending = [];
+        for (const msg of queued) {
+          forwardMessage(conn, msg);
+        }
+      })
+      .catch((err: unknown) => {
+        const code = typeof (err as { code?: unknown })?.code === 'string'
+          ? String((err as { code: string }).code)
+          : 'desktop_failed';
+        cleanupConnection(conn, code, 1011);
+      });
+
+    const handleMessage = (rawOrMsg: string | RemoteDesktopClientMessage): RemoteDesktopHandleResult => {
+      if (conn.closed) return { ok: false, code: 'closed' };
+      rearmIdleTimer(conn);
+
+      const raw = typeof rawOrMsg === 'string' ? rawOrMsg : guard(() => JSON.stringify(rawOrMsg));
+      if (typeof raw !== 'string') {
+        return { ok: false, code: 'invalid_message' };
+      }
+      let msg = parseRemoteDesktopClientMessage(raw);
+      if (!msg) {
+        return { ok: false, code: 'invalid_message' };
+      }
+
+      if (msg.type === 'ping') {
+        const pong: { readonly type: 'pong'; readonly ts?: number } =
+          msg.ts !== undefined ? { type: 'pong', ts: msg.ts } : { type: 'pong' };
+        if (conn.transport) {
+          try {
+            conn.transport.send(JSON.stringify(pong));
+          } catch {
+            cleanupConnection(conn, 'connection_failed', 1011);
+            return { ok: false, code: 'closed' };
+          }
+        }
+        return { ok: true, pong };
+      }
+
+      if (msg.type === 'clipboard' && !conn.allowClipboard()) {
+        return { ok: false, code: 'clipboard_denied' };
+      }
+
+      if (msg.type === 'keyEvent' && msg.copyId !== undefined && !conn.allowClipboard()) {
+        const { copyId: _stripped, ...withoutCopyId } = msg;
+        msg = withoutCopyId;
+      }
+
+      if (msg.type === 'ice') {
+        conn.iceCount += 1;
+        if (conn.iceCount > MAX_REMOTE_DESKTOP_ICE_CANDIDATES) {
+          cleanupConnection(conn, 'invalid_message', 1008);
+          return { ok: false, code: 'invalid_message' };
+        }
+      }
+
+      if (isInputMessage(msg)) {
+        const now = Date.now();
+        if (now - conn.inputWindowStart >= REMOTE_DESKTOP_INPUT_WINDOW_MS) {
+          conn.inputWindowStart = now;
+          conn.inputWindowCount = 0;
+        }
+        conn.inputWindowCount += 1;
+        if (conn.inputWindowCount > REMOTE_DESKTOP_MAX_INPUTS_PER_WINDOW) {
+          // Drop excess input bursts instead of disconnecting a fast gesture stream.
+          return { ok: true, dropped: 'rate_limited' };
+        }
+      }
+
+      if (msg.type === 'keyEvent') {
+        if (msg.action === 'down') conn.heldKeys.add(msg.code);
+        else conn.heldKeys.delete(msg.code);
+      } else if (msg.type === 'pointer') {
+        if (msg.action === 'down') conn.pointerHeld = true;
+        else if (msg.action === 'up') conn.pointerHeld = false;
+      } else if (msg.type === 'release') {
+        conn.heldKeys.clear();
+        conn.pointerHeld = false;
+      }
+
+      if (!conn.session) {
+        if (conn.pending.length >= 32) {
+          cleanupConnection(conn, 'invalid_message', 1008);
+          return { ok: false, code: 'invalid_message' };
+        }
+        conn.pending.push(msg);
+        return { ok: true };
+      }
+
+      forwardMessage(conn, msg);
+      return { ok: true };
+    };
+
+    const sessionHandle: RemoteDesktopSessionHandle = {
+      handleMessage,
+      releaseHeldInputs() {
+        releaseHeldInputsOn(conn);
+      },
+      rebindTransport(next, opts) {
+        if (conn.closed) return false;
+        conn.transport = next;
+        rearmIdleTimer(conn);
+        flow.cancel();
+        if (opts?.requestKeyframe !== false) {
+          const kf: RemoteDesktopClientMessage = { type: 'keyframe' };
+          if (conn.session) forwardMessage(conn, kf);
+          else if (conn.pending.length < 32) conn.pending.push(kf);
+        }
+        return true;
+      },
+      detachTransport() {
+        if (conn.closed) return;
+        releaseHeldInputsOn(conn);
+        conn.transport = null;
+        flow.recover();
+      },
+      touch() {
+        rearmIdleTimer(conn);
+      },
+      close(errorCode, wsCode) {
+        cleanupConnection(conn, errorCode, wsCode);
+      },
+      get closed() {
+        return conn.closed;
+      },
+      ownerKey: conn.ownerKey,
+    };
+
+    return { ok: true, session: sessionHandle };
+  }
+
   function register(router: GatewayRouter) {
     router.get(
       REMOTE_DESKTOP_HTTP_PATH,
-      route(() => {
-        const adapter = getAdapter();
-        const supported = Boolean(adapter?.supported);
-        const enabled = Boolean(supported && adapter?.enabled);
-        const body: Record<string, unknown> = { supported, enabled };
-        if (typeof adapter?.platform === 'string' && adapter.platform) {
-          body.platform = adapter.platform;
-        }
-        if (typeof adapter?.protocolVersion === 'number' && Number.isFinite(adapter.protocolVersion)) {
-          body.protocolVersion = adapter.protocolVersion;
-        }
-        if (Array.isArray(adapter?.codecs)) {
-          body.codecs = adapter.codecs.filter((c): c is string => typeof c === 'string' && c.length > 0);
-        }
-        if (typeof adapter?.virtualDisplay === 'boolean') {
-          body.virtualDisplay = adapter.virtualDisplay;
-        }
-        return json(body, 200, { 'Cache-Control': 'no-store' });
-      }),
+      route(() => json(getCapability(), 200, { 'Cache-Control': 'no-store' })),
     );
 
     router.ws(REMOTE_DESKTOP_WS_PATH, {
@@ -533,166 +880,33 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
           sendErrorAndClose(ws, 'authentication_required', 4001);
           return;
         }
-        const adapter = getAdapter();
-        if (!adapter?.supported) {
-          sendErrorAndClose(ws, 'unsupported', 1008);
+        const opened = openSession(ws, { clientId: ctx.auth?.clientId });
+        if (!opened.ok) {
+          sendErrorAndClose(ws, opened.code, 1008);
           return;
         }
-        if (!adapter.enabled) {
-          sendErrorAndClose(ws, 'disabled', 1008);
-          return;
-        }
-        if (active && !active.closed) {
-          sendErrorAndClose(ws, 'occupied', 1008);
-          return;
-        }
-
-        const abort = new AbortController();
-        const conn: ActiveRemoteDesktopConnection = {
-          ws,
-          clientId: ctx.auth?.clientId,
-          abort,
-          session: null,
-          pending: [],
-          queue: Promise.resolve(),
-          idleTimer: null,
-          iceCount: 0,
-          inputWindowStart: Date.now(),
-          inputWindowCount: 0,
-          closed: false,
-          closeWith: (code, wsCode) => cleanupConnection(conn, code, wsCode),
-        };
-        active = conn;
-        ws.data.remoteDesktopConn = conn;
-        rearmIdleTimer(conn);
-
-        const flow = createVideoFlow(() => ws.getBufferedAmount?.() ?? 0, () => {
-          if (conn.closed) return;
-          if (conn.session) forwardMessage(conn, { type: 'keyframe', congested: true });
-          else conn.pending.push({ type: 'keyframe', congested: true });
-        });
-        abort.signal.addEventListener('abort', flow.cancel, { once: true });
-
-        const sendToClient = (payload: Record<string, unknown> | Uint8Array | ArrayBuffer): boolean => {
-          if (conn.closed) return false;
-          if (payload instanceof Uint8Array || payload instanceof ArrayBuffer) {
-            const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
-            if (bytes.byteLength === 0 || bytes.byteLength > MAX_REMOTE_DESKTOP_FRAME_BYTES) {
-              return false;
-            }
-            const video = isDependentVideoStream(bytes);
-            if (video && flow.admit(bytes) === undefined) return false;
-            const sent = guard(() => ws.send(bytes) !== false) ?? false;
-            if (video && !sent) flow.recover();
-            return sent;
-          }
-          if (!isPlainRecord(payload)) return false;
-          return guard(() => {
-            const serialized = JSON.stringify(payload);
-            if (Buffer.byteLength(serialized, 'utf8') > MAX_REMOTE_DESKTOP_SIGNAL_BYTES) return false;
-            return ws.send(serialized) !== false;
-          }) ?? false;
-        };
-
-        const onEnded = (code?: string) => {
-          cleanupConnection(conn, typeof code === 'string' && code ? code : 'desktop_ended', 1011);
-        };
-
-        void Promise.resolve()
-          .then(() =>
-            adapter.start({
-              send: sendToClient,
-              onEnded,
-              signal: abort.signal,
-              zoomQuality: true,
-            }),
-          )
-          .then((session) => {
-            if (conn.closed || active !== conn) {
-              try {
-                session.close();
-              } catch {
-                // Ignore late close error
-              }
-              return;
-            }
-            conn.session = session;
-            const queued = conn.pending;
-            conn.pending = [];
-            for (const msg of queued) {
-              forwardMessage(conn, msg);
-            }
-          })
-          .catch((err: unknown) => {
-            const code = typeof (err as { code?: unknown })?.code === 'string'
-              ? String((err as { code: string }).code)
-              : 'desktop_failed';
-            cleanupConnection(conn, code, 1011);
-          });
+        ws.data.remoteDesktopSession = opened.session;
       },
 
       message(ws, data) {
-        const conn = ws.data.remoteDesktopConn as ActiveRemoteDesktopConnection | undefined;
-        if (!conn || conn.closed) return;
-        rearmIdleTimer(conn);
+        const handle = ws.data.remoteDesktopSession as RemoteDesktopSessionHandle | undefined;
+        if (!handle || handle.closed) return;
 
         if (typeof data !== 'string') {
-          cleanupConnection(conn, 'invalid_message', 1008);
+          handle.close('invalid_message', 1008);
           return;
         }
 
-        const msg = parseRemoteDesktopClientMessage(data);
-        if (!msg) {
-          cleanupConnection(conn, 'invalid_message', 1008);
-          return;
+        const result = handle.handleMessage(data);
+        if (!result.ok && result.code === 'invalid_message' && !handle.closed) {
+          handle.close('invalid_message', 1008);
         }
-
-        if (msg.type === 'ping') {
-          try {
-            ws.send(JSON.stringify(msg.ts !== undefined ? { type: 'pong', ts: msg.ts } : { type: 'pong' }));
-          } catch {
-            cleanupConnection(conn, 'connection_failed', 1011);
-          }
-          return;
-        }
-
-        if (msg.type === 'ice') {
-          conn.iceCount += 1;
-          if (conn.iceCount > MAX_REMOTE_DESKTOP_ICE_CANDIDATES) {
-            cleanupConnection(conn, 'invalid_message', 1008);
-            return;
-          }
-        }
-
-        if (isInputMessage(msg)) {
-          const now = Date.now();
-          if (now - conn.inputWindowStart >= REMOTE_DESKTOP_INPUT_WINDOW_MS) {
-            conn.inputWindowStart = now;
-            conn.inputWindowCount = 0;
-          }
-          conn.inputWindowCount += 1;
-          if (conn.inputWindowCount > REMOTE_DESKTOP_MAX_INPUTS_PER_WINDOW) {
-            // Drop excess input bursts instead of disconnecting a fast gesture stream.
-            return;
-          }
-        }
-
-        if (!conn.session) {
-          if (conn.pending.length >= 32) {
-            cleanupConnection(conn, 'invalid_message', 1008);
-            return;
-          }
-          conn.pending.push(msg);
-          return;
-        }
-
-        forwardMessage(conn, msg);
       },
 
       close(ws) {
-        const conn = ws.data.remoteDesktopConn as ActiveRemoteDesktopConnection | undefined;
-        if (conn) {
-          cleanupConnection(conn);
+        const handle = ws.data.remoteDesktopSession as RemoteDesktopSessionHandle | undefined;
+        if (handle) {
+          handle.close();
         }
       },
     });
@@ -701,6 +915,13 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
   function disconnectClient(clientId: string) {
     if (!clientId || !active || active.closed) return;
     if (active.clientId === clientId) {
+      cleanupConnection(active, 'authentication_required', 4001);
+    }
+  }
+
+  function disconnectOwner(ownerKey: string) {
+    if (!ownerKey || !active || active.closed) return;
+    if (active.ownerKey === ownerKey) {
       cleanupConnection(active, 'authentication_required', 4001);
     }
   }
@@ -718,7 +939,10 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
 
   return {
     register,
+    getCapability,
+    openSession,
     disconnectClient,
+    disconnectOwner,
     stopAll,
     hasActiveSession: () => Boolean(active && !active.closed),
   };

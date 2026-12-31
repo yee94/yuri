@@ -358,6 +358,8 @@ describe.skipIf(!isBunPosix)('terminal-service (live Bun native PTY + Gateway WS
   it('runs a real interactive shell over /api/terminal/ws with resize, UTF-8, and clean exit', async () => {
     tmpDir = makeTempDir('yuri-term-e2e-');
     server = await startGatewayServer({
+      runtime: 'test',
+      opencodeMode: 'builtin',
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,

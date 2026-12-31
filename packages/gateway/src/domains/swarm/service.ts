@@ -1,0 +1,101 @@
+import { readBody } from '../auth/http.ts';
+import type { Feature, Identity, Network } from './contracts.ts';
+import { openDevicePolicies } from './permissions.ts';
+import { createWorkspaceHost } from './workspace.ts';
+
+interface Accounts {
+  ready(): Promise<void>;
+  getNetwork(): Network | null;
+  status(): Promise<{ connected: boolean; available: boolean; reason?: string; self?: Identity; devices: readonly { deviceId: string; pending?: boolean }[] }>;
+  onIdentityChange(listener: (event: { network: Network | null }) => void): () => void;
+  handleHttp(request: Request): Promise<Response>;
+  close(): Promise<void>;
+}
+
+type Policies = Awaited<ReturnType<typeof openDevicePolicies>>;
+type StartFeatures = (network: Network, directory: string, signal: AbortSignal, policies: Policies) => Promise<Feature>;
+const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'private, no-store' } });
+
+export function createSwarmService(root: string, accounts: Accounts, start: StartFeatures,
+  hostAccess?: Parameters<typeof openDevicePolicies>[2]) {
+  let policies: Policies | undefined;
+  const host = createWorkspaceHost(root, async (network, directory, signal) => {
+    const grants = await openDevicePolicies(directory, network, hostAccess);
+    try {
+      signal.throwIfAborted();
+      const features = await start(grants.network, directory, signal, grants);
+      if (!signal.aborted) policies = grants;
+      return {
+        handle: features.handle,
+        async close() {
+          grants.close();
+          await features.close();
+        },
+      };
+    } catch (error) {
+      grants.close();
+      throw error;
+    }
+  });
+  let transition = Promise.resolve();
+  let current: Network | null = null;
+  function change({ network }: { network: Network | null }) {
+    if (network === current) return;
+    current = network;
+    policies = undefined;
+    transition = host.activate(network).catch(() => {
+      // Account recovery and sign-out must remain accessible if local storage fails.
+      if (network === current) current = null;
+    });
+  }
+  const unsubscribe = accounts.onIdentityChange(change);
+  const ready = accounts.ready().then(() => change({ network: accounts.getNetwork() }));
+  void ready.catch(() => {});
+
+  async function handle(request: Request) {
+    const path = new URL(request.url).pathname.slice('/api/yuri/swarm/'.length);
+    await ready;
+    if (path.startsWith('account/')) {
+      if (request.method === 'POST' && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+        return json({ code: 'json_required' }, 415);
+      }
+      const response = await accounts.handleHttp(request);
+      await transition;
+      return response;
+    }
+    await transition;
+    if (path === 'status' && request.method === 'GET') {
+      const snapshot = current;
+      const status = await accounts.status();
+      if (!current && !status.connected) {
+        return json({ ...status, self: undefined, workspaceReady: false, devices: [] });
+      }
+      if (snapshot !== current) return json({ code: 'workspace_changed' }, 409);
+      return json({ ...status, workspaceReady: host.ready,
+        ...(status.connected && !host.ready ? { workspaceError: 'workspace_initialization_failed' } : {}),
+        devices: status.devices.map(device =>
+        device.pending || !policies ? device : { ...device, ...policies.read(device.deviceId) }) });
+    }
+    if (path === 'permissions' && request.method === 'PATCH') {
+      const grants = policies;
+      if (!grants) return json({ code: 'workspace_unavailable' }, 503);
+      const input = await readBody(request);
+      const status = await accounts.status();
+      const self = grants.network.self;
+      if (grants !== policies || !status.available || !status.connected || status.reason === 'offline_direct' ||
+        status.self?.issuerId !== self.issuerId || status.self.accountId !== self.accountId || status.self.networkId !== self.networkId ||
+        status.self.appId !== self.appId || status.self.deviceId !== self.deviceId || status.self.instanceId !== self.instanceId ||
+        !status.devices.some(d => !d.pending && d.deviceId === input.deviceId)) {
+        return json({ code: 'member_required' }, 403);
+      }
+      return json(grants.update(input));
+    }
+    return host.handle(request);
+  }
+
+  return { handle, async close() {
+    unsubscribe();
+    policies = undefined;
+    try { await host.close(); } finally { await accounts.close(); }
+  } };
+}

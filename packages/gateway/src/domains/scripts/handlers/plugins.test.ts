@@ -62,4 +62,28 @@ describe('script plugin tools', () => {
     const registry = makeScriptPluginHandlers(() => definitions);
     await expect(registry.handlers()['plugins.one.read']!([{}], ctx)).rejects.toMatchObject({ code: 'invalid_plugin_result' });
   });
+
+  it('redacts sensitive fields in sensitive plugin outputs and enforces result size limit', async () => {
+    const definitions = [
+      {
+        pluginId: 'one',
+        name: 'secret',
+        description: 'Sensitive.',
+        sensitive: true as const,
+        execute: () => Effect.succeed({ ok: true, apiKey: 'sk-123', token: 'tok', nested: { note: 'Bearer abc' } }),
+      },
+      {
+        pluginId: 'one',
+        name: 'huge',
+        description: 'Oversized.',
+        execute: () => Effect.succeed({ payload: 'a'.repeat(1024 * 1024 + 32) }),
+      },
+    ];
+    const registry = makeScriptPluginHandlers(() => definitions);
+    const out = await registry.handlers()['plugins.one.secret']!([{}], ctx);
+    expect(out).toEqual({ ok: true, apiKey: '[REDACTED]', token: '[REDACTED]', nested: { note: '[REDACTED]' } });
+    await expect(registry.handlers()['plugins.one.huge']!([{}], ctx)).rejects.toMatchObject({
+      code: 'plugin_result_too_large',
+    });
+  });
 });

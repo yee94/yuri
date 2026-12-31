@@ -20,11 +20,17 @@ export interface ConfigLayer {
   readonly path: string;
   readonly scope: 'user' | 'custom' | 'project';
   readonly config: ConfigObject;
+  readonly origin?: 'native' | 'yuri';
+  readonly readonly?: boolean;
 }
 
 export interface ConfigLocations {
   readonly configDir: string;
   readonly customPath: string | null;
+  /** When set, Yuri config writes target `<yuriWorkspaceDir>/yuri.jsonc` instead of native `opencode.jsonc`. */
+  readonly yuriWorkspaceDir?: string;
+  /** Explicitly isolate native OpenCode configs as read-only sources. */
+  readonly isolateNative?: boolean;
 }
 
 export const defaultConfigLocations = (): ConfigLocations => ({
@@ -65,6 +71,33 @@ export function readConfigFile(filePath: string | null): ConfigObject {
 }
 
 const NAMES = ['opencode.json', 'opencode.jsonc'];
+const NATIVE_FILE_NAMES = new Set(NAMES);
+
+export const yuriConfigFilePath = (yuriWorkspaceDir: string): string =>
+  path.join(path.resolve(yuriWorkspaceDir), 'yuri.jsonc');
+
+export function readNativeConfigLayers(locations: ConfigLocations, workingDirectory: string | null) {
+  const layers = readConfigLayers(locations, workingDirectory);
+  return {
+    ...layers,
+    documents: layers.documents.map((layer) => ({ ...layer, origin: 'native' as const, readonly: true as const })),
+    projectLayers: layers.projectLayers.map((layer) => ({ ...layer, origin: 'native' as const, readonly: true as const })),
+  };
+}
+
+export function readYuriWorkspaceLayers(yuriWorkspaceDir: string) {
+  const targetPath = yuriConfigFilePath(yuriWorkspaceDir);
+  const text = readText(targetPath);
+  const documents: ConfigLayer[] =
+    text === null
+      ? []
+      : [{ path: targetPath, scope: 'user', config: parseConfigObject(text, targetPath), origin: 'yuri', readonly: false }];
+  return {
+    documents,
+    projectLayers: [] as ConfigLayer[],
+    paths: { userPath: targetPath, customPath: null as string | null },
+  };
+}
 
 export function readConfigLayers(locations: ConfigLocations, workingDirectory: string | null) {
   const { configDir, customPath } = locations;
@@ -158,7 +191,16 @@ function editConfig(existing: string, desired: ConfigObject, filePath: string): 
   return bom + text;
 }
 
-export function writeConfig(config: ConfigObject, filePath: string): void {
+export function writeConfig(
+  config: ConfigObject,
+  filePath: string,
+  options?: { readonly forbidNativeTarget?: boolean },
+): void {
+  if (options?.forbidNativeTarget && NATIVE_FILE_NAMES.has(path.basename(filePath).toLowerCase())) {
+    throw Object.assign(new Error(`Refusing to write Yuri configuration to native file: ${path.basename(filePath)}`), {
+      code: 'NATIVE_CONFIG_READONLY',
+    });
+  }
   const desired = JSON.parse(JSON.stringify(config)) as ConfigObject;
   const content = editConfig(readText(filePath) ?? '', desired, filePath);
   parseConfigObject(content, filePath);

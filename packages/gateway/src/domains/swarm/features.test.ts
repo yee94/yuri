@@ -1,0 +1,55 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect, it } from 'vitest';
+import type { Network } from './contracts.ts';
+import { openDevicePolicies } from './permissions.ts';
+import { startFeatures } from './features.ts';
+import type { SwarmUsageFeature } from './usage/index.ts';
+
+it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoint and releases published services on shutdown', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'swarm-features-'));
+  const published = new Set<string>();
+  const network: Network = {
+    self: { issuerId: 'issuer', networkId: 'n', accountId: 'a', appId: 'yuri', deviceId: 'local', instanceId: 'server' },
+    list: () => [],
+    publish(name) {
+      if (published.has(name)) throw new Error('duplicate service');
+      published.add(name);
+      return () => { published.delete(name); };
+    },
+    request: async () => { throw new Error('no peers'); },
+  };
+  const policy = await openDevicePolicies(root, network);
+  const signal = new AbortController().signal;
+  try {
+    let ledger!: SwarmUsageFeature | null;
+    const features = await startFeatures(policy.network, root, signal, policy, { setUsage: usage => { ledger = usage; } });
+    try {
+      expect(published.has('folio')).toBe(true);
+      expect(published.has('usage')).toBe(true);
+      for (const name of ['catalog', 'workspace', 'session']) expect(published.has(name)).toBe(true);
+      const page = await features.handle(new Request('http://local/api/yuri/swarm/catalog/page?collection=projects'), { principal: network.self, signal });
+      expect(page.status).toBe(200);
+      for (const name of ['config', 'provider', 'automation']) {
+        const status = await features.handle(new Request(`http://local/api/yuri/swarm/${name}/status`), { principal: network.self, signal });
+        expect(status.status).toBe(200);
+      }
+      const id = { requestId: 'request-1', attemptId: 'one' };
+      await ledger!.beginCall({ ...id, provider: 'test', model: 'test-model' });
+      await ledger!.settleCall({ ...id, status: 'settled', costMicros: 100 });
+      const response = await features.handle(new Request('http://local/api/yuri/swarm/usage/checkpoint'), { principal: network.self, signal });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ledgerSet: expect.arrayContaining(['server']) });
+      const trigger = await features.handle(new Request('http://local/api/yuri/swarm/sync/trigger', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      }), { principal: network.self, signal });
+      expect(await trigger.json()).toMatchObject({ peersAttempted: 0, peersSucceeded: 0, state: 'offline' });
+    } finally { await features.close(); }
+    expect(published.size).toBe(0);
+    expect(ledger).toBeNull();
+  } finally {
+    policy.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

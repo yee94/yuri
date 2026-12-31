@@ -1,4 +1,5 @@
 // Port of the legacy `opencode/plugins.js`, `plugin-spec.js`, `plugin-icon.js` and `npm-registry.js`.
+import { createHash } from 'node:crypto';
 import { errorMessage } from '../core/values.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -7,7 +8,10 @@ import {
   isPlainObject,
   readConfigFile,
   readConfigLayers,
+  readNativeConfigLayers,
+  readYuriWorkspaceLayers,
   writeConfig,
+  yuriConfigFilePath,
   type ConfigLocations,
   type ConfigObject,
 } from './config-files.ts';
@@ -114,7 +118,12 @@ const pluginArray = (config: ConfigObject): unknown[] => {
   return Array.isArray(config.plugin) ? config.plugin : [];
 };
 
-function writePluginArray(config: ConfigObject, plugins: unknown[], filePath: string) {
+function writePluginArray(
+  config: ConfigObject,
+  plugins: unknown[],
+  filePath: string,
+  options?: { readonly forbidNativeTarget?: boolean },
+) {
   const next: ConfigObject = { ...config };
   delete next.plugin;
   if (plugins.length > 0) {
@@ -125,13 +134,48 @@ function writePluginArray(config: ConfigObject, plugins: unknown[], filePath: st
   } else {
     delete next.plugins;
   }
-  writeConfig(next, filePath);
+  writeConfig(next, filePath, options);
 }
 
 export function createPluginConfigStore(locations: () => ConfigLocations) {
+  const isIsolated = (loc: ConfigLocations): string | null =>
+    loc.yuriWorkspaceDir ? path.resolve(loc.yuriWorkspaceDir) : null;
+
+  const projectConfigPath = (yuriWorkspaceDir: string, directory: string) => {
+    const hash = createHash('sha256').update(path.resolve(directory)).digest('hex').slice(0, 16);
+    return path.join(yuriWorkspaceDir, 'projects', hash, 'yuri.jsonc');
+  };
+
   const sources = (directory: string | null) => {
-    const layers = readConfigLayers(locations(), directory);
+    const loc = locations();
+    const yuriDir = isIsolated(loc);
+    if (yuriDir) {
+      const layers = readYuriWorkspaceLayers(yuriDir);
+      const projectDocs = directory && fs.existsSync(projectConfigPath(yuriDir, directory))
+        ? [{ path: projectConfigPath(yuriDir, directory), scope: 'project' as const, config: readConfigFile(projectConfigPath(yuriDir, directory)) }]
+        : [];
+      return {
+        isolated: true as const,
+        yuriDir,
+        layers: { ...layers, projectLayers: projectDocs },
+        sources: [
+          ...layers.documents.map((layer) => ({
+            config: layer.config,
+            filePath: layer.path,
+            scope: 'user' as PluginScope,
+          })),
+          ...projectDocs.map((layer) => ({
+            config: layer.config,
+            filePath: layer.path,
+            scope: 'project' as PluginScope,
+          })),
+        ],
+      };
+    }
+    const layers = readConfigLayers(loc, directory);
     return {
+      isolated: false as const,
+      yuriDir: null as string | null,
       layers,
       sources: [
         ...layers.documents.filter((layer) => layer.scope !== 'project').reverse(),
@@ -144,7 +188,15 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
     };
   };
 
-  const userTarget = (layers: ReturnType<typeof readConfigLayers>) => {
+  const userTarget = (layers: ReturnType<typeof readConfigLayers>, yuriDir: string | null) => {
+    if (yuriDir) {
+      const targetPath = yuriConfigFilePath(yuriDir);
+      const existing = readConfigFile(targetPath);
+      return {
+        targetPath,
+        config: { version: 1, ...existing } as ConfigObject,
+      };
+    }
     const targetPath = layers.paths.customPath || layers.paths.userPath;
     const existing = layers.documents.findLast((layer) => layer.path === targetPath)?.config ?? readConfigFile(targetPath);
     return {
@@ -180,11 +232,21 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
   };
 
   const pluginDir = (scope: PluginScope, directory: string | null) => {
+    const loc = locations();
+    const yuriDir = isIsolated(loc);
+    if (yuriDir) {
+      if (scope === 'project') {
+        if (!directory) throw codedError('Project scope requires working directory', 'INVALID_SCOPE');
+        const hash = createHash('sha256').update(path.resolve(directory)).digest('hex').slice(0, 16);
+        return path.join(yuriDir, 'projects', hash, 'plugins');
+      }
+      return path.join(yuriDir, 'plugins');
+    }
     if (scope === 'project') {
       if (!directory) throw codedError('Project scope requires working directory', 'INVALID_SCOPE');
       return path.join(directory, '.opencode', 'plugins');
     }
-    const { configDir, customPath } = locations();
+    const { configDir, customPath } = loc;
     return path.join(customPath ? path.dirname(customPath) : configDir, 'plugins');
   };
 
@@ -194,8 +256,33 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
     return { fileName, scope, absolutePath: path.join(pluginDir(scope, directory), fileName) };
   };
 
+  const listNativeEntries = (directory: string | null) => {
+    const layers = readNativeConfigLayers(locations(), directory);
+    const ordered = [
+      ...layers.documents.filter((layer) => layer.scope !== 'project').reverse(),
+      ...layers.projectLayers.toReversed(),
+    ];
+    return ordered.flatMap((layer) =>
+      pluginArray(layer.config).map((raw) => {
+        const parsed = parseRaw(raw);
+        const scope: PluginScope = layer.scope === 'project' ? 'project' : 'user';
+        return {
+          id: encodePluginId('config', `${scope}:${parsed.spec}`),
+          spec: parsed.spec,
+          ...(parsed.options !== undefined ? { options: parsed.options } : {}),
+          scope,
+          kind: 'config' as const,
+          parsedKind: isPathSpec(parsed.spec) ? ('path' as const) : ('npm' as const),
+          sourcePath: layer.path,
+          readonly: true as const,
+        };
+      }),
+    );
+  };
+
   return {
     listEntries,
+    listNativeEntries,
     getEntry: (id: string, directory: string | null) => {
       decodePluginId(id, 'config');
       const entry = listEntries(directory).find((item) => item.id === id);
@@ -216,7 +303,9 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
         }),
       );
       if (!wanted.size) return;
-      const layers = readConfigLayers(locations(), null);
+      const loc = locations();
+      const yuriDir = isIsolated(loc);
+      const layers = yuriDir ? readYuriWorkspaceLayers(yuriDir) : readConfigLayers(loc, null);
       for (const { config } of layers.documents) {
         const key = Object.hasOwn(config, 'plugins') ? 'plugins' : 'plugin';
         if (Object.hasOwn(config, key) && !Array.isArray(config[key])) {
@@ -230,28 +319,33 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
         }
       }
       if (!wanted.size) return;
-      const { targetPath, config } = userTarget(layers);
-      writePluginArray(config, [...pluginArray(config), ...wanted], targetPath);
+      const { targetPath, config } = userTarget(layers, yuriDir);
+      writePluginArray(config, [...pluginArray(config), ...wanted], targetPath, {
+        forbidNativeTarget: Boolean(yuriDir || loc.isolateNative),
+      });
     },
     createEntry: (entry: ConfigObject, directory: string | null) => {
       const spec = validateSpec(entry.spec);
       const scope = validateScope(entry.scope || 'user');
-      const { layers, sources: existing } = sources(directory);
+      const { layers, sources: existing, yuriDir, isolated } = sources(directory);
       if (existing.some((source) => source.scope === scope && pluginArray(source.config).some((raw) => parseRaw(raw).spec === spec))) {
         throw codedError(`Plugin "${spec}" already exists`, 'ENTRY_EXISTS');
       }
       let destination: { targetPath: string; config: ConfigObject };
       if (scope === 'project') {
         if (!directory) throw codedError('Project scope requires working directory', 'INVALID_SCOPE');
-        const targetPath = path.join(directory, '.opencode', 'opencode.json');
+        const targetPath = yuriDir
+          ? projectConfigPath(yuriDir, directory)
+          : path.join(directory, '.opencode', 'opencode.json');
         destination = { targetPath, config: readConfigFile(targetPath) };
       } else {
-        destination = userTarget(layers);
+        destination = userTarget(layers, yuriDir);
       }
       writePluginArray(
         destination.config,
         [...pluginArray(destination.config), serializeEntry(spec, entry.options)],
         destination.targetPath,
+        { forbidNativeTarget: isolated || Boolean(locations().isolateNative) },
       );
     },
     updateEntry: (id: string, updates: ConfigObject, directory: string | null) => {
@@ -261,12 +355,18 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
         updates.spec === undefined ? existing.spec : updates.spec,
         updates.options === undefined ? existing.options : updates.options,
       );
-      writePluginArray(found.source.config, found.plugins, found.source.filePath);
+      const loc = locations();
+      writePluginArray(found.source.config, found.plugins, found.source.filePath, {
+        forbidNativeTarget: Boolean(isIsolated(loc) || loc.isolateNative),
+      });
     },
     deleteEntry: (id: string, directory: string | null) => {
       const found = target(id, directory);
       found.plugins.splice(found.index, 1);
-      writePluginArray(found.source.config, found.plugins, found.source.filePath);
+      const loc = locations();
+      writePluginArray(found.source.config, found.plugins, found.source.filePath, {
+        forbidNativeTarget: Boolean(isIsolated(loc) || loc.isolateNative),
+      });
     },
     listFiles: (directory: string | null) => {
       const scopes: PluginScope[] = directory ? ['user', 'project'] : ['user'];

@@ -5,7 +5,7 @@ import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
 import { NativeEngine, type NativeEngineService } from '../../core/native-engine.ts';
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { httpError, readBody, route } from '../auth/http.ts';
-import { AuthSecurityService, type AuthSecurity } from '../auth/service.ts';
+import { AuthSecurityService, isGatewayOwner, type AuthSecurity } from '../auth/service.ts';
 import type { DialUpstreamSocket } from '../realtime/upstream-ws.ts';
 import { startRelayHostClient, type RelayStatus } from './host-client.ts';
 import { createRelayHostLock, createRelayIdentityLoader } from './identity.ts';
@@ -348,18 +348,7 @@ export function registerRelayRoutes(router: GatewayRouter, service: RelayHost, a
     getServerId: service.getServerId,
   });
 
-  /** A UI session, local desktop shell, or password-authenticated SSH desktop operator; never a paired remote client or relayed request. */
-  const isOwner = async (ctx: RouteContext) => {
-    if (ctx.headers.has('x-yuri-relay-connection')) return false;
-    const identity = await auth.authenticate(ctx.request, { allowUrlToken: false });
-    if (!identity) return false;
-    if (identity.clientId) {
-      const client = await auth.clients.get(identity.clientId);
-      return client?.clientKind === 'desktop-local'
-        || (client?.clientKind === 'desktop' && client.authMethod === 'password');
-    }
-    return identity.method === 'cookie' || identity.method === 'loopback';
-  };
+  const isOwner = (ctx: RouteContext) => isGatewayOwner(ctx, auth);
 
   router.get('/api/yuri/relay/status', route(async () => Response.json(await service.getStatus())), tier);
   router.post('/api/yuri/relay/enable', route(async (ctx) => {

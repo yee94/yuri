@@ -9,6 +9,25 @@ import { expandPath } from '../workspace/fs-service.ts';
 import { body, fail, isRecord, json, required, requestDirectory, route, text, type Body } from '../workspace/http.ts';
 import * as entities from './entities.ts';
 import { localProjects, writeFileAtomic, type Settings, type SettingsStore } from './settings-store.ts';
+import type { SwarmConfigFeature } from '../swarm/config/types.ts';
+import {
+  assertPatchOk,
+  buildSwarmCustomProviderConfig,
+  buildSwarmSkillDetail,
+  extractSharedPreferences,
+  listPrivateSkillFiles,
+  locateSwarmEntity,
+  maskSwarmMcpEntry,
+  mergeEntityFieldsForSwarm,
+  nextSwarmOpId,
+  overlaySharedPreferences,
+  resolveSwarmProjectId,
+  safePrivateSkillFile,
+  sanitizeMcpForSwarm,
+  swarmPrivateTuiPath,
+  swarmSkillPrivateDir,
+  writeSwarmSkillSupportingFiles,
+} from './swarm-bridge.ts';
 
 export { customProviderProtocols, resolveCustomProviderURL };
 
@@ -19,6 +38,7 @@ export interface ConfigServiceDeps {
   readonly hubId?: string;
   readonly config: GatewayConfigData;
   readonly settings: SettingsStore;
+  readonly swarmConfig?: SwarmConfigFeature | null;
   readonly runtimeRequest?: RuntimeRequestFn;
   readonly fetchImpl?: typeof fetch;
   readonly opencodeConfigDir?: string;
@@ -230,6 +250,10 @@ export async function discoverCustomModels(input: Body, fetchImpl: typeof fetch)
 
 export function createConfigService(deps: ConfigServiceDeps) {
   const { config, settings, runtimeRequest } = deps;
+  let swarmConfig: SwarmConfigFeature | null = deps.swarmConfig ?? null;
+  const setSwarmConfig = (next: SwarmConfigFeature | null): void => {
+    swarmConfig = next;
+  };
   const fetchImpl = deps.fetchImpl ?? fetch;
   const home = deps.homeDir ?? os.homedir();
   const userConfigDir = deps.opencodeConfigDir ?? process.env.OPENCODE_CONFIG_DIR ?? path.join(home, '.config', 'opencode');
@@ -316,6 +340,36 @@ export function createConfigService(deps: ConfigServiceDeps) {
     }
     const requested = text(input.providerId);
     if (requested && !/^custom-[a-z0-9-]{1,80}$/.test(requested)) throw fail(400, 'INVALID_PROVIDER');
+
+    const activeSwarm = swarmConfig;
+    if (activeSwarm) {
+      const used = new Set(Object.keys(activeSwarm.getSnapshot().config.providers));
+      const slug = text(provider.name).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'custom-provider';
+      let providerId = requested || slug;
+      if (requested && used.has(requested)) throw fail(409, 'PROVIDER_EXISTS');
+      for (let suffix = 2; used.has(providerId); suffix++) providerId = `${slug}-${suffix}`;
+      const apiKey = text(input.apiKey);
+      const secretRef = apiKey ? `provider/${providerId}` : undefined;
+      if (secretRef) {
+        const auth = activeSwarm.checkAuthorization({ action: 'use_secret', secretRef });
+        if (!auth.allowed) throw fail(403, 'SECRET_ACCESS_DENIED', auth.reason ?? 'Cannot store secret on this device');
+      }
+      const patchRes = await activeSwarm.patch({
+        scope: 'shared',
+        operationId: nextSwarmOpId(`provider-create-${providerId}`),
+        changes: {
+          providers: {
+            [providerId]: buildSwarmCustomProviderConfig(baseURL, provider, secretRef),
+          },
+        },
+      });
+      assertPatchOk(patchRes);
+      if (apiKey && secretRef) {
+        await activeSwarm.putSecret({ secretRef, value: apiKey, providerId });
+      }
+      return { providerId };
+    }
+
     const file = await entities.configFile(userConfigDir);
     const existing = (await entities.readJsonc(file)).providers;
     const used = new Set(Object.keys(isRecord(existing) ? existing : {}));
@@ -342,7 +396,8 @@ export function createConfigService(deps: ConfigServiceDeps) {
   const register = (router: GatewayRouter) => {
     const readSettings = async (): Promise<Settings> => {
       const current = await settings.read();
-      return { ...formatSettingsResponse(current), projectOrderActivity: projectActivity(current) };
+      const formatted = { ...formatSettingsResponse(current), projectOrderActivity: projectActivity(current) };
+      return swarmConfig ? overlaySharedPreferences(formatted, swarmConfig) : formatted;
     };
     const bootstrap = async () => {
       const all = await readSettings();
@@ -358,8 +413,20 @@ export function createConfigService(deps: ConfigServiceDeps) {
       let changes = sanitizeSettingsUpdate(input);
       const updated = await settings.persist((current) => (changes = input.promoteProjects === undefined
         ? mergeHubProjectLayout(current, changes) : promoteProjects(current, input.promoteProjects, deps.hubId)));
+      const activeSwarm = swarmConfig;
+      if (activeSwarm && input.promoteProjects === undefined) {
+        const sharedPrefs = extractSharedPreferences(changes);
+        if (Object.keys(sharedPrefs).length > 0) {
+          assertPatchOk(await activeSwarm.patch({
+            scope: 'shared',
+            operationId: nextSwarmOpId('settings'),
+            changes: { preferences: sharedPrefs },
+          }));
+        }
+      }
       await deps.onSettingsUpdated?.(changes);
-      return json(formatSettingsResponse(updated));
+      const formatted = formatSettingsResponse(updated);
+      return json(activeSwarm ? overlaySharedPreferences(formatted, activeSwarm) : formatted);
     }));
 
     const globalTarget = async (target: string) => {
@@ -373,21 +440,88 @@ export function createConfigService(deps: ConfigServiceDeps) {
       return { fileName, filePath: path.join(userConfigDir, fileName), exists: false };
     };
     router.get('/api/config/global', route(async () => {
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const targets: Array<{ target: string; fileName: string }> = [
+          { target: 'opencode', fileName: path.basename(activeSwarm.configPath) },
+        ];
+        const hasSwarmAgents = typeof activeSwarm.getSnapshot().config.preferences.agentsMd === 'string';
+        const nativeAgents = await globalTarget('agents');
+        if (hasSwarmAgents || nativeAgents?.exists) targets.push({ target: 'agents', fileName: 'AGENTS.md' });
+        const hasYuriTui = Boolean(await fsp.stat(swarmPrivateTuiPath(activeSwarm)).catch(() => null));
+        const nativeTui = await globalTarget('tui');
+        if (hasYuriTui) targets.push({ target: 'tui', fileName: 'tui.jsonc' });
+        else if (nativeTui?.exists) targets.push({ target: 'tui', fileName: nativeTui.fileName });
+        return json({ targets });
+      }
       const found = await Promise.all(Object.keys(GLOBAL_TARGETS).map(async (target) => ({ target, ...(await globalTarget(target))! })));
       return json({ targets: found.filter((entry) => entry.exists).map(({ target, fileName }) => ({ target, fileName })) });
     }));
     router.get('/api/config/global/:target', route(async (ctx) => {
-      const target = await globalTarget(ctx.params.target!);
+      const targetName = ctx.params.target!;
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        if (targetName === 'opencode') {
+          const raw = activeSwarm.readRawFile();
+          return json({ target: 'opencode', fileName: raw.fileName, content: raw.content });
+        }
+        if (targetName === 'agents') {
+          const shared = activeSwarm.getSnapshot().config.preferences.agentsMd;
+          if (typeof shared === 'string') {
+            return json({ target: 'agents', fileName: 'AGENTS.md', content: shared });
+          }
+          const nativeAgents = await globalTarget('agents');
+          if (!nativeAgents?.exists) throw fail(404, 'not_found', 'AGENTS.md does not exist');
+          return json({ target: 'agents', fileName: nativeAgents.fileName, content: await fsp.readFile(nativeAgents.filePath, 'utf8') });
+        }
+        if (targetName === 'tui') {
+          const privateTui = swarmPrivateTuiPath(activeSwarm);
+          if (await fsp.stat(privateTui).catch(() => null)) {
+            return json({ target: 'tui', fileName: 'tui.jsonc', content: await fsp.readFile(privateTui, 'utf8') });
+          }
+          const nativeTui = await globalTarget('tui');
+          if (!nativeTui?.exists) throw fail(404, 'not_found', 'tui.json does not exist');
+          return json({ target: 'tui', fileName: nativeTui.fileName, content: await fsp.readFile(nativeTui.filePath, 'utf8') });
+        }
+        throw fail(404, 'not_found', 'Global configuration file does not exist');
+      }
+      const target = await globalTarget(targetName);
       if (!target) throw fail(404, 'not_found', 'Global configuration file does not exist');
-      if (!target.exists && ctx.params.target !== 'opencode') throw fail(404, 'not_found', `${target.fileName} does not exist`);
+      if (!target.exists && targetName !== 'opencode') throw fail(404, 'not_found', `${target.fileName} does not exist`);
       const content = target.exists ? await fsp.readFile(target.filePath, 'utf8') : '{\n  "$schema": "https://opencode.ai/config.json"\n}\n';
-      return json({ target: ctx.params.target, fileName: target.fileName, content });
+      return json({ target: targetName, fileName: target.fileName, content });
     }));
     router.put('/api/config/global/:target', route(async (ctx) => {
-      const target = await globalTarget(ctx.params.target!);
-      if (!target) throw fail(404, 'not_found', 'Unknown global configuration target');
+      const targetName = ctx.params.target!;
       const content = (await body(ctx, 4 * 1024 * 1024)).content;
       if (typeof content !== 'string') throw fail(400, 'validation_error', 'content is required');
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        if (targetName === 'opencode') {
+          assertPatchOk(await activeSwarm.commitRawFile(content, nextSwarmOpId('global-opencode')));
+          return json({ target: 'opencode', fileName: path.basename(activeSwarm.configPath), content, requiresManualRestart: false, application: 'watch' });
+        }
+        if (targetName === 'agents') {
+          assertPatchOk(await activeSwarm.patch({
+            scope: 'shared',
+            operationId: nextSwarmOpId('global-agents'),
+            changes: { preferences: { agentsMd: content } },
+          }));
+          return json({ target: 'agents', fileName: 'AGENTS.md', content, requiresManualRestart: false, application: 'watch' });
+        }
+        if (targetName === 'tui') {
+          const { parse } = await import('jsonc-parser');
+          const errors: never[] = [];
+          if (!isRecord(parse(content, errors, { allowTrailingComma: true })) || errors.length) {
+            throw fail(400, 'validation_error', 'Configuration must be a valid JSON object');
+          }
+          await writeFileAtomic(swarmPrivateTuiPath(activeSwarm), content, 0o600);
+          return json({ target: 'tui', fileName: 'tui.jsonc', content, requiresManualRestart: false, application: 'watch' });
+        }
+        throw fail(404, 'not_found', 'Unknown global configuration target');
+      }
+      const target = await globalTarget(targetName);
+      if (!target) throw fail(404, 'not_found', 'Unknown global configuration target');
       if (/\.jsonc?$/.test(target.fileName)) {
         const { parse } = await import('jsonc-parser');
         const errors: never[] = [];
@@ -396,7 +530,7 @@ export function createConfigService(deps: ConfigServiceDeps) {
         }
       }
       await writeFileAtomic(target.filePath, content);
-      return json({ target: ctx.params.target, fileName: target.fileName, content, requiresManualRestart: false, application: 'watch' });
+      return json({ target: targetName, fileName: target.fileName, content, requiresManualRestart: false, application: 'watch' });
     }));
 
     router.get('/api/config/catalog/providers', route(async (ctx) => {
@@ -458,23 +592,71 @@ export function createConfigService(deps: ConfigServiceDeps) {
       if (/[\s#]/.test(modelId) || ['__proto__', 'constructor', 'prototype'].includes(modelId)
         || typeof input.name !== 'string' || typeof input.tools !== 'boolean' || typeof input.vision !== 'boolean'
         || !Array.isArray(input.inputModalities)) throw fail(400, 'INVALID_MODEL');
+      const rawModalities = input.inputModalities;
+      const modelName = input.name.trim() || modelId;
+      const buildModelEntry = (existing: Body) => {
+        const limit: Body = { ...(existing.limit as Body | undefined) };
+        for (const key of ['context', 'output'] as const) {
+          const value = input[key];
+          if (value === null) delete limit[key];
+          else if (Number.isSafeInteger(value) && (value as number) > 0) limit[key] = value;
+          else throw fail(400, 'INVALID_MODEL');
+        }
+        const modalities = rawModalities.filter((value): value is string => ['text', 'audio', 'video', 'pdf'].includes(value as string));
+        return {
+          ...existing,
+          name: modelName,
+          limit,
+          capabilities: { ...(existing.capabilities as Body | undefined), tools: input.tools, input: input.vision ? [...modalities, 'image'] : modalities },
+        };
+      };
+
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const snap = activeSwarm.getSnapshot().config;
+        const existingProvider = snap.providers[providerId];
+        if (existingProvider) {
+          const opts = isRecord(existingProvider.options) ? existingProvider.options : {};
+          const models = isRecord(opts.models) ? opts.models : {};
+          const existingModel = isRecord(models[modelId]) ? (models[modelId] as Body) : {};
+          const nextModel = buildModelEntry(existingModel);
+          assertPatchOk(await activeSwarm.patch({
+            scope: 'shared',
+            operationId: nextSwarmOpId(`provider-model-${providerId}-${modelId}`),
+            changes: {
+              providers: {
+                [providerId]: {
+                  ...existingProvider,
+                  options: { ...opts, models: { ...models, [modelId]: nextModel } },
+                },
+              },
+            },
+          }));
+          return json({ providerId, modelId });
+        }
+        const prevMap = isRecord(snap.preferences.providerModels) ? (snap.preferences.providerModels as Record<string, unknown>) : {};
+        const prevProv = isRecord(prevMap[providerId]) ? (prevMap[providerId] as Record<string, unknown>) : {};
+        const existingModel = isRecord(prevProv[modelId]) ? (prevProv[modelId] as Body) : {};
+        const nextModel = buildModelEntry(existingModel);
+        assertPatchOk(await activeSwarm.patch({
+          scope: 'shared',
+          operationId: nextSwarmOpId(`provider-model-${providerId}-${modelId}`),
+          changes: {
+            preferences: {
+              providerModels: {
+                ...prevMap,
+                [providerId]: { ...prevProv, [modelId]: nextModel },
+              },
+            },
+          },
+        }));
+        return json({ providerId, modelId });
+      }
+
       const file = await entities.configFile(userConfigDir);
       const current = (await entities.readJsonc(file)).providers as Record<string, { models?: Record<string, Body> }> | undefined;
       const existing = current?.[providerId]?.models?.[modelId] ?? {};
-      const limit: Body = { ...(existing.limit as Body | undefined) };
-      for (const key of ['context', 'output'] as const) {
-        const value = input[key];
-        if (value === null) delete limit[key];
-        else if (Number.isSafeInteger(value) && (value as number) > 0) limit[key] = value;
-        else throw fail(400, 'INVALID_MODEL');
-      }
-      const modalities = input.inputModalities.filter((value) => ['text', 'audio', 'video', 'pdf'].includes(value as string));
-      await entities.writeJsonc(file, ['providers', providerId, 'models', modelId], {
-        ...existing,
-        name: input.name.trim() || modelId,
-        limit,
-        capabilities: { ...(existing.capabilities as Body | undefined), tools: input.tools, input: input.vision ? [...modalities, 'image'] : modalities },
-      });
+      await entities.writeJsonc(file, ['providers', providerId, 'models', modelId], buildModelEntry(existing));
       return json({ providerId, modelId });
     }));
     router.post('/api/config/providers/custom', route(async (ctx) => json(await createCustomProvider(await body(ctx), ctx))));
@@ -508,6 +690,18 @@ export function createConfigService(deps: ConfigServiceDeps) {
         if (id) integrationById.set(id, item);
       }
       const allIds = new Set<string>([...userIds, ...projectIds, ...customIds]);
+      const activeSwarm = swarmConfig;
+      const swarmProviderIds = new Set<string>();
+      const swarmSecretRefs = new Set<string>();
+      if (activeSwarm) {
+        for (const p of activeSwarm.listProviders()) {
+          allIds.add(p.providerId);
+          swarmProviderIds.add(p.providerId);
+        }
+        for (const s of activeSwarm.listSecrets()) {
+          if (s.hasLocalValue) swarmSecretRefs.add(s.secretRef);
+        }
+      }
       const providerById = new Map<string, Body>();
       for (const item of runtimeProviders) {
         const id = text(item.id);
@@ -519,25 +713,29 @@ export function createConfigService(deps: ConfigServiceDeps) {
       const out: Record<string, Body> = {};
       for (const id of allIds) {
         const files: Array<{ scope: 'user' | 'project' | 'custom'; path: string }> = [];
-        const hasUser = userIds.has(id) && Boolean(paths.user);
+        const hasSwarmUser = Boolean(activeSwarm && swarmProviderIds.has(id));
+        const hasUser = hasSwarmUser || (userIds.has(id) && Boolean(paths.user));
+        const userPath = hasSwarmUser ? activeSwarm!.configPath : hasUser ? paths.user : null;
         const hasProject = projectIds.has(id) && Boolean(paths.project);
         const hasCustom = customIds.has(id) && Boolean(paths.custom);
-        if (hasUser && paths.user) files.push({ scope: 'user', path: paths.user });
+        if (hasUser && userPath) files.push({ scope: 'user', path: userPath });
         if (hasProject && paths.project) files.push({ scope: 'project', path: paths.project });
         if (hasCustom && paths.custom) files.push({ scope: 'custom', path: paths.custom });
         const prov = providerById.get(id);
         const integrationID = text(prov?.integrationID) || id;
         const integration = integrationById.get(integrationID);
         const connections = Array.isArray(integration?.connections) ? integration.connections.filter(isRecord) : [];
+        const swarmProvider = activeSwarm?.getProvider(id);
+        const hasSwarmKey = Boolean(swarmProvider?.secretRef && (swarmSecretRefs.has(swarmProvider.secretRef) || swarmProvider.credentialVersion > 0));
         const hasOAuth = connections.some((c) => c.type === 'credential' && c.method === 'oauth');
         const hasExternal = connections.some((c) => c.type === 'credential' && c.method === 'external');
-        const hasKey = connections.some((c) => c.type === 'credential' && (c.method === 'key' || c.method === 'api'));
+        const hasKey = hasSwarmKey || connections.some((c) => c.type === 'credential' && (c.method === 'key' || c.method === 'api'));
         const hasEnv = connections.some((c) => c.type === 'env');
         const authType = hasOAuth ? 'oauth' : hasExternal ? 'external' : hasKey ? 'api' : hasEnv ? 'env' : undefined;
         const origin = files.length > 0 ? 'config' : prov?.source === 'builtin' ? 'builtin' : 'runtime';
         out[id] = {
           auth: { exists: Boolean(authType), ...(authType ? { type: authType } : {}) },
-          user: { exists: hasUser, path: hasUser ? paths.user : null },
+          user: { exists: hasUser, path: userPath },
           project: { exists: hasProject, path: hasProject ? paths.project : null },
           custom: { exists: hasCustom, path: hasCustom ? paths.custom : null },
           files,
@@ -549,7 +747,16 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.get('/api/provider/:providerId/source', route(async (ctx) => {
       const providerId = ctx.params.providerId!;
       const sources = await providerSources(providerId, ctx);
-      sources.auth!.exists = (await credentials()).some((entry) => entry.integrationID === providerId);
+      const activeSwarm = swarmConfig;
+      const swarmProv = activeSwarm?.getProvider(providerId);
+      if (swarmProv && activeSwarm) {
+        sources.user = { exists: true, path: activeSwarm.configPath };
+      }
+      const hasRuntimeCred = (await credentials().catch(() => [])).some((entry) => entry.integrationID === providerId);
+      const hasSwarmCred = Boolean(
+        swarmProv?.secretRef && activeSwarm?.listSecrets().some((s) => s.secretRef === swarmProv.secretRef && s.hasLocalValue),
+      );
+      sources.auth!.exists = hasSwarmCred || hasRuntimeCred;
       return json({ providerId, sources });
     }));
     router.delete('/api/provider/:providerId/auth', route(async (ctx) => {
@@ -557,6 +764,36 @@ export function createConfigService(deps: ConfigServiceDeps) {
       const scope = ctx.query.get('scope') || 'auth';
       if (!['auth', 'config', 'user', 'project', 'custom', 'all'].includes(scope)) throw fail(400, 'validation_error', 'Invalid scope');
       let removed = false;
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const existingProv = activeSwarm.getProvider(providerId);
+        if (scope === 'auth' || scope === 'all') {
+          const ref = existingProv?.secretRef ?? `provider/${providerId}`;
+          if (await activeSwarm.deleteSecret(ref)) removed = true;
+        }
+        if (scope !== 'auth') {
+          if (existingProv) {
+            assertPatchOk(await activeSwarm.patch({
+              scope: 'shared',
+              operationId: nextSwarmOpId(`provider-del-${providerId}`),
+              changes: { providers: { [providerId]: null } },
+            }));
+            removed = true;
+          }
+          const dir = await projectDirectory(ctx);
+          const projectId = await resolveSwarmProjectId(dir, settings);
+          if (projectId && activeSwarm.getSnapshot().config.projects?.[projectId]?.providers?.[providerId]) {
+            assertPatchOk(await activeSwarm.patch({
+              scope: 'project',
+              projectId,
+              operationId: nextSwarmOpId(`provider-proj-del-${providerId}`),
+              changes: { providers: { [providerId]: null } },
+            }));
+            removed = true;
+          }
+        }
+        return json({ success: true, removed, requiresReload: false, message: removed ? 'Provider disconnected successfully' : 'Provider was not connected' });
+      }
       if (scope === 'auth' || scope === 'all') {
         for (const entry of await credentials()) {
           if (entry.integrationID !== providerId) continue;
@@ -586,26 +823,46 @@ export function createConfigService(deps: ConfigServiceDeps) {
       md: { exists: false, path: null, scope: null, fields: [] as string[] },
       json: { exists: false, path: null, scope: null, fields: [] as string[] },
     });
-    const describeMetadata = async (kind: entities.MarkdownKind, name: string, context: entities.ConfigRoots) =>
-      entities.isEntityName(name)
-        ? entities.describeEntity(kind, name, context)
-        : { name, scope: null, isBuiltIn: true, sources: emptySources() };
+    const describeMetadata = async (kind: entities.MarkdownKind, name: string, context: entities.ConfigRoots, projectId?: string) => {
+      if (!entities.isEntityName(name)) {
+        return { name, scope: null, isBuiltIn: true, sources: emptySources() };
+      }
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const found = locateSwarmEntity(activeSwarm, kind.directory, name, projectId);
+        if (found) {
+          return {
+            name,
+            scope: found.scope,
+            isBuiltIn: false,
+            sources: {
+              md: { exists: false, path: null, scope: null, fields: [] as string[] },
+              json: { exists: true, path: activeSwarm.configPath, scope: found.scope, fields: Object.keys(found.value) },
+            },
+          };
+        }
+      }
+      return entities.describeEntity(kind, name, context);
+    };
     const markdownRoutes = (segment: string, kind: entities.MarkdownKind) => {
       const base = `/api/config/${segment}`;
       router.post(`${base}/metadata`, route(async (ctx) => {
         const input = await body(ctx);
         const context = await roots(ctx);
+        const projectId = swarmConfig ? await resolveSwarmProjectId(context.project, settings) : undefined;
         if (segment === 'commands' && input.catalog === true) {
           const query = context.project ? `?location%5Bdirectory%5D=${encodeURIComponent(context.project)}` : '';
           const raw = await runtime(`/api/command${query}`).catch(() => ({ data: [] }));
           const list = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw.data) ? raw.data : [];
+          const seen = new Set<string>();
           const commands = await Promise.all(
             list
               .filter(isRecord)
               .filter((cmd) => cmd.source !== 'skill' && typeof cmd.name === 'string' && cmd.name.trim())
               .map(async (cmd) => {
                 const name = String(cmd.name).trim();
-                const described = await describeMetadata(kind, name, context);
+                seen.add(name);
+                const described = await describeMetadata(kind, name, context, projectId);
                 return {
                   name,
                   description: typeof cmd.description === 'string' ? cmd.description : undefined,
@@ -618,6 +875,23 @@ export function createConfigService(deps: ConfigServiceDeps) {
                 };
               }),
           );
+          if (swarmConfig) {
+            const snap = swarmConfig.getSnapshot(projectId).config.commands;
+            for (const [name, entry] of Object.entries(snap)) {
+              if (seen.has(name) || !isRecord(entry)) continue;
+              const described = await describeMetadata(kind, name, context, projectId);
+              commands.push({
+                name,
+                description: typeof entry.description === 'string' ? entry.description : undefined,
+                agent: typeof entry.agent === 'string' ? entry.agent : null,
+                model: typeof entry.model === 'string' ? entry.model : null,
+                source: 'yuri',
+                scope: described.scope,
+                isBuiltIn: false,
+                reference: name,
+              });
+            }
+          }
           return json({ commands });
         }
         const names = [
@@ -628,44 +902,252 @@ export function createConfigService(deps: ConfigServiceDeps) {
               .filter(Boolean),
           ),
         ].slice(0, 500);
-        const entries = await Promise.all(names.map(async (name) => [name, await describeMetadata(kind, name, context)] as const));
+        const entries = await Promise.all(names.map(async (name) => [name, await describeMetadata(kind, name, context, projectId)] as const));
         return json({ [segment]: Object.fromEntries(entries) });
       }));
-      router.get(`${base}/:name`, route(async (ctx) => json(await entities.describeEntity(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
-      router.get(`${base}/:name/config`, route(async (ctx) => json(await entities.entityConfig(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
+      router.get(`${base}/:name`, route(async (ctx) => {
+        const name = entities.entityName(ctx.params.name);
+        const context = await roots(ctx);
+        const projectId = swarmConfig ? await resolveSwarmProjectId(context.project, settings) : undefined;
+        return json(await describeMetadata(kind, name, context, projectId));
+      }));
+      router.get(`${base}/:name/config`, route(async (ctx) => {
+        const name = entities.entityName(ctx.params.name);
+        const context = await roots(ctx);
+        const activeSwarm = swarmConfig;
+        if (activeSwarm) {
+          const projectId = await resolveSwarmProjectId(context.project, settings);
+          const found = locateSwarmEntity(activeSwarm, kind.directory, name, projectId);
+          if (found) {
+            return json({ source: 'json', scope: found.scope, config: found.value });
+          }
+        }
+        return json(await entities.entityConfig(kind, name, context));
+      }));
       router.post(`${base}/:name`, route(async (ctx) => {
         const input = await body(ctx);
-        await entities.createEntity(kind, entities.entityName(ctx.params.name), entityFields(input), await roots(ctx), scopeOf(input.scope));
+        const name = entities.entityName(ctx.params.name);
+        const context = await roots(ctx);
+        const reqScope = scopeOf(input.scope);
+        const activeSwarm = swarmConfig;
+        if (activeSwarm) {
+          if (reqScope === 'project' && !context.project) throw fail(400, 'validation_error', 'directory is required for project scope');
+          const projectId = reqScope === 'project' ? await resolveSwarmProjectId(context.project, settings) : undefined;
+          const existing = locateSwarmEntity(activeSwarm, kind.directory, name, projectId);
+          if (existing && (reqScope === 'user' || existing.scope === 'project')) {
+            throw fail(409, 'already_exists', `${name} already exists`);
+          }
+          const stored = mergeEntityFieldsForSwarm(kind, {}, entityFields(input));
+          assertPatchOk(await activeSwarm.patch({
+            scope: reqScope === 'project' && projectId ? 'project' : 'shared',
+            ...(reqScope === 'project' && projectId ? { projectId } : {}),
+            operationId: nextSwarmOpId(`${kind.directory}-create-${name}`),
+            changes: { [kind.directory]: { [name]: stored } },
+          }));
+          return json(saved);
+        }
+        await entities.createEntity(kind, name, entityFields(input), context, reqScope);
         return json(saved);
       }));
       router.patch(`${base}/:name`, route(async (ctx) => {
-        await entities.updateEntity(kind, entities.entityName(ctx.params.name), entityFields(await body(ctx)), await roots(ctx));
+        const input = await body(ctx);
+        const name = entities.entityName(ctx.params.name);
+        const context = await roots(ctx);
+        const activeSwarm = swarmConfig;
+        if (activeSwarm) {
+          const reqScope = input.scope === 'project' ? 'project' : input.scope === 'user' ? 'user' : undefined;
+          const projectId = await resolveSwarmProjectId(context.project, settings);
+          const found = locateSwarmEntity(activeSwarm, kind.directory, name, projectId);
+          const baseConfig = found
+            ? found.value
+            : (await entities.entityConfig(kind, name, context).catch(() => ({ config: {} }))).config;
+          const targetScope = reqScope ?? found?.scope ?? 'user';
+          if (targetScope === 'project' && !projectId) {
+            throw fail(400, 'validation_error', 'directory is required for project scope');
+          }
+          const merged = mergeEntityFieldsForSwarm(kind, isRecord(baseConfig) ? baseConfig : {}, entityFields(input));
+          assertPatchOk(await activeSwarm.patch({
+            scope: targetScope === 'project' && projectId ? 'project' : 'shared',
+            ...(targetScope === 'project' && projectId ? { projectId } : {}),
+            operationId: nextSwarmOpId(`${kind.directory}-update-${name}`),
+            changes: { [kind.directory]: { [name]: merged } },
+          }));
+          return json(saved);
+        }
+        await entities.updateEntity(kind, name, entityFields(input), context);
         return json(saved);
       }));
       router.delete(`${base}/:name`, route(async (ctx) => {
-        await entities.deleteEntity(kind, entities.entityName(ctx.params.name), await roots(ctx));
+        const name = entities.entityName(ctx.params.name);
+        const context = await roots(ctx);
+        const activeSwarm = swarmConfig;
+        if (activeSwarm) {
+          const projectId = await resolveSwarmProjectId(context.project, settings);
+          const found = locateSwarmEntity(activeSwarm, kind.directory, name, projectId);
+          if (!found) {
+            const nativeDesc = await entities.describeEntity(kind, name, context);
+            if (!nativeDesc.isBuiltIn) {
+              throw fail(403, 'native_config_readonly', 'Native client configuration is read-only in Swarm mode');
+            }
+            throw fail(404, 'not_found', `${name} not found`);
+          }
+          assertPatchOk(await activeSwarm.patch({
+            scope: found.scope === 'project' && found.projectId ? 'project' : 'shared',
+            ...(found.scope === 'project' && found.projectId ? { projectId: found.projectId } : {}),
+            operationId: nextSwarmOpId(`${kind.directory}-delete-${name}`),
+            changes: { [kind.directory]: { [name]: null } },
+          }));
+          return json(saved);
+        }
+        await entities.deleteEntity(kind, name, context);
         return json(saved);
       }));
     };
     markdownRoutes('agents', entities.AGENTS);
     markdownRoutes('commands', entities.COMMANDS);
 
-    router.get('/api/config/mcp', route(async (ctx) => json(await entities.listMcp(await roots(ctx)))));
-    router.get('/api/config/mcp/:name', route(async (ctx) => json(await entities.getMcp(entities.entityName(ctx.params.name), await roots(ctx)))));
+    router.get('/api/config/mcp', route(async (ctx) => {
+      const context = await roots(ctx);
+      const nativeList = await entities.listMcp(context);
+      const activeSwarm = swarmConfig;
+      if (!activeSwarm) return json(nativeList);
+      const projectId = await resolveSwarmProjectId(context.project, settings);
+      const byName = new Map<string, Body>();
+      const base = activeSwarm.getSnapshot().config;
+      if (projectId && base.projects?.[projectId]?.mcp) {
+        for (const [name, value] of Object.entries(base.projects[projectId]!.mcp!)) {
+          if (isRecord(value)) byName.set(name, { ...maskSwarmMcpEntry(value), name, scope: 'project' });
+        }
+      }
+      for (const [name, value] of Object.entries(base.mcp)) {
+        if (!byName.has(name) && isRecord(value)) byName.set(name, { ...maskSwarmMcpEntry(value), name, scope: 'user' });
+      }
+      for (const entry of nativeList) {
+        if (!byName.has(entry.name)) byName.set(entry.name, entry);
+      }
+      return json([...byName.values()]);
+    }));
+    router.get('/api/config/mcp/:name', route(async (ctx) => {
+      const name = entities.entityName(ctx.params.name);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'mcp', name, projectId);
+        if (found) return json({ ...maskSwarmMcpEntry(found.value), name, scope: found.scope });
+      }
+      return json(await entities.getMcp(name, context));
+    }));
     router.post('/api/config/mcp/:name', route(async (ctx) => {
-      await entities.saveMcp(entities.entityName(ctx.params.name), await body(ctx), await roots(ctx), 'create');
+      const name = entities.entityName(ctx.params.name);
+      const input = await body(ctx);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const reqScope = scopeOf(input.scope);
+        const projectId = reqScope === 'project' ? await resolveSwarmProjectId(context.project, settings) : undefined;
+        if (reqScope === 'project' && !projectId) throw fail(400, 'validation_error', 'directory is required for project scope');
+        const existing = locateSwarmEntity(activeSwarm, 'mcp', name, projectId);
+        if (existing && (reqScope === 'user' || existing.scope === 'project')) {
+          throw fail(409, 'already_exists', `MCP server "${name}" already exists`);
+        }
+        const sanitized = await sanitizeMcpForSwarm(name, input, undefined, activeSwarm);
+        assertPatchOk(await activeSwarm.patch({
+          scope: reqScope === 'project' && projectId ? 'project' : 'shared',
+          ...(reqScope === 'project' && projectId ? { projectId } : {}),
+          operationId: nextSwarmOpId(`mcp-create-${name}`),
+          changes: { mcp: { [name]: sanitized } },
+        }));
+        return json(saved);
+      }
+      await entities.saveMcp(name, input, context, 'create');
       return json(saved);
     }));
     router.patch('/api/config/mcp/:name', route(async (ctx) => {
-      await entities.saveMcp(entities.entityName(ctx.params.name), await body(ctx), await roots(ctx), 'update');
+      const name = entities.entityName(ctx.params.name);
+      const input = await body(ctx);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'mcp', name, projectId);
+        let existing = found?.value;
+        if (!existing) {
+          const nativeEntry = await entities.getMcp(name, context).catch(() => null);
+          if (!nativeEntry) throw fail(404, 'not_found', `MCP server "${name}" not found`);
+          const { name: _n, scope: _s, ...rest } = nativeEntry as Body;
+          existing = rest;
+        }
+        const reqScope = input.scope === 'project' ? 'project' : input.scope === 'user' ? 'user' : found?.scope ?? 'user';
+        const sanitized = await sanitizeMcpForSwarm(name, input, existing, activeSwarm);
+        assertPatchOk(await activeSwarm.patch({
+          scope: reqScope === 'project' && projectId ? 'project' : 'shared',
+          ...(reqScope === 'project' && projectId ? { projectId } : {}),
+          operationId: nextSwarmOpId(`mcp-update-${name}`),
+          changes: { mcp: { [name]: sanitized } },
+        }));
+        return json(saved);
+      }
+      await entities.saveMcp(name, input, context, 'update');
       return json(saved);
     }));
     router.delete('/api/config/mcp/:name', route(async (ctx) => {
-      await entities.deleteMcp(entities.entityName(ctx.params.name), await roots(ctx));
+      const name = entities.entityName(ctx.params.name);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'mcp', name, projectId);
+        if (!found) {
+          const nativeEntry = await entities.getMcp(name, context).catch(() => null);
+          if (nativeEntry) throw fail(403, 'native_config_readonly', 'Native client configuration is read-only in Swarm mode');
+          throw fail(404, 'not_found', `MCP server "${name}" not found`);
+        }
+        assertPatchOk(await activeSwarm.patch({
+          scope: found.scope === 'project' && found.projectId ? 'project' : 'shared',
+          ...(found.scope === 'project' && found.projectId ? { projectId: found.projectId } : {}),
+          operationId: nextSwarmOpId(`mcp-delete-${name}`),
+          changes: { mcp: { [name]: null } },
+        }));
+        return json(saved);
+      }
+      await entities.deleteMcp(name, context);
       return json(saved);
     }));
 
-    router.get('/api/config/skills', route(async (ctx) => json({ skills: await entities.listSkills(await roots(ctx), home) })));
+    router.get('/api/config/skills', route(async (ctx) => {
+      const context = await roots(ctx);
+      const nativeSkills = await entities.listSkills(context, home);
+      const activeSwarm = swarmConfig;
+      if (!activeSwarm) return json({ skills: nativeSkills });
+      const projectId = await resolveSwarmProjectId(context.project, settings);
+      const byName = new Map<string, { name: string; description: string; scope: entities.Scope; path: string }>();
+      const base = activeSwarm.getSnapshot().config;
+      if (projectId && base.projects?.[projectId]?.skills) {
+        for (const [name, value] of Object.entries(base.projects[projectId]!.skills!)) {
+          if (!isRecord(value)) continue;
+          byName.set(name, {
+            name,
+            description: text(value.description),
+            scope: 'project',
+            path: path.join(swarmSkillPrivateDir(activeSwarm, name, projectId), 'SKILL.md'),
+          });
+        }
+      }
+      for (const [name, value] of Object.entries(base.skills)) {
+        if (byName.has(name) || !isRecord(value)) continue;
+        byName.set(name, {
+          name,
+          description: text(value.description),
+          scope: 'user',
+          path: path.join(swarmSkillPrivateDir(activeSwarm, name), 'SKILL.md'),
+        });
+      }
+      for (const entry of nativeSkills) {
+        if (!byName.has(entry.name)) byName.set(entry.name, entry);
+      }
+      return json({ skills: [...byName.values()] });
+    }));
     router.get('/api/config/skills/catalog', route(async () => json({ sources: (await settings.read()).skillCatalogs ?? [], itemsBySource: {} })));
     // Registered before `:name` so catalog actions are not read as skill names.
     const scanSkills = async (input: Body) => {
@@ -681,8 +1163,49 @@ export function createConfigService(deps: ConfigServiceDeps) {
       const input = await body(ctx);
       const { items } = await scanSkills(input);
       const context = await roots(ctx);
-      const base = scopeOf(input.scope) === 'project' && context.project ? entities.projectConfigDir(context.project) : context.user;
+      const reqScope = scopeOf(input.scope);
       const selected = new Set(Array.isArray(input.names) ? input.names.map(text) : items.map((item) => item.name));
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = reqScope === 'project' ? await resolveSwarmProjectId(context.project, settings) : undefined;
+        if (reqScope === 'project' && !projectId) throw fail(400, 'validation_error', 'directory is required for project scope');
+        const installed: string[] = [];
+        const skillChanges: Record<string, Record<string, unknown>> = {};
+        for (const item of items.filter((entry) => selected.has(entry.name))) {
+          const skillName = entities.entityName(item.name);
+          if (locateSwarmEntity(activeSwarm, 'skills', skillName, projectId)) continue;
+          const detail = await entities.getSkill(skillName, { user: path.dirname(path.dirname(path.dirname(item.path))), project: null }, home).catch(() => null);
+          const rawSkill = await fsp.readFile(item.path, 'utf8');
+          const supporting: Array<{ path: string; content: string }> = [];
+          const srcDir = path.dirname(item.path);
+          for (const rel of await listPrivateSkillFiles(srcDir)) {
+            if (rel === 'SKILL.md') continue;
+            const full = path.join(srcDir, rel);
+            if ((await fsp.lstat(full)).isSymbolicLink()) continue;
+            supporting.push({ path: rel, content: await fsp.readFile(full, 'utf8') });
+          }
+          const writtenFiles = await writeSwarmSkillSupportingFiles(activeSwarm, skillName, supporting, projectId);
+          const cfgFields = detail?.config && isRecord(detail.config)
+            ? detail.config
+            : { name: skillName, description: item.description, instructions: rawSkill };
+          skillChanges[skillName] = {
+            ...cfgFields,
+            name: skillName,
+            ...(writtenFiles.length > 0 ? { supportingFiles: writtenFiles } : {}),
+          };
+          installed.push(skillName);
+        }
+        if (Object.keys(skillChanges).length > 0) {
+          assertPatchOk(await activeSwarm.patch({
+            scope: reqScope === 'project' && projectId ? 'project' : 'shared',
+            ...(reqScope === 'project' && projectId ? { projectId } : {}),
+            operationId: nextSwarmOpId('skills-install'),
+            changes: { skills: skillChanges },
+          }));
+        }
+        return json({ ok: true, installed });
+      }
+      const base = reqScope === 'project' && context.project ? entities.projectConfigDir(context.project) : context.user;
       const installed: string[] = [];
       for (const item of items.filter((entry) => selected.has(entry.name))) {
         const target = path.join(base, 'skills', entities.entityName(item.name));
@@ -692,29 +1215,208 @@ export function createConfigService(deps: ConfigServiceDeps) {
       }
       return json({ ok: true, installed });
     }));
-    router.get('/api/config/skills/:name', route(async (ctx) => json(await entities.getSkill(entities.entityName(ctx.params.name), await roots(ctx), home))));
+    router.get('/api/config/skills/:name', route(async (ctx) => {
+      const name = entities.entityName(ctx.params.name);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        if (found) {
+          const dir = swarmSkillPrivateDir(activeSwarm, name, found.projectId);
+          const diskFiles = (await listPrivateSkillFiles(dir)).filter((f) => f !== 'SKILL.md');
+          const declaredFiles = Array.isArray(found.value.supportingFiles)
+            ? found.value.supportingFiles.filter((f): f is string => typeof f === 'string')
+            : [];
+          const mergedFiles = [...new Set([...diskFiles, ...declaredFiles])];
+          return json(buildSwarmSkillDetail(activeSwarm, name, found.value, found.scope, mergedFiles, found.projectId));
+        }
+      }
+      return json(await entities.getSkill(name, context, home));
+    }));
     router.post('/api/config/skills/:name', route(async (ctx) => {
-      await entities.saveSkill(entities.entityName(ctx.params.name), await body(ctx, 4 * 1024 * 1024), await roots(ctx), home, 'create');
+      const name = entities.entityName(ctx.params.name);
+      const input = await body(ctx, 4 * 1024 * 1024);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const reqScope = scopeOf(input.scope);
+        const projectId = reqScope === 'project' ? await resolveSwarmProjectId(context.project, settings) : undefined;
+        if (reqScope === 'project' && !projectId) throw fail(400, 'validation_error', 'directory is required for project scope');
+        const existing = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        if (existing && (reqScope === 'user' || existing.scope === 'project')) {
+          throw fail(409, 'already_exists', `Skill "${name}" already exists`);
+        }
+        const { instructions, scope: _s, supportingFiles, name: _n, targetPath: _t, ...fields } = input;
+        const writtenFiles = await writeSwarmSkillSupportingFiles(activeSwarm, name, supportingFiles, projectId);
+        const stored: Body = {
+          ...fields,
+          name,
+          instructions: typeof instructions === 'string' ? instructions : '',
+          ...(writtenFiles.length > 0 ? { supportingFiles: writtenFiles } : {}),
+        };
+        assertPatchOk(await activeSwarm.patch({
+          scope: reqScope === 'project' && projectId ? 'project' : 'shared',
+          ...(reqScope === 'project' && projectId ? { projectId } : {}),
+          operationId: nextSwarmOpId(`skill-create-${name}`),
+          changes: { skills: { [name]: stored } },
+        }));
+        return json(saved);
+      }
+      await entities.saveSkill(name, input, context, home, 'create');
       return json(saved);
     }));
     router.patch('/api/config/skills/:name', route(async (ctx) => {
-      await entities.saveSkill(entities.entityName(ctx.params.name), await body(ctx, 4 * 1024 * 1024), await roots(ctx), home, 'update');
+      const name = entities.entityName(ctx.params.name);
+      const input = await body(ctx, 4 * 1024 * 1024);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        let baseSkill: Body | null = found?.value ?? null;
+        if (!baseSkill) {
+          const nativeDetail = await entities.getSkill(name, context, home).catch(() => null);
+          if (!nativeDetail) throw fail(404, 'not_found', `Skill "${name}" not found`);
+          baseSkill = nativeDetail.config as Body;
+        }
+        const targetScope = input.scope === 'project' ? 'project' : input.scope === 'user' ? 'user' : found?.scope ?? 'user';
+        const targetProjectId = targetScope === 'project' ? projectId : undefined;
+        const { instructions, scope: _s, supportingFiles, name: _n, targetPath: _t, ...fields } = input;
+        const writtenFiles = await writeSwarmSkillSupportingFiles(activeSwarm, name, supportingFiles, targetProjectId);
+        const existingFiles = Array.isArray(baseSkill.supportingFiles)
+          ? baseSkill.supportingFiles.filter((f): f is string => typeof f === 'string')
+          : [];
+        const allFiles = [...new Set([...existingFiles, ...writtenFiles])];
+        const merged: Body = {
+          ...baseSkill,
+          ...fields,
+          name,
+          instructions: typeof instructions === 'string' ? instructions : typeof baseSkill.instructions === 'string' ? baseSkill.instructions : '',
+          ...(allFiles.length > 0 ? { supportingFiles: allFiles } : {}),
+        };
+        assertPatchOk(await activeSwarm.patch({
+          scope: targetScope === 'project' && targetProjectId ? 'project' : 'shared',
+          ...(targetScope === 'project' && targetProjectId ? { projectId: targetProjectId } : {}),
+          operationId: nextSwarmOpId(`skill-update-${name}`),
+          changes: { skills: { [name]: merged } },
+        }));
+        return json(saved);
+      }
+      await entities.saveSkill(name, input, context, home, 'update');
       return json(saved);
     }));
     router.delete('/api/config/skills/:name', route(async (ctx) => {
-      await entities.deleteSkill(entities.entityName(ctx.params.name), await roots(ctx), home);
+      const name = entities.entityName(ctx.params.name);
+      const context = await roots(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        if (!found) {
+          const nativeDetail = await entities.getSkill(name, context, home).catch(() => null);
+          if (nativeDetail) throw fail(403, 'native_config_readonly', 'Native client skill is read-only in Swarm mode');
+          throw fail(404, 'not_found', `Skill "${name}" not found`);
+        }
+        assertPatchOk(await activeSwarm.patch({
+          scope: found.scope === 'project' && found.projectId ? 'project' : 'shared',
+          ...(found.scope === 'project' && found.projectId ? { projectId: found.projectId } : {}),
+          operationId: nextSwarmOpId(`skill-delete-${name}`),
+          changes: { skills: { [name]: null } },
+        }));
+        await fsp.rm(swarmSkillPrivateDir(activeSwarm, name, found.projectId), { recursive: true, force: true });
+        return json(saved);
+      }
+      await entities.deleteSkill(name, context, home);
       return json(saved);
     }));
-    const skillFilePath = async (ctx: RouteContext) =>
-      entities.skillFile(entities.entityName(ctx.params.name), ctx.params.filePath!, await roots(ctx), home);
-    router.get('/api/config/skills/:name/files/:filePath(*)', route(async (ctx) =>
-      json({ path: ctx.params.filePath, content: await fsp.readFile(await skillFilePath(ctx), 'utf8') })));
+    const parseSkillFileParams = (ctx: RouteContext): { name: string; filePath: string } => {
+      const match = /^\/api\/config\/skills\/([^/]+)\/files\/(.+)$/.exec(ctx.url.pathname);
+      if (match) {
+        return {
+          name: entities.entityName(decodeURIComponent(match[1]!)),
+          filePath: decodeURIComponent(match[2]!),
+        };
+      }
+      return {
+        name: entities.entityName(ctx.params.name),
+        filePath: ctx.params.filePath!,
+      };
+    };
+    const skillFilePath = async (ctx: RouteContext) => {
+      const { name, filePath } = parseSkillFileParams(ctx);
+      return entities.skillFile(name, filePath, await roots(ctx), home);
+    };
+    router.get('/api/config/skills/:name/files/:filePath(*)', route(async (ctx) => {
+      const { name, filePath } = parseSkillFileParams(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const context = await roots(ctx);
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        if (found) {
+          const file = await safePrivateSkillFile(swarmSkillPrivateDir(activeSwarm, name, found.projectId), filePath);
+          return json({ path: filePath, content: await fsp.readFile(file, 'utf8') });
+        }
+      }
+      return json({ path: filePath, content: await fsp.readFile(await skillFilePath(ctx), 'utf8') });
+    }));
     router.put('/api/config/skills/:name/files/:filePath(*)', route(async (ctx) => {
       const input = await body(ctx, 4 * 1024 * 1024);
+      const { name, filePath } = parseSkillFileParams(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const context = await roots(ctx);
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        if (!found) {
+          const nativeDetail = await entities.getSkill(name, context, home).catch(() => null);
+          if (nativeDetail) throw fail(403, 'native_config_readonly', 'Native client skill files are read-only in Swarm mode');
+          throw fail(404, 'not_found', `Skill "${name}" not found`);
+        }
+        const file = await safePrivateSkillFile(swarmSkillPrivateDir(activeSwarm, name, found.projectId), filePath);
+        await writeFileAtomic(file, String(input.content ?? ''), 0o600);
+        const existingFiles = Array.isArray(found.value.supportingFiles)
+          ? found.value.supportingFiles.filter((f): f is string => typeof f === 'string')
+          : [];
+        if (!existingFiles.includes(filePath)) {
+          assertPatchOk(await activeSwarm.patch({
+            scope: found.scope === 'project' && found.projectId ? 'project' : 'shared',
+            ...(found.scope === 'project' && found.projectId ? { projectId: found.projectId } : {}),
+            operationId: nextSwarmOpId(`skill-file-put-${name}`),
+            changes: { skills: { [name]: { ...found.value, supportingFiles: [...existingFiles, filePath] } } },
+          }));
+        }
+        return json(saved);
+      }
       await writeFileAtomic(await skillFilePath(ctx), String(input.content ?? ''));
       return json(saved);
     }));
     router.delete('/api/config/skills/:name/files/:filePath(*)', route(async (ctx) => {
+      const { name, filePath } = parseSkillFileParams(ctx);
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const context = await roots(ctx);
+        const projectId = await resolveSwarmProjectId(context.project, settings);
+        const found = locateSwarmEntity(activeSwarm, 'skills', name, projectId);
+        if (!found) {
+          const nativeDetail = await entities.getSkill(name, context, home).catch(() => null);
+          if (nativeDetail) throw fail(403, 'native_config_readonly', 'Native client skill files are read-only in Swarm mode');
+          throw fail(404, 'not_found', `Skill "${name}" not found`);
+        }
+        const file = await safePrivateSkillFile(swarmSkillPrivateDir(activeSwarm, name, found.projectId), filePath);
+        await fsp.rm(file);
+        const existingFiles = Array.isArray(found.value.supportingFiles)
+          ? found.value.supportingFiles.filter((f): f is string => typeof f === 'string' && f !== filePath)
+          : [];
+        assertPatchOk(await activeSwarm.patch({
+          scope: found.scope === 'project' && found.projectId ? 'project' : 'shared',
+          ...(found.scope === 'project' && found.projectId ? { projectId: found.projectId } : {}),
+          operationId: nextSwarmOpId(`skill-file-del-${name}`),
+          changes: { skills: { [name]: { ...found.value, supportingFiles: existingFiles } } },
+        }));
+        return json(saved);
+      }
       await fsp.rm(await skillFilePath(ctx));
       return json(saved);
     }));
@@ -822,6 +1524,11 @@ export function createConfigService(deps: ConfigServiceDeps) {
 
     const agentsMd = path.join(userConfigDir, 'AGENTS.md');
     router.get('/api/behavior/agents-md', route(async () => {
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        const shared = activeSwarm.getSnapshot().config.preferences.agentsMd;
+        if (typeof shared === 'string') return json({ content: shared, exists: true });
+      }
       const content = await fsp.readFile(agentsMd, 'utf8').catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return null;
         throw error;
@@ -832,10 +1539,19 @@ export function createConfigService(deps: ConfigServiceDeps) {
       const content = (await body(ctx, 2 * 1024 * 1024)).content;
       if (typeof content !== 'string') throw fail(400, 'validation_error', 'content is required');
       if (Buffer.byteLength(content) > 1024 * 1024) throw fail(413, 'payload_too_large', 'Content exceeds maximum size');
+      const activeSwarm = swarmConfig;
+      if (activeSwarm) {
+        assertPatchOk(await activeSwarm.patch({
+          scope: 'shared',
+          operationId: nextSwarmOpId('behavior-agents-md'),
+          changes: { preferences: { agentsMd: content } },
+        }));
+        return json({ success: true });
+      }
       await writeFileAtomic(agentsMd, content);
       return json({ success: true });
     }));
   };
 
-  return { register, runtime, userConfigDir };
+  return { register, runtime, userConfigDir, setSwarmConfig };
 }

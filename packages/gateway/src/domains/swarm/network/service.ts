@@ -1,0 +1,1448 @@
+import crypto from 'node:crypto';
+import os from 'node:os';
+import type { Identity } from '../contracts.ts';
+import {
+  normalizeAccessPolicy,
+  type InboundAuthorizer,
+  type SwarmAccessPolicy,
+} from './access-control.ts';
+import {
+  createSwarmNetworkAdapter,
+  type InternalSwarmNetwork,
+  type SwarmNetwork,
+} from './adapter.ts';
+import {
+  isSwarmNetworkError,
+  normalizeSdkError,
+  swarmErrorHttpStatus,
+  SwarmNetworkError,
+  type SwarmNetworkErrorCode,
+} from './errors.ts';
+import {
+  createEncryptedFileKeyStore,
+  ensurePersistentInstanceId,
+} from './keystore.ts';
+import {
+  loadTandemSdk,
+  validateSdkDriver,
+  type TandemSdkLoader,
+} from './loader.ts';
+import {
+  createObservationBus,
+  type NetworkObservationEvent,
+} from './observability.ts';
+import { resolveDirectoryProfile } from './profile.ts';
+import type {
+  TandemCapability,
+  TandemJoinDecision,
+  TandemJoinRequest,
+  TandemKeyStore,
+  TandemMembership,
+  TandemNetworkHandle,
+} from './sdk-types.ts';
+
+export interface TandemProfileConfig {
+  readonly directoryUrl?: string;
+  readonly relayUrl?: string;
+  readonly issuerId?: string;
+  readonly instanceId?: string;
+  readonly directListenHost?: string;
+  readonly enableDirectListen?: boolean;
+}
+
+export interface TandemNetworkPolicy {
+  readonly allowLocal?: boolean;
+  readonly allowLan?: boolean;
+  readonly allowIpv6?: boolean;
+  readonly allowUdp?: boolean;
+  readonly allowRelay?: boolean;
+  readonly allowOfflineDirect?: boolean;
+  readonly offlineGrantTtlMs?: number;
+  readonly maxParallelProbes?: number;
+  readonly connectTimeoutMs?: number;
+  /** Base reconnect interval (ms) for recovering persisted login state after directory outage (default 1000ms). */
+  readonly reconnectIntervalMs?: number;
+  readonly useSystemVpn?: false;
+  readonly preloadServices?: readonly string[];
+}
+
+export interface CreateNetworkServiceArgs {
+  readonly dataDir: string;
+  readonly appId?: string;
+  readonly deviceName?: string;
+  readonly profile?: TandemProfileConfig;
+  readonly policy?: TandemNetworkPolicy;
+  readonly accessPolicy?: Partial<SwarmAccessPolicy>;
+  readonly sdkModulePath?: string;
+  readonly nativeLibraryPath?: string;
+  readonly sdkLoader?: TandemSdkLoader;
+  readonly keyStore?: TandemKeyStore;
+  readonly authorizeInbound?: InboundAuthorizer;
+  readonly now?: () => number;
+}
+
+export interface SwarmDeviceSummary {
+  readonly deviceId: string;
+  readonly name: string;
+  readonly online: boolean;
+  readonly services: readonly string[];
+  readonly role?: string;
+  readonly pending?: boolean;
+}
+
+export type AccountLifecycleState =
+  | 'unavailable'
+  | 'signed_out'
+  | 'offline'
+  | 'pending'
+  | 'active'
+  | 'rejected'
+  | 'expired'
+  | 'revoked';
+
+export interface NetworkStatus {
+  readonly available: boolean;
+  readonly connected: boolean;
+  readonly self?: Identity;
+  readonly devices: readonly SwarmDeviceSummary[];
+  readonly reason?: string;
+  readonly accountState?: AccountLifecycleState;
+  readonly membershipEpoch?: number;
+  readonly pendingCount?: number;
+  readonly abiVersion?: { readonly major: number; readonly minor: number };
+  readonly capabilities?: readonly TandemCapability[];
+}
+
+export type IdentityChangeReason =
+  | 'restored'
+  | 'registered'
+  | 'signed_in'
+  | 'recovered'
+  | 'epoch_changed'
+  | 'offline'
+  | 'signed_out'
+  | 'revoked'
+  | 'expired'
+  | 'closed';
+
+export interface IdentityChangeEvent {
+  readonly identity: Identity | null;
+  readonly previous: Identity | null;
+  readonly membershipEpoch?: number;
+  readonly reason: IdentityChangeReason;
+  readonly network: SwarmNetwork | null;
+}
+
+export interface NetworkAccountService {
+  register(input: {
+    readonly requestId?: string;
+    readonly accountId: string;
+    readonly displayName?: string;
+  }): Promise<{
+    readonly state: 'active';
+    readonly self: Identity;
+    readonly membershipEpoch: number;
+    readonly networkId: string;
+    readonly accountRecoveryKey: string;
+  }>;
+
+  signIn(input: {
+    readonly requestId?: string;
+    readonly accountId: string;
+    readonly networkId: string;
+    readonly displayName?: string;
+    readonly accountCredential?: string;
+  }): Promise<{
+    readonly state: 'active' | 'pending' | 'rejected' | 'expired';
+    readonly self?: Identity;
+    readonly membershipEpoch?: number;
+    readonly joinRequest?: TandemJoinRequest;
+    readonly decision?: {
+      readonly requestId: string;
+      readonly decision: 'approved' | 'rejected' | 'expired';
+      readonly membershipEpoch: number;
+    };
+  }>;
+
+  listPending(): Promise<readonly TandemJoinRequest[]>;
+
+  approve(input: {
+    readonly requestId?: string;
+    readonly joinRequestId: string;
+    readonly expectedEpoch: number;
+    readonly allowedServices?: readonly string[];
+  }): Promise<{
+    readonly requestId: string;
+    readonly decision: 'approved' | 'rejected' | 'expired';
+    readonly membershipEpoch: number;
+  }>;
+
+  reject(input: {
+    readonly requestId?: string;
+    readonly joinRequestId: string;
+    readonly expectedEpoch: number;
+  }): Promise<{
+    readonly requestId: string;
+    readonly decision: 'approved' | 'rejected' | 'expired';
+    readonly membershipEpoch: number;
+  }>;
+
+  claimDecision(input: { readonly joinRequestId: string }): Promise<{
+    readonly state: 'active' | 'pending' | 'rejected' | 'expired';
+    readonly self?: Identity;
+    readonly membershipEpoch?: number;
+  }>;
+
+  revoke(input: {
+    readonly requestId?: string;
+    readonly targetDeviceId: string;
+    readonly expectedEpoch: number;
+  }): Promise<{
+    readonly membershipEpoch: number;
+    readonly revokedDeviceId: string;
+  }>;
+
+  recover(input: {
+    readonly requestId?: string;
+    readonly accountId: string;
+    readonly networkId: string;
+    readonly accountRecoveryKey: string;
+    readonly expectedEpoch: number;
+    readonly displayName?: string;
+  }): Promise<{
+    readonly state: 'active';
+    readonly self: Identity;
+    readonly membershipEpoch: number;
+  }>;
+
+  signOut(input?: {
+    readonly confirmRecoveryOrTransfer?: boolean;
+  }): Promise<{ readonly signedOut: true }>;
+}
+
+export interface NetworkService {
+  ready(): Promise<void>;
+  status(): Promise<NetworkStatus>;
+  readonly account: NetworkAccountService;
+  getNetwork(): SwarmNetwork | null;
+  requireNetwork(): SwarmNetwork;
+  onIdentityChange(listener: (event: IdentityChangeEvent) => void): () => void;
+  observe(listener: (event: NetworkObservationEvent) => void): () => void;
+  getObservations(limit?: number): readonly NetworkObservationEvent[];
+  updateAccessPolicy(patch: Partial<SwarmAccessPolicy>): void;
+  getAccessPolicy(): SwarmAccessPolicy;
+  /** Toggle relay transit in real time (blocks new relay opens/accepts and aborts active relay streams). */
+  setRelayTransit(allowed: boolean): Promise<void>;
+  getRelayTransit?(): boolean;
+  handleHttp(request: Request): Promise<Response>;
+  close(): Promise<void>;
+}
+
+const DEFAULT_PRELOAD_SERVICES: readonly string[] = [
+  'catalog',
+  'session',
+  'workspace',
+  'fleet',
+  'config',
+  'plugin',
+  'provider',
+  'usage',
+  'worker',
+  'swarm.automation.source',
+  'swarm.automation.worker',
+  'folio',
+  'desktop',
+];
+
+function sanitizeDecision(decision: TandemJoinDecision): {
+  readonly requestId: string;
+  readonly decision: 'approved' | 'rejected' | 'expired';
+  readonly membershipEpoch: number;
+} {
+  // Never leak sealedGrant in public API responses
+  return {
+    requestId: decision.requestId,
+    decision: decision.decision,
+    membershipEpoch: decision.membershipEpoch,
+  };
+}
+
+function noStoreJson(payload: unknown, status = 200): Response {
+  return Response.json(payload, {
+    status,
+    headers: { 'Cache-Control': 'no-store' },
+  });
+}
+
+function makeRequestId(prefix: string, explicit?: string): string {
+  if (explicit && explicit.trim().length > 0) return explicit.trim();
+  return `${prefix}_${crypto.randomUUID()}`;
+}
+
+export function createNetworkService(
+  args: CreateNetworkServiceArgs,
+): NetworkService & { readonly getRelayTransit: () => boolean } {
+  const appId = args.appId ?? 'yuri';
+  const deviceName = args.deviceName ?? os.hostname();
+  const now = args.now ?? (() => Date.now());
+  const loader = args.sdkLoader ?? loadTandemSdk;
+  const observationBus = createObservationBus({ now });
+
+  let accessPolicy: SwarmAccessPolicy = normalizeAccessPolicy(args.accessPolicy);
+  let relayTransitAllowed: boolean = args.policy?.allowRelay ?? true;
+  let closed = false;
+  let closePromise: Promise<void> | null = null;
+  let initPromise: Promise<void> | null = null;
+  let verifyMembershipPromise: Promise<void> | null = null;
+
+  let sdkAvailable = false;
+  let unavailableReason: SwarmNetworkErrorCode | undefined;
+  let unavailableMessage: string | undefined;
+  let abiVersion: { readonly major: number; readonly minor: number } | undefined;
+  let capabilities: readonly TandemCapability[] = [];
+
+  let sdkHandle: TandemNetworkHandle | null = null;
+  let keyStore: TandemKeyStore | null = args.keyStore ?? null;
+  let activeNetwork: InternalSwarmNetwork | null = null;
+  let currentIdentity: Identity | null = null;
+  let currentEpoch = 0;
+  let currentGrant = '';
+  let currentMembershipExpiresAt = 0;
+  let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempts = 0;
+  let pendingSessionRestore = false;
+  let directoryOffline = false;
+  let recoveryPromise: Promise<boolean> | null = null;
+  let accountState: AccountLifecycleState = 'unavailable';
+
+  const identityListeners = new Set<(event: IdentityChangeEvent) => void>();
+
+  function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  async function resolvePersistedGrant(): Promise<string> {
+    if (currentGrant) return currentGrant;
+    if (sdkHandle?.currentAppGrant) return sdkHandle.currentAppGrant;
+    if (!keyStore) return '';
+    try {
+      const bytes = await keyStore.get('tandem.session.grant');
+      return bytes ? new TextDecoder().decode(bytes) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function scheduleReconnect(): void {
+    if (closed || !sdkAvailable || !sdkHandle || (!pendingSessionRestore && !directoryOffline)) return;
+    if (reconnectTimer !== null) return;
+    const baseMs = Math.max(20, args.policy?.reconnectIntervalMs ?? 1_000);
+    const delayMs = Math.min(baseMs * 2 ** Math.min(reconnectAttempts, 4), 10_000);
+    reconnectAttempts += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (closed) return;
+      void attemptSessionRecovery();
+    }, delayMs);
+    if (typeof reconnectTimer === 'object' && 'unref' in reconnectTimer && typeof reconnectTimer.unref === 'function') {
+      reconnectTimer.unref();
+    }
+  }
+
+  function attemptSessionRecovery(existingStatus?: Awaited<ReturnType<TandemNetworkHandle['account']['status']>>): Promise<boolean> {
+    if (recoveryPromise) return recoveryPromise;
+    recoveryPromise = (async () => {
+      if (closed || !sdkAvailable || !sdkHandle) return false;
+      try {
+        const sdkStatus = existingStatus ?? (await sdkHandle.account.status());
+        if (closed) return false;
+
+        if (!sdkStatus.available) {
+          directoryOffline = true;
+          scheduleReconnect();
+          return false;
+        }
+
+        // Authority is reachable again!
+        if (sdkStatus.reason === 'revoked' || (sdkStatus.self && isSelfRevokedInStatus(sdkStatus, sdkStatus.self.deviceId))) {
+          pendingSessionRestore = false;
+          directoryOffline = false;
+          reconnectAttempts = 0;
+          clearReconnectTimer();
+          await handleSelfRevoked();
+          return false;
+        }
+
+        if (sdkStatus.connected && sdkStatus.self) {
+          const grant = await resolvePersistedGrant();
+          if (!grant) {
+            pendingSessionRestore = false;
+            directoryOffline = false;
+            reconnectAttempts = 0;
+            clearReconnectTimer();
+            return false;
+          }
+
+          if (activeNetwork && currentIdentity) {
+            // Re-establish realtime sockets & refresh epoch after offlineDirect outage without tearing down activeNetwork
+            try {
+              const refreshed = await sdkHandle.join(currentIdentity.networkId, grant);
+              activeNetwork.updateMembershipEpoch(refreshed.membershipEpoch, refreshed.expiresAt);
+              scheduleExpiryTimer(refreshed.expiresAt);
+              directoryOffline = false;
+              pendingSessionRestore = false;
+              reconnectAttempts = 0;
+              clearReconnectTimer();
+              return true;
+            } catch (err) {
+              const mapped = normalizeSdkError(err);
+              if (mapped.code === 'revoked' || mapped.code === 'denied') {
+                pendingSessionRestore = false;
+                directoryOffline = false;
+                clearReconnectTimer();
+                await handleSelfRevoked();
+                return false;
+              }
+              if (mapped.code === 'membership_expired') {
+                pendingSessionRestore = false;
+                directoryOffline = false;
+                clearReconnectTimer();
+                await handleSelfExpired();
+                return false;
+              }
+              directoryOffline = true;
+              scheduleReconnect();
+              return false;
+            }
+          }
+
+          try {
+            await activateMembership(
+              {
+                principal: sdkStatus.self,
+                membershipEpoch: sdkStatus.membershipEpoch,
+                allowedServices: ['*'],
+                issuedAt: now(),
+                expiresAt: now() + 3_600_000,
+              },
+              grant,
+              'restored',
+            );
+            pendingSessionRestore = false;
+            directoryOffline = false;
+            reconnectAttempts = 0;
+            clearReconnectTimer();
+            return true;
+          } catch (restoreErr) {
+            const mapped = normalizeSdkError(restoreErr);
+            if (mapped.code === 'revoked' || mapped.code === 'denied') {
+              pendingSessionRestore = false;
+              directoryOffline = false;
+              clearReconnectTimer();
+              await handleSelfRevoked();
+              return false;
+            }
+            if (mapped.code === 'membership_expired') {
+              pendingSessionRestore = false;
+              directoryOffline = false;
+              clearReconnectTimer();
+              await handleSelfExpired();
+              return false;
+            }
+            // Transient error during join: preserve credentials and keep retrying
+            directoryOffline = true;
+            pendingSessionRestore = true;
+            scheduleReconnect();
+            return false;
+          }
+        }
+
+        // Authority authoritatively reports signed out (not a transient outage)
+        pendingSessionRestore = false;
+        directoryOffline = false;
+        reconnectAttempts = 0;
+        clearReconnectTimer();
+        if (!activeNetwork) {
+          accountState = 'signed_out';
+        }
+        return false;
+      } catch {
+        directoryOffline = true;
+        scheduleReconnect();
+        return false;
+      }
+    })().finally(() => {
+      recoveryPromise = null;
+    });
+    return recoveryPromise;
+  }
+
+  function clearExpiryTimer(): void {
+    if (expiryTimer !== null) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+  }
+
+  function scheduleExpiryTimer(expiresAt: number): void {
+    clearExpiryTimer();
+    currentMembershipExpiresAt = expiresAt;
+    if (!Number.isFinite(expiresAt) || expiresAt <= 0 || closed) return;
+
+    const remainingMs = expiresAt - now();
+    if (remainingMs <= 0) {
+      void handleSelfExpired();
+      return;
+    }
+
+    const MAX_TIMEOUT_MS = 2_147_483_647;
+    const delay = Math.min(remainingMs, MAX_TIMEOUT_MS);
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      if (closed || !activeNetwork) return;
+      if (now() >= currentMembershipExpiresAt) {
+        void handleSelfExpired();
+      } else {
+        scheduleExpiryTimer(currentMembershipExpiresAt);
+      }
+    }, delay);
+    if (typeof expiryTimer === 'object' && 'unref' in expiryTimer && typeof expiryTimer.unref === 'function') {
+      expiryTimer.unref();
+    }
+  }
+
+  function isSelfRevokedInStatus(
+    sdkStatus: {
+      readonly available: boolean;
+      readonly connected: boolean;
+      readonly reason?: string;
+      readonly devices: readonly { readonly deviceId: string }[];
+    },
+    selfDeviceId: string,
+  ): boolean {
+    if (sdkStatus.reason === 'revoked') return true;
+    if (sdkStatus.available && Array.isArray(sdkStatus.devices)) {
+      return !sdkStatus.devices.some((d) => d.deviceId === selfDeviceId);
+    }
+    return false;
+  }
+
+  async function handleSelfRevoked(): Promise<void> {
+    if (closed) return;
+    clearReconnectTimer();
+    pendingSessionRestore = false;
+    directoryOffline = false;
+    if (accountState === 'revoked' && activeNetwork === null && currentIdentity === null) return;
+    accountState = 'revoked';
+    currentGrant = '';
+    await deactivateNetwork('revoked');
+    await keyStore?.clear?.();
+  }
+
+  async function handleSelfExpired(): Promise<void> {
+    if (closed) return;
+    clearReconnectTimer();
+    pendingSessionRestore = false;
+    directoryOffline = false;
+    if (accountState === 'expired' && activeNetwork === null && currentIdentity === null) return;
+    accountState = 'expired';
+    await deactivateNetwork('expired');
+  }
+
+  /**
+   * Authoritatively re-verifies exact deviceId membership with the Tandem authority.
+   * Never treats an unreachable coordinator (`available: false`) or a truncated `nodeAlias`
+   * prefix as self-revocation, and never wipes credentials without authoritative confirmation.
+   */
+  function verifyMembershipAuthoritatively(): Promise<void> {
+    if (verifyMembershipPromise) return verifyMembershipPromise;
+    verifyMembershipPromise = (async () => {
+      if (closed || !sdkHandle || !activeNetwork || !currentIdentity) return;
+      const identity = currentIdentity;
+      try {
+        const authStatus = await sdkHandle.account.status();
+        if (closed || !activeNetwork || currentIdentity?.deviceId !== identity.deviceId) return;
+
+        // Coordinator unreachable: never assume self-revocation or wipe credentials
+        if (!authStatus.available) return;
+
+        if (isSelfRevokedInStatus(authStatus, identity.deviceId)) {
+          await handleSelfRevoked();
+          return;
+        }
+
+        // Compatibility with authenticated account_status returning denied/unauthorized for revoked devices:
+        // confirm authoritatively via join() before revoking or clearing credentials.
+        if (!authStatus.connected && (authStatus.reason === 'denied' || authStatus.reason === 'unauthorized')) {
+          if (currentGrant) {
+            try {
+              await sdkHandle.join(identity.networkId, currentGrant);
+            } catch (joinErr) {
+              const mapped = normalizeSdkError(joinErr);
+              if (mapped.code === 'revoked') {
+                await handleSelfRevoked();
+              } else if (mapped.code === 'membership_expired') {
+                await handleSelfExpired();
+              }
+            }
+          }
+          return;
+        }
+
+        if (authStatus.connected) {
+          // Self is authoritatively active: reconcile exact authorized peer device IDs & epoch
+          const activeDeviceIds = new Set(authStatus.devices.map((d) => d.deviceId));
+          activeNetwork.reconcileAuthorizedDevices(activeDeviceIds);
+          if (authStatus.membershipEpoch > currentEpoch) {
+            activeNetwork.updateMembershipEpoch(authStatus.membershipEpoch);
+            emitIdentityChange(identity, 'epoch_changed', authStatus.membershipEpoch);
+          }
+        }
+      } catch (err) {
+        const mapped = normalizeSdkError(err);
+        if (mapped.code === 'revoked') {
+          await handleSelfRevoked();
+        } else if (mapped.code === 'membership_expired') {
+          await handleSelfExpired();
+        }
+      }
+    })().finally(() => {
+      verifyMembershipPromise = null;
+    });
+    return verifyMembershipPromise;
+  }
+
+  async function setRelayTransit(allowed: boolean): Promise<void> {
+    relayTransitAllowed = Boolean(allowed);
+    if (activeNetwork) {
+      await activeNetwork.enforceRelayTransit(relayTransitAllowed);
+      return;
+    }
+    if (sdkHandle) {
+      if (typeof sdkHandle.setAllowRelay === 'function') {
+        await sdkHandle.setAllowRelay(relayTransitAllowed);
+      } else if (typeof sdkHandle.updatePolicy === 'function') {
+        await sdkHandle.updatePolicy({ allowRelay: relayTransitAllowed });
+      }
+    }
+  }
+
+  function emitIdentityChange(
+    nextIdentity: Identity | null,
+    reason: IdentityChangeReason,
+    epoch?: number,
+  ): void {
+    const previous = currentIdentity;
+    currentIdentity = nextIdentity;
+    if (epoch !== undefined) {
+      currentEpoch = epoch;
+    }
+    if (closed && reason !== 'closed') return;
+
+    const event: IdentityChangeEvent = {
+      identity: nextIdentity,
+      previous,
+      ...(epoch !== undefined ? { membershipEpoch: epoch } : {}),
+      reason,
+      network: activeNetwork,
+    };
+
+    for (const listener of [...identityListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  async function deactivateNetwork(reason: IdentityChangeReason): Promise<void> {
+    clearExpiryTimer();
+    const prevNet = activeNetwork;
+    activeNetwork = null;
+    if (prevNet) {
+      await prevNet.close().catch(() => {});
+    }
+    if (currentIdentity !== null || reason === 'signed_out' || reason === 'revoked' || reason === 'expired') {
+      emitIdentityChange(null, reason, currentEpoch);
+    }
+  }
+
+  async function activateMembership(
+    membership: TandemMembership,
+    appInstanceGrant: string,
+    reason: IdentityChangeReason,
+  ): Promise<void> {
+    if (!sdkHandle || closed) {
+      throw new SwarmNetworkError({ code: 'closed', message: 'Network service is not open' });
+    }
+    // Bind application instance grant with SDK join() (T1: never rely on bare appId alone)
+    const verifiedMembership = await sdkHandle.join(membership.principal.networkId, appInstanceGrant);
+    if (verifiedMembership.expiresAt <= now()) {
+      accountState = 'expired';
+      await deactivateNetwork('expired');
+      throw new SwarmNetworkError({ code: 'membership_expired', message: 'Membership is already expired' });
+    }
+
+    if (keyStore && appInstanceGrant) {
+      await Promise.resolve(keyStore.set('tandem.session.grant', new TextEncoder().encode(appInstanceGrant))).catch(() => {});
+    }
+
+    clearExpiryTimer();
+    if (activeNetwork) {
+      await activeNetwork.close().catch(() => {});
+      activeNetwork = null;
+    }
+
+    activeNetwork = createSwarmNetworkAdapter({
+      handle: sdkHandle,
+      self: verifiedMembership.principal,
+      membershipEpoch: verifiedMembership.membershipEpoch,
+      membershipExpiresAt: verifiedMembership.expiresAt,
+      callerGrant: appInstanceGrant,
+      observationBus,
+      getAccessPolicy: () => accessPolicy,
+      getRelayTransit: () => relayTransitAllowed,
+      onSetRelayTransit: (allowed) => setRelayTransit(allowed),
+      authorizeInbound: args.authorizeInbound,
+      preloadServices: args.policy?.preloadServices ?? DEFAULT_PRELOAD_SERVICES,
+      onSelfRevoked: () => {
+        void handleSelfRevoked();
+      },
+      onSelfExpired: () => {
+        void handleSelfExpired();
+      },
+      onMembershipVerifyRequested: () => {
+        void verifyMembershipAuthoritatively();
+      },
+      now,
+    });
+    currentGrant = appInstanceGrant;
+    accountState = 'active';
+    scheduleExpiryTimer(verifiedMembership.expiresAt);
+    emitIdentityChange(verifiedMembership.principal, reason, verifiedMembership.membershipEpoch);
+  }
+
+  async function initialize(): Promise<void> {
+    if (closed) return;
+
+    // Enforce no-VPN policy before even loading SDK
+    if ((args.policy as { useSystemVpn?: boolean } | undefined)?.useSystemVpn === true) {
+      sdkAvailable = false;
+      unavailableReason = 'vpn_prohibited';
+      unavailableMessage = 'System VPN is prohibited in Yuri embedded network mode';
+      accountState = 'unavailable';
+      return;
+    }
+
+    const loaded = await loader({
+      sdkModulePath: args.sdkModulePath,
+      nativeLibraryPath: args.nativeLibraryPath,
+    });
+
+    if (!loaded.ok) {
+      sdkAvailable = false;
+      unavailableReason = loaded.reason;
+      unavailableMessage = loaded.message;
+      accountState = 'unavailable';
+      return;
+    }
+
+    const validation = validateSdkDriver(loaded.driver, {
+      useSystemVpn: (args.policy as { useSystemVpn?: boolean } | undefined)?.useSystemVpn,
+    });
+    if (!validation.ok) {
+      sdkAvailable = false;
+      unavailableReason = validation.reason;
+      unavailableMessage = validation.message;
+      accountState = 'unavailable';
+      return;
+    }
+
+    abiVersion = validation.abiVersion;
+    capabilities = validation.capabilities;
+
+    const instanceId = await ensurePersistentInstanceId(args.dataDir, appId, args.profile?.instanceId);
+    if (!keyStore) {
+      keyStore = createEncryptedFileKeyStore({
+        dataDir: args.dataDir,
+        appId,
+        instanceId,
+      });
+    }
+
+    const resolvedProfile = resolveDirectoryProfile({ profile: args.profile });
+    if (!resolvedProfile.ok) {
+      sdkAvailable = false;
+      unavailableReason = resolvedProfile.reason;
+      unavailableMessage = resolvedProfile.message;
+      accountState = 'unavailable';
+      return;
+    }
+
+    const { directoryUrl, relayUrl, issuerId } = resolvedProfile.profile;
+
+    try {
+      sdkHandle = await loaded.driver.open(
+        appId,
+        {
+          directoryUrl,
+          ...(relayUrl ? { relayUrl } : {}),
+          issuerId,
+          instanceId,
+          displayName: deviceName,
+          nativeLibPath: args.nativeLibraryPath ?? loaded.nativeLibPath,
+          directListenHost: args.profile?.directListenHost,
+          enableDirectListen: args.profile?.enableDirectListen ?? true,
+        },
+        keyStore,
+        {
+          allowLocal: args.policy?.allowLocal ?? true,
+          allowLan: args.policy?.allowLan ?? true,
+          allowIpv6: args.policy?.allowIpv6 ?? true,
+          allowUdp: args.policy?.allowUdp ?? true,
+          allowRelay: relayTransitAllowed,
+          allowOfflineDirect: args.policy?.allowOfflineDirect ?? false,
+          offlineGrantTtlMs: args.policy?.offlineGrantTtlMs,
+          maxParallelProbes: args.policy?.maxParallelProbes,
+          connectTimeoutMs: args.policy?.connectTimeoutMs,
+          authorizeOpen: ({ principal, service }) => {
+            if (accessPolicy.agentAccess === 'off') return false;
+            if (accessPolicy.blockedDevices?.includes(principal.deviceId)) return false;
+            if (accessPolicy.allowedServices && !accessPolicy.allowedServices.includes(service)) return false;
+            return true;
+          },
+        },
+      );
+      sdkAvailable = true;
+      unavailableReason = undefined;
+      unavailableMessage = undefined;
+      accountState = 'signed_out';
+
+      // Check if persisted session is already active via SDK authoritative status()
+      const initialStatus = await sdkHandle.account.status();
+      if (!initialStatus.available) {
+        // Directory is temporarily unreachable at boot: preserve persisted grant and arm auto-reconnect!
+        const persistedGrant = await resolvePersistedGrant();
+        if (persistedGrant) {
+          currentGrant = persistedGrant;
+          directoryOffline = true;
+          pendingSessionRestore = true;
+          accountState = 'offline';
+          scheduleReconnect();
+        }
+      } else if (initialStatus.connected && initialStatus.self) {
+        if (isSelfRevokedInStatus(initialStatus, initialStatus.self.deviceId)) {
+          accountState = 'revoked';
+          await keyStore?.clear?.();
+        } else {
+          const grant = await resolvePersistedGrant();
+          if (grant) {
+            try {
+              await activateMembership(
+                {
+                  principal: initialStatus.self,
+                  membershipEpoch: initialStatus.membershipEpoch,
+                  allowedServices: ['*'],
+                  issuedAt: now(),
+                  expiresAt: now() + 3_600_000,
+                },
+                grant,
+                'restored',
+              );
+            } catch (restoreError) {
+              const mapped = normalizeSdkError(restoreError);
+              if (mapped.code === 'revoked' || mapped.code === 'denied') {
+                accountState = 'revoked';
+                await keyStore?.clear?.();
+              } else if (mapped.code === 'membership_expired') {
+                accountState = 'expired';
+              } else {
+                // Transient join outage during startup: keep persisted grant and auto-reconnect
+                currentGrant = grant;
+                directoryOffline = true;
+                pendingSessionRestore = true;
+                accountState = 'offline';
+                scheduleReconnect();
+              }
+            }
+          }
+        }
+      } else if (initialStatus.reason === 'revoked') {
+        accountState = 'revoked';
+        await keyStore?.clear?.();
+      }
+    } catch (error) {
+      const normalized = normalizeSdkError(error, 'sdk_unavailable');
+      sdkAvailable = false;
+      unavailableReason = normalized.code;
+      unavailableMessage = normalized.message;
+      accountState = 'unavailable';
+    }
+  }
+
+  function ensureInitialized(): Promise<void> {
+    if (!initPromise) {
+      initPromise = initialize();
+    }
+    return initPromise;
+  }
+
+  async function requireSdkHandle(): Promise<TandemNetworkHandle> {
+    await ensureInitialized();
+    if (closed) {
+      throw new SwarmNetworkError({ code: 'closed', message: 'Swarm network service has been closed' });
+    }
+    if (!sdkAvailable || !sdkHandle) {
+      throw new SwarmNetworkError({
+        code: unavailableReason ?? 'sdk_unavailable',
+        message: unavailableMessage ?? 'Tandem embedded network SDK is unavailable',
+      });
+    }
+    return sdkHandle;
+  }
+
+  async function status(): Promise<NetworkStatus> {
+    await ensureInitialized();
+    if (closed) {
+      return {
+        available: false,
+        connected: false,
+        devices: [],
+        reason: 'closed',
+        accountState: 'unavailable',
+      };
+    }
+    if (!sdkAvailable || !sdkHandle) {
+      return {
+        available: false,
+        connected: false,
+        devices: [],
+        reason: unavailableReason ?? 'sdk_unavailable',
+        accountState: 'unavailable',
+      };
+    }
+
+    try {
+      const sdkStatus = await sdkHandle.account.status();
+
+      // If directory just came back online while a persisted login was awaiting recovery, restore immediately!
+      if (sdkStatus.available && (pendingSessionRestore || directoryOffline)) {
+        await attemptSessionRecovery(sdkStatus);
+      }
+
+      if (activeNetwork && currentIdentity) {
+        if (currentMembershipExpiresAt > 0 && now() >= currentMembershipExpiresAt) {
+          await handleSelfExpired();
+        } else if (isSelfRevokedInStatus(sdkStatus, currentIdentity.deviceId)) {
+          await handleSelfRevoked();
+        } else if (!sdkStatus.available) {
+          // Transient directory outage: NEVER sign out or wipe credentials!
+          directoryOffline = true;
+          const offlineDirectAllowed = Boolean(args.policy?.allowOfflineDirect);
+          if (!offlineDirectAllowed) {
+            pendingSessionRestore = true;
+            accountState = 'offline';
+            await deactivateNetwork('offline');
+          }
+          scheduleReconnect();
+        } else if (!sdkStatus.connected) {
+          // Authoritative disconnect from reachable authority
+          const reason = sdkStatus.reason === 'revoked' ? 'revoked' : 'signed_out';
+          accountState = reason === 'revoked' ? 'revoked' : 'signed_out';
+          pendingSessionRestore = false;
+          directoryOffline = false;
+          clearReconnectTimer();
+          await deactivateNetwork(reason);
+        }
+      } else if (!sdkStatus.available && (pendingSessionRestore || (await resolvePersistedGrant()).length > 0)) {
+        directoryOffline = true;
+        pendingSessionRestore = true;
+        accountState = 'offline';
+        scheduleReconnect();
+      }
+
+      const isOfflineDirectActive = Boolean(
+        args.policy?.allowOfflineDirect &&
+          !sdkStatus.available &&
+          activeNetwork &&
+          currentIdentity &&
+          (currentMembershipExpiresAt === 0 || now() < currentMembershipExpiresAt),
+      );
+      const isConnected = Boolean((sdkStatus.connected || isOfflineDirectActive) && activeNetwork && currentIdentity);
+
+      let servicesByDevice = new Map<string, readonly string[]>();
+      if (isConnected && activeNetwork) {
+        await activeNetwork.refreshWatchedServices().catch(() => {});
+        servicesByDevice = activeNetwork.listServicesByDevice();
+      }
+
+      const devices: SwarmDeviceSummary[] = isConnected
+        ? sdkStatus.devices.map((d) => {
+            const mergedServices = new Set<string>(d.services);
+            const fromDirectory = servicesByDevice.get(d.deviceId);
+            if (fromDirectory) {
+              for (const svc of fromDirectory) mergedServices.add(svc);
+            }
+            return {
+              deviceId: d.deviceId,
+              name: d.name,
+              online: d.online,
+              services: [...mergedServices].sort(),
+              ...(d.role ? { role: d.role } : {}),
+              ...(d.pending !== undefined ? { pending: d.pending } : {}),
+            };
+          })
+        : [];
+
+      const reason = isConnected
+        ? isOfflineDirectActive
+          ? 'offline_direct'
+          : undefined
+        : accountState === 'offline' || (!sdkStatus.available && pendingSessionRestore)
+          ? 'directory_offline'
+          : accountState === 'pending'
+            ? 'pending_approval'
+            : accountState === 'rejected'
+              ? 'rejected'
+              : accountState === 'revoked'
+                ? 'revoked'
+                : accountState === 'expired'
+                  ? 'membership_expired'
+                  : sdkStatus.reason ?? 'not_signed_in';
+
+      return {
+        available: true,
+        connected: isConnected,
+        ...(isConnected && currentIdentity ? { self: currentIdentity } : {}),
+        devices,
+        ...(reason ? { reason } : {}),
+        accountState,
+        membershipEpoch: sdkStatus.membershipEpoch,
+        ...(sdkStatus.pendingCount !== undefined ? { pendingCount: sdkStatus.pendingCount } : {}),
+        ...(abiVersion ? { abiVersion } : {}),
+        capabilities,
+      };
+    } catch (error) {
+      const normalized = normalizeSdkError(error, 'protocol_error');
+      return {
+        available: sdkAvailable,
+        connected: false,
+        devices: [],
+        reason: normalized.code,
+        accountState,
+      };
+    }
+  }
+
+  const account: NetworkAccountService = {
+    async register(input) {
+      if (!input.accountId || typeof input.accountId !== 'string') {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'accountId is required' });
+      }
+      const handle = await requireSdkHandle();
+      try {
+        const res = await handle.account.register({
+          requestId: makeRequestId('reg', input.requestId),
+          accountId: input.accountId.trim(),
+          displayName: input.displayName ?? deviceName,
+        });
+        await activateMembership(res.membership, res.appInstanceGrant, 'registered');
+        return {
+          state: 'active',
+          self: res.membership.principal,
+          membershipEpoch: res.membership.membershipEpoch,
+          networkId: res.networkId,
+          accountRecoveryKey: res.accountRecoveryKey,
+        };
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async signIn(input) {
+      if (!input.accountId || !input.networkId) {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'accountId and networkId are required' });
+      }
+      const handle = await requireSdkHandle();
+      try {
+        const res = await handle.account.signIn({
+          requestId: makeRequestId('signin', input.requestId),
+          accountId: input.accountId.trim(),
+          networkId: input.networkId.trim(),
+          displayName: input.displayName ?? deviceName,
+          accountCredential: input.accountCredential,
+        });
+
+        if (res.state === 'active' && res.membership && res.appInstanceGrant) {
+          await activateMembership(res.membership, res.appInstanceGrant, 'signed_in');
+          return {
+            state: 'active',
+            self: res.membership.principal,
+            membershipEpoch: res.membership.membershipEpoch,
+            ...(res.decision ? { decision: sanitizeDecision(res.decision) } : {}),
+          };
+        }
+
+        // Pending / rejected / expired MUST NOT expose an active Network
+        accountState = res.state;
+        await deactivateNetwork(res.state === 'expired' ? 'expired' : 'signed_out');
+        return {
+          state: res.state,
+          ...(res.joinRequest ? { joinRequest: res.joinRequest } : {}),
+          ...(res.decision ? { decision: sanitizeDecision(res.decision) } : {}),
+        };
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async listPending() {
+      const handle = await requireSdkHandle();
+      if (!activeNetwork) {
+        throw new SwarmNetworkError({ code: 'not_signed_in', message: 'Sign in before listing pending join requests' });
+      }
+      try {
+        return await handle.account.listPending();
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async approve(input) {
+      if (!input.joinRequestId || typeof input.expectedEpoch !== 'number') {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'joinRequestId and expectedEpoch are required' });
+      }
+      const handle = await requireSdkHandle();
+      if (!activeNetwork) {
+        throw new SwarmNetworkError({ code: 'not_signed_in', message: 'Sign in before approving devices' });
+      }
+      try {
+        const decision = await handle.account.approve({
+          requestId: makeRequestId('approve', input.requestId),
+          joinRequestId: input.joinRequestId,
+          expectedEpoch: input.expectedEpoch,
+          allowedServices: input.allowedServices,
+        });
+        activeNetwork.updateMembershipEpoch(decision.membershipEpoch);
+        if (currentIdentity) {
+          emitIdentityChange(currentIdentity, 'epoch_changed', decision.membershipEpoch);
+        }
+        return sanitizeDecision(decision);
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async reject(input) {
+      if (!input.joinRequestId || typeof input.expectedEpoch !== 'number') {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'joinRequestId and expectedEpoch are required' });
+      }
+      const handle = await requireSdkHandle();
+      if (!activeNetwork) {
+        throw new SwarmNetworkError({ code: 'not_signed_in', message: 'Sign in before rejecting devices' });
+      }
+      try {
+        const decision = await handle.account.reject({
+          requestId: makeRequestId('reject', input.requestId),
+          joinRequestId: input.joinRequestId,
+          expectedEpoch: input.expectedEpoch,
+        });
+        return sanitizeDecision(decision);
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async claimDecision(input) {
+      if (!input.joinRequestId) {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'joinRequestId is required' });
+      }
+      const handle = await requireSdkHandle();
+      try {
+        const res = await handle.account.claimDecision(input.joinRequestId);
+        if (res.state === 'active' && res.membership && res.appInstanceGrant) {
+          await activateMembership(res.membership, res.appInstanceGrant, 'signed_in');
+          return {
+            state: 'active',
+            self: res.membership.principal,
+            membershipEpoch: res.membership.membershipEpoch,
+          };
+        }
+        accountState = res.state;
+        return { state: res.state };
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async revoke(input) {
+      if (!input.targetDeviceId || typeof input.expectedEpoch !== 'number') {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'targetDeviceId and expectedEpoch are required' });
+      }
+      const handle = await requireSdkHandle();
+      if (!activeNetwork) {
+        throw new SwarmNetworkError({ code: 'not_signed_in', message: 'Sign in before revoking devices' });
+      }
+      try {
+        const res = await handle.account.revoke({
+          requestId: makeRequestId('revoke', input.requestId),
+          targetDeviceId: input.targetDeviceId,
+          expectedEpoch: input.expectedEpoch,
+        });
+        activeNetwork.updateMembershipEpoch(res.membershipEpoch);
+        activeNetwork.handleDeviceRevoked(res.revokedDeviceId);
+
+        if (currentIdentity && res.revokedDeviceId === currentIdentity.deviceId) {
+          accountState = 'revoked';
+          await deactivateNetwork('revoked');
+          await keyStore?.clear?.();
+        } else if (currentIdentity) {
+          emitIdentityChange(currentIdentity, 'epoch_changed', res.membershipEpoch);
+        }
+        return res;
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async recover(input) {
+      if (!input.accountId || !input.networkId || !input.accountRecoveryKey || typeof input.expectedEpoch !== 'number') {
+        throw new SwarmNetworkError({
+          code: 'invalid_argument',
+          message: 'accountId, networkId, accountRecoveryKey, and expectedEpoch are required',
+        });
+      }
+      const handle = await requireSdkHandle();
+      try {
+        const res = await handle.account.recover({
+          requestId: makeRequestId('recover', input.requestId),
+          accountId: input.accountId.trim(),
+          networkId: input.networkId.trim(),
+          accountRecoveryKey: input.accountRecoveryKey,
+          expectedEpoch: input.expectedEpoch,
+          displayName: input.displayName ?? deviceName,
+        });
+        await activateMembership(res.membership, res.appInstanceGrant, 'recovered');
+        return {
+          state: 'active',
+          self: res.membership.principal,
+          membershipEpoch: res.membership.membershipEpoch,
+        };
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+    },
+
+    async signOut(input) {
+      const handle = await requireSdkHandle();
+      try {
+        await handle.account.signOut({
+          confirmRecoveryOrTransfer: input?.confirmRecoveryOrTransfer,
+        });
+      } catch (error) {
+        throw normalizeSdkError(error);
+      }
+
+      // Close offers, streams, subscriptions and purge sensitive keystore entries (T1)
+      clearReconnectTimer();
+      pendingSessionRestore = false;
+      directoryOffline = false;
+      currentGrant = '';
+      accountState = 'signed_out';
+      await deactivateNetwork('signed_out');
+      await keyStore?.clear?.();
+      return { signedOut: true };
+    },
+  };
+
+  function getNetwork(): SwarmNetwork | null {
+    if (closed || !activeNetwork || accountState !== 'active') return null;
+    return activeNetwork;
+  }
+
+  function requireNetwork(): SwarmNetwork {
+    const net = getNetwork();
+    if (net) return net;
+    if (closed) {
+      throw new SwarmNetworkError({ code: 'closed', message: 'Swarm network service is closed' });
+    }
+    if (!sdkAvailable) {
+      throw new SwarmNetworkError({
+        code: unavailableReason ?? 'sdk_unavailable',
+        message: unavailableMessage ?? 'Tandem embedded network SDK is unavailable',
+      });
+    }
+    const code: SwarmNetworkErrorCode =
+      accountState === 'pending'
+        ? 'pending_approval'
+        : accountState === 'revoked'
+          ? 'revoked'
+          : accountState === 'expired'
+            ? 'membership_expired'
+            : accountState === 'rejected'
+              ? 'rejected'
+              : 'not_signed_in';
+    throw new SwarmNetworkError({
+      code,
+      message: `Swarm network is not active (${code})`,
+    });
+  }
+
+  async function parseJsonBody(request: Request): Promise<Record<string, unknown>> {
+    const text = await request.text();
+    if (!text.trim()) return {};
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'Request body must be a JSON object' });
+      }
+      return parsed as Record<string, unknown>;
+    } catch (error) {
+      if (isSwarmNetworkError(error)) throw error;
+      throw new SwarmNetworkError({ code: 'invalid_argument', message: 'Invalid JSON request body', cause: error });
+    }
+  }
+
+  async function handleHttp(request: Request): Promise<Response> {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const pathname = url.pathname.replace(/\/+$/, '');
+    const method = request.method.toUpperCase();
+
+    try {
+      if (method === 'GET' && pathname.endsWith('/swarm/status')) {
+        return noStoreJson(await status(), 200);
+      }
+      if (method === 'GET' && pathname.endsWith('/swarm/account/pending')) {
+        return noStoreJson({ requests: await account.listPending() }, 200);
+      }
+      if (method === 'POST') {
+        const match = pathname.match(/\/swarm\/account\/([A-Za-z]+)$/);
+        if (match) {
+          const action = match[1]!;
+          const payload = await parseJsonBody(request);
+          switch (action) {
+            case 'register':
+              return noStoreJson(await account.register(payload as Parameters<NetworkAccountService['register']>[0]));
+            case 'signIn':
+              return noStoreJson(await account.signIn(payload as Parameters<NetworkAccountService['signIn']>[0]));
+            case 'approve':
+              return noStoreJson(await account.approve(payload as Parameters<NetworkAccountService['approve']>[0]));
+            case 'reject':
+              return noStoreJson(await account.reject(payload as Parameters<NetworkAccountService['reject']>[0]));
+            case 'claimDecision':
+              return noStoreJson(await account.claimDecision(payload as Parameters<NetworkAccountService['claimDecision']>[0]));
+            case 'revoke':
+              return noStoreJson(await account.revoke(payload as Parameters<NetworkAccountService['revoke']>[0]));
+            case 'recover':
+              return noStoreJson(await account.recover(payload as Parameters<NetworkAccountService['recover']>[0]));
+            case 'signOut':
+              return noStoreJson(await account.signOut(payload as Parameters<NetworkAccountService['signOut']>[0]));
+            default:
+              return noStoreJson({ error: `Unknown swarm account action: ${action}`, code: 'NOT_FOUND' }, 404);
+          }
+        }
+      }
+      return noStoreJson({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+    } catch (error) {
+      const normalized = normalizeSdkError(error, 'protocol_error');
+      return noStoreJson(
+        {
+          error: normalized.message,
+          code: normalized.code,
+          ...(normalized.latestEpoch !== undefined ? { latestEpoch: normalized.latestEpoch } : {}),
+        },
+        swarmErrorHttpStatus(normalized.code),
+      );
+    }
+  }
+
+  function close(): Promise<void> {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      if (closed) return;
+      closed = true;
+      clearExpiryTimer();
+      clearReconnectTimer();
+
+      if (initPromise) {
+        await initPromise.catch(() => {});
+      }
+
+      const prevNet = activeNetwork;
+      activeNetwork = null;
+      if (prevNet) {
+        await prevNet.close().catch(() => {});
+      }
+
+      const prevIdentity = currentIdentity;
+      currentIdentity = null;
+      if (prevIdentity !== null) {
+        const event: IdentityChangeEvent = {
+          identity: null,
+          previous: prevIdentity,
+          membershipEpoch: currentEpoch,
+          reason: 'closed',
+          network: null,
+        };
+        for (const listener of [...identityListeners]) {
+          try {
+            listener(event);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      identityListeners.clear();
+      observationBus.close();
+
+      if (sdkHandle) {
+        const handleToClose = sdkHandle;
+        sdkHandle = null;
+        await handleToClose.close().catch(() => {});
+      }
+    })();
+    return closePromise;
+  }
+
+  return {
+    ready: () => ensureInitialized(),
+    status,
+    account,
+    getNetwork,
+    requireNetwork,
+    onIdentityChange(listener: (event: IdentityChangeEvent) => void): () => void {
+      if (closed) return () => {};
+      identityListeners.add(listener);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        identityListeners.delete(listener);
+      };
+    },
+    observe(listener: (event: NetworkObservationEvent) => void): () => void {
+      return observationBus.subscribe(listener);
+    },
+    getObservations(limit?: number): readonly NetworkObservationEvent[] {
+      return observationBus.snapshot(limit);
+    },
+    updateAccessPolicy(patch: Partial<SwarmAccessPolicy>): void {
+      accessPolicy = normalizeAccessPolicy({ ...accessPolicy, ...patch });
+      activeNetwork?.applyAccessPolicy(accessPolicy);
+    },
+    getAccessPolicy(): SwarmAccessPolicy {
+      return { ...accessPolicy };
+    },
+    setRelayTransit,
+    getRelayTransit(): boolean {
+      return relayTransitAllowed;
+    },
+    handleHttp,
+    close,
+  };
+}

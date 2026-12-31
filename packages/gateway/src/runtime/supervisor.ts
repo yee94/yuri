@@ -32,13 +32,15 @@ import {
   type OpenCodeSharedServiceDriverOptions,
   type SharedServiceEndpointInfo,
 } from './drivers/opencode-shared-service.ts';
-import { addWildcardRoute } from './drivers/shared.ts';
+import { addWildcardRoute, type ProviderTransportCapability } from './drivers/shared.ts';
+import type { ProviderTransport } from '../domains/swarm/provider/index.ts';
 
 export { BUILTIN_INSTANCE_ID, SHARED_SERVICE_INSTANCE_ID };
 
 /** Drivers that can report running turns; `null` means unknown and blocks reclamation. */
 export type TrackedRuntimeDriver = AgentRuntimeDriver & {
   readonly activeTurns?: (instance: RuntimeInstance) => Effect.Effect<number | null>;
+  readonly providerTransportCapability?: (instance?: RuntimeInstance) => ProviderTransportCapability;
 };
 
 export interface RegisterInstanceInput {
@@ -75,6 +77,7 @@ export interface RuntimeSupervisorService {
   readonly defaultInstanceId: () => string;
   readonly getDefaultEndpoint: () => SharedServiceEndpointInfo | null;
   readonly isDefaultConnected: () => boolean;
+  readonly providerTransportCapability: (instanceId?: string) => Effect.Effect<ProviderTransportCapability, GatewayError>;
 }
 
 export class RuntimeSupervisor extends Context.Service<RuntimeSupervisor, RuntimeSupervisorService>()(
@@ -92,6 +95,8 @@ export interface RuntimeSupervisorOptions {
   readonly acp?: Omit<AcpDriverOptions, 'bus'>;
   readonly remoteFetch?: typeof fetch;
   readonly reapIntervalMs?: number;
+  /** Optional Y6 Swarm ProviderTransport (e.g. `ProviderSlot.transport`) wired into all runtime drivers. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
@@ -146,8 +151,18 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
       const drivers = new Map<RuntimeDriverKind, TrackedRuntimeDriver>();
       const tenants = new Map<string, Tenant>();
 
-      drivers.set('opencode-remote', new OpenCodeRemoteDriver({ bus, fetch: options.remoteFetch }));
-      drivers.set('acp', new AcpRuntimeDriver({ ...options.acp, bus }));
+      drivers.set(
+        'opencode-remote',
+        new OpenCodeRemoteDriver({ bus, fetch: options.remoteFetch, providerTransport: options.providerTransport }),
+      );
+      drivers.set(
+        'acp',
+        new AcpRuntimeDriver({
+          ...options.acp,
+          bus,
+          providerTransport: options.acp?.providerTransport ?? options.providerTransport,
+        }),
+      );
 
       const shutdown = (tenant: Tenant) =>
         drivers.get(tenant.instance.driverKind)?.shutdown?.(tenant.instance) ?? Effect.void;
@@ -192,6 +207,7 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
           bridgeEvents: options.sharedService?.bridgeEvents,
           probeTimeoutMs: options.sharedService?.probeTimeoutMs,
           reconnectBackoffMs: options.sharedService?.reconnectBackoffMs,
+          providerTransport: options.sharedService?.providerTransport ?? options.providerTransport,
         });
         drivers.set('opencode-shared-service', shared);
         sharedServiceDriver = shared;
@@ -235,6 +251,7 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
             options.loadCatalog ?? (useLocalOpenCodeState ? createLocalOpenCodeCatalog({ builtinDb: db }) : undefined),
           historyReader:
             options.historyReader ?? (config.runtime !== 'test' ? createOpenCodeHistoryReader() : undefined),
+          providerTransport: options.providerTransport,
         });
         drivers.set('opencode-builtin', builtin);
         builtinDriver = builtin;
@@ -403,6 +420,15 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
         getDefaultEndpoint: () => sharedServiceDriver?.currentEndpoint() ?? null,
         isDefaultConnected: () =>
           sharedServiceDriver ? sharedServiceDriver.isConnected() : builtinDriver !== null,
+        providerTransportCapability: (instanceId) =>
+          Effect.map(withDriver(instanceId ?? defaultId), ({ entry, driver }) =>
+            driver.providerTransportCapability?.(entry.instance) ?? {
+              supported: false,
+              mode: 'unsupported',
+              isolated: false,
+              reason: 'driver_capability_unspecified',
+            },
+          ),
         reapIdleInstances: (now) =>
           Effect.gen(function* () {
             const reclaimed: string[] = [];
@@ -499,9 +525,16 @@ export function registerRuntimeRoutes(
   router.get(
     '/api/instances/:instanceId/capabilities',
     (ctx) =>
-      Effect.map(supervisor.getInstance(ctx.params.instanceId!), (instance) =>
-        Response.json({ instanceId: instance.id, capabilities: instance.capabilities satisfies RuntimeCapabilities }),
-      ),
+      Effect.gen(function* () {
+        const instanceId = ctx.params.instanceId!;
+        const instance = yield* supervisor.getInstance(instanceId);
+        const providerTransport = yield* supervisor.providerTransportCapability(instanceId);
+        return Response.json({
+          instanceId: instance.id,
+          capabilities: instance.capabilities satisfies RuntimeCapabilities,
+          providerTransport,
+        });
+      }),
     tier,
   );
 

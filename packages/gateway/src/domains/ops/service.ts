@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { GatewayConfigData } from '../../core/config.ts';
-import type { GatewayRouter } from '../../core/router.ts';
+import type { GatewayRouter, RouteContext } from '../../core/router.ts';
+import { createRemoteClientStore, isClientActive } from '../auth/client-auth.ts';
 import { readJsonObject, writeFileAtomic, type SettingsStore } from '../config/settings-store.ts';
 import type { LlmDelegate } from '../llm/index.ts';
 import { body, fail, isRecord, json, route, text, type Body } from '../workspace/http.ts';
@@ -18,7 +19,12 @@ import { createHostUpdateService } from './host-update.ts';
 import { createQuotaService, type QuotaServiceDeps } from './quota.ts';
 import { createRemoteDesktopService } from './remote-desktop.ts';
 import { createSmallModelService, type SmallModelDeps } from './small-model.ts';
-import { createUsageAnalyticsStore, resolveOpenCodeDbSources, type UsageAnalyticsStore } from './usage-analytics.ts';
+import {
+  createUsageAnalyticsStore,
+  resolveOpenCodeDbSources,
+  type UsageAnalyticsProvider,
+  type UsageAnalyticsStore,
+} from './usage-analytics.ts';
 import { createVoiceService, type VoiceDeps } from './voice.ts';
 
 const PROMPT_ID = /^[a-z0-9._-]{1,160}$/;
@@ -127,6 +133,7 @@ export interface OpsServiceDeps {
   readonly fetchImpl?: typeof fetch;
   readonly llm?: LlmDelegate;
   readonly defaultModel?: SmallModelDeps['defaultModel'];
+  readonly providerTransport?: SmallModelDeps['providerTransport'];
   readonly browserProviders?: BrowserProviderHost;
   readonly readCredentials?: QuotaServiceDeps['readCredentials'];
   readonly readProviderConfigs?: QuotaServiceDeps['readProviderConfigs'];
@@ -140,6 +147,7 @@ export interface OpsServiceDeps {
   readonly onSpeechSettingsChanged?: () => void;
   readonly voiceConfigLocations?: VoiceDeps['configLocations'];
   readonly initialAsrPlugins?: VoiceDeps['initialAsrPlugins'];
+  readonly isOwner?: (ctx: RouteContext) => boolean | Promise<boolean>;
 }
 
 export function createOpsService(deps: OpsServiceDeps) {
@@ -178,15 +186,89 @@ export function createOpsService(deps: OpsServiceDeps) {
     serverId: deps.serverId ?? (() => 'local'),
   });
   const prompts = createMagicPromptStore(config.dataDir);
-  const smallModel = createSmallModelService({ settings, llm: deps.llm, fetchImpl, defaultModel: deps.defaultModel });
+  const smallModel = createSmallModelService({ settings, llm: deps.llm, fetchImpl, defaultModel: deps.defaultModel, providerTransport: deps.providerTransport });
+  const remoteClients = createRemoteClientStore(path.join(config.dataDir, 'remote-clients.json'));
   let usage: Promise<UsageAnalyticsStore> | null = null;
+  let usageInstance: UsageAnalyticsStore | null = null;
+  let boundSwarmUsage: UsageAnalyticsProvider | null = null;
+  let boundSwarmLedgerId: string | undefined;
+  let swarmBindingGeneration = 0;
+  let swarmBindingAbort = new AbortController();
   let closed = false;
+
+  const setSwarmUsage = (next: UsageAnalyticsProvider | null): void => {
+    const nextLedgerId = next?.ledgerId;
+    if (next === boundSwarmUsage && nextLedgerId === boundSwarmLedgerId) return;
+    swarmBindingGeneration += 1;
+    boundSwarmUsage = next;
+    boundSwarmLedgerId = nextLedgerId;
+    const prevAbort = swarmBindingAbort;
+    swarmBindingAbort = new AbortController();
+    prevAbort.abort(new Error('Swarm account binding changed'));
+    usageInstance?.setSwarmUsage(next);
+  };
+
+  /**
+   * 仅本机授权 owner 可访问账户级跨机统计；旧配对（pairing）、旧 Relay 隧道（x-yuri-relay-connection / usesRelay）、
+   * url-token、无认证 none 或非本机/非密码桌面 bearer 客户端一律 fail-closed 返回 false。
+   */
+  const isLocalAuthorizedOwner = async (ctx: RouteContext): Promise<boolean> => {
+    if (ctx.headers.has('x-yuri-relay-connection')) return false;
+    if (deps.isOwner) return Boolean(await deps.isOwner(ctx));
+    const auth = ctx.auth;
+    if (!auth?.authenticated || auth.usesRelay === true) return false;
+    if (auth.method === 'url-token' || auth.method === 'pairing' || auth.method === 'none') return false;
+    if (!auth.clientId) {
+      return (
+        auth.method === 'cookie' ||
+        (auth.method === 'loopback' && !ctx.headers.has('authorization') && !ctx.query.has('yuri_url_token'))
+      );
+    }
+    if (auth.method !== 'bearer') return false;
+    try {
+      const client = await remoteClients.get(auth.clientId);
+      if (!client || !isClientActive(client) || client.usesRelay) return false;
+      return client.clientKind === 'desktop-local' || (client.clientKind === 'desktop' && client.authMethod === 'password');
+    } catch {
+      return false;
+    }
+  };
+
+  const raceWithAbort = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (!signal) return promise;
+    if (signal.aborted) {
+      promise.catch(() => {});
+      return Promise.reject(fail(409, 'account_changed', 'Account changed during usage analytics read'));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        promise.catch(() => {});
+        reject(fail(409, 'account_changed', 'Account changed during usage analytics read'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  };
 
   const usageStore = () => {
     if (closed) throw fail(503, 'usage_unavailable', 'Usage analytics store is not available');
     usage ??= createUsageAnalyticsStore({
       cacheDbPath: config.usageAnalyticsDbPath,
       resolveSources: deps.usageSources ?? (() => resolveOpenCodeDbSources(env, home)),
+      swarmUsage: boundSwarmUsage,
+    }).then((store) => {
+      usageInstance = store;
+      store.setSwarmUsage(boundSwarmUsage);
+      return store;
     });
     return usage;
   };
@@ -228,16 +310,39 @@ export function createOpsService(deps: OpsServiceDeps) {
     router.get('/api/usage/analytics', route(async (ctx) => {
       const query = (name: string) => ctx.query.get(name)?.trim() || undefined;
       const tz = query('tzOffsetMinutes');
+      const startGen = swarmBindingGeneration;
+      const bindingSignal = swarmBindingAbort.signal;
+      const allowSwarm = await isLocalAuthorizedOwner(ctx);
+      if (allowSwarm && (swarmBindingGeneration !== startGen || bindingSignal.aborted)) {
+        return json({ error: 'account_changed', code: 'account_changed', message: 'Account changed during usage analytics read' }, 409, { 'Cache-Control': 'no-store' });
+      }
       const store = await usageStore();
-      const data = await store.getAnalytics({
-        range: query('range'),
-        groupBy: query('groupBy'),
-        provider: query('provider'),
-        model: query('model'),
-        project: query('project'),
-        refresh: ['1', 'true'].includes(ctx.query.get('refresh') ?? ''),
-        tzOffsetMinutes: tz === undefined ? undefined : Number(tz),
-      });
+      let data: Awaited<ReturnType<UsageAnalyticsStore['getAnalytics']>>;
+      try {
+        data = await raceWithAbort(
+          store.getAnalytics(
+            {
+              range: query('range'),
+              groupBy: query('groupBy'),
+              provider: query('provider'),
+              model: query('model'),
+              project: query('project'),
+              refresh: ['1', 'true'].includes(ctx.query.get('refresh') ?? ''),
+              tzOffsetMinutes: tz === undefined ? undefined : Number(tz),
+            },
+            { allowSwarm },
+          ),
+          allowSwarm ? bindingSignal : undefined,
+        );
+      } catch (error) {
+        if (allowSwarm && (swarmBindingGeneration !== startGen || bindingSignal.aborted)) {
+          return json({ error: 'account_changed', code: 'account_changed', message: 'Account changed during usage analytics read' }, 409, { 'Cache-Control': 'no-store' });
+        }
+        throw error;
+      }
+      if (allowSwarm && (swarmBindingGeneration !== startGen || bindingSignal.aborted)) {
+        return json({ error: 'account_changed', code: 'account_changed', message: 'Account changed during usage analytics read' }, 409, { 'Cache-Control': 'no-store' });
+      }
       // Defer backfill slightly so immediate follow-up UI requests are not stalled behind a synchronous SQLite scan.
       if (data.meta.backfilling && !usageBackfillRunning) {
         usageBackfillRunning = true;
@@ -309,15 +414,18 @@ export function createOpsService(deps: OpsServiceDeps) {
 
   async function close() {
     closed = true;
+    setSwarmUsage(null);
     remoteDesktop.stopAll();
     const store = await usage?.catch(() => null);
     store?.close();
     usage = null;
+    usageInstance = null;
   }
 
   return {
     register,
     close,
+    setSwarmUsage,
     quota,
     voice,
     prompts,

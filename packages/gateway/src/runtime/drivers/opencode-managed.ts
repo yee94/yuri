@@ -9,8 +9,15 @@ import path from 'node:path';
 import { Effect, Scope } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
+import type { ProviderTransport } from '../../domains/swarm/provider/index.ts';
 import type { BuiltinServerHandler } from './opencode-builtin.ts';
-import { PRESERVE_UPSTREAM_EVENT_ID_TYPES, stripHopByHopHeaders } from './shared.ts';
+import {
+  PRESERVE_UPSTREAM_EVENT_ID_TYPES,
+  startIsolatedProviderLoopbackBridge,
+  stripHopByHopHeaders,
+  type IsolatedProviderLoopbackBridge,
+  type ProviderTransportCapability,
+} from './shared.ts';
 
 const STARTUP_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_INTERVAL_MS = 150;
@@ -211,11 +218,15 @@ export interface ManagedOpenCodeOptions {
   /** Optional explicit binary path override (primarily for tests). */
   readonly binaryPath?: string;
   readonly fetchImpl?: typeof fetch;
+  /** Optional Y6 ProviderTransport exposed via a per-process isolated loopback adapter (never global proxy). */
+  readonly providerTransport?: ProviderTransport;
 }
 
 export interface ManagedOpenCodeServer extends BuiltinServerHandler {
   readonly version: string;
   readonly baseUrl: string;
+  readonly providerBridge?: Omit<IsolatedProviderLoopbackBridge, 'close'>;
+  readonly providerTransportCapability: () => ProviderTransportCapability;
   readonly close: () => Promise<void>;
 }
 
@@ -245,6 +256,9 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
   let child: ChildProcess | null = null;
   let childExited = false;
   let childExitSummary = '';
+  const providerBridge = options.providerTransport
+    ? await startIsolatedProviderLoopbackBridge(options.providerTransport)
+    : undefined;
 
   if (explicitUrl) {
     baseUrl = explicitUrl.replace(/\/+$/, '');
@@ -270,6 +284,12 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
       ...process.env,
       OPENCODE_SERVER_PASSWORD: password,
       ...(options.disableOpenCodeNativeAutomations ? { OPENCODE_DISABLE_AUTOMATIONS: '1' } : {}),
+      ...(providerBridge
+        ? {
+            YURI_PROVIDER_BRIDGE_URL: providerBridge.url,
+            YURI_PROVIDER_BRIDGE_TOKEN: providerBridge.token,
+          }
+        : {}),
     };
 
     const stderrChunks: string[] = [];
@@ -314,6 +334,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
   try {
     await waitForReady();
   } catch (err) {
+    if (providerBridge) await providerBridge.close().catch(() => {});
     if (child && !childExited) {
       try {
         child.kill('SIGTERM');
@@ -460,6 +481,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     sseController?.abort();
     sseController = null;
     activeSessions.clear();
+    if (providerBridge) await providerBridge.close().catch(() => {});
     if (!child || childExited) return;
     const proc = child;
     await new Promise<void>((resolve) => {
@@ -491,6 +513,24 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
   return {
     version,
     baseUrl,
+    ...(providerBridge
+      ? {
+          providerBridge: {
+            url: providerBridge.url,
+            token: providerBridge.token,
+            providerBaseUrl: providerBridge.providerBaseUrl,
+          },
+        }
+      : {}),
+    providerTransportCapability: (): ProviderTransportCapability =>
+      providerBridge
+        ? { supported: true, mode: 'isolated-loopback', isolated: true }
+        : {
+            supported: false,
+            mode: 'unsupported',
+            isolated: true,
+            reason: 'provider_transport_unconfigured',
+          },
     fetch: proxyFetch,
     activeTurns: () => activeSessions.size,
     drain: async () => {},

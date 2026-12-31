@@ -14,6 +14,83 @@ export interface BridgeResolveRetry {
   readonly maxWaitMs?: number;
 }
 
+export interface BridgeHttpTransportContext {
+  readonly providerID: string;
+  readonly modelID: string;
+  readonly cacheKey: string;
+  readonly baseURL?: string;
+  readonly request: Request;
+}
+
+/** Optional in-process HTTP transport interceptor (used by Y6 Swarm ProviderTransport). */
+export type BridgeHttpTransport = (context: BridgeHttpTransportContext) => Promise<Response | null>;
+
+const isLoopbackBridgeUrl = (rawUrl: string): string | null => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Resolves an isolated loopback provider bridge transport from either per-call
+ * `input.providerBridge` (passed by Yuri Gateway's `bridge-client.ts`) or
+ * per-process `YURI_PROVIDER_BRIDGE_URL` + `YURI_PROVIDER_BRIDGE_TOKEN` (set by
+ * `opencode-managed.ts` for isolated managed runtimes). Returns `null` for
+ * unmapped providers so native non-shared providers keep their direct path.
+ */
+const resolveLoopbackBridgeTransport = (input: any): BridgeHttpTransport | null => {
+  const rawUrl =
+    (typeof input?.providerBridge?.url === 'string' && input.providerBridge.url.trim()) ||
+    (typeof process !== 'undefined' ? process.env?.YURI_PROVIDER_BRIDGE_URL?.trim() : '');
+  const rawToken =
+    (typeof input?.providerBridge?.token === 'string' && input.providerBridge.token.trim()) ||
+    (typeof process !== 'undefined' ? process.env?.YURI_PROVIDER_BRIDGE_TOKEN?.trim() : '');
+  if (!rawUrl || !rawToken) return null;
+  const origin = isLoopbackBridgeUrl(rawUrl);
+  if (!origin) return null;
+
+  return async ({ providerID, baseURL, request }) => {
+    const parsed = new URL(request.url);
+    let pathname = parsed.pathname || '/';
+    if (baseURL) {
+      try {
+        const basePath = new URL(baseURL).pathname.replace(/\/+$/, '');
+        if (basePath && basePath !== '/' && (pathname === basePath || pathname.startsWith(`${basePath}/`))) {
+          pathname = pathname.slice(basePath.length) || '/';
+        }
+      } catch {
+        // Keep parsed pathname
+      }
+    }
+    const targetUrl = `${origin}/provider/${encodeURIComponent(providerID)}${pathname.startsWith('/') ? pathname : `/${pathname}`}${parsed.search}`;
+    const headers = new globalThis.Headers(request.headers);
+    headers.delete('host');
+    headers.delete('content-length');
+    headers.set('x-yuri-bridge-token', rawToken);
+    const method = request.method.toUpperCase();
+    const hasBody = method !== 'GET' && method !== 'HEAD' && request.body !== null;
+    const body = hasBody ? new Uint8Array(await request.clone().arrayBuffer()) : undefined;
+    const response = await fetch(targetUrl, {
+      method,
+      headers,
+      ...(body ? { body } : {}),
+      redirect: 'manual',
+      signal: request.signal,
+    });
+    if (response.status === 404 && response.headers.get('x-yuri-provider-bridge') === 'unmapped') {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    return response;
+  };
+};
+
 export interface BridgeResponse {
   readonly firstTextMs?: number;
   readonly text: string;
@@ -197,7 +274,10 @@ const resolveHostModel = (resolver: any, ref: any, retryOptions: BridgeResolveRe
 });
 
 // No Session creation, context builder, instruction hooks or tool executors belong here.
-export const generateBridgeResponse = (input: any, options: { resolveRetry?: BridgeResolveRetry } = {}): Effect.Effect<BridgeResponse, any, any> => Effect.gen(function* () {
+export const generateBridgeResponse = (
+  input: any,
+  options: { resolveRetry?: BridgeResolveRetry; httpTransport?: BridgeHttpTransport } = {},
+): Effect.Effect<BridgeResponse, any, any> => Effect.gen(function* () {
   const started = performance.now();
   let firstTextMs: number | undefined;
   const mapEvent = (event: Parameters<typeof bundledEvent>[0]) => {
@@ -290,6 +370,27 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
           ? HttpClientRequest.bodyUint8Array(HttpClientRequest.fromWeb(before.request),
             new Uint8Array(yield* Effect.promise<ArrayBuffer>(() => before.request.clone().arrayBuffer())), before.request.headers.get('content-type') ?? undefined)
           : HttpClientRequest.fromWeb(before.request);
+      const activeTransport = options.httpTransport ?? resolveLoopbackBridgeTransport(input);
+      if (activeTransport) {
+        const routed = yield* Effect.tryPromise({
+          try: () => activeTransport({
+            providerID: input.providerID,
+            modelID: input.modelID,
+            cacheKey: input.cacheKey,
+            baseURL: typeof effectiveBaseURL === 'string' ? effectiveBaseURL : undefined,
+            request: before.request,
+          }),
+          catch: (cause) => cause,
+        });
+        if (routed) {
+          const afterRouted: any = yield* hooks.trigger('session', 'http.response', {
+            ...scope,
+            request: before.request,
+            response: routed,
+          });
+          return HttpClientResponse.fromWeb(sent, afterRouted.response);
+        }
+      }
       const response: any = yield* handler(sent);
       const after: any = yield* hooks.trigger('session', 'http.response', {
         ...scope, request: before.request,

@@ -1,8 +1,12 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Effect, Stream } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import { GatewayRuntimeError, type GatewayError } from '../../core/errors.ts';
 import type { RouteTier, GatewayRouter, HttpMethod, RouteHandler } from '../../core/router.ts';
 import type { CanonicalEvent, RuntimeInstance, RuntimeSessionHandle } from '../../core/types.ts';
+import { ProviderDispatchError, type ProviderTransport } from '../../domains/swarm/provider/index.ts';
 
 const HOP_BY_HOP_HEADERS = [
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
@@ -149,4 +153,177 @@ export function addWildcardRoute(
     pattern += `/:wildcard${depth}`;
     router.add(method, pattern, handler, tier);
   }
+}
+
+export interface ProviderTransportCapability {
+  readonly supported: boolean;
+  readonly mode: 'in-process' | 'isolated-loopback' | 'unsupported';
+  readonly isolated: boolean;
+  readonly reason?: string;
+}
+
+export interface IsolatedProviderLoopbackBridge {
+  readonly url: string;
+  readonly token: string;
+  readonly providerBaseUrl: (providerId: string) => string;
+  readonly close: () => Promise<void>;
+}
+
+function timingSafeTokenMatch(actual: string, expected: string): boolean {
+  const a = Buffer.from(actual, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Per-runtime isolated loopback HTTP adapter (`127.0.0.1:0`, random per-process bearer token)
+ * that routes provider HTTP requests through Y6 `ProviderTransport` without system VPN,
+ * global proxy env vars, or mutating native client configs.
+ */
+export async function startIsolatedProviderLoopbackBridge(
+  providerTransport: ProviderTransport,
+): Promise<IsolatedProviderLoopbackBridge> {
+  const token = crypto.randomBytes(24).toString('base64url');
+
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const rawAuth = req.headers.authorization ?? '';
+      const bearer = rawAuth.startsWith('Bearer ') ? rawAuth.slice(7).trim() : '';
+      const altToken = typeof req.headers['x-yuri-bridge-token'] === 'string'
+        ? req.headers['x-yuri-bridge-token'].trim()
+        : '';
+      const authorized =
+        (altToken.length > 0 && timingSafeTokenMatch(altToken, token)) ||
+        (bearer.length > 0 && timingSafeTokenMatch(bearer, token));
+      if (!authorized) {
+        res.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+
+      const rawUrl = req.url ?? '/';
+      const parsed = new URL(rawUrl, 'http://127.0.0.1');
+      const prefix = '/provider/';
+      if (!parsed.pathname.startsWith(prefix)) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+        return;
+      }
+      const rest = parsed.pathname.slice(prefix.length);
+      const slashIdx = rest.indexOf('/');
+      const rawProviderId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+      let providerId: string;
+      try {
+        providerId = decodeURIComponent(rawProviderId);
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_provider_id' }));
+        return;
+      }
+      const subPath = (slashIdx >= 0 ? rest.slice(slashIdx) : '/') + parsed.search;
+
+      if (!(await providerTransport.hasBinding(providerId))) {
+        res.writeHead(404, {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+          'x-yuri-provider-bridge': 'unmapped',
+        });
+        res.end(JSON.stringify({ error: 'provider_not_mapped' }));
+        return;
+      }
+
+      const normalizedSubPath = providerTransport.relativePathForUrl
+        ? await providerTransport.relativePathForUrl(providerId, `http://127.0.0.1${subPath.startsWith('/') ? subPath : `/${subPath}`}`)
+        : subPath;
+
+      const controller = new AbortController();
+      res.once('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+
+      const method = (req.method ?? 'GET').toUpperCase();
+      let body: Uint8Array<ArrayBuffer> | undefined;
+      if (method !== 'GET' && method !== 'HEAD') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        }
+        if (chunks.length > 0) {
+          const merged = Buffer.concat(chunks);
+          body = new Uint8Array(merged.byteLength);
+          body.set(merged);
+        }
+      }
+
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        const lower = name.toLowerCase();
+        if (lower === 'authorization' || lower === 'x-yuri-bridge-token' || lower === 'host') continue;
+        headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+      }
+
+      let upstream: Response;
+      try {
+        upstream = await providerTransport.fetch(providerId, normalizedSubPath, {
+          method,
+          headers,
+          ...(body ? { body } : {}),
+          signal: controller.signal,
+          purpose: 'runtime.isolated-bridge',
+        });
+      } catch (error) {
+        const status = error instanceof ProviderDispatchError ? error.status : 502;
+        const code = error instanceof ProviderDispatchError ? error.code : 'upstream_error';
+        if (!res.headersSent) {
+          res.writeHead(status, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: code }));
+        }
+        return;
+      }
+
+      const outHeaders: Record<string, string> = {};
+      upstream.headers.forEach((val, key) => {
+        outHeaders[key] = val;
+      });
+      res.writeHead(upstream.status, outHeaders);
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0 && !res.destroyed) {
+            res.write(value);
+          }
+        }
+        if (!res.writableEnded) res.end();
+      } catch {
+        if (!res.destroyed) res.destroy();
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    })();
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const { port } = server.address() as AddressInfo;
+  const url = `http://127.0.0.1:${port}`;
+
+  return {
+    url,
+    token,
+    providerBaseUrl: (providerId: string) => `${url}/provider/${encodeURIComponent(providerId)}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      }),
+  };
 }

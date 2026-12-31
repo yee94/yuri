@@ -7,10 +7,28 @@ import { invalid, isPlainObject, requireArgCount } from './script-args.ts';
 
 export { scriptPluginToolName } from '../../../plugins/tool-name.ts';
 
-function jsonResult(value: unknown): JsonValue {
+const MAX_PLUGIN_RESULT_BYTES = 1024 * 1024;
+const SENSITIVE_KEY_RE = /(?:api[_-]?key|secret|token|password|passwd|authorization|cookie|private[_-]?key)/i;
+const RAW_SECRET_VALUE_RE = /^(?:sk-|ghp_|gho_|xox[baprs]-|AIza|Bearer\s+)/i;
+
+function redactSensitiveJson(value: JsonValue): JsonValue {
+  if (typeof value === 'string') return RAW_SECRET_VALUE_RE.test(value.trim()) ? '[REDACTED]' : value;
+  if (Array.isArray(value)) return value.map(redactSensitiveJson);
+  if (value && typeof value === 'object') {
+    const out: JsonObject = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = SENSITIVE_KEY_RE.test(k) ? '[REDACTED]' : redactSensitiveJson(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function jsonResult(value: unknown, sensitive = false): JsonValue {
   const invalidResult = () => new ScriptCallError('invalid_plugin_result', 'Plugin tools must return a JSON value.');
+  let encoded: string;
   try {
-    const encoded = JSON.stringify(value, function (key, projected: unknown) {
+    encoded = JSON.stringify(value, function (key, projected: unknown) {
       const original: unknown = this[key];
       if (original !== projected || original === undefined || typeof original === 'bigint' ||
         typeof original === 'function' || typeof original === 'symbol' ||
@@ -22,10 +40,14 @@ function jsonResult(value: unknown): JsonValue {
       }
       return projected;
     });
-    return JSON.parse(encoded) as JsonValue;
   } catch {
     throw invalidResult();
   }
+  if (Buffer.byteLength(encoded, 'utf8') > MAX_PLUGIN_RESULT_BYTES) {
+    throw new ScriptCallError('plugin_result_too_large', 'Plugin tool result exceeds maximum allowed size.');
+  }
+  const parsed = JSON.parse(encoded) as JsonValue;
+  return sensitive ? redactSensitiveJson(parsed) : parsed;
 }
 
 type PluginHandler = ScriptHandler & { readonly sensitive?: true };
@@ -64,7 +86,9 @@ export function makeScriptPluginHandlers(
           const tool = getTool ? getTool(definition.pluginId, definition.name) : activeTools().find(
             (tool) => tool.pluginId === definition.pluginId && tool.name === definition.name,
           );
-          if (tool !== definition) throw new ScriptCallError('plugin_unavailable', 'Plugin tool is unavailable.');
+          if (!tool || (tool !== definition && (tool.pluginId !== definition.pluginId || tool.name !== definition.name || tool.version !== definition.version))) {
+            throw new ScriptCallError('plugin_unavailable', 'Plugin tool is unavailable.');
+          }
           ctx.signal.throwIfAborted();
           let result: unknown;
           try {
@@ -75,7 +99,7 @@ export function makeScriptPluginHandlers(
             ctx.signal.throwIfAborted();
             throw new ScriptCallError('plugin_error', 'Plugin tool execution failed.');
           }
-          return jsonResult(result);
+          return jsonResult(result, Boolean(definition.sensitive));
         };
         if (definition.sensitive) Object.assign(handler, { sensitive: true });
         handlers[key] = handler;

@@ -7,6 +7,7 @@ import { guard } from 'radashi';
 import { Effect } from 'effect';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { isBlockedProviderId, parseModelRef, type LlmDelegate, type LlmModelRef } from '../llm/index.ts';
+import type { ProviderTransport } from '../swarm/provider/index.ts';
 import { fail, isRecord, text, type Body } from '../workspace/http.ts';
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -64,6 +65,8 @@ export interface SmallModelDeps {
   readonly fetchImpl?: typeof fetch;
   /** OpenCode's own default model. Without it the first connected catalog model stands in. */
   readonly defaultModel?: (directory: string | undefined, signal: AbortSignal) => Promise<LlmModelRef | null>;
+  /** Optional Y6 Swarm ProviderTransport for local-first & Tandem-routed provider HTTP calls. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 type CatalogModel = LlmModelRef & { family?: string; release_date?: string; cost?: { input?: number } };
@@ -203,10 +206,11 @@ interface CustomTarget {
   readonly baseURL: string;
   readonly apiToken: string;
   readonly modelID: string;
+  readonly swarmProviderID?: string;
 }
 
 export function createSmallModelService(deps: SmallModelDeps) {
-  const { settings } = deps;
+  const { settings, providerTransport } = deps;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
   const llm = () => {
@@ -218,20 +222,36 @@ export function createSmallModelService(deps: SmallModelDeps) {
     baseURL: text(saved.summaryCustomBaseURL),
     apiToken: text(saved.summaryCustomAPIToken),
     modelID: text(saved.summaryCustomModelID) || text(saved.summaryModelID),
+    ...(text(saved.summarySwarmProviderID) ? { swarmProviderID: text(saved.summarySwarmProviderID) } : {}),
   });
 
   /** Blank request fields reuse saved values: the settings page never holds the redacted token. */
   const requestedCustom = async (input: Body): Promise<CustomTarget> => {
     const saved = savedCustom(await settings.read());
+    const swarmProviderID = text(input.swarmProviderID) || saved.swarmProviderID;
     return {
       baseURL: text(input.baseURL) || saved.baseURL,
       apiToken: text(input.apiToken) || saved.apiToken,
       modelID: text(input.modelID) || saved.modelID,
+      ...(swarmProviderID ? { swarmProviderID } : {}),
     };
   };
 
-  const completeCustomTarget = (saved: Body): CustomTarget => {
+  const resolveSwarmProviderId = async (target: CustomTarget, baseURL: string | null): Promise<string | null> => {
+    if (!providerTransport) return null;
+    if (target.swarmProviderID && (await providerTransport.hasBinding(target.swarmProviderID))) {
+      return target.swarmProviderID;
+    }
+    return baseURL ? providerTransport.resolveProviderIdByUrl(baseURL) : null;
+  };
+
+  const completeCustomTarget = async (saved: Body): Promise<CustomTarget> => {
     const target = savedCustom(saved);
+    const baseURL = parseBaseURL(target.baseURL);
+    const swarmProviderID = await resolveSwarmProviderId(target, baseURL);
+    if (swarmProviderID && target.modelID) {
+      return { ...target, swarmProviderID };
+    }
     if (!target.baseURL || !target.apiToken || !target.modelID) {
       throw fail(400, 'validation_error', 'Custom summary API requires a Base URL, model ID, and API token');
     }
@@ -250,16 +270,57 @@ export function createSmallModelService(deps: SmallModelDeps) {
     signal,
   });
 
+  const requestCustom = async (
+    target: CustomTarget,
+    baseURL: string | null,
+    subPath: string,
+    signal: AbortSignal | undefined,
+    timeoutMs: number | null,
+    payload?: unknown,
+    meta: { readonly model?: string; readonly purpose?: string } = {},
+  ): Promise<Response> => {
+    const swarmProviderId = await resolveSwarmProviderId(target, baseURL);
+    if (swarmProviderId && providerTransport) {
+      return providerTransport.fetch(swarmProviderId, subPath, {
+        method: payload === undefined ? 'GET' : 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+        ...(signal ? { signal } : {}),
+        ...(meta.model ? { model: meta.model } : {}),
+        ...(meta.purpose ? { purpose: meta.purpose } : {}),
+      });
+    }
+    if (!baseURL) throw fail(400, 'validation_error', 'Custom summary API Base URL is invalid');
+    const effectiveSignal = timeoutMs != null ? timed(timeoutMs, signal) : (signal ?? new AbortController().signal);
+    return request(`${baseURL}${subPath}`, target.apiToken, effectiveSignal, payload);
+  };
+
   const timed = (timeoutMs: number, signal?: AbortSignal) =>
     signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
 
-  async function completeCustom(target: CustomTarget, messages: unknown[], maxTokens: number | undefined, signal?: AbortSignal) {
+  async function completeCustom(
+    target: CustomTarget,
+    messages: unknown[],
+    maxTokens: number | undefined,
+    signal?: AbortSignal,
+    purpose?: string,
+  ) {
     const baseURL = parseBaseURL(target.baseURL);
-    if (!baseURL) throw fail(400, 'validation_error', 'Custom summary API Base URL is invalid');
+    const swarmProviderId = await resolveSwarmProviderId(target, baseURL);
+    if (!baseURL && !swarmProviderId) throw fail(400, 'validation_error', 'Custom summary API Base URL is invalid');
     const failure = (status: number, message: string) => fail(status, 'upstream_error', summaryErrorMessage(message, [target.apiToken]));
-    const response = await request(`${baseURL}/chat/completions`, target.apiToken, timed(GENERATE_TIMEOUT_MS, signal), {
-      model: target.modelID, messages, max_tokens: maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, stream: false,
-    }).catch((error) => { throw failure(502, summaryErrorMessage(error, [target.apiToken])); });
+    const response = await requestCustom(
+      target,
+      baseURL,
+      '/chat/completions',
+      signal,
+      swarmProviderId ? null : GENERATE_TIMEOUT_MS,
+      { model: target.modelID, messages, max_tokens: maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS, stream: false },
+      { model: target.modelID, purpose: purpose || 'small-model' },
+    ).catch((error) => { throw failure(502, summaryErrorMessage(error, [target.apiToken])); });
     const bodyText = await response.text().catch(() => '');
     if (!response.ok) {
       throw failure(response.status, `Custom summary API request failed with ${response.status}: ${responseDetail(bodyText, response.statusText)}`);
@@ -352,13 +413,14 @@ export function createSmallModelService(deps: SmallModelDeps) {
       let resolved: ResolvedSmallModel | null = null;
       try {
         if (saved.summaryModelMode === 'custom') {
-          const target = completeCustomTarget(saved);
+          const target = await completeCustomTarget(saved);
           const clamped = clampPromptToModelLimit(prompt);
           const answer = await completeCustom(
             target,
             [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: clamped.prompt }],
             maxOutputTokens,
             signal,
+            purpose,
           );
           return {
             text: answer, providerID: 'custom', modelID: target.modelID, model: `custom/${target.modelID}`, source: 'summary-custom',
@@ -416,11 +478,19 @@ export function createSmallModelService(deps: SmallModelDeps) {
   async function testCustom(input: Body, signal?: AbortSignal): Promise<SmallModelTestResult> {
     const target = await requestedCustom(input);
     const baseURL = parseBaseURL(target.baseURL);
-    if (!baseURL || !target.apiToken || !target.modelID) return { ok: false, code: 'incomplete' };
+    const swarmProviderId = await resolveSwarmProviderId(target, baseURL);
+    if ((!baseURL || !target.apiToken) && !swarmProviderId) return { ok: false, code: 'incomplete' };
+    if (!target.modelID) return { ok: false, code: 'incomplete' };
     try {
-      const response = await request(`${baseURL}/chat/completions`, target.apiToken, timed(TEST_TIMEOUT_MS, signal), {
-        model: target.modelID, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false,
-      });
+      const response = await requestCustom(
+        target,
+        baseURL,
+        '/chat/completions',
+        signal,
+        TEST_TIMEOUT_MS,
+        { model: target.modelID, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false },
+        { model: target.modelID, purpose: 'small-model-test' },
+      );
       const bodyText = await response.text().catch(() => '');
       if (!response.ok) {
         const { status } = response;
@@ -465,10 +535,19 @@ export function createSmallModelService(deps: SmallModelDeps) {
   async function listCustomModels(input: Body, callerSignal?: AbortSignal): Promise<string[]> {
     const target = await requestedCustom(input);
     const baseURL = parseBaseURL(target.baseURL);
-    if (!baseURL || !target.apiToken) return [];
+    const swarmProviderId = await resolveSwarmProviderId(target, baseURL);
+    if ((!baseURL || !target.apiToken) && !swarmProviderId) return [];
     return Effect.runPromise(Effect.tryPromise(async (fiberSignal) => {
       const signal = callerSignal ? AbortSignal.any([callerSignal, fiberSignal]) : fiberSignal;
-      const response = await request(`${baseURL}/models`, target.apiToken, signal);
+      const response = await requestCustom(
+        target,
+        baseURL,
+        '/models',
+        signal,
+        null,
+        undefined,
+        { purpose: 'small-model-list' },
+      );
       if (!response.ok) return [];
       const payload = parseJson(await response.text());
       const rows: unknown[] = [payload?.data, payload?.models, payload].find(Array.isArray) ?? [];

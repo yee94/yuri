@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict';
+import { cp, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+const dist = process.env.YURI_SWARM_TEST_DIST;
+if (dist) {
+  for (const key of Object.keys(process.env)) {
+    if (/^(YURI_)?(TANDEM|FOLIO)_/.test(key)) delete process.env[key];
+  }
+}
+const sdk = dist ? join(dist, 'vendor/tandem/network.mjs') : process.env.YURI_TANDEM_SDK_PATH;
+const nativeName = process.platform === 'win32' ? 'tandem_sdk.dll' : process.platform === 'darwin' ? 'libtandem_sdk.dylib' : 'libtandem_sdk.so';
+const nativeLibPath = dist ? resolve(dist, 'native', `${process.platform}-${process.arch}`, nativeName) : process.env.YURI_TANDEM_NATIVE_LIB;
+assert.ok(sdk && nativeLibPath && (dist || (process.env.YURI_FOLIO_LIB_PATH && process.env.YURI_FOLIO_SDK_PATH)),
+  'Set explicit Tandem and Folio SDK and library paths before running the integration suite');
+const root = await mkdtemp(join(tmpdir(), 'swarm-accept-'));
+const teardown: Array<() => Promise<void>> = [];
+const failures: unknown[] = [];
+try {
+  Object.assign(process.env, {
+    HOME: root, XDG_CONFIG_HOME: join(root, 'config'), YURI_DISABLE_LEGACY_MIGRATION: '1',
+    XDG_STATE_HOME: join(root, 'state'), XDG_DATA_HOME: join(root, 'data'),
+  });
+  const { TandemDirectoryServer } = await import(pathToFileURL(resolve(sdk)).href);
+  const authority = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, dataDir: join(root, 'authority'), nativeLibPath });
+  teardown.push(() => authority.close());
+  const isolated = join(root, 'dist-gateway');
+  if (dist) {
+    // Keep production assets untouched and test startup without any runtime directory overrides.
+    await cp(resolve(dist), isolated, { recursive: true, filter: source => source !== resolve(dist, 'node_modules') });
+    await symlink(fileURLToPath(new URL('../../web/node_modules', import.meta.url)), join(isolated, 'node_modules'), 'junction');
+    const { directoryUrl, relayUrl, issuerId } = authority;
+    await writeFile(join(isolated, 'vendor/tandem/profile.json'), JSON.stringify({ directoryUrl, relayUrl, issuerId }));
+  } else {
+    Object.assign(process.env, { YURI_TANDEM_DIRECTORY_URL: authority.directoryUrl,
+      YURI_TANDEM_RELAY_URL: authority.relayUrl, YURI_TANDEM_ISSUER_ID: authority.issuerId });
+  }
+  const { startGatewayServer }: typeof import('../src/server.ts') = dist
+    ? await import(pathToFileURL(join(isolated, 'index.mjs')).href)
+    : await import('../src/server.ts');
+  async function open(name: string) {
+    const gateway = await startGatewayServer({ host: '127.0.0.1', port: 0, runtime: 'test', dataDir: join(root, name),
+      attachSignals: false, opencodeMode: 'builtin', opencodeWorkspaceDir: root, messageQueueDispatchIntervalMs: 0 });
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      await gateway.stop();
+    };
+    teardown.push(stop);
+    const token = await gateway.ensureDesktopLocalClientToken();
+    async function call(path: string, input?: unknown, expected = 200) {
+      const endpoint = path.startsWith('/api/') ? path : `/api/yuri/swarm/${path}`;
+      const response = await fetch(`http://127.0.0.1:${gateway.getPort()}${endpoint}`, {
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input),
+        method: input === undefined ? 'GET' : path === 'permissions' ? 'PATCH' : path === 'sync/policy' ? 'PUT' : 'POST',
+      });
+      const result = await response.json();
+      assert.equal(response.status, expected, `${name} ${path} HTTP ${response.status}`);
+      return result;
+    }
+    const status = await call('status');
+    assert.ok(status.available, `Tandem unavailable: ${status.reason}`);
+    return { call, stop };
+  }
+  const a = await open('A');
+  const b = await open('B');
+  const c = await open('C');
+  const d = await open('D');
+  const e = await open('E');
+  const x = await open('X');
+  const accountId = `qa-${randomUUID()}`;
+  const registered = await a.call('account/register', { accountId, displayName: 'A' });
+  assert.ok(registered.accountRecoveryKey);
+  assert.equal((await a.call('status')).workspaceReady, true);
+  const migration = await a.call('migration/status');
+  assert.equal(migration.sourceInstance, registered.self.instanceId);
+  assert.deepEqual(migration.dataRetention, { legacyDataDeleted: false, secretsDeleted: false });
+  assert.equal(migration.retiredAuthCount, 0);
+  const inventory = await a.call('migration/inventory', {});
+  assert.deepEqual(inventory.failedSources, []);
+  assert.equal(inventory.complete, true);
+  assert.ok(inventory.countsByScope.instances > 0);
+  assert.equal(inventory.sourceInstance, registered.self.instanceId);
+  for (const endpoint of ['services', 'traffic', 'sync/status', 'config/status', 'provider/status', 'automation/status', 'desktop/status']) {
+    await a.call(endpoint);
+  }
+  console.log('A registered, local replica opened');
+  await x.call('account/register', { accountId: `other-${randomUUID()}`, displayName: 'X' });
+  for (const [name, device] of [['B', b], ['C', c], ['D', d], ['E', e]] as const) {
+    const join = await device.call('account/signIn', { accountId, networkId: registered.networkId, displayName: name });
+    assert.equal(join.state, 'pending');
+    await device.call('usage/checkpoint', undefined, 503);
+    const joinRequestId = join.joinRequest.requestId;
+    const pending = await a.call('account/pending');
+    assert.ok(pending.requests.some((entry: { requestId: string }) => entry.requestId === joinRequestId));
+    await a.call('account/approve', { joinRequestId, expectedEpoch: (await a.call('status')).membershipEpoch });
+    await device.call('account/claimDecision', { joinRequestId });
+    assert.equal((await device.call('status')).workspaceReady, true);
+    console.log(`${name} approved and activated`);
+  }
+  const devices = [a, b, c];
+  const members = await Promise.all(devices.map(d => d.call('status')));
+  assert.equal(members[0].devices.length, 5);
+  assert.equal(new Set(members[0].devices.map((device: { deviceId: string }) => device.deviceId)).size, 5);
+  const other = await x.call('status');
+  assert.equal(other.devices.some((d: { deviceId: string }) => d.deviceId === registered.self.deviceId), false);
+  for (const [i, device] of devices.entries()) {
+    const allow = (deviceId: string, expected = 200) => device.call('permissions', {
+      deviceId, access: 'off', allowedServices: ['folio', 'usage'], expectedRevision: 0,
+    }, expected);
+    await allow(other.self.deviceId, 403);
+    for (const [j, member] of members.entries()) if (i !== j) await allow(member.self.deviceId);
+  }
+  await a.stop();
+  console.log('X isolated, A stopped');
+  const id = { requestId: randomUUID(), attemptId: 'one' };
+  await b.call('usage/calls/begin', { ...id, provider: 'synthetic', model: 'test' });
+  await b.call('usage/calls/settle', { ...id, status: 'settled', costMicros: 100 });
+  assert.ok((await b.call('usage/checkpoint')).ledgerSet.includes(members[1].self.instanceId));
+  if (process.env.MANUAL_SYNC) for (const device of [b,c]) {
+    const status = await device.call('status');
+    assert.ok(!status.devices.find((d: { deviceId: string }) => d.deviceId === registered.self.deviceId)?.services.includes('folio'));
+    const exchange = await device.call('sync/trigger', { scope: 'usage' });
+    assert.equal(exchange.peersSucceeded, 1);
+    assert.equal(exchange.gaps, 0);
+  }
+  const deadline = Date.now() + 16000;
+  while (!(await c.call('usage/checkpoint')).ledgerSet.includes(members[1].self.instanceId)) {
+    assert.ok(Date.now() < deadline, 'C has not received B ledger after A exited');
+    await delay(250);
+  }
+  assert.equal((await x.call('usage/checkpoint')).ledgerSet.length, 0);
+  for (const restricted of [d, e]) {
+    assert.equal((await restricted.call('status')).connected, true);
+    assert.equal((await restricted.call('sync/trigger', { scope: 'usage' })).peersSucceeded, 0);
+    assert.equal((await restricted.call('usage/checkpoint')).ledgerSet.length, 0);
+  }
+  console.log('B to C replication verified, X isolated');
+  assert.equal((await c.call('usage/summary')).totals.costMicros, 100);
+  await b.call('usage/calls/settle', { ...id, status: 'settled', costMicros: 100 });
+  const patch = async (value: string) => b.call('config/patch', {
+    scope: 'shared', operationId: randomUUID(), baseRevision: (await b.call('config')).desiredRevision,
+    changes: { preferences: { testKey: value } },
+  });
+  const readPreference = async (device: typeof b) => (await device.call('config')).config.preferences.testKey;
+  await patch('one');
+  await b.call('sync/trigger', {});
+  assert.equal(await readPreference(c), undefined);
+  const grantConfig = (source: typeof b, peer: string, expectedRevision: number, enabled: boolean) => source.call('permissions', {
+    deviceId: peer, expectedRevision, access: 'off', allowedServices: ['usage','folio', ...(enabled ? ['config'] : [])],
+  });
+  await grantConfig(b, members[2].self.deviceId, 1, true);
+  await grantConfig(c, members[1].self.deviceId, 1, true);
+  const verifyPreference = async (value: string) => {
+    const deadline = Date.now()+12000;
+    while ((await readPreference(c)) !== value) {
+      assert.ok(Date.now() < deadline, 'config replication deadline exceeded');
+      await delay(200);
+    }
+  };
+  await verifyPreference('one');
+  await c.call('sync/policy', { paused: true });
+  await c.call('sync/trigger', {}, 409);
+  await patch('two');
+  await b.call('sync/trigger', {});
+  assert.equal(await readPreference(c), 'one');
+  await c.call('sync/policy', { paused: false });
+  await verifyPreference('two');
+  const secretRef = 'provider/grantqa';
+  const ephemeral = randomUUID();
+  await b.call('config/patch', { scope: 'shared', operationId: randomUUID(), changes: {
+    providers: { grantqa: { baseURL: 'http://127.0.0.1:1', apiKey: { secretRef } } },
+  } });
+  await b.call('config/secrets', { secretRef, providerId: 'grantqa', value: ephemeral });
+  const grantDeadline = Date.now() + 12000;
+  while (!(await c.call('config')).config.providers.grantqa) {
+    assert.ok(Date.now() < grantDeadline, 'Provider declaration did not synchronize');
+    await delay(200);
+  }
+  const hasSecret = async (device: typeof b) => {
+    const metadata = await device.call('config/secrets');
+    assert.ok(!JSON.stringify(metadata).includes(ephemeral));
+    return metadata.secrets.some((entry: { secretRef: string }) => entry.secretRef === secretRef);
+  };
+  assert.equal(await hasSecret(c), false);
+  const grant = { secretRef, deviceId: members[2].self.deviceId };
+  const approval = await b.call('config/secrets/grants', grant);
+  assert.equal(approval.grant.delivered, true);
+  assert.equal(await hasSecret(c), true);
+  assert.equal(await hasSecret(d), false);
+  assert.ok(!JSON.stringify(await c.call('config')).includes(ephemeral));
+  await b.call('config/secrets/grants', { ...grant, action: 'revoke' });
+  assert.equal(await hasSecret(c), false);
+  console.log('Provider declaration shared, credential selectively delivered and revoked');
+  await grantConfig(c, members[1].self.deviceId, 2, false);
+  await patch('three');
+  await b.call('sync/trigger', {});
+  assert.equal(await readPreference(c), 'two');
+  assert.equal(await readPreference(x), undefined);
+  assert.equal((await c.call('usage/summary')).totals.costMicros, 100);
+  console.log('Config isolation, initial catch-up, pause/resume, revocation and duplicate settlement verified');
+  const memoryId = randomUUID();
+  const search = async (node: typeof b) => (await node.call(`automation/knowledge/search?q=${memoryId}`)).count;
+  await b.call('automation/knowledge/mutate', {
+    entityType: 'memory', id: memoryId, operationId: randomUUID(), expectedRevision: 0, origin: 'human',
+    patch: { scope: 'account', kind: 'fact', body: `Synthetic ${memoryId}` },
+  });
+  assert.equal(await search(b), 1);
+  await b.call('sync/trigger', {});
+  assert.equal(await search(c), 0);
+  const allowCatalog = (node: typeof b, peer: string, expectedRevision: number) => node.call('permissions', {
+    deviceId: peer, expectedRevision, access: 'off', allowedServices: ['usage','folio','catalog','knowledge','worker'],
+  });
+  await allowCatalog(b, members[2].self.deviceId, 2);
+  await allowCatalog(c, members[1].self.deviceId, 3);
+  const waitForMemory = async (node: typeof b, count: number) => {
+    const deadline = Date.now() + 12000;
+    while (await search(node) !== count) {
+      assert.ok(Date.now() < deadline, `Expected ${count} memory matches`);
+      await delay(200);
+    }
+  };
+  await waitForMemory(c, 1);
+  assert.equal(await search(x), 0);
+  await c.call(`automation/knowledge/memory/${memoryId}/forget`, { operationId: randomUUID() });
+  await waitForMemory(b, 0);
+  console.log('Knowledge permission, catch-up and remote forgetting verified');
+  const trigger = { taskId: randomUUID(), scheduleRevision: 'v1', scheduledInstant: new Date().toISOString(),
+    authorityInstanceId: members[1].self.instanceId };
+  const attempts = await Promise.all([c, b, b, c, b, c].map(node => node.call('automation/triggers/scheduled', trigger)));
+  assert.equal(attempts.filter(result => result.accepted).length, 1);
+  assert.equal(attempts.filter(result => result.deduplicated).length, 5);
+  assert.ok(attempts.every(result => result.record?.acceptedByInstanceId === trigger.authorityInstanceId));
+  const scope = `swarm.automation.schedule.${registered.networkId}`;
+  const scheduleSync = await b.call('sync/trigger', { scope });
+  assert.equal(scheduleSync.peersSucceeded, 1, 'schedule ledger must reach authorized peer');
+  const repeated = await c.call('automation/triggers/scheduled', trigger);
+  assert.equal(repeated.accepted, false);
+  assert.equal(repeated.record.acceptedByInstanceId, members[1].self.instanceId);
+  console.log('Scheduled trigger receipt preserved across devices');
+  const publish = (n: number) => b.call('catalog/mutate', { action: 'registerSession', projectId: 'test-project',
+    workspaceRef: '/synthetic/worktree', nativeSessionId: `ses_test_${n}`, title: `Test ${n}`, activityUpdatedAt: n + 1,
+    body: 'PRIVATE_BODY_CHECK', attachment: 'PRIVATE_ATTACHMENT_CHECK' });
+  for (let i = 0; i < 21; ++i) await publish(i);
+  await publish(20);
+  const catalog = (node: typeof b) => node.call('catalog/page', { collection: 'sessions', limit: 40 });
+  assert.equal((await catalog(b)).data.items.length, 21);
+  const until = Date.now() + 12000;
+  let page = await catalog(c);
+  while (page.data.items.length !== 21) {
+    assert.ok(Date.now() < until, `C has ${page.data.items.length} of 21 sessions`);
+    await delay(200);
+    page = await catalog(c);
+  }
+  assert.ok(!/PRIVATE_|synthetic\/worktree/.test(JSON.stringify(page)));
+  assert.ok(page.data.items.every((item: { sourceDeviceName?: string; writer: { deviceId: string } }) =>
+    item.sourceDeviceName && item.writer.deviceId === members[1].self.deviceId));
+  assert.equal((await catalog(x)).data.items.length, 0);
+  const head = await c.call('catalog/page', { collection: 'sessions', limit: 20 });
+  assert.equal(head.data.items.length, 20);
+  assert.ok(head.data.nextAnchor);
+  const tail = await c.call('catalog/page', { collection: 'sessions', limit: 20, afterAnchor: head.data.nextAnchor });
+  assert.equal(tail.data.items.length, 1);
+  await c.stop();
+  const restored = await open('C');
+  assert.equal((await restored.call('status')).self.deviceId, members[2].self.deviceId);
+  assert.equal((await catalog(restored)).data.items.length, 21);
+  console.log('21 sessions, duplicate registration, source identity, metadata-only exchange and restart verified');
+  let count = 0;
+  let code = 200;
+  const endpoint = createServer((req, res) => {
+    if (req.url === '/health') return res.writeHead(code).end();
+    if (req.url === '/models') {
+      count++;
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'model-qa' }] }));
+    }
+    res.writeHead(404).end();
+  });
+  endpoint.listen(0, '127.0.0.1');
+  await once(endpoint, 'listening');
+  teardown.push(() => new Promise<void>(done => { endpoint.close(() => done()); endpoint.closeAllConnections(); }));
+  const address = endpoint.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseURL = `http://127.0.0.1:${address.port}`;
+  await b.call('config/patch', { scope: 'shared', operationId: randomUUID(),
+    changes: { providers: { localqa: { baseURL, probePath: '/health' } } } });
+  for (const status of [401,429,503,200]) {
+    code = status;
+    const result = await b.call('provider/probe', { providerId: 'localqa', force: true });
+    const health = result.provider.localHealth;
+    assert.equal(health.level, status === 200 ? 'healthy' : status === 503 ? 'degraded' : 'unavailable');
+    assert.equal(health.eligible, status >= 500 || status === 200);
+    console.log('probe', status, health.level);
+  }
+  const models = await b.call('/api/small-model/custom-models', { baseURL, swarmProviderID: 'localqa' });
+  assert.deepEqual(models.models, ['model-qa']);
+  assert.equal(count, 1);
+  console.log('Real local provider request delivered once');
+  const statusB = await b.call('status');
+  await b.call('account/revoke', {
+    targetDeviceId: (await e.call('status')).self.deviceId, expectedEpoch: statusB.membershipEpoch,
+  });
+  const revokeDeadline = Date.now() + 8000;
+  while ((await e.call('status')).workspaceReady) {
+    assert.ok(Date.now() < revokeDeadline, 'Revoked workspace still active');
+    await delay(100);
+  }
+  await e.call('usage/checkpoint', undefined, 503);
+  assert.equal((await b.call('status')).devices.length, 4);
+  await restored.call('account/signOut', { confirmRecoveryOrTransfer: true });
+  await restored.call('catalog/page', { collection: 'sessions' }, 503);
+  await restored.call('account/register', { accountId: `fresh-${randomUUID()}` });
+  assert.equal((await catalog(restored)).data.items.length, 0);
+  assert.equal((await restored.call('usage/checkpoint')).ledgerSet.length, 0);
+  assert.equal(await readPreference(restored), undefined);
+  assert.equal((await catalog(b)).data.items.length, 21);
+  console.log('Revocation after first node exit and account switch isolation verified');
+} catch (error) {
+  failures.push(error);
+} finally {
+  for (const stop of teardown.reverse()) {
+    try { await stop(); } catch (error) { failures.push(error); }
+  }
+  await rm(root, { recursive: true, force: true });
+}
+if (failures.length) throw new AggregateError(failures, 'Swarm acceptance failed');

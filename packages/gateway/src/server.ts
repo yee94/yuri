@@ -59,6 +59,14 @@ import type { ScriptHandlerMap, ScriptRunner } from './domains/scripts/contract.
 import { makeProjectRegistry } from './domains/scripts/project-registry.ts';
 import { makeScriptRunner } from './domains/scripts/runner.ts';
 import { registerScriptRoutes } from './domains/scripts/routes.ts';
+import { registerSwarmRoutes } from './domains/swarm/index.ts';
+import {
+  createGatewayMigrationOptions,
+  createLegacyMigrationGuardMiddleware,
+  createMigrationRuntimeGate,
+} from './domains/swarm/migration/index.ts';
+import { createGatewaySessionSource } from './domains/swarm/catalog/index.ts';
+import { createProviderSlot } from './domains/swarm/provider/index.ts';
 import { createScriptGenerator } from './domains/scripts/generate.ts';
 import { runImportSession } from './domains/gui-customization/projects-import.ts';
 import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
@@ -88,7 +96,7 @@ import {
   type RemoteDelegationRecord,
   type RemoteDelegationService,
 } from './domains/remote-delegation/index.ts';
-import { installYuriOpenCodeSkill } from './domains/gui-customization/session-skill.ts';
+import { installYuriPrivateSkills } from './domains/gui-customization/session-skill.ts';
 import { loadOrCreateSkillBridgeSecret } from './domains/gui-customization/skill-caller.ts';
 import { httpError } from './domains/auth/http.ts';
 import { isNetworkExposedBindHost } from './domains/auth/security.ts';
@@ -97,6 +105,7 @@ import {
   AuthSecurityService,
   AuthSecurityServiceLive,
   createAuthMiddleware,
+  isGatewayOwner,
   registerAuthRoutes,
   type AuthSecurity,
 } from './domains/auth/service.ts';
@@ -147,7 +156,6 @@ import {
   type YuriPluginHostOptions,
   type YuriPluginHostService,
 } from './plugins/plugin-host.ts';
-import { defaultConfigLocations } from './plugins/config-files.ts';
 import { isLoopbackHostname } from './runtime/drivers/opencode-shared-service.ts';
 import {
   makeRuntimeSupervisorLive,
@@ -1162,7 +1170,7 @@ export async function startGatewayServer(
   const openCodeEndpoint = options.runtimeOptions?.sharedService?.endpointUrl ?? config.opencodeUrl;
   if (config.runtime !== 'test' && process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test' && !config.devMode &&
       (!openCodeEndpoint || URL.canParse(openCodeEndpoint) && isLoopbackHostname(new URL(openCodeEndpoint).hostname))) {
-    await installYuriOpenCodeSkill(path.join(defaultConfigLocations().configDir, 'skills')).catch((error) => {
+    await installYuriPrivateSkills(config.dataDir).catch((error) => {
       console.warn('[gateway] could not install the Yuri skill for OpenCode:', errorMessage(error));
     });
   }
@@ -1255,8 +1263,13 @@ export async function startGatewayServer(
   const eventBusLayer = CanonicalEventBusLive.pipe(Layer.provide(baseLayer));
   const coreLayer = Layer.mergeAll(baseLayer, eventBusLayer);
 
-  const supervisorLayer = makeRuntimeSupervisorLive(options.runtimeOptions).pipe(Layer.provide(coreLayer));
-  const pluginHostLayer = makeYuriPluginHostLive(options.pluginHostOptions).pipe(
+  const providerSlot = createProviderSlot();
+  const supervisorLayer = makeRuntimeSupervisorLive({ providerTransport: providerSlot.transport, ...options.runtimeOptions }).pipe(Layer.provide(coreLayer));
+  const pluginHostLayer = makeYuriPluginHostLive({
+    yuriConfigDir: path.join(config.dataDir, 'yuri-config'),
+    ...options.pluginHostOptions,
+    isolateNative: true,
+  }).pipe(
     Layer.provide(Layer.mergeAll(coreLayer, supervisorLayer)),
   );
 
@@ -1351,6 +1364,7 @@ export async function startGatewayServer(
   const llmLayer = options.llmDelegate
     ? makeLlmGatewayFromDelegate(options.llmDelegate)
     : makeLlmGatewayLive({
+        providerTransport: providerSlot.transport,
         upstream: {
           apiBaseUrl: () => null,
           fetch: builtinFetch,
@@ -1526,6 +1540,7 @@ export async function startGatewayServer(
       return fleetAdapterRef.cancel(delegationId, caller);
     },
     formatFleetContext: async () => {
+      if (fleetAdapterRef?.formatFleetContext) return fleetAdapterRef.formatFleetContext();
       if (!workspaceRegRef?.remoteHosts) return '';
       return workspaceRegRef.remoteHosts.formatFleetContext();
     },
@@ -2050,6 +2065,11 @@ export async function startGatewayServer(
     defaultOpenCodeReady = probe?.available === true && probe?.ready === true;
   }
 
+  const migrationGate = createMigrationRuntimeGate({
+    dataDir: config.dataDir,
+    getSettings: () => workspaceRegRef?.settings,
+  });
+
   // Wire auth middleware: allow preview proxy & loopback skill bridge self-authenticated requests AND preserve caller auth scope on internal realtime-proxy hops
   router.use(
     createAuthMiddleware(services.auth, {
@@ -2058,6 +2078,12 @@ export async function startGatewayServer(
         if (!isSsePath(ctx.url.pathname) && !isAllowedWsPath(ctx.url.pathname)) return null;
         return resolveInternalProxyAuth(internalProxySecret, ctx.headers);
       },
+    }),
+  );
+  router.use(
+    createLegacyMigrationGuardMiddleware(migrationGate, {
+      auth: services.auth,
+      getRemoteHosts: () => workspaceRegRef?.remoteHosts,
     }),
   );
 
@@ -2225,7 +2251,9 @@ export async function startGatewayServer(
   const workspaceReg = services.workspace.register(router, {
     ...options.workspaceOptions,
     ops: {
+      providerTransport: providerSlot.transport,
       ...options.workspaceOptions?.ops,
+      isOwner: ctx => isGatewayOwner(ctx, services.auth),
       llm: options.workspaceOptions?.ops?.llm ?? services.llm.delegate,
       voiceConfigLocations: options.workspaceOptions?.ops?.voiceConfigLocations ?? options.pluginHostOptions?.configLocations,
       onSpeechSettingsChanged: () => {
@@ -2318,6 +2346,68 @@ export async function startGatewayServer(
     },
   });
   workspaceRegRef = workspaceReg;
+  const registerSwarm = () => registerSwarmRoutes(router, services.auth, {
+    dataDir: config.dataDir,
+    pluginHost: services.pluginHost,
+    setUsage: workspaceReg.ops.setSwarmUsage,
+    setConfig: workspaceReg.configService.setSwarmConfig,
+    migration: createGatewayMigrationOptions({
+      version: yuriVersion,
+      auth: services.auth,
+      relay: services.relay,
+      supervisor: services.supervisor,
+      sessions: services.sessions,
+      assistants: services.assistants,
+      eventBus: services.eventBus,
+      settings: workspaceReg.settings,
+      remoteHosts: workspaceReg.remoteHosts,
+      runtimeGate: migrationGate,
+      selfHostedDirectoryUrl: process.env.YURI_TANDEM_DIRECTORY_URL,
+    }),
+    remoteDesktop: workspaceReg.ops.remoteDesktop,
+    setProvider: providerSlot.setProvider,
+    setFleet: active => { fleetAdapterRef = active ?? fleetAdapter; },
+    fleet: {
+      base: fleetAdapter,
+      hubId: workspaceReg.remoteHosts.hubId,
+      version: yuriVersion,
+      getLocalFleet: workspaceReg.remoteHosts.getFleet,
+      getSelfAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
+      listLocalModels: async (directory, signal) => [...(await readFleetCatalog(openCodeClient(), directory, signal)).keys()],
+      localDelegation: remoteDelegation,
+      isDelegatedSession,
+      resolveCallerModel,
+      onDelegationSettled: wakeParent,
+      onWaitingInput: wakeParent,
+    },
+    automation: {
+      eventBus: services.eventBus,
+      upstream: services.sessions.upstream,
+      defaultInstanceId: () => services.supervisor.defaultInstanceId(),
+      llm: services.llm,
+      smallModel: workspaceReg.ops.smallModel,
+      settings: workspaceReg.settings,
+      scheduledTasks: services.assistants.scheduledTasks,
+      remoteDelegation: () => remoteDelegationRef,
+      worker: { isMobile: false, enabled: true, maxConcurrency: 2 },
+      autoDispatch: true,
+      autoRecover: true,
+    },
+    instanceId: workspaceReg.remoteHosts.hubId,
+    hostAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
+    catalog: {
+      gatewayId: workspaceReg.remoteHosts.hubId,
+      runtimeId: services.supervisor.defaultInstanceId(),
+      listLocalProjects: async () => localProjects(await workspaceReg.settings.read()),
+      getFleetAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
+      sessionSource: createGatewaySessionSource({
+        upstream: services.sessions.upstream,
+        sessionIndex: services.sessions.index,
+        turnPages: services.sessions.transcript.turnPages,
+        eventBus: services.eventBus,
+      }),
+    },
+  });
 
   const unwrapSessionSummary = (raw: unknown): SessionMetaSummary | null => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -2469,10 +2559,7 @@ export async function startGatewayServer(
     acquireTask: (hostId, opts) => workspaceReg.remoteHosts.acquireTask(hostId, opts),
     runLocalExec: (input, signal) => runHostExec(input, signal),
     localOpenCodeClient: () => openCodeClient() as unknown as LocalOpenCodeClientLike,
-    isDelegatedSession: async (sessionID) => {
-      const session = await openCodeClient().session.get({ sessionID });
-      return Boolean((session.metadata?.yuri as { delegatedFrom?: unknown } | undefined)?.delegatedFrom);
-    },
+    isDelegatedSession,
     publishEvent: (event) => {
       void Effect.runPromise(
         services.eventBus.publish({
@@ -2487,6 +2574,21 @@ export async function startGatewayServer(
     onWaitingInput: wakeParent,
   });
   remoteDelegationRef = remoteDelegation;
+  async function isDelegatedSession(sessionID: string) {
+    const session = await openCodeClient().session.get({ sessionID });
+    return Boolean((session.metadata?.yuri as { delegatedFrom?: unknown } | undefined)?.delegatedFrom);
+  }
+  async function resolveCallerModel(caller: FleetSkillCaller, signal?: AbortSignal) {
+    if (caller.model) return caller.model;
+    if (caller.parentKind === 'session') {
+      const parent = await openCodeClient().session.get({ sessionID: caller.parentId }, { signal });
+      if (parent.model) return { providerID: parent.model.providerID, modelID: parent.model.id, variant: parent.model.variant };
+    } else if (caller.parentKind === 'assistant') {
+      const parent = (services.assistants.assistants.snapshot().assistants as Array<Record<string, unknown>>).find(a => a.id === caller.parentId);
+      if (typeof parent?.providerID === 'string' && typeof parent.modelID === 'string') return { providerID: parent.providerID, modelID: parent.modelID, variant: typeof parent.variant === 'string' ? parent.variant : undefined };
+    }
+    return undefined;
+  }
   remoteDelegation.register(router, RouteTier.YURI_REMOTE_HOSTS);
 
   const ownedDelegation = (id: string, caller: FleetSkillCaller) => {
@@ -2524,13 +2626,7 @@ export async function startGatewayServer(
     delegate: async (input, caller, signal) => {
       let model = caller.model;
       if (!model && input.model === undefined && !input.delegationId && input.mode !== 'assistant') {
-        if (caller.parentKind === 'session') {
-          const parent = await openCodeClient().session.get({ sessionID: caller.parentId }, { signal });
-          if (parent.model) model = { providerID: parent.model.providerID, modelID: parent.model.id, variant: parent.model.variant };
-        } else if (caller.parentKind === 'assistant') {
-          const parent = (services.assistants.assistants.snapshot().assistants as Array<Record<string, unknown>>).find(a => a.id === caller.parentId);
-          if (typeof parent?.providerID === 'string' && typeof parent.modelID === 'string') model = { providerID: parent.providerID, modelID: parent.modelID, variant: typeof parent.variant === 'string' ? parent.variant : undefined };
-        }
+        model = await resolveCallerModel(caller, signal);
       }
       return remoteDelegation.delegate(
         {
@@ -2564,6 +2660,7 @@ export async function startGatewayServer(
     formatFleetContext: () => workspaceReg.remoteHosts.formatFleetContext(),
   };
   fleetAdapterRef = fleetAdapter;
+  const swarm = registerSwarm();
 
   // Register built-in Yuri Session-Skills (`gui-customization` + `scheduled-tasks`) so both
   // Assistants and OpenCode sessions receive bound host API helper commands.
@@ -2607,7 +2704,7 @@ export async function startGatewayServer(
     remoteHostGateway: remoteHostGatewayProxy,
     sessionLifecycle,
     adapter: options.remoteConnectionsAdapter,
-    fleet: fleetAdapter,
+    fleet: fleetAdapterProxy,
     onImported: () => services.sessions.index.publishChange(),
     ...projectRegistry,
   });
@@ -2972,6 +3069,7 @@ export async function startGatewayServer(
     stopped = true;
     defaultOpenCodeReady = false;
     services.sessions.metadata.titles.stop();
+    await swarm.close().catch(() => console.warn('Swarm shutdown failed'));
     if (remoteDelegationRef) {
       await remoteDelegationRef.close().catch(() => {});
       remoteDelegationRef = null;

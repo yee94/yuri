@@ -51,12 +51,46 @@ export interface ScriptTaskExecution extends Partial<Omit<SessionTaskExecution, 
 
 export type TaskExecution = SessionTaskExecution | ScriptTaskExecution;
 
+export interface ScheduledTaskSwarmCoordinator {
+  claimScheduledSlot(input: {
+    readonly projectId: string;
+    readonly taskId: string;
+    readonly scheduleRevision: string;
+    readonly scheduledInstant: string;
+    readonly slotAt: number;
+    readonly ownerInstanceId?: string | null;
+  }): Promise<{
+    readonly action: 'run_local' | 'skip_deduplicated' | 'defer_unknown';
+    readonly acceptedByInstanceId?: string;
+    readonly reason?: string;
+  }>;
+  onTaskUpserted?(info: {
+    readonly projectId: string;
+    readonly taskId: string;
+    readonly updatedAt: number;
+    readonly enabled: boolean;
+    readonly name: string;
+    readonly schedule: TaskSchedule;
+    readonly ownerInstanceId?: string | null;
+  }): void | Promise<void>;
+  onRunSettled?(info: {
+    readonly projectId: string;
+    readonly taskId: string;
+    readonly scheduleRevision: string;
+    readonly scheduledInstant: string;
+    readonly runId: string;
+    readonly status: 'completed' | 'failed';
+    readonly error?: string | null;
+  }): void | Promise<void>;
+}
+
 export interface ScheduledTask {
   id: string;
   name: string;
   enabled: boolean;
   schedule: TaskSchedule;
   execution: TaskExecution;
+  ownerInstanceId?: string | null;
   missingDependencies?: ScriptDependency[];
   state: {
     createdAt: number;
@@ -89,6 +123,7 @@ interface TaskRow {
   last_status: string | null;
   last_error: string | null;
   last_session_id: string | null;
+  owner_instance_id?: string | null;
 }
 
 interface RunRow {
@@ -362,6 +397,7 @@ const toTask = (row: TaskRow): ScheduledTask => ({
   enabled: row.enabled === 1,
   schedule: JSON.parse(row.schedule),
   execution: { ...JSON.parse(row.legacy_execution ?? '{}'), ...JSON.parse(row.execution) },
+  ...(row.owner_instance_id ? { ownerInstanceId: row.owner_instance_id } : {}),
   state: {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -463,6 +499,7 @@ export function ensureScheduledTaskSchema(db: SqliteDb): void {
   addColumn(db, 'scheduled_task', 'script_state', 'TEXT');
   addColumn(db, 'scheduled_task', 'legacy_execution', 'TEXT');
   addColumn(db, 'scheduled_task', 'script_dependencies', 'TEXT');
+  addColumn(db, 'scheduled_task', 'owner_instance_id', 'TEXT');
   for (const column of ['caller', 'source_snapshot', 'trace', 'logs', 'result', 'skip_reason', 'error_code', 'trigger_id', 'assistant_id', 'event_json']) {
     addColumn(db, 'scheduled_task_run', column, 'TEXT');
   }
@@ -525,6 +562,7 @@ export function makeScheduledTasksService(options: {
 }) {
   const { config, db, bus, ports = {}, assistants, clock = Date.now, maxRunMs = DEFAULT_MAX_RUN_MS } = options;
   const getScriptRunner = () => (options.scriptRunner ?? ports.scriptRunner)?.() ?? null;
+  let swarmCoordinator: ScheduledTaskSwarmCoordinator | null = null;
   const settings = createSettingsStore(config);
   /** Dev hosts keep scheduled execution off by default unless explicitly opted in via YURI_SCHEDULER_ENABLED=1. */
   const schedulerEnabled = isSchedulerEnabled(config.devMode);
@@ -603,20 +641,37 @@ export function makeScheduledTasksService(options: {
       ? existing.script_dependencies : JSON.stringify(scanScriptDependencies(execution.source));
     const assistantID = optionalText(input.assistantID, 'assistantID');
     if (assistantID && !assistants?.hasAssistant(assistantID)) throw notFound('assistant');
+    const ownerInstanceId =
+      input.ownerInstanceId === undefined
+        ? (existing?.owner_instance_id ?? null)
+        : (optionalText(input.ownerInstanceId, 'ownerInstanceId', 256) ?? null);
     const now = clock();
     // An unchanged schedule keeps its pending slot; renaming must not postpone a due run.
     const reschedule =
       !previous || previous.enabled !== enabled || JSON.stringify(previous.schedule) !== JSON.stringify(schedule);
     const nextRunAt = !enabled ? null : reschedule ? computeNextRunAt(schedule, now) : previous.state.nextRunAt;
     db.prepare(
-      `INSERT INTO scheduled_task(project_id,task_id,name,enabled,schedule,execution,created_at,updated_at,next_run_at,legacy_execution,script_dependencies)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO scheduled_task(project_id,task_id,name,enabled,schedule,execution,created_at,updated_at,next_run_at,legacy_execution,script_dependencies,owner_instance_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(project_id,task_id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,
          schedule=excluded.schedule,execution=excluded.execution,updated_at=excluded.updated_at,next_run_at=excluded.next_run_at,
-         legacy_execution=excluded.legacy_execution,script_dependencies=excluded.script_dependencies`,
-    ).run(projectId, taskId, name, enabled ? 1 : 0, JSON.stringify(schedule), JSON.stringify(execution), now, now, nextRunAt, legacy ? JSON.stringify(legacy) : null, dependencies);
+         legacy_execution=excluded.legacy_execution,script_dependencies=excluded.script_dependencies,owner_instance_id=excluded.owner_instance_id`,
+    ).run(projectId, taskId, name, enabled ? 1 : 0, JSON.stringify(schedule), JSON.stringify(execution), now, now, nextRunAt, legacy ? JSON.stringify(legacy) : null, dependencies, ownerInstanceId);
     if (assistantID) assistants!.linkScheduledTask(assistantID, projectId, taskId);
     await emitChanged({ projectId, taskId, change: previous ? 'updated' : 'created' });
+    if (swarmCoordinator?.onTaskUpserted) {
+      await Promise.resolve(
+        swarmCoordinator.onTaskUpserted({
+          projectId,
+          taskId,
+          updatedAt: now,
+          enabled,
+          name,
+          schedule,
+          ownerInstanceId,
+        }),
+      ).catch(() => undefined);
+    }
     return {
       created: !previous,
       task: readTask(findRow(projectId, taskId)!),
@@ -819,14 +874,70 @@ export function makeScheduledTasksService(options: {
           .run(computeNextRunAt(JSON.parse(row.schedule), now), row.project_id, row.task_id, slot);
         // Another process already advanced this slot, so it owns the occurrence.
         if (!claim.changes) return;
-        await run(row, 'scheduled', slot).catch((error) => {
-          const message = errorMessage(error);
-          db.prepare("UPDATE scheduled_task SET last_status='error', last_error=? WHERE project_id=? AND task_id=?").run(
-            message.slice(0, 2000),
-            row.project_id,
-            row.task_id,
-          );
-        });
+        const activeCoordinator = swarmCoordinator;
+        const scheduleRevision = String(row.updated_at);
+        const scheduledInstant = new Date(slot).toISOString();
+        if (activeCoordinator) {
+          let decision: Awaited<ReturnType<ScheduledTaskSwarmCoordinator['claimScheduledSlot']>>;
+          try {
+            decision = await activeCoordinator.claimScheduledSlot({
+              projectId: row.project_id,
+              taskId: row.task_id,
+              scheduleRevision,
+              scheduledInstant,
+              slotAt: slot,
+              ownerInstanceId: row.owner_instance_id ?? null,
+            });
+          } catch {
+            decision = { action: 'defer_unknown', reason: 'coordinator_error' };
+          }
+          if (decision.action === 'skip_deduplicated') {
+            return;
+          }
+          if (decision.action === 'defer_unknown') {
+            await recordTerminalScriptRun(row, toTask(row), 'scheduled', slot, {
+              status: 'skipped',
+              skipReason: decision.reason ?? 'swarm_authority_unknown',
+            }).catch(() => undefined);
+            return;
+          }
+        }
+        await run(row, 'scheduled', slot)
+          .then(async (startedRun) => {
+            if (!activeCoordinator?.onRunSettled || !startedRun) return;
+            await Promise.resolve(
+              activeCoordinator.onRunSettled({
+                projectId: row.project_id,
+                taskId: row.task_id,
+                scheduleRevision,
+                scheduledInstant,
+                runId: startedRun.id,
+                status: startedRun.status === 'error' ? 'failed' : 'completed',
+                error: startedRun.error ?? null,
+              }),
+            ).catch(() => undefined);
+          })
+          .catch(async (error) => {
+            const message = errorMessage(error);
+            db.prepare("UPDATE scheduled_task SET last_status='error', last_error=? WHERE project_id=? AND task_id=?").run(
+              message.slice(0, 2000),
+              row.project_id,
+              row.task_id,
+            );
+            if (activeCoordinator?.onRunSettled) {
+              await Promise.resolve(
+                activeCoordinator.onRunSettled({
+                  projectId: row.project_id,
+                  taskId: row.task_id,
+                  scheduleRevision,
+                  scheduledInstant,
+                  runId: '',
+                  status: 'failed',
+                  error: message.slice(0, 500),
+                }),
+              ).catch(() => undefined);
+            }
+          });
       }),
     );
   };
@@ -1040,6 +1151,10 @@ export function makeScheduledTasksService(options: {
     acknowledgeResult,
     status,
     managedTool,
+    setSwarmCoordinator: (coordinator: ScheduledTaskSwarmCoordinator | null) => {
+      swarmCoordinator = coordinator;
+    },
+    getSwarmCoordinator: () => swarmCoordinator,
   };
 }
 

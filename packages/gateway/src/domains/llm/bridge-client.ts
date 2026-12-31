@@ -6,6 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { OpenCode } from '@opencode/client';
 import { Cause, Effect, Exit } from 'effect';
 import { LlmBridge, LLM_BRIDGE_VERSION } from './bridge-contract.ts';
+import type { ProviderTransport } from '../swarm/provider/index.ts';
+import {
+  startIsolatedProviderLoopbackBridge,
+  type IsolatedProviderLoopbackBridge,
+} from '../../runtime/drivers/shared.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 // Source keeps the bundle beside this module; the published gateway keeps it at the
@@ -75,6 +80,10 @@ export interface LlmBridgeRuntime {
   readonly reloadLocation: (input: {
     key: unknown; client: any; directory: string; ensureBridgeDirectory: EnsureBridgeDirectory;
   }) => Promise<void>;
+  /** Lazily starts one per-runtime isolated loopback bridge for a given Y6 ProviderTransport. */
+  readonly ensureProviderBridge?: (
+    providerTransport: ProviderTransport,
+  ) => Promise<{ readonly url: string; readonly token: string }>;
   readonly stop: () => Promise<void>;
 }
 
@@ -86,6 +95,7 @@ export function createLlmBridgeRuntime(): LlmBridgeRuntime {
   // A Location inventory describes one OpenCode service, not every service using
   // this temporary root. Never delete peer directories based on that inventory.
   const bridgeReloads = new Map<unknown, { directory: string; promise: Promise<void> }>();
+  const providerBridges = new Map<ProviderTransport, Promise<IsolatedProviderLoopbackBridge>>();
 
   return {
     ensureDirectory: async () => {
@@ -117,11 +127,28 @@ export function createLlmBridgeRuntime(): LlmBridgeRuntime {
       bridgeReloads.set(key, entry);
       return entry.promise;
     },
+    ensureProviderBridge: async (providerTransport) => {
+      let pending = providerBridges.get(providerTransport);
+      if (!pending) {
+        pending = startIsolatedProviderLoopbackBridge(providerTransport).catch((error) => {
+          providerBridges.delete(providerTransport);
+          throw error;
+        });
+        providerBridges.set(providerTransport, pending);
+      }
+      const bridge = await pending;
+      return { url: bridge.url, token: bridge.token };
+    },
     // The content-addressed directory may be shared with other hosts, so shutdown
     // only forgets it and never deletes it.
     stop: async () => {
       directoryPromise = undefined;
       bridgeReloads.clear();
+      const bridges = [...providerBridges.values()];
+      providerBridges.clear();
+      await Promise.all(
+        bridges.map((pending) => pending.then((bridge) => bridge.close()).catch(() => {})),
+      );
     },
   };
 }
@@ -149,6 +176,8 @@ export interface GenerateCleanCompletionInput {
   readonly ensureBridgeDirectory?: EnsureBridgeDirectory;
   /** Defaults to the process-wide runtime. */
   readonly runtime?: LlmBridgeRuntime;
+  /** Optional Y6 Swarm ProviderTransport; when bound for `providerID`, forwards RPC HTTP via isolated loopback bridge. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 export interface CleanBridgeResult {
@@ -162,7 +191,7 @@ export interface CleanBridgeResult {
 
 export async function generateCleanCompletion({ buildOpenCodeUrl, getOpenCodeAuthHeaders, clientFactory,
   providerID, modelID, variant, messages, tools, cacheKey = randomUUID(), maxOutputTokens, signal,
-  runtime = defaultRuntime, ensureBridgeDirectory = runtime.ensureDirectory,
+  runtime = defaultRuntime, ensureBridgeDirectory = runtime.ensureDirectory, providerTransport,
 }: GenerateCleanCompletionInput): Promise<CleanBridgeResult> {
   signal?.throwIfAborted();
   const providedClient = clientFactory?.();
@@ -193,9 +222,17 @@ export async function generateCleanCompletion({ buildOpenCodeUrl, getOpenCodeAut
   }
   signal?.throwIfAborted();
   if (ready.version !== LLM_BRIDGE_VERSION) throw new Error('Incompatible Yuri LLM bridge');
+  let providerBridge: { readonly url: string; readonly token: string } | undefined;
+  if (providerTransport && providerID && (await providerTransport.hasBinding(providerID))) {
+    signal?.throwIfAborted();
+    if (runtime.ensureProviderBridge) {
+      providerBridge = await runtime.ensureProviderBridge(providerTransport);
+    }
+  }
   try {
     const result = await rpc.generate({ providerID, modelID, ...(variant ? { variant } : {}), messages,
       ...(tools ? { tools } : {}), cacheKey, ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...(providerBridge ? { providerBridge } : {}),
     }, options);
     signal?.throwIfAborted();
     return { ...result, source: 'opencode.llm.bridge' };

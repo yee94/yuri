@@ -15,6 +15,8 @@ import {
   type GenerateCleanCompletionInput,
 } from './bridge-client.ts';
 import { isConnectedModel, loadConnectedCatalog, parseModelRef, type LlmModelRef } from './catalog.ts';
+import type { BridgeHttpTransport } from './bridge-plugin.ts';
+import type { ProviderTransport } from '../swarm/provider/index.ts';
 import { OpenCode } from '@opencode/client';
 
 const isRecord = (value: unknown): value is Record<string, any> =>
@@ -234,6 +236,65 @@ export interface LlmDelegate {
   ) => Promise<Record<string, unknown>>;
 }
 
+/** Metadata attached to a Y6 streaming provider passthrough request. */
+export interface ProviderForwardMeta {
+  readonly requestId?: string;
+  readonly attemptId?: string;
+  readonly callId?: string;
+  readonly projectId?: string;
+  readonly sessionId?: string;
+  readonly turnId?: string;
+  readonly agent?: string;
+  readonly model?: string;
+  readonly purpose?: string;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Adapts a Y6 `ProviderTransport` into `bridge-plugin`'s `httpTransport` seam.
+ * Returns `null` for providers not managed by Y6 so non-shared providers keep their direct path.
+ */
+export function createBridgeHttpTransport(providerTransport: ProviderTransport): BridgeHttpTransport {
+  return async ({ providerID, modelID, baseURL, request }) => {
+    const targetProviderId =
+      providerID && (await providerTransport.hasBinding(providerID))
+        ? providerID
+        : await providerTransport.resolveProviderIdByUrl(request.url);
+    if (!targetProviderId) return null;
+
+    let pathAndQuery: string;
+    if (providerTransport.relativePathForUrl) {
+      pathAndQuery = await providerTransport.relativePathForUrl(targetProviderId, request.url);
+    } else {
+      const parsed = new URL(request.url);
+      let pathname = parsed.pathname || '/';
+      if (baseURL) {
+        try {
+          const basePath = new URL(baseURL).pathname.replace(/\/+$/, '');
+          if (basePath && basePath !== '/' && (pathname === basePath || pathname.startsWith(`${basePath}/`))) {
+            pathname = pathname.slice(basePath.length) || '/';
+          }
+        } catch {
+          // keep parsed pathname
+        }
+      }
+      pathAndQuery = `${pathname}${parsed.search}`;
+    }
+
+    const method = request.method.toUpperCase();
+    const hasBody = method !== 'GET' && method !== 'HEAD' && request.body !== null;
+    const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : undefined;
+    return providerTransport.fetch(targetProviderId, pathAndQuery, {
+      method,
+      headers: request.headers,
+      ...(body ? { body } : {}),
+      signal: request.signal,
+      model: modelID ? `${providerID}/${modelID}` : undefined,
+      purpose: 'llm.bridge',
+    });
+  };
+}
+
 /** Host-side collaborators of one completion. None of them can be set by an HTTP body. */
 export interface ChatCompletionDeps {
   readonly buildOpenCodeUrl?: GenerateCleanCompletionInput['buildOpenCodeUrl'];
@@ -243,6 +304,8 @@ export interface ChatCompletionDeps {
   readonly runtime?: GenerateCleanCompletionInput['runtime'];
   readonly loadCatalog?: (client: any, options?: { signal?: AbortSignal }) => Promise<{ models: ReadonlyArray<LlmModelRef & { acceptsImages?: boolean }> }>;
   readonly generateText?: (input: GenerateTextInput) => Promise<CleanBridgeResult>;
+  /** Optional Y6 Swarm ProviderTransport for local-first & Tandem streaming passthrough. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 export interface RunChatCompletionInput extends ChatCompletionDeps {
@@ -269,6 +332,7 @@ export async function runChatCompletion({
   clientFactory,
   ensureBridgeDirectory,
   runtime,
+  providerTransport,
   loadCatalog = loadConnectedCatalog,
   generateText = generateOpenCodeText,
   signal = null,
@@ -329,7 +393,7 @@ export async function runChatCompletion({
       ...(variant ? { variant } : {}),
       messages,
       clientFactory,
-      ...shake({ ensureBridgeDirectory, runtime }, (value) => !value),
+      ...shake({ ensureBridgeDirectory, runtime, providerTransport }, (value) => !value),
       forwardImageParts: Boolean(catalog.models.find((entry) => (
         entry.providerID === resolved.providerID && entry.modelID === resolved.modelID
       ))?.acceptsImages),
@@ -432,6 +496,12 @@ export interface GatewayLlmDelegateOptions extends Omit<ChatCompletionDeps, 'run
 
 export interface GatewayLlmDelegate extends LlmDelegate {
   readonly createChatCompletion: CreateChatCompletionFn;
+  /** Streams a raw provider HTTP request through Y6 ProviderTransport without one-shot conversion. */
+  readonly forwardProviderRequest?: (
+    providerID: string,
+    request: Request,
+    meta?: ProviderForwardMeta,
+  ) => Promise<Response>;
   readonly stop: () => Promise<void>;
 }
 
@@ -455,6 +525,44 @@ export function createGatewayLlmDelegate({ upstream, ...deps }: GatewayLlmDelega
   const bound: ChatCompletionDeps = { ...deps, clientFactory, runtime };
   const loadCatalog = deps.loadCatalog ?? loadConnectedCatalog;
 
+  const forwardProviderRequest = async (
+    providerID: string,
+    request: Request,
+    meta: ProviderForwardMeta = {},
+  ): Promise<Response> => {
+    const transport = deps.providerTransport;
+    if (!transport || !(await transport.hasBinding(providerID))) {
+      throw new LlmError('no_provider', 400, `No Y6 provider transport binding for ${providerID}`);
+    }
+    const pathAndQuery = transport.relativePathForUrl
+      ? await transport.relativePathForUrl(providerID, request.url)
+      : (() => {
+          const parsed = new URL(request.url);
+          return `${parsed.pathname}${parsed.search}`;
+        })();
+    const method = request.method.toUpperCase();
+    const hasBody = method !== 'GET' && method !== 'HEAD' && request.body !== null;
+    const body = hasBody ? new Uint8Array(await request.arrayBuffer()) : undefined;
+    const signal = meta.signal
+      ? AbortSignal.any([meta.signal, request.signal])
+      : request.signal;
+    return transport.fetch(providerID, pathAndQuery, {
+      method,
+      headers: request.headers,
+      ...(body ? { body } : {}),
+      signal,
+      requestId: meta.requestId,
+      attemptId: meta.attemptId,
+      callId: meta.callId,
+      projectId: meta.projectId,
+      sessionId: meta.sessionId,
+      turnId: meta.turnId,
+      agent: meta.agent,
+      model: meta.model,
+      purpose: meta.purpose,
+    });
+  };
+
   return {
     catalog: (signal) => withUpstreamStatus(Promise.resolve().then(async () => {
       const client = clientFactory?.();
@@ -465,6 +573,7 @@ export function createGatewayLlmDelegate({ upstream, ...deps }: GatewayLlmDelega
       ...bound, body, signal, maxOutputTokens: options?.maxOutputTokens,
     }))).completion,
     createChatCompletion: (input) => withUpstreamStatus(createChatCompletion(input, bound)),
+    forwardProviderRequest,
     stop: async () => {
       cached = null;
       await runtime.stop();

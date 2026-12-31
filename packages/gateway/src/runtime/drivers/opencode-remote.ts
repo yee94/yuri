@@ -9,7 +9,13 @@ import type {
   RuntimeCapabilities,
   RuntimeInstance,
 } from '../../core/types.ts';
-import { openCodeSessionHandle, runtimeError, stripHopByHopHeaders } from './shared.ts';
+import type { ProviderTransport } from '../../domains/swarm/provider/index.ts';
+import {
+  openCodeSessionHandle,
+  runtimeError,
+  stripHopByHopHeaders,
+  type ProviderTransportCapability,
+} from './shared.ts';
 
 export const OPENCODE_REMOTE_CAPABILITIES: RuntimeCapabilities = Object.freeze({
   sessions: true,
@@ -32,6 +38,7 @@ export interface OpenCodeRemoteDriverOptions {
   readonly bus: CanonicalEventBusService;
   readonly fetch?: typeof fetch;
   readonly probeTimeoutMs?: number;
+  readonly providerTransport?: ProviderTransport;
 }
 
 const CLIENT_CREDENTIAL_HEADERS = ['authorization', 'cookie', 'origin', 'referer', 'forwarded', 'x-real-ip'];
@@ -63,6 +70,13 @@ export class OpenCodeRemoteDriver implements AgentRuntimeDriver {
   constructor(private readonly options: OpenCodeRemoteDriverOptions) {}
 
   readonly capabilities = () => OPENCODE_REMOTE_CAPABILITIES;
+
+  readonly providerTransportCapability = (): ProviderTransportCapability => ({
+    supported: false,
+    mode: 'unsupported',
+    isolated: false,
+    reason: 'remote_host_owns_provider_transport',
+  });
 
   private get fetch(): typeof fetch {
     return this.options.fetch ?? fetch;

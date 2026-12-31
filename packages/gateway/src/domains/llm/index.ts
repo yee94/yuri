@@ -30,6 +30,7 @@ export {
 export {
   LlmError,
   MAX_ATTACHMENT_BYTES,
+  createBridgeHttpTransport,
   createChatCompletion,
   createGatewayLlmDelegate,
   generateOpenCodeText,
@@ -41,8 +42,10 @@ export {
   type GatewayLlmDelegateOptions,
   type LlmCompleteOptions,
   type LlmDelegate,
+  type ProviderForwardMeta,
   type RunChatCompletionInput,
 } from './completions.ts';
+export type { BridgeHttpTransport, BridgeHttpTransportContext } from './bridge-plugin.ts';
 export {
   LlmGateway,
   makeLlmGatewayFromDelegate,

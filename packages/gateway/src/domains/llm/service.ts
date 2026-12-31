@@ -12,6 +12,7 @@ import {
   type GatewayLlmDelegate,
   type GatewayLlmDelegateOptions,
   type LlmDelegate,
+  type ProviderForwardMeta,
 } from './completions.ts';
 
 export interface LlmGatewayDelegate extends Omit<GatewayLlmDelegate, 'catalog'> {
@@ -38,6 +39,11 @@ export interface LlmGatewayServiceShape {
     input: CleanLlmCompletionInput,
   ) => Effect.Effect<CleanLlmCompletionResponse, LlmError>;
   readonly createChatCompletionFn: CreateChatCompletionFn;
+  readonly forwardProviderRequest: (
+    providerID: string,
+    request: Request,
+    meta?: ProviderForwardMeta,
+  ) => Effect.Effect<Response, LlmError>;
 }
 
 export class LlmGateway extends Context.Service<LlmGateway, LlmGatewayServiceShape>()(
@@ -91,6 +97,19 @@ export const makeLlmGatewayFromDelegate = (delegate: GatewayLlmDelegate | LlmGat
             catch: toLlmError,
           }),
         createChatCompletionFn: delegate.createChatCompletion,
+        forwardProviderRequest: (providerID, request, meta) =>
+          Effect.tryPromise({
+            try: (signal) => {
+              if (!delegate.forwardProviderRequest) {
+                throw new LlmError('no_provider', 400, 'Provider streaming passthrough is not configured');
+              }
+              return delegate.forwardProviderRequest(providerID, request, {
+                ...meta,
+                signal: meta?.signal ? AbortSignal.any([meta.signal, signal]) : signal,
+              });
+            },
+            catch: toLlmError,
+          }),
       } satisfies LlmGatewayServiceShape;
     }),
   );

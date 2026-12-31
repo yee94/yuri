@@ -7,6 +7,7 @@ import type { CanonicalEventBusService, PublishEventInput } from '../../core/eve
 import type { SqliteDb } from '../../core/sqlite.ts';
 import type { RuntimeRequestKind } from '../../core/types.ts';
 import { isRecord } from '../../core/values.ts';
+import type { ProviderTransport } from '../../domains/swarm/provider/index.ts';
 
 export interface BuiltinSessionInfo {
   id: string;
@@ -47,6 +48,8 @@ export interface TurnContext {
   readonly ask: (kind: RuntimeRequestKind, payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   readonly takeSteering: () => BuiltinMessage[];
   readonly reportDiff: (diffs: Array<Record<string, unknown>>) => void;
+  /** Optional in-process Y6 ProviderTransport for local-first & Tandem-routed provider calls. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 /** Model/tool execution for one turn. The state engine itself never invents model output. */
@@ -89,6 +92,7 @@ export interface BuiltinEngineOptions {
   readonly catalog?: BuiltinCatalog;
   readonly loadCatalog?: () => Promise<BuiltinCatalog> | BuiltinCatalog;
   readonly historyReader?: BuiltinHistoryReader;
+  readonly providerTransport?: ProviderTransport;
 }
 
 interface PendingRequest {
@@ -482,6 +486,7 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
           },
           takeSteering: () => turn.steering.splice(0),
           reportDiff: (next) => diffs.set(sessionId, next),
+          ...(options.providerTransport ? { providerTransport: options.providerTransport } : {}),
         }),
       ]);
       if (signal.aborted) outcome = 'interrupted';

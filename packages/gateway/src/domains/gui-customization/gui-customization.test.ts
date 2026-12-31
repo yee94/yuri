@@ -543,11 +543,16 @@ describe('gui-customization session-skills', () => {
     });
     const entry = instructions.get('ses_bound:yuri.customization');
     expect(entry).toContain(`skill({"id":"${YURI_SKILL_ID}"})`);
+    expect(entry).toContain(`skill({"id":"${YURI_GUI_SKILL_ID}"})`);
+    expect(entry).toContain(path.join(root, 'runtime', 'opencode', 'skills'));
     expect(entry).not.toContain('SKILL.md');
     expect(entry).toContain('Bound project helper:');
     expect(entry).toContain('move-session');
     expect(entry).toContain('No bound SSH/Relay command is provided.');
     expect(entry).not.toContain(password);
+    // Both operations and GUI skills are staged in Yuri's private runtime skills path even without global install.
+    expect(await fs.readFile(path.join(root, 'runtime', 'opencode', 'skills', YURI_SKILL_ID, 'SKILL.md'), 'utf8')).toContain(`name: ${YURI_SKILL_ID}`);
+    expect(await fs.readFile(path.join(root, 'runtime', 'opencode', 'skills', YURI_GUI_SKILL_ID, 'SKILL.md'), 'utf8')).toContain(`name: ${YURI_GUI_SKILL_ID}`);
   });
 
   it('installs both built-in skills in native OpenCode layout, prunes stale refs, and preserves user-owned definitions', async () => {

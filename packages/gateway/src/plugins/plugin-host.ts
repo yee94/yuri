@@ -63,15 +63,33 @@ export interface YuriToolContext {
   readonly surface: 'assistant' | 'script';
 }
 
+export type YuriPluginMethodPlacement = 'client' | 'runtime' | 'resource' | 'portable' | 'consumer';
+export type YuriPluginMethodEffects = 'read' | 'idempotent' | 'external' | 'unknown';
+
+export interface YuriPluginMethodDeclaration {
+  readonly version?: string;
+  readonly schemaDigest?: string;
+  readonly placement?: YuriPluginMethodPlacement;
+  readonly effects?: YuriPluginMethodEffects;
+  readonly requiredGrants?: readonly string[];
+  readonly sharedIdempotency?: boolean;
+  readonly localOnly?: boolean;
+}
+
 export interface YuriAssistantTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema?: Record<string, unknown>;
   readonly sensitive?: true;
+  /** Optional Y5 distributed method declaration. Omitted legacy tools stay local-only. */
+  readonly distributed?: YuriPluginMethodDeclaration;
   readonly execute: (input: Record<string, unknown>, ctx?: YuriToolContext) => Effect.Effect<unknown, GatewayError>;
 }
 
-export interface YuriPluginTool extends YuriAssistantTool { readonly pluginId: string }
+export interface YuriPluginTool extends YuriAssistantTool {
+  readonly pluginId: string;
+  readonly version?: string;
+}
 
 export interface YuriPlugin {
   readonly manifest: YuriPluginManifest;
@@ -87,11 +105,21 @@ export interface YuriPlugin {
 export interface YuriPluginHostService {
   readonly effect: typeof Effect;
   readonly register: (plugin: YuriPlugin) => Effect.Effect<void, GatewayError>;
+  readonly unregister?: (pluginId: string) => boolean;
   readonly list: () => ReadonlyArray<YuriPluginManifest>;
   readonly tools: () => ReadonlyArray<YuriPluginTool>;
+  readonly localTools?: () => ReadonlyArray<YuriPluginTool>;
   readonly getTool: (pluginId: string, name: string) => YuriPluginTool | undefined;
   readonly setToolsEnabled: (pluginId: string, enabled: boolean) => boolean;
   readonly unregisterTools: (pluginId: string) => boolean;
+  readonly getGuiBundle?: (pluginId: string) => {
+    readonly version: string;
+    readonly code: string;
+    readonly revision: string;
+    readonly options: Readonly<Record<string, unknown>>;
+  } | undefined;
+  readonly setDistributedToolProvider?: (provider: (() => readonly YuriPluginTool[]) | null) => () => void;
+  readonly onChange?: (listener: () => void) => () => void;
   readonly channels: () => ReadonlyArray<ChannelAdapter>;
   /** Mounts the Yuri plugin routes, then every plugin route registered before or after this call. */
   readonly attach: (router: GatewayRouter) => void;
@@ -103,6 +131,12 @@ export class YuriPluginHost extends Context.Service<YuriPluginHost, YuriPluginHo
 
 export interface YuriPluginHostOptions {
   readonly configLocations?: () => ConfigLocations;
+  /** Optional Yuri-private workspace directory so plugin config writes target `yuri.jsonc` instead of native `opencode.jsonc`. */
+  readonly yuriWorkspaceDir?: string;
+  /** Alias for `yuriWorkspaceDir` matching Gateway wiring conventions. */
+  readonly yuriConfigDir?: string;
+  /** Forbid writing to native `opencode.json(c)` files. */
+  readonly isolateNative?: boolean;
   readonly getNpmInfo?: GetNpmInfo;
 }
 
@@ -214,11 +248,41 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
       yield* Effect.addFinalizer(() => Effect.sync(watches.close));
       const pluginTools = new Map<string, { enabled: boolean; tools: Map<string, YuriPluginTool> }>();
       let activeTools: readonly YuriPluginTool[] = [];
+      let distributedToolProvider: (() => readonly YuriPluginTool[]) | null = null;
+      const changeListeners = new Set<() => void>();
+      const notifyHostChanged = () => {
+        for (const listener of changeListeners) {
+          try {
+            listener();
+          } catch {
+            // Isolate listener errors.
+          }
+        }
+      };
       const refreshTools = () => {
         activeTools = [...pluginTools.values()].filter(({ enabled }) => enabled).flatMap(({ tools }) => [...tools.values()]);
       };
+      const combinedTools = (): readonly YuriPluginTool[] => {
+        if (!distributedToolProvider) return activeTools;
+        const remote = distributedToolProvider();
+        if (!remote.length) return activeTools;
+        const seen = new Set(activeTools.map((t) => `${t.pluginId}\0${t.name}`));
+        return [...activeTools, ...remote.filter((t) => !seen.has(`${t.pluginId}\0${t.name}`))];
+      };
       const routers: GatewayRouter[] = [];
-      const store = createPluginConfigStore(options.configLocations ?? defaultConfigLocations);
+      const baseLocations = options.configLocations ?? defaultConfigLocations;
+      const yuriDir = options.yuriWorkspaceDir ?? options.yuriConfigDir;
+      const resolvedLocations = (): ConfigLocations => {
+        const loc = baseLocations();
+        return {
+          ...loc,
+          ...(yuriDir && !loc.yuriWorkspaceDir ? { yuriWorkspaceDir: yuriDir } : {}),
+          ...(options.isolateNative !== undefined && loc.isolateNative === undefined
+            ? { isolateNative: options.isolateNative }
+            : {}),
+        };
+      };
+      const store = createPluginConfigStore(resolvedLocations);
       const getNpmInfo = options.getNpmInfo ?? createNpmInfo();
 
       const mount = (router: GatewayRouter, plugin: YuriPlugin) => {
@@ -258,7 +322,12 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             if (tools.has(tool.name)) {
               return yield* Effect.fail(invalidPlugin('PLUGIN_TOOL_DUPLICATE', `Duplicate tool "${tool.name}" in plugin "${manifest.id}"`));
             }
-            tools.set(tool.name, { ...tool, pluginId: manifest.id, execute: (input, ctx) => tool.execute(input, ctx) });
+            tools.set(tool.name, {
+              ...tool,
+              pluginId: manifest.id,
+              version: tool.distributed?.version ?? manifest.version,
+              execute: (input, ctx) => tool.execute(input, ctx),
+            });
           }
           for (const driver of plugin.runtimeDrivers ?? []) yield* supervisor.registerDriver(driver);
           plugins.set(manifest.id, plugin);
@@ -267,6 +336,7 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             refreshTools();
           }
           for (const router of routers) mount(router, plugin);
+          notifyHostChanged();
         });
 
       const nativeInventoryEntry = (plugin: YuriPlugin) => ({
@@ -596,11 +666,22 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
       return {
         effect: Effect,
         register,
+        unregister: (pluginId) => {
+          const hadPlugin = plugins.delete(pluginId);
+          const hadTools = pluginTools.delete(pluginId);
+          if (hadTools) refreshTools();
+          if (hadPlugin || hadTools) notifyHostChanged();
+          return hadPlugin || hadTools;
+        },
         list: () => [...plugins.values()].map((plugin) => plugin.manifest),
-        tools: () => activeTools,
+        tools: combinedTools,
+        localTools: () => activeTools,
         getTool: (pluginId, name) => {
           const group = pluginTools.get(pluginId);
-          return group?.enabled ? group.tools.get(name) : undefined;
+          const local = group?.enabled ? group.tools.get(name) : undefined;
+          if (local) return local;
+          if (!distributedToolProvider) return undefined;
+          return distributedToolProvider().find((tool) => tool.pluginId === pluginId && tool.name === name);
         },
         setToolsEnabled: (pluginId, enabled) => {
           const group = pluginTools.get(pluginId);
@@ -608,15 +689,39 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           if (group.enabled !== enabled) {
             group.enabled = enabled;
             refreshTools();
+            notifyHostChanged();
           }
           return true;
         },
         unregisterTools: (pluginId) => {
           if (!pluginTools.delete(pluginId)) return false;
           const plugin = plugins.get(pluginId);
-          if (plugin && !plugin.gui && !plugin.routes?.length && !plugin.channels?.length && !plugin.runtimeDrivers?.length) plugins.delete(pluginId);
+          if (plugin && !plugin.routes?.length && !plugin.channels?.length && !plugin.runtimeDrivers?.length) plugins.delete(pluginId);
           refreshTools();
+          notifyHostChanged();
           return true;
+        },
+        getGuiBundle: (pluginId) => {
+          const plugin = plugins.get(pluginId);
+          if (!plugin?.gui) return undefined;
+          return {
+            version: plugin.manifest.version,
+            code: plugin.gui.code,
+            revision: plugin.gui.revision,
+            options: plugin.gui.options ?? {},
+          };
+        },
+        setDistributedToolProvider: (provider) => {
+          distributedToolProvider = provider;
+          return () => {
+            if (distributedToolProvider === provider) distributedToolProvider = null;
+          };
+        },
+        onChange: (listener) => {
+          changeListeners.add(listener);
+          return () => {
+            changeListeners.delete(listener);
+          };
         },
         channels: () => [...plugins.values()].flatMap((plugin) => plugin.channels ?? []),
         attach,

@@ -171,17 +171,31 @@ export function resolveOpenCodeDbSources(env: NodeJS.ProcessEnv = process.env, h
   return [...resolved];
 }
 
-type SchemaKind = 'v1' | 'v2';
+export type OpenCodeSchemaKind = 'v1' | 'v2';
 
-function detectKinds(db: SqliteDb): SchemaKind[] {
+export function detectOpenCodeKinds(db: SqliteDb): OpenCodeSchemaKind[] {
   const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>().map((r) => r.name));
-  const kinds: SchemaKind[] = [];
+  const kinds: OpenCodeSchemaKind[] = [];
   if (names.has('session_message') && names.has('session_v2')) kinds.push('v2');
   if (names.has('message') && names.has('session')) kinds.push('v1');
   return kinds;
 }
 
-function* readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, now: number) {
+export interface OpenCodeLegacyTurn {
+  id: string;
+  rawId: string;
+  sessionId: string;
+  created: number;
+  provider: string;
+  model: string;
+  project: string;
+  agent: string;
+  cost: number;
+  tokens: [number, number, number, number, number];
+  errors: number;
+}
+
+export function* readOpenCodeTurns(db: SqliteDb, kind: OpenCodeSchemaKind, start: number, end: number, now: number): Generator<OpenCodeLegacyTurn> {
   const messages = kind === 'v2' ? 'session_message' : 'message';
   const sessions = kind === 'v2' ? 'session_v2' : 'session';
   const typed = kind === 'v2' && db.prepare('PRAGMA table_info(session_message)').all<{ name: string }>().some((c) => c.name === 'type');
@@ -214,8 +228,10 @@ function* readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, 
     const rawProvider = String(
       (kind === 'v2' ? data.model?.providerID || data.providerID : data.providerID || data.model?.providerID) || '',
     );
+    const rawId = String(row.id);
     yield {
-      id: `${kind}:${String(row.id)}`,
+      id: `${kind}:${rawId}`,
+      rawId,
       sessionId: String(row.session_id || ''),
       created,
       provider: normalizeProviderId(rawProvider, rawModel),
@@ -228,6 +244,10 @@ function* readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, 
     };
   }
 }
+
+type SchemaKind = OpenCodeSchemaKind;
+const detectKinds = detectOpenCodeKinds;
+const readTurns = readOpenCodeTurns;
 
 export interface AnalyticsOptions {
   range?: string;
@@ -256,15 +276,151 @@ function whereClause(filter: Filter) {
   return { where: used.length ? `WHERE ${used.map(([sql]) => sql).join(' AND ')}` : '', params: used.map(([, value]) => value) };
 }
 
+export interface ManagedMessageProbe {
+  sourcePath: string;
+  msgId: string;
+  sessionId: string;
+  providerRequestId?: string;
+}
+
+export interface UsageAnalyticsProvider {
+  readonly ledgerId?: string;
+  getAnalytics(input?: AnalyticsOptions): Promise<{
+    summary: {
+      costUsd: number;
+      totalTokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      cacheHitRate: number;
+      sessions: number;
+      turns: number;
+      errors: number;
+      avgTokensPerTurn: number;
+      avgCostPerSession: number;
+      activeDays: number;
+      currentStreakDays: number;
+      longestStreakDays: number;
+    };
+    previousPeriod: {
+      hourly?: Array<{ sessions: number; costUsd: number; totalTokens: number; turns: number }>;
+      costUsd: number;
+      totalTokens: number;
+      sessions: number;
+      turns: number;
+      costDeltaPct: number | null;
+      tokensDeltaPct: number | null;
+      sessionsDeltaPct: number | null;
+      turnsDeltaPct: number | null;
+    } | null;
+    series: Array<{ key: string; label: string }>;
+    buckets: Array<{
+      ts: number;
+      label: string;
+      totalCostUsd: number;
+      totalTokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      sessions: number;
+      turns: number;
+      breakdown: Record<string, { costUsd: number; tokens: number; turns: number; sessions: number }>;
+    }>;
+    providers: Array<{
+      id: string;
+      label: string;
+      costUsd: number;
+      totalTokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      sessions: number;
+      turns: number;
+      share: number;
+    }>;
+    models: Array<{
+      id: string;
+      label: string;
+      providerId: string;
+      providerLabel: string;
+      costUsd: number;
+      totalTokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      sessions: number;
+      turns: number;
+      share: number;
+    }>;
+    projects: Array<{
+      dir: string;
+      label: string;
+      costUsd: number;
+      totalTokens: number;
+      sessions: number;
+      turns: number;
+      share: number;
+    }>;
+    heatmap: Array<{
+      date: string;
+      ts: number;
+      costUsd: number;
+      totalTokens: number;
+      turns: number;
+      sessions: number;
+      level: number;
+    }>;
+    availableFilters: {
+      providers: Array<{ id: string; label: string }>;
+      models: Array<{ id: string; label: string; providerId: string; providerLabel: string }>;
+      projects: Array<{ dir: string; label: string }>;
+    };
+    meta: {
+      range: string;
+      groupBy: string;
+      bucketGranularity: string;
+      startTs: number;
+      endTs: number;
+      sourcesCount: number;
+      lastSyncedAt: number | null;
+      backfilling: boolean;
+      backfillEarliestTs: number | null;
+      emptyReason: string | null;
+      generatedAt: number;
+      [key: string]: unknown;
+    };
+  }>;
+  isManagedMessage?: (msg: { msgId?: string; sessionId?: string; providerRequestId?: string }) => boolean;
+  isLegacyMigrationComplete?: (dbPaths?: readonly string[]) => boolean;
+}
+
+export interface AnalyticsReadOptions {
+  /** 仅本机授权 owner 设为 true；非 owner / 旧配对必须传 false，强制只返回本机统计、不泄露账户跨机统计 */
+  allowSwarm?: boolean;
+}
+
 export interface UsageAnalyticsStoreOptions {
   cacheDbPath: string;
   resolveSources?: () => string[];
   now?: () => number;
+  swarmUsage?: UsageAnalyticsProvider | null;
+  isManagedMessage?: (msg: ManagedMessageProbe) => boolean;
 }
 
 export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOptions) {
   const now = options.now ?? Date.now;
   const resolveSources = options.resolveSources ?? (() => resolveOpenCodeDbSources());
+  let activeSwarmUsage: UsageAnalyticsProvider | null = options.swarmUsage ?? null;
+  const isManagedMessage = (probe: ManagedMessageProbe, includeSwarm: boolean): boolean =>
+    Boolean(options.isManagedMessage?.(probe) || (includeSwarm && activeSwarmUsage?.isManagedMessage?.(probe)));
   const db = await openSqliteDb(options.cacheDbPath);
   db.exec(SCHEMA);
   let lastSyncAt = 0;
@@ -281,7 +437,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     ).run(source, kind, last, earliest, done, now());
   };
 
-  function ingest(source: string, src: SqliteDb, kinds: SchemaKind[], start: number, end: number, dedupe: boolean) {
+  function ingest(source: string, src: SqliteDb, kinds: SchemaKind[], start: number, end: number, dedupe: boolean, includeSwarmManaged = false) {
     let maxCreated = 0;
     const current = now();
     db.transaction(() => {
@@ -295,6 +451,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
       const session = db.prepare('INSERT OR IGNORE INTO usage_session_hour VALUES (?, ?, ?, ?, ?, ?)');
       for (const kind of kinds) {
         for (const turn of readTurns(src, kind, start, end, current)) {
+          if (isManagedMessage({ sourcePath: source, msgId: turn.rawId, sessionId: turn.sessionId }, includeSwarmManaged)) continue;
           if (dedupe && remember.run(source, turn.id, turn.created).changes === 0) continue;
           const hour = floorHour(turn.created);
           hourly.run(hour, turn.provider, turn.model, turn.project, turn.agent, turn.cost, ...turn.tokens, turn.errors);
@@ -578,7 +735,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     };
   }
 
-  async function getAnalytics(input: AnalyticsOptions = {}) {
+  async function getLocalAnalytics(input: AnalyticsOptions = {}) {
     await syncNow(Boolean(input.refresh));
     const current = now();
     const range = ['today', '24h', '7d', '30d', '90d', 'all'].includes(input.range ?? '') ? input.range! : '7d';
@@ -610,7 +767,17 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     }
     const filter = { ...dimensions, startTs, endTs };
     const totals = summary(filter);
-    let previousPeriod = null;
+    let previousPeriod: {
+      costUsd: number;
+      totalTokens: number;
+      sessions: number;
+      turns: number;
+      costDeltaPct: number | null;
+      tokensDeltaPct: number | null;
+      sessionsDeltaPct: number | null;
+      turnsDeltaPct: number | null;
+      hourly?: Array<{ sessions: number; costUsd: number; totalTokens: number; turns: number }>;
+    } | null = null;
     if (duration !== null) {
       const prev = summary({ ...dimensions, startTs: startTs - duration, endTs: startTs });
       const delta = (a: number, b: number) => (b > 0 ? Number((((a - b) / b) * 100).toFixed(1)) : a > 0 ? null : 0);
@@ -665,14 +832,70 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
           : !sourceCount && !states.length ? 'no_opencode_db'
             : input.provider || input.model || input.project ? 'filtered_empty' : 'no_usage_in_range',
         generatedAt: current,
+      } as Record<string, unknown> & {
+        range: string;
+        groupBy: string;
+        bucketGranularity: string;
+        startTs: number;
+        endTs: number;
+        sourcesCount: number;
+        lastSyncedAt: number | null;
+        backfilling: boolean;
+        backfillEarliestTs: number | null;
+        emptyReason: string | null;
+        generatedAt: number;
       },
     };
+  }
+
+  async function getAnalytics(input: AnalyticsOptions = {}, readOptions: AnalyticsReadOptions = {}) {
+    const provider = readOptions.allowSwarm === false ? null : activeSwarmUsage;
+    if (!provider) {
+      return getLocalAnalytics(input);
+    }
+    const sources = resolveSources();
+    const migrationComplete =
+      sources.length === 0 || (provider.isLegacyMigrationComplete ? provider.isLegacyMigrationComplete(sources) : true);
+    if (!migrationComplete) {
+      const localData = await getLocalAnalytics(input);
+      const hasLocalHistory =
+        localData.summary.turns > 0 || localData.heatmap.some((cell) => cell.totalTokens > 0 || cell.turns > 0);
+      if (hasLocalHistory) {
+        return {
+          ...localData,
+          meta: {
+            ...localData.meta,
+            legacyMigrationPending: true,
+          },
+        };
+      }
+    }
+    const swarmData = await provider.getAnalytics(input);
+    const swarmCheckpoint = (swarmData.meta?.swarm as { checkpoint?: { complete?: boolean } } | undefined)?.checkpoint;
+    if (swarmData.summary.turns === 0 && swarmCheckpoint?.complete === false && sources.length > 0) {
+      const localData = await getLocalAnalytics(input);
+      const hasLocalHistory =
+        localData.summary.turns > 0 || localData.heatmap.some((cell) => cell.totalTokens > 0 || cell.turns > 0);
+      if (hasLocalHistory) {
+        return {
+          ...localData,
+          meta: {
+            ...localData.meta,
+            legacyMigrationPending: true,
+          },
+        };
+      }
+    }
+    return swarmData;
   }
 
   return {
     syncNow,
     runBackfillChunk,
     getAnalytics,
+    setSwarmUsage(provider: UsageAnalyticsProvider | null) {
+      activeSwarmUsage = provider;
+    },
     close() {
       closed = true;
       db.close();

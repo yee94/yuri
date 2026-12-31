@@ -5,8 +5,9 @@ import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
+import type { ProviderTransport } from '../../domains/swarm/provider/index.ts';
 import { createBuiltinEngine, type BuiltinCatalog, type BuiltinHistoryReader, type TurnExecutor } from './builtin-engine.ts';
-import { openCodeSessionHandle, runtimeError } from './shared.ts';
+import { openCodeSessionHandle, runtimeError, type ProviderTransportCapability } from './shared.ts';
 
 export const BUILTIN_INSTANCE_ID = 'opencode:builtin';
 
@@ -40,6 +41,8 @@ export interface BuiltinBootstrapOptions {
   readonly directory: string;
   /** The bootstrap must replace OpenCode's scheduler nodes: Yuri owns the only scheduler. */
   readonly disableOpenCodeNativeAutomations: boolean;
+  /** Optional in-process Y6 ProviderTransport. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 /** `ServerFetch.make`-compatible factory; resources are released with the Effect scope. */
@@ -108,6 +111,7 @@ function bootServer(options: OpenCodeBuiltinDriverOptions): Effect.Effect<Builti
       version: options.version,
       directory: options.directory,
       disableOpenCodeNativeAutomations: options.disableOpenCodeNativeAutomations,
+      ...(options.providerTransport ? { providerTransport: options.providerTransport } : {}),
     });
   });
 }
@@ -174,6 +178,16 @@ export class OpenCodeBuiltinDriver implements AgentRuntimeDriver {
   }
 
   readonly capabilities = () => OPENCODE_BUILTIN_CAPABILITIES;
+
+  readonly providerTransportCapability = (): ProviderTransportCapability =>
+    this.options.providerTransport
+      ? { supported: true, mode: 'in-process', isolated: true }
+      : {
+          supported: false,
+          mode: 'unsupported',
+          isolated: true,
+          reason: 'provider_transport_unconfigured',
+        };
 
   readonly activeTurns = () => Effect.sync(() => this.handler?.activeTurns?.() ?? 0);
 

@@ -1,0 +1,181 @@
+import type { Feature, Network } from './contracts.ts';
+import type { openDevicePolicies } from './permissions.ts';
+import { createReplica } from './replica/index.ts';
+import { createUsage, type SwarmUsageFeature } from './usage/index.ts';
+import { readBody } from '../auth/http.ts';
+import { createCatalog, type CatalogOptions } from './catalog/index.ts';
+import { createConfig } from './config/index.ts';
+import { createProvider, type ProviderService } from './provider/index.ts';
+import { createGatewayAutomation, type GatewayAutomationDeps } from './automation/index.ts';
+import type { YuriPluginHostService } from '../../plugins/plugin-host.ts';
+import path from 'node:path';
+import { createFleet, type SwarmFleet, type SwarmFleetOptions } from './fleet/index.ts';
+import { openSqliteDb } from '../../core/sqlite.ts';
+import { createMonitor } from './monitor/index.ts';
+import type { NetworkService } from './network/index.ts';
+import { createDesktop } from './desktop/index.ts';
+import { createMigration, type MigrationOptions } from './migration/index.ts';
+
+export interface FeatureBindings {
+  accounts?: NetworkService;
+  remoteDesktop?: Parameters<typeof createDesktop>[1];
+  migration?: MigrationOptions;
+  setConfig?: (config: ReturnType<typeof createConfig> | null) => void;
+  catalog?: CatalogOptions;
+  pluginHost?: YuriPluginHostService;
+  automation?: Omit<GatewayAutomationDeps, 'usage'>;
+  setProvider?: (provider: ProviderService | null) => void;
+  setUsage?: (usage: SwarmUsageFeature | null) => void;
+  fleet?: SwarmFleetOptions;
+  setFleet?: (fleet: SwarmFleet | null) => void;
+}
+
+export async function startFeatures(network: Network, dataDir: string, signal: AbortSignal,
+  policies: Awaited<ReturnType<typeof openDevicePolicies>>, bindings: FeatureBindings = {}): Promise<Feature> {
+  const routes = new Map<string, Feature>();
+  const resources: Array<() => void | Promise<void>> = [];
+  async function close() {
+    routes.clear();
+    const failures: unknown[] = [];
+    while (resources.length) {
+      try { await resources.pop()!(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Swarm shutdown failed');
+  }
+  try {
+    const { accounts } = bindings;
+    const migrationGate = bindings.migration?.runtimeGate;
+    if (migrationGate) {
+      policies.setServiceGate(migrationGate);
+      resources.push(() => policies.setServiceGate(undefined));
+    }
+    const replica = await createReplica({ network, dataDir, paused: !!accounts, authorizePeer: (peer, scope) => {
+      if (signal.aborted) return false;
+      if (migrationGate && !migrationGate.isReplicaScopeAllowed(scope)) return false;
+      const allowed = policies.read(peer.deviceId).allowedServices;
+      if (!allowed.includes('folio')) return false;
+      if (scope === 'usage') return allowed.includes('usage');
+      if (scope.startsWith('catalog:')) return allowed.includes('catalog');
+      if (scope === `config:${network.self.accountId}:${network.self.appId}`) return allowed.includes('config');
+      if (scope.startsWith('swarm.knowledge.')) return allowed.includes('knowledge');
+      if (scope === `swarm.automation.schedule.${network.self.networkId}`) return allowed.includes('worker');
+      return false;
+    } });
+    resources.push(() => replica.close());
+    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts });
+    if (monitor && accounts) {
+      resources.push(() => monitor.close());
+      const policy = monitor.getPolicy();
+      await accounts.setRelayTransit(policy.allowRelayTransit);
+      resources.push(replica.onSync(summary => monitor.recordSyncResult(summary)));
+      await replica.setPaused(policy.paused);
+      for (const name of ['sync', 'services', 'traffic']) routes.set(name, monitor);
+    }
+    resources.push(policies.onChange((deviceId, previous, next) => {
+      const scopes = ['folio', 'catalog', 'usage', 'config', 'knowledge', 'worker'];
+      const removed = scopes.some(s => previous.allowedServices.includes(s) && !next.allowedServices.includes(s));
+      const added = scopes.some(s => !previous.allowedServices.includes(s) && next.allowedServices.includes(s));
+      if (removed) replica.invalidatePeerAccess(deviceId);
+      if (added && next.allowedServices.includes('folio')) {
+        // The periodic reconciliation will retry if the peer is currently offline.
+        void replica.onPeerOnline({ deviceId }).catch(() => {});
+      }
+    }));
+    signal.throwIfAborted();
+    const context = { network, dataDir, replica };
+    if (bindings.remoteDesktop) {
+      const desktop = createDesktop(network, bindings.remoteDesktop, {
+        authorizeClipboard: peer => {
+          if (signal.aborted) return false;
+          const allowed = policies.read(peer.deviceId).allowedServices;
+          return allowed.includes('desktop') && allowed.includes('clipboard');
+        },
+      });
+      routes.set('desktop', desktop);
+      resources.push(() => desktop.close());
+      resources.push(policies.onChange((deviceId, previous, next) => {
+        if (previous.allowedServices.includes('desktop') && !next.allowedServices.includes('desktop')) {
+          desktop.disconnectDevice(deviceId);
+        }
+        desktop.setClipboardPermission(deviceId, next.allowedServices.includes('desktop') && next.allowedServices.includes('clipboard'));
+      }));
+    }
+    const catalog = createCatalog(context, bindings.catalog);
+    resources.push(() => catalog.close());
+    await catalog.ready();
+    routes.set('catalog', catalog);
+    signal.throwIfAborted();
+    const usage = await createUsage(context);
+    resources.push(() => usage.close());
+    routes.set('usage', usage);
+    const config = createConfig(context, { configPath: path.join(dataDir, 'yuri.jsonc'), pluginHost: bindings.pluginHost });
+    resources.push(() => config.close());
+    routes.set('config', config);
+    const provider = createProvider(context, { config, usage });
+    resources.push(() => provider.close());
+    routes.set('provider', provider);
+    const automation = createGatewayAutomation(context, { ...bindings.automation, usage });
+    resources.push(() => automation.close());
+    await automation.ready;
+    routes.set('automation', automation);
+    if (accounts) {
+      const migration = createMigration(context, {
+        ...bindings.migration, catalog, config, usage, automation, accounts,
+        listVerifiedDevices: async () => {
+          const status = await accounts.status();
+          signal.throwIfAborted();
+          if (!status.connected || status.reason === 'offline_direct' || status.self?.networkId !== network.self.networkId ||
+            status.self?.accountId !== network.self.accountId) throw new Error('Verified device directory unavailable');
+          return status.devices.filter(device => !device.pending);
+        },
+      });
+      resources.push(() => migration.close());
+      await migration.ready();
+      routes.set('migration', migration);
+    }
+    const db = await openSqliteDb(path.join(dataDir, 'fleet.sqlite'));
+    resources.push(() => db.close());
+    const fleet = createFleet(network, { ...bindings.fleet, db });
+    resources.push(() => fleet.close());
+    signal.throwIfAborted();
+    bindings.setFleet?.(fleet);
+    resources.push(() => bindings.setFleet?.(null));
+    bindings.setProvider?.(provider);
+    resources.push(() => bindings.setProvider?.(null));
+    bindings.setUsage?.(usage);
+    resources.push(() => bindings.setUsage?.(null));
+    bindings.setConfig?.(config);
+    resources.push(() => bindings.setConfig?.(null));
+    return { close, async handle(request, caller) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/yuri/swarm/sync/trigger' && request.method === 'POST') {
+        const { scope } = await readBody(request);
+        if (scope !== undefined && (typeof scope !== 'string' || !scope.trim() || scope.length > 512)) {
+          return Response.json({ code: 'invalid_scope' }, { status: 400 });
+        }
+        if (monitor?.getPolicy().paused) return Response.json({ state: 'paused' }, { status: 409 });
+        const end = monitor?.beginSync(scope);
+        try {
+          const { peersAttempted, peersSucceeded, peersSkippedUnauthorized, pushedOps, pulledOps, results } = await replica.sync(scope);
+          const gaps = results.reduce((count, row) => count + row.gaps.length, 0);
+          caller.signal.throwIfAborted();
+          const hosted = monitor?.getPolicy().hostedEnabled ? await monitor.syncHosted(scope, caller.signal) : undefined;
+          const incomplete = peersSucceeded !== peersAttempted || gaps > 0 || hosted?.ok === false;
+          const state = incomplete ? 'partial' : peersAttempted || hosted?.scopes.length ? 'synced' : 'offline';
+          return Response.json({ state, peersAttempted, peersSucceeded, peersSkippedUnauthorized, pushedOps, pulledOps, gaps,
+            ...(hosted && { hosted: { ok: hosted.ok, code: hosted.code, scopes: hosted.scopes.length } }),
+          }, { headers: { 'cache-control': 'private, no-store' } });
+        } finally {
+          end?.();
+        }
+      }
+      const name = /^\/api\/yuri\/swarm\/([^/]+)/.exec(pathname)?.[1];
+      const feature = name && routes.get(name);
+      if (!feature) return Response.json({ code: 'not_found' }, { status: 404 });
+      return feature.handle(request, caller);
+    } };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

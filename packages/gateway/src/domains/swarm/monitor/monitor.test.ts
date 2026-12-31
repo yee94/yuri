@@ -1,0 +1,1325 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Effect } from 'effect';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Identity, Network, Offer } from '../contracts.ts';
+import { createNetworkService, type NetworkObservationEvent, type NetworkService, type NetworkStatus } from '../network/index.ts';
+import { openDevicePolicies } from '../permissions.ts';
+import { createReplica, type ReplicaInstance } from '../replica/index.ts';
+import { SwarmMonitor, SwarmMonitorLayer, createFolioHostedClient, createMonitor } from './index.ts';
+
+function makeIdentity(deviceId: string, instanceId: string): Identity {
+  return {
+    issuerId: 'issuer-test',
+    accountId: 'acct-test',
+    networkId: 'net-test',
+    appId: 'yuri',
+    deviceId,
+    instanceId,
+  };
+}
+
+function createStubEnv(options?: {
+  self?: Identity;
+  offersByService?: Record<string, Offer[]>;
+  status?: NetworkStatus;
+  initialObservations?: NetworkObservationEvent[];
+  scopes?: Record<string, { entries: Array<[string, readonly (string | null)[]]>; vector: Record<string, number> }>;
+}) {
+  const self = options?.self ?? makeIdentity('dev-local', 'inst-local');
+  const offersByService = options?.offersByService ?? {};
+  const obsListeners = new Set<(event: NetworkObservationEvent) => void>();
+  const obsBuffer: NetworkObservationEvent[] = [...(options?.initialObservations ?? [])];
+  const repListeners = new Set<(scope: string, keys: readonly string[]) => void>();
+  const scopes = options?.scopes ?? {};
+
+  const statusValue: NetworkStatus = options?.status ?? {
+    available: true,
+    connected: true,
+    self,
+    devices: [
+      { deviceId: self.deviceId, name: 'Local Mac', online: true, services: ['catalog', 'folio'] },
+      { deviceId: 'dev-desk', name: 'Studio Desktop', online: true, services: ['provider', 'folio'] },
+    ],
+  };
+
+  const network: Network = {
+    self,
+    list: (service) => offersByService[service] ?? [],
+    publish: () => () => {},
+    request: async () => new Response('ok'),
+  };
+
+  const accounts = {
+    ready: async () => {},
+    status: async () => statusValue,
+    account: {} as NetworkService['account'],
+    getNetwork: () => null,
+    requireNetwork: () => {
+      throw new Error('not implemented');
+    },
+    onIdentityChange: () => () => {},
+    observe: (listener: (event: NetworkObservationEvent) => void) => {
+      obsListeners.add(listener);
+      return () => {
+        obsListeners.delete(listener);
+      };
+    },
+    getObservations: (limit?: number) => (limit === undefined ? [...obsBuffer] : obsBuffer.slice(-limit)),
+    updateAccessPolicy: () => {},
+    setRelayTransit: async () => {},
+    getRelayTransit: () => true,
+    getAccessPolicy: () => ({ agentAccess: 'full' as const }),
+    handleHttp: async () => new Response(null, { status: 404 }),
+    close: async () => {},
+  } satisfies NetworkService;
+
+  const replica = {
+    actorId: `${self.deviceId}:${self.instanceId}`,
+    engineInfo: {
+      contract: 'folio.replication/1' as const,
+      mode: 'custom-adapter' as const,
+      abiMajor: 1,
+      abiMinor: 1,
+      capabilities: 0n,
+      hasDeltaTx: true,
+      hasCheckpointStream: true,
+      hasReplication: true,
+      hasNativeAuth: true,
+      libraryPath: 'test',
+    },
+    closed: false,
+    policyEpoch: 1,
+    get: (scope: string, key: string) => {
+      const found = scopes[scope]?.entries.find(([k]) => k === key);
+      return found ? found[1] : [];
+    },
+    scan: (scope: string, prefix: string) =>
+      (scopes[scope]?.entries ?? []).filter(([k]) => k.startsWith(prefix)),
+    write: async () => {},
+    vector: (scope: string) => ({ ...(scopes[scope]?.vector ?? {}) }),
+    subscribe: (listener: (scope: string, keys: readonly string[]) => void) => {
+      repListeners.add(listener);
+      return () => {
+        repListeners.delete(listener);
+      };
+    },
+    scopes: () => Object.keys(scopes).sort(),
+    covers: () => true,
+    sync: async () => ({
+      peersAttempted: 0,
+      peersSucceeded: 0,
+      peersSkippedUnauthorized: 0,
+      pulledOps: 0,
+      pushedOps: 0,
+      results: [],
+    }),
+    syncWithOffer: async () => {
+      throw new Error('not implemented');
+    },
+    onPeerOnline: async () => {
+      throw new Error('not implemented');
+    },
+    grantPeerAccess: async () => null,
+    catchUp: async () => {
+      throw new Error('not implemented');
+    },
+    revokePeer: () => {},
+    paused: false,
+    setPaused: () => {},
+    onSync: () => () => {},
+    exportCheckpoint: async () => {
+      throw new Error('not implemented');
+    },
+    installCheckpoint: async () => {
+      throw new Error('not implemented');
+    },
+    invalidatePeerAccess: () => {},
+    updateAuthPolicy: () => {},
+    close: async () => {},
+  } satisfies ReplicaInstance;
+
+  return {
+    self,
+    network,
+    accounts,
+    replica,
+    emitObservation(event: NetworkObservationEvent) {
+      obsBuffer.push(event);
+      for (const l of obsListeners) l(event);
+    },
+    emitReplicaChange(scope: string, keys: readonly string[]) {
+      for (const l of repListeners) l(scope, keys);
+    },
+  };
+}
+
+const tempDirs: string[] = [];
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'swarm-monitor-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('swarm monitor — Slice 1: services & routing', () => {
+  it('returns real offers with deviceName, observed transport/latency/health, and no fake data', async () => {
+    const dataDir = await makeTempDir();
+    let clock = 1_700_000_000_000;
+    const env = createStubEnv({
+      offersByService: {
+        catalog: [
+          {
+            id: 'offer-local-cat',
+            service: 'catalog',
+            instanceId: 'inst-local',
+            deviceId: 'dev-local',
+            revision: 'rev-1',
+            expiresAt: clock + 60_000,
+            metadata: {},
+          },
+        ],
+        provider: [
+          {
+            id: 'offer-desk-prov',
+            service: 'provider',
+            instanceId: 'inst-desk',
+            deviceId: 'dev-desk',
+            revision: 'rev-5',
+            expiresAt: clock + 60_000,
+            metadata: {},
+          },
+        ],
+        folio: [
+          {
+            id: 'offer-expired-folio',
+            service: 'folio',
+            instanceId: 'inst-old',
+            deviceId: 'dev-old',
+            revision: 'rev-0',
+            expiresAt: clock - 1_000,
+            metadata: {},
+          },
+        ],
+      },
+      initialObservations: [
+        {
+          streamId: 'stream-1',
+          kind: 'ready',
+          timestamp: clock - 500,
+          service: 'provider',
+          peerAlias: 'dev-desk',
+          pathKind: 'direct_tcp',
+          handshakeMs: 12,
+        },
+      ],
+    });
+
+    const monitor = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
+      { now: () => clock },
+    );
+
+    try {
+      const caller = { principal: env.self, signal: new AbortController().signal };
+      const res = await monitor.handle(new Request('http://local/api/yuri/swarm/services'), caller);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toContain('no-store');
+      const body = (await res.json()) as { services: Array<Record<string, unknown>> };
+
+      expect(body.services).toEqual([
+        {
+          service: 'catalog',
+          instanceId: 'inst-local',
+          deviceId: 'dev-local',
+          deviceName: 'Local Mac',
+          revision: 'rev-1',
+          health: 'healthy',
+          transport: 'local',
+          expiresAt: clock + 60_000,
+        },
+        {
+          service: 'folio',
+          instanceId: 'inst-old',
+          deviceId: 'dev-old',
+          revision: 'rev-0',
+          health: 'unavailable',
+          transport: 'unknown',
+          expiresAt: clock - 1_000,
+        },
+        {
+          service: 'provider',
+          instanceId: 'inst-desk',
+          deviceId: 'dev-desk',
+          deviceName: 'Studio Desktop',
+          revision: 'rev-5',
+          health: 'healthy',
+          transport: 'direct',
+          latencyMs: 12,
+          expiresAt: clock + 60_000,
+        },
+      ]);
+
+      // Degraded observation immediately reflects on remote offer health
+      clock += 100;
+      env.emitObservation({
+        streamId: 'stream-2',
+        kind: 'degraded',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'relay',
+        reason: 'packet_loss',
+      });
+
+      const res2 = await monitor.handle(new Request('http://local/api/yuri/swarm/services'), caller);
+      const body2 = (await res2.json()) as { services: Array<Record<string, unknown>> };
+      const deskProvider = body2.services.find((s) => s.service === 'provider' && s.deviceId === 'dev-desk');
+      expect(deskProvider).toMatchObject({
+        health: 'degraded',
+        transport: 'relay',
+      });
+
+      // Unknown route and invalid method return explicit 404 / 405
+      const notFound = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/trigger', { method: 'POST' }), caller);
+      expect(notFound.status).toBe(404);
+      const wrongMethod = await monitor.handle(new Request('http://local/api/yuri/swarm/services', { method: 'POST' }), caller);
+      expect(wrongMethod.status).toBe(405);
+    } finally {
+      await monitor.close();
+    }
+  });
+});
+
+describe('swarm monitor — Slice 2: traffic aggregation & redaction', () => {
+  it('returns empty traffic snapshot with zero summary when no streams observed', async () => {
+    const dataDir = await makeTempDir();
+    const env = createStubEnv();
+    const monitor = await createMonitor({
+      network: env.network,
+      replica: env.replica,
+      dataDir,
+      accounts: env.accounts,
+    });
+    try {
+      const caller = { principal: env.self, signal: new AbortController().signal };
+      const res = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic'), caller);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toContain('no-store');
+      expect(await res.json()).toEqual({
+        summary: { activeStreams: 0, bytesSent: 0, bytesReceived: 0, retransmits: 0 },
+        entries: [],
+      });
+    } finally {
+      await monitor.close();
+    }
+  });
+
+  it('aggregates YN stream lifecycle, folds dial into ready stream, retains failed dials, and redacts sensitive fields', async () => {
+    const dataDir = await makeTempDir();
+    let clock = 1_700_000_000_000;
+    const env = createStubEnv();
+    const monitor = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
+      { now: () => clock, maxTrafficEntries: 50 },
+    );
+
+    try {
+      // 1) Successful dial -> ready -> route_changed -> closed
+      env.emitObservation({
+        streamId: 'dial:inst-desk:offer-1',
+        kind: 'selected',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+      });
+      clock += 14;
+      env.emitObservation({
+        streamId: 'stream-10',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        handshakeMs: 14,
+      });
+      clock += 50;
+      env.emitObservation({
+        streamId: 'stream-10',
+        kind: 'route_changed',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        previousPathKind: 'direct_tcp',
+        pathKind: 'relay',
+        reason: 'direct_lost',
+      });
+      clock += 150;
+      env.emitObservation({
+        streamId: 'stream-10',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'relay',
+        reason: 'ok',
+        businessBytesSent: 1024,
+        businessBytesReceived: 2048,
+        wireBytesSent: 1200,
+        wireBytesReceived: 2300,
+        retransmits: 1,
+      });
+
+      // 2) Failed dial should remain visible as a failed attempt
+      clock += 10;
+      env.emitObservation({
+        streamId: 'dial:inst-fail:offer-2',
+        kind: 'selected',
+        timestamp: clock,
+        service: 'catalog',
+        peerAlias: 'dev-offline',
+        pathKind: 'direct_tcp',
+      });
+      clock += 20;
+      env.emitObservation({
+        streamId: 'dial:inst-fail:offer-2',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'catalog',
+        peerAlias: 'dev-offline',
+        pathKind: 'direct_tcp',
+        reason: 'transportFailedBeforeDispatch',
+      });
+
+      // 3) Currently active stream
+      clock += 10;
+      env.emitObservation({
+        streamId: 'stream-11',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'session',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_udp',
+        handshakeMs: 6,
+      });
+
+      // 4) Internal control watch/lease events must not inflate activeStreams
+      env.emitObservation({
+        streamId: 'watch:catalog',
+        kind: 'stale',
+        timestamp: clock + 5,
+        service: 'catalog',
+        reason: 'cursor_expired',
+      });
+
+      // 5) Explicit business record with sensitive fields that must be stripped/redacted
+      monitor.recordTraffic({
+        callId: 'call-prov-9',
+        operation: 'provider.open',
+        sourceDevice: 'dev-local',
+        targetDevice: 'dev-desk',
+        transport: 'direct',
+        status: 'completed',
+        reason: 'fallback after https://secret.example.com/v1/chat Bearer sk-supersecret123 /Users/alice/private.key',
+        bytesSent: 512,
+        bytesReceived: 1024,
+        durationMs: 90,
+        startedAt: clock + 20,
+        detail: {
+          modelTier: 'fast',
+          apiKey: 'sk-should-be-dropped',
+          prompt: 'secret prompt text',
+          token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig',
+          note: 'see /Users/alice/repo/secret.ts',
+        },
+      });
+
+      const caller = { principal: env.self, signal: new AbortController().signal };
+      const res = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic'), caller);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        summary: { activeStreams: number; bytesSent: number; bytesReceived: number; retransmits: number };
+        entries: Array<Record<string, unknown>>;
+      };
+
+      expect(body.summary).toEqual({
+        activeStreams: 1,
+        bytesSent: 1024 + 512,
+        bytesReceived: 2048 + 1024,
+        retransmits: 1,
+      });
+
+      // dial:inst-desk:offer-1 was folded into stream-10, not duplicated
+      expect(body.entries.some((e) => e.callId === 'dial:inst-desk:offer-1')).toBe(false);
+
+      const stream10 = body.entries.find((e) => e.callId === 'stream-10');
+      expect(stream10).toMatchObject({
+        callId: 'stream-10',
+        operation: 'provider.stream',
+        sourceDevice: 'Local Mac',
+        targetDevice: 'Studio Desktop',
+        transport: 'relay',
+        status: 'completed',
+        bytesSent: 1024,
+        bytesReceived: 2048,
+        retransmits: 1,
+        firstByteMs: 14,
+        durationMs: 214,
+        detail: {
+          service: 'provider',
+          previousTransport: 'direct',
+          wireBytesSent: 1200,
+          wireBytesReceived: 2300,
+        },
+      });
+
+      const failedDial = body.entries.find((e) => e.callId === 'dial:inst-fail:offer-2');
+      expect(failedDial).toMatchObject({
+        status: 'failed',
+        reason: 'transportFailedBeforeDispatch',
+      });
+
+      const active = body.entries.find((e) => e.callId === 'stream-11');
+      expect(active).toMatchObject({
+        status: 'active',
+        transport: 'udp',
+        firstByteMs: 6,
+      });
+
+      const biz = body.entries.find((e) => e.callId === 'call-prov-9');
+      expect(biz).toBeDefined();
+      const serialized = JSON.stringify(biz);
+      expect(serialized).not.toContain('secret.example.com');
+      expect(serialized).not.toContain('sk-supersecret123');
+      expect(serialized).not.toContain('sk-should-be-dropped');
+      expect(serialized).not.toContain('secret prompt text');
+      expect(serialized).not.toContain('/Users/alice');
+      expect(serialized).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+      expect((biz!.detail as Record<string, unknown>).modelTier).toBe('fast');
+
+      // Query limit works
+      const limitedRes = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic?limit=2'), caller);
+      const limitedBody = (await limitedRes.json()) as { entries: unknown[] };
+      expect(limitedBody.entries.length).toBe(2);
+    } finally {
+      await monitor.close();
+    }
+  });
+});
+
+describe('swarm monitor — Slice 3: sync status, policy persistence, confirmation gate & rollback', () => {
+  it('computes real sync status from replica scopes, vectors, byte estimates, active syncs, gaps and offline peers', async () => {
+    const dataDir = await makeTempDir();
+    let clock = 1_700_000_100_000;
+    const catValue = JSON.stringify({ title: 'Order Service' });
+    const cfgValue = JSON.stringify({ version: 1 });
+    const env = createStubEnv({
+      status: {
+        available: true,
+        connected: true,
+        self: makeIdentity('dev-local', 'inst-local'),
+        devices: [
+          { deviceId: 'dev-local', name: 'Local Mac', online: true, services: ['folio', 'catalog'] },
+          { deviceId: 'dev-desk', name: 'Studio Desktop', online: true, services: ['folio'] },
+          { deviceId: 'dev-laptop', name: 'Travel Laptop', online: false, services: ['folio'] },
+        ],
+      },
+      offersByService: {
+        folio: [
+          {
+            id: 'folio-desk',
+            service: 'folio',
+            instanceId: 'inst-desk',
+            deviceId: 'dev-desk',
+            revision: 'r1',
+            expiresAt: clock + 60_000,
+            metadata: { contract: 'folio.replication/1' },
+          },
+        ],
+      },
+      scopes: {
+        catalog: {
+          entries: [['project/1', [catValue]]],
+          vector: { 'dev-local:inst-local': 3, 'dev-desk:inst-desk': 2 },
+        },
+        'config:acct-test:yuri': {
+          entries: [['doc', [cfgValue]]],
+          vector: { 'dev-local:inst-local': 1 },
+        },
+        'transcript:sid-1': {
+          entries: [['turn/1', ['large transcript body should not be hosted']]],
+          vector: { 'dev-local:inst-local': 1 },
+        },
+      },
+    });
+
+    const monitor = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
+      { now: () => clock },
+    );
+
+    try {
+      const caller = { principal: env.self, signal: new AbortController().signal };
+      const res1 = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get('cache-control')).toContain('no-store');
+      const status1 = (await res1.json()) as Record<string, unknown>;
+
+      const expectedBytes =
+        Buffer.byteLength('project/1', 'utf8') +
+        Buffer.byteLength(catValue, 'utf8') +
+        Buffer.byteLength('doc', 'utf8') +
+        Buffer.byteLength(cfgValue, 'utf8');
+
+      expect(status1).toMatchObject({
+        state: 'idle',
+        paused: false,
+        allowRelayTransit: true,
+        hosted: {
+          enabled: false,
+          confirmed: false,
+          hostedScopes: ['catalog', 'config:acct-test:yuri'],
+          estimatedBytes: expectedBytes,
+        },
+        missingSources: ['Travel Laptop'],
+      });
+      expect(status1.lastSyncedAt).toBeUndefined();
+
+      // Active sync marks overall and target scope as syncing
+      const endSync = monitor.beginSync('catalog');
+      const syncingRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      const syncingBody = (await syncingRes.json()) as {
+        state: string;
+        scopes: Array<{ scope: string; state: string }>;
+      };
+      expect(syncingBody.state).toBe('syncing');
+      expect(syncingBody.scopes.find((s) => s.scope === 'catalog')?.state).toBe('syncing');
+      endSync();
+
+      // Recording a successful sync updates lastSyncedAt, scope state, and appends a sanitized folio.sync traffic entry
+      clock += 500;
+      monitor.recordSyncResult(
+        {
+          peersAttempted: 1,
+          peersSucceeded: 1,
+          peersSkippedUnauthorized: 0,
+          pulledOps: 2,
+          pushedOps: 1,
+          results: [
+            {
+              peerInstanceId: 'inst-desk',
+              peerDeviceId: 'dev-desk',
+              ok: true,
+              pulledOps: 2,
+              pushedOps: 1,
+              scopesSynced: ['catalog'],
+              gaps: [],
+            },
+          ],
+        },
+        { scope: 'catalog', startedAt: clock - 120, finishedAt: clock, trigger: 'manual' },
+      );
+
+      const syncedRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      const syncedBody = (await syncedRes.json()) as {
+        lastSyncedAt?: number;
+        scopes: Array<{ scope: string; state: string; appliedEntries?: number; totalEntries?: number; lastSyncedAt?: number }>;
+      };
+      expect(syncedBody.lastSyncedAt).toBe(clock);
+      expect(syncedBody.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+        scope: 'catalog',
+        state: 'synced',
+        appliedEntries: 5,
+        totalEntries: 5,
+        lastSyncedAt: clock,
+      });
+
+      const trafficRes = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic'), caller);
+      const trafficBody = (await trafficRes.json()) as { entries: Array<{ operation: string; status: string }> };
+      expect(trafficBody.entries.some((e) => e.operation === 'folio.sync' && e.status === 'completed')).toBe(true);
+
+      // Local write via replica.subscribe marks scope pending with real remainingBytes
+      env.emitReplicaChange('catalog', ['project/1']);
+      const pendingRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      const pendingBody = (await pendingRes.json()) as {
+        scopes: Array<{ scope: string; state: string; remainingBytes?: number }>;
+      };
+      expect(pendingBody.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+        state: 'pending',
+        remainingBytes: Buffer.byteLength('project/1', 'utf8') + Buffer.byteLength(catValue, 'utf8'),
+      });
+
+      // Recording a gap marks scope stale and exposes missing entry count
+      clock += 300;
+      monitor.recordSyncResult(
+        {
+          peersAttempted: 1,
+          peersSucceeded: 1,
+          peersSkippedUnauthorized: 0,
+          pulledOps: 0,
+          pushedOps: 0,
+          results: [
+            {
+              peerInstanceId: 'inst-desk',
+              peerDeviceId: 'dev-desk',
+              ok: true,
+              pulledOps: 0,
+              pushedOps: 0,
+              scopesSynced: [],
+              gaps: [{ scope: 'catalog', missing: [{ actor: 'dev-laptop:inst-lap', fromInclusive: 1, throughInclusive: 4 }] }],
+            },
+          ],
+        },
+        { scope: 'catalog', finishedAt: clock, trigger: 'manual' },
+      );
+      const gapRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      const gapBody = (await gapRes.json()) as {
+        scopes: Array<{ scope: string; state: string; appliedEntries?: number; totalEntries?: number; reason?: string }>;
+      };
+      expect(gapBody.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+        state: 'stale',
+        appliedEntries: 5,
+        totalEntries: 9,
+      });
+    } finally {
+      await monitor.close();
+    }
+  });
+
+  it('enforces hosted confirmation gate, separates allowRelayTransit/paused, persists across restarts, and rolls back failed hooks', async () => {
+    const dataDir = await makeTempDir();
+    const clock = 1_700_000_200_000;
+    const env = createStubEnv({
+      scopes: {
+        catalog: { entries: [['k1', ['v1']]], vector: { 'dev-local:inst-local': 1 } },
+      },
+    });
+    const relayChanges: boolean[] = [];
+    const pauseChanges: boolean[] = [];
+    const policyEvents: Array<{ allowRelayTransit: boolean; paused: boolean }> = [];
+    let failPauseHook = false;
+
+    const monitor = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
+      {
+        now: () => clock,
+        onRelayTransitChange: (allowed) => {
+          relayChanges.push(allowed);
+        },
+        onPauseChange: (paused) => {
+          if (failPauseHook) throw new Error('pause_hook_failed');
+          pauseChanges.push(paused);
+        },
+      },
+    );
+    const unsubPolicy = monitor.onPolicyChange((p) => {
+      policyEvents.push({ allowRelayTransit: p.allowRelayTransit, paused: p.paused });
+    });
+
+    const caller = { principal: env.self, signal: new AbortController().signal };
+    const putPolicy = (body: unknown) =>
+      monitor.handle(
+        new Request('http://local/api/yuri/swarm/sync/policy', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        caller,
+      );
+
+    try {
+      // Non-JSON content type rejected with 415
+      const nonJson = await monitor.handle(
+        new Request('http://local/api/yuri/swarm/sync/policy', {
+          method: 'PUT',
+          headers: { 'content-type': 'text/plain' },
+          body: '{"paused":true}',
+        }),
+        caller,
+      );
+      expect(nonJson.status).toBe(415);
+
+      // Invalid payload rejected
+      expect((await putPolicy({ paused: 'yes' })).status).toBe(400);
+
+      // First-time hosted enable without hostedConfirmed MUST return 409 with scope & byte summary
+      const unconfirmed = await putPolicy({ hostedEnabled: true });
+      expect(unconfirmed.status).toBe(409);
+      expect(await unconfirmed.json()).toMatchObject({
+        code: 'hosted_confirmation_required',
+        hostedScopes: ['catalog'],
+        estimatedBytes: 4,
+      });
+      expect(monitor.getPolicy().hostedEnabled).toBe(false);
+
+      // Confirmed hosted enable without configured F6 backend MUST fail honestly with 503
+      const noHosted = await putPolicy({ hostedEnabled: true, hostedConfirmed: true });
+      expect(noHosted.status).toBe(503);
+      expect(await noHosted.json()).toMatchObject({ code: 'hosted_unavailable' });
+      expect(monitor.getPolicy().hostedEnabled).toBe(false);
+      expect(monitor.getPolicy().hostedConfirmed).toBe(false);
+
+      // allowRelayTransit and paused toggle independently and notify hooks
+      const res1 = await putPolicy({ allowRelayTransit: false, paused: true });
+      expect(res1.status).toBe(200);
+      expect(relayChanges).toEqual([false]);
+      expect(pauseChanges).toEqual([true]);
+      expect(policyEvents).toEqual([{ allowRelayTransit: false, paused: true }]);
+
+      const syncStatus = (await (await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller)).json()) as Record<string, unknown>;
+      expect(syncStatus).toMatchObject({ state: 'paused', paused: true, allowRelayTransit: false });
+
+      // Atomic rollback when a hook fails on a compound update
+      failPauseHook = true;
+      const failedUpdate = await putPolicy({ allowRelayTransit: true, paused: false });
+      expect(failedUpdate.status).toBe(503);
+      // Relay hook was called with true, then rolled back to false!
+      expect(relayChanges).toEqual([false, true, false]);
+      expect(monitor.getPolicy()).toMatchObject({ allowRelayTransit: false, paused: true });
+    } finally {
+      unsubPolicy();
+      await monitor.close();
+    }
+
+    // Reopen from same dataDir -> persisted policy must survive restart
+    const reopened = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
+      { now: () => clock },
+    );
+    try {
+      expect(reopened.getPolicy()).toMatchObject({
+        hostedEnabled: false,
+        hostedConfirmed: false,
+        allowRelayTransit: false,
+        paused: true,
+      });
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it('reports unavailable/offline honestly when replica closes or account status fails', async () => {
+    const dataDir = await makeTempDir();
+    const env = createStubEnv({
+      offersByService: {
+        catalog: [
+          {
+            id: 'offer-local-cat',
+            service: 'catalog',
+            instanceId: 'inst-local',
+            deviceId: 'dev-local',
+            revision: 'rev-1',
+            expiresAt: Date.now() + 60_000,
+            metadata: {},
+          },
+        ],
+      },
+    });
+    const failingAccounts: NetworkService = {
+      ...env.accounts,
+      status: async () => {
+        throw new Error('status_ipc_failed');
+      },
+    };
+    const closedReplica: ReplicaInstance = {
+      ...env.replica,
+      closed: false,
+    };
+
+    const monitor = await createMonitor(
+      { network: env.network, replica: closedReplica, dataDir, accounts: failingAccounts },
+      { hosted: null },
+    );
+    const caller = { principal: env.self, signal: new AbortController().signal };
+    try {
+      // /services still returns real offers from network.list even if accounts.status throws
+      const svcRes = await monitor.handle(new Request('http://local/api/yuri/swarm/services'), caller);
+      expect(svcRes.status).toBe(200);
+      const svcBody = (await svcRes.json()) as { services: Array<{ service: string }> };
+      expect(svcBody.services.map((s) => s.service)).toEqual(['catalog']);
+
+      // /sync/status does not masquerade status failure as idle when no folio peers exist
+      const syncRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      expect(syncRes.status).toBe(200);
+      expect(await syncRes.json()).toMatchObject({ state: 'offline' });
+
+      // Closed replica reports unavailable
+      (closedReplica as { closed: boolean }).closed = true;
+      const unavailableRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+      expect(await unavailableRes.json()).toMatchObject({ state: 'unavailable' });
+    } finally {
+      await monitor.close();
+    }
+  });
+});
+
+const FOLIO_SERVER_BIN = process.env.YURI_FOLIO_SERVER_BIN ?? '';
+
+async function startRealFolioServer(workDir: string): Promise<{
+  url: string;
+  adminUrl: string;
+  adminToken: string;
+  stop: () => Promise<void>;
+}> {
+  const folioDir = path.join(workDir, 'folio-data');
+  const adminToken = crypto.randomBytes(24).toString('hex');
+  const adminTokenFile = path.join(workDir, 'admin.token');
+  await writeFile(adminTokenFile, `${adminToken}\n`, { mode: 0o600 });
+
+  const child: ChildProcessWithoutNullStreams = spawn(FOLIO_SERVER_BIN, [], {
+    env: {
+      PATH: process.env.PATH,
+      FOLIO_DIR: folioDir,
+      FOLIO_HOST: '127.0.0.1',
+      FOLIO_PORT: '0',
+      FOLIO_ADMIN_HOST: '127.0.0.1',
+      FOLIO_ADMIN_PORT: '0',
+      FOLIO_ADMIN_TOKEN_FILE: adminTokenFile,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const startup = await new Promise<{ url: string; adminUrl: string }>((resolve, reject) => {
+    let buf = '';
+    let errBuf = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`folio-server startup timed out: ${errBuf}`));
+    }, 10_000);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      const idx = buf.indexOf('\n');
+      if (idx >= 0) {
+        const line = buf.slice(0, idx).trim();
+        try {
+          const parsed = JSON.parse(line) as { url?: string; adminUrl?: string };
+          if (parsed.url && parsed.adminUrl) {
+            clearTimeout(timer);
+            resolve({ url: parsed.url, adminUrl: parsed.adminUrl });
+          }
+        } catch {
+          // Wait for JSON startup line
+        }
+      }
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      errBuf += chunk.toString('utf8');
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`folio-server exited early with code ${code}: ${errBuf}`));
+    });
+  });
+
+  return {
+    url: startup.url,
+    adminUrl: startup.adminUrl,
+    adminToken,
+    async stop() {
+      if (child.exitCode === null) {
+        child.kill('SIGTERM');
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(() => {
+            child.kill('SIGKILL');
+            resolve();
+          }, 3000);
+          child.once('exit', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      }
+    },
+  };
+}
+
+describe('swarm monitor — Slice 4: real F6 Folio Server v2 hosted integration', () => {
+  it.skipIf(!existsSync(FOLIO_SERVER_BIN))(
+    'enables, queries, downgrades with verified recovery source, and rejects revoked device grants against real folio-server v2',
+    async () => {
+      const workDir = await makeTempDir();
+      const server = await startRealFolioServer(workDir);
+      try {
+        const space = 'yuri_swarm_f6_test';
+        const adminHeaders = {
+          authorization: `Bearer ${server.adminToken}`,
+          'content-type': 'application/json',
+          'x-folio-protocol-version': '2',
+        };
+
+        // 1. Provision v2 space starting in peer mode
+        const createSpaceRes = await fetch(`${server.adminUrl}/v2/spaces`, {
+          method: 'POST',
+          headers: { ...adminHeaders, 'idempotency-key': 'create-space-1' },
+          body: JSON.stringify({ space, mode: 'peer', maxBytes: 1_048_576 }),
+        });
+        expect(createSpaceRes.status).toBe(201);
+
+        // 2. Issue per-device v2 grant
+        const grantRes = await fetch(`${server.adminUrl}/v2/spaces/${space}/grants`, {
+          method: 'POST',
+          headers: { ...adminHeaders, 'idempotency-key': 'grant-dev-1' },
+          body: JSON.stringify({
+            deviceId: 'dev-local',
+            actor: 'dev-local:inst-local',
+            operations: ['read', 'write', 'checkpoint'],
+            scopes: ['*'],
+          }),
+        });
+        expect(grantRes.status).toBe(201);
+        const grant = (await grantRes.json()) as { grantId: string; token: string };
+        expect(grant.token).toBeTruthy();
+
+        const hostedClient = createFolioHostedClient({
+          baseUrl: server.url,
+          adminBaseUrl: server.adminUrl,
+          space,
+          deviceToken: grant.token,
+          adminToken: server.adminToken,
+          encryptionKey: crypto.randomBytes(32),
+        });
+
+        const env = createStubEnv({
+          scopes: {
+            catalog: { entries: [['p/1', ['hello']]], vector: { 'dev-local:inst-local': 1 } },
+          },
+        });
+        const monitorDir = path.join(workDir, 'monitor');
+        const monitor = await createMonitor(
+          { network: env.network, replica: env.replica, dataDir: monitorDir, accounts: env.accounts },
+          { hosted: hostedClient },
+        );
+
+        const caller = { principal: env.self, signal: new AbortController().signal };
+        const putPolicy = (body: unknown) =>
+          monitor.handle(
+            new Request('http://local/api/yuri/swarm/sync/policy', {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+            }),
+            caller,
+          );
+
+        try {
+          // Unconfirmed enable still blocked by 409
+          expect((await putPolicy({ hostedEnabled: true })).status).toBe(409);
+
+          // Confirmed enable transitions real F6 space from peer -> hosted
+          const enableRes = await putPolicy({ hostedEnabled: true, hostedConfirmed: true });
+          expect(enableRes.status).toBe(200);
+          expect(monitor.getPolicy()).toMatchObject({ hostedEnabled: true, hostedConfirmed: true });
+
+          // Upload a real immutable ciphertext block to F6 to verify live usedBytes reflection
+          const cipherBytes = Buffer.from('encrypted-small-data-block-payload');
+          const blockId = crypto.createHash('sha256').update(cipherBytes).digest('hex');
+          const statusNow = await monitor.getHostedStatus();
+          expect(statusNow).toMatchObject({ reachable: true, mode: 'hosted', v2Enabled: true });
+
+          const putBlockRes = await fetch(`${server.url}/v2/spaces/${space}/blocks/${blockId}`, {
+            method: 'PUT',
+            headers: {
+              authorization: `Bearer ${grant.token}`,
+              'x-folio-kind': 'journal',
+              'x-folio-policy-epoch': String(statusNow!.policyEpoch ?? 1),
+            },
+            body: cipherBytes,
+          });
+          expect(putBlockRes.status).toBe(201);
+
+          // GET /sync/status reflects real hosted state and never leaks token or baseUrl
+          const syncRes = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller);
+          expect(syncRes.status).toBe(200);
+          const syncText = await syncRes.text();
+          expect(syncText).not.toContain(grant.token);
+          expect(syncText).not.toContain(server.adminToken);
+          expect(syncText).not.toContain(server.url);
+          const syncJson = JSON.parse(syncText) as { hosted: { enabled: boolean; confirmed: boolean; estimatedBytes: number } };
+          expect(syncJson.hosted.enabled).toBe(true);
+          expect(syncJson.hosted.confirmed).toBe(true);
+          expect(syncJson.hosted.estimatedBytes).toBeGreaterThanOrEqual(cipherBytes.byteLength);
+
+          // Disabling hosted transitions real F6 space hosted -> peer with verified local recovery source
+          const disableRes = await putPolicy({ hostedEnabled: false });
+          expect(disableRes.status).toBe(200);
+          expect(monitor.getPolicy().hostedEnabled).toBe(false);
+          const afterDisable = await monitor.getHostedStatus();
+          expect(afterDisable).toMatchObject({ reachable: true, mode: 'peer' });
+
+          // Revoking the device grant causes future enable to fail honestly without flipping local policy
+          const revokeRes = await fetch(`${server.adminUrl}/v2/spaces/${space}/grants/${grant.grantId}`, {
+            method: 'DELETE',
+            headers: adminHeaders,
+          });
+          expect(revokeRes.status).toBe(200);
+
+          const afterRevokeEnable = await putPolicy({ hostedEnabled: true });
+          expect(afterRevokeEnable.status).toBeGreaterThanOrEqual(400);
+          expect(monitor.getPolicy().hostedEnabled).toBe(false);
+        } finally {
+          await monitor.close();
+        }
+      } finally {
+        await server.stop();
+      }
+    },
+    20_000,
+  );
+});
+
+const FOLIO_LIB_PATH = process.env.YURI_FOLIO_LIB_PATH ?? '';
+const TANDEM_SDK_PATH = process.env.YURI_TANDEM_SDK_PATH ?? '';
+const TANDEM_LIB_PATH = process.env.YURI_TANDEM_NATIVE_LIB ?? process.env.TANDEM_SDK_LIB_PATH ?? '';
+const HAS_REAL_STACK =
+  existsSync(FOLIO_LIB_PATH) && existsSync(TANDEM_SDK_PATH) && existsSync(TANDEM_LIB_PATH);
+
+describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration', () => {
+  it('manages monitor lifecycle via Effect v4 SwarmMonitorLayer', async () => {
+    const dataDir = await makeTempDir();
+    const env = createStubEnv();
+    let capturedFeature: { handle: (req: Request, caller: { principal: Identity; signal: AbortSignal }) => Promise<Response> } | null = null;
+
+    const status = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const monitor = yield* SwarmMonitor;
+          capturedFeature = monitor;
+          const res = yield* Effect.promise(() =>
+            monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), {
+              principal: env.self,
+              signal: new AbortController().signal,
+            }),
+          );
+          return res.status;
+        }).pipe(
+          Effect.provide(
+            SwarmMonitorLayer({
+              network: env.network,
+              replica: env.replica,
+              dataDir,
+              accounts: env.accounts,
+            }),
+          ),
+        ),
+      ),
+    );
+
+    expect(status).toBe(200);
+    // After Effect Scope closes, monitor is cleanly closed
+    const afterClose = await capturedFeature!.handle(new Request('http://local/api/yuri/swarm/services'), {
+      principal: env.self,
+      signal: new AbortController().signal,
+    });
+    expect(afterClose.status).toBe(503);
+  });
+
+  it.skipIf(!HAS_REAL_STACK)(
+    'integrates with real Tandem NetworkService (YN), real permissions wrapper, and real Folio libfolio Replica (YR)',
+    async () => {
+      const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(TANDEM_SDK_PATH).href)) as {
+        TandemDirectoryServer: {
+          start(opts: { host: string; port: number; nativeLibPath: string }): Promise<{
+            directoryUrl: string;
+            relayUrl: string;
+            issuerId: string;
+            close(): Promise<void>;
+          }>;
+        };
+      };
+
+      const directoryServer = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: TANDEM_LIB_PATH });
+      const dirA = await makeTempDir();
+      const dirB = await makeTempDir();
+
+      const svcA = createNetworkService({
+        dataDir: path.join(dirA, 'net'),
+        appId: 'yuri',
+        deviceName: 'Monitor-Node-A',
+        sdkModulePath: TANDEM_SDK_PATH,
+        nativeLibraryPath: TANDEM_LIB_PATH,
+        profile: {
+          directoryUrl: directoryServer.directoryUrl,
+          relayUrl: directoryServer.relayUrl,
+          issuerId: directoryServer.issuerId,
+          enableDirectListen: true,
+        },
+        policy: { preloadServices: ['folio'] },
+      });
+
+      const svcB = createNetworkService({
+        dataDir: path.join(dirB, 'net'),
+        appId: 'yuri',
+        deviceName: 'Monitor-Node-B',
+        sdkModulePath: TANDEM_SDK_PATH,
+        nativeLibraryPath: TANDEM_LIB_PATH,
+        profile: {
+          directoryUrl: directoryServer.directoryUrl,
+          relayUrl: directoryServer.relayUrl,
+          issuerId: directoryServer.issuerId,
+          enableDirectListen: true,
+        },
+        policy: { preloadServices: ['folio'] },
+      });
+
+      let policyA: Awaited<ReturnType<typeof openDevicePolicies>> | null = null;
+      let policyB: Awaited<ReturnType<typeof openDevicePolicies>> | null = null;
+      let replicaA: ReplicaInstance | null = null;
+      let replicaB: ReplicaInstance | null = null;
+      let monitorA: Awaited<ReturnType<typeof createMonitor>> | null = null;
+
+      try {
+        // Real Tandem account registration & device approval
+        const regA = await svcA.account.register({ accountId: 'monitor-e2e-acct', displayName: 'Monitor-Node-A' });
+        const signInB = await svcB.account.signIn({
+          accountId: 'monitor-e2e-acct',
+          networkId: regA.networkId,
+          displayName: 'Monitor-Node-B',
+        });
+        expect(signInB.state).toBe('pending');
+        await svcA.account.approve({
+          joinRequestId: signInB.joinRequest!.requestId,
+          expectedEpoch: regA.membershipEpoch,
+        });
+        const claimB = await svcB.account.claimDecision({ joinRequestId: signInB.joinRequest!.requestId });
+        expect(claimB.state).toBe('active');
+
+        const netA = svcA.requireNetwork();
+        const netB = svcB.requireNetwork();
+
+        // Wrap both networks with real permissions.ts policy layer
+        policyA = await openDevicePolicies(path.join(dirA, 'perm'), netA);
+        policyB = await openDevicePolicies(path.join(dirB, 'perm'), netB);
+        policyA.update({
+          deviceId: netB.self.deviceId,
+          expectedRevision: 0,
+          access: 'read-only',
+          allowedServices: ['folio', 'catalog'],
+        });
+        policyB.update({
+          deviceId: netA.self.deviceId,
+          expectedRevision: 0,
+          access: 'read-only',
+          allowedServices: ['folio', 'catalog'],
+        });
+
+        // Start real YR Replicas backed by real Blood libfolio.dylib
+        replicaA = await createReplica({
+          network: policyA.network,
+          dataDir: path.join(dirA, 'rep'),
+          folioLibPath: FOLIO_LIB_PATH,
+          syncIntervalMs: 0,
+          authorizePeer: (peer) => policyA!.read(peer.deviceId).allowedServices.includes('folio'),
+        });
+        replicaB = await createReplica({
+          network: policyB.network,
+          dataDir: path.join(dirB, 'rep'),
+          folioLibPath: FOLIO_LIB_PATH,
+          syncIntervalMs: 0,
+          authorizePeer: (peer) => policyB!.read(peer.deviceId).allowedServices.includes('folio'),
+        });
+
+        await netA.flushPublications();
+        await netB.flushPublications();
+        await netA.syncService('folio');
+        await netB.syncService('folio');
+
+        monitorA = await createMonitor({
+          network: policyA.network,
+          replica: replicaA,
+          dataDir: path.join(dirA, 'mon'),
+          accounts: svcA,
+        });
+
+        // Real write on Node A -> real Folio replication sync to Node B
+        await replicaA.write('catalog', [{ key: 'project/alpha', value: JSON.stringify({ name: 'Alpha' }) }]);
+
+        const callerA = { principal: netA.self, signal: new AbortController().signal };
+        const endSync = monitorA.beginSync('catalog');
+        const syncStart = Date.now();
+        const summary = await replicaA.sync('catalog');
+        endSync();
+        monitorA.recordSyncResult(summary, {
+          scope: 'catalog',
+          startedAt: syncStart,
+          finishedAt: Date.now(),
+          trigger: 'manual',
+        });
+
+        expect(summary.peersAttempted).toBeGreaterThanOrEqual(1);
+        expect(summary.peersSucceeded, summary.results.map(peer => peer.error).join(', ')).toBeGreaterThanOrEqual(1);
+        expect(replicaB.get('catalog', 'project/alpha')).toEqual([JSON.stringify({ name: 'Alpha' })]);
+
+        // Verify GET /services sees real local & remote folio offers with real device names
+        const servicesRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/services'), callerA);
+        expect(servicesRes.status).toBe(200);
+        const servicesBody = (await servicesRes.json()) as {
+          services: Array<{ service: string; deviceId: string; deviceName?: string; transport: string; health: string }>;
+        };
+        const folioOffers = servicesBody.services.filter((s) => s.service === 'folio');
+        expect(folioOffers.some((o) => o.deviceId === netA.self.deviceId && o.transport === 'local')).toBe(true);
+        expect(
+          folioOffers.some(
+            (o) =>
+              o.deviceId === netB.self.deviceId &&
+              o.deviceName === 'Monitor-Node-B' &&
+              o.health === 'healthy',
+          ),
+        ).toBe(true);
+
+        // Verify GET /traffic has real observed Tandem streams + folio.sync entry
+        const trafficRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/traffic'), callerA);
+        expect(trafficRes.status).toBe(200);
+        const trafficBody = (await trafficRes.json()) as {
+          summary: { activeStreams: number; bytesSent: number; bytesReceived: number; retransmits: number };
+          entries: Array<{ operation: string; status: string }>;
+        };
+        expect(trafficBody.summary.activeStreams).toBe(0);
+        expect(trafficBody.entries.some((e) => e.operation === 'folio.sync' && e.status === 'completed')).toBe(true);
+        expect(trafficBody.entries.some((e) => e.operation === 'folio.stream')).toBe(true);
+
+        // Verify GET /sync/status shows real synced catalog scope, real vector & estimatedBytes
+        const syncStatusRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/sync/status'), callerA);
+        expect(syncStatusRes.status).toBe(200);
+        const syncStatusBody = (await syncStatusRes.json()) as {
+          state: string;
+          lastSyncedAt?: number;
+          hosted: { enabled: boolean; hostedScopes: string[]; estimatedBytes: number };
+          scopes: Array<{ scope: string; state: string; appliedEntries?: number; totalEntries?: number; vector?: Record<string, number> }>;
+        };
+        expect(syncStatusBody.state).toBe('idle');
+        expect(syncStatusBody.lastSyncedAt).toBeGreaterThan(0);
+        expect(syncStatusBody.hosted.hostedScopes).toContain('catalog');
+        expect(syncStatusBody.hosted.estimatedBytes).toBeGreaterThan(0);
+        expect(syncStatusBody.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+          scope: 'catalog',
+          state: 'synced',
+          appliedEntries: 1,
+          totalEntries: 1,
+        });
+      } finally {
+        await monitorA?.close();
+        await replicaA?.close();
+        await replicaB?.close();
+        policyA?.close();
+        policyB?.close();
+        await svcA.close();
+        await svcB.close();
+        await directoryServer.close();
+      }
+    },
+    30_000,
+  );
+});

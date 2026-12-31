@@ -379,6 +379,20 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
 
 export type AuthSecurity = ReturnType<typeof createAuthSecurity>;
 
+/** A UI session, local desktop shell, or password-authenticated SSH desktop operator; never a paired remote client or relayed request. */
+export async function isGatewayOwner(ctx: RouteContext, auth: AuthSecurity): Promise<boolean> {
+  if (ctx.headers.has(RELAY_HEADER)) return false;
+  const identity = ctx.auth ?? await auth.authenticate(ctx.request, { allowUrlToken: false });
+  if (!identity?.authenticated || identity.usesRelay || identity.method === 'url-token' || identity.method === 'pairing') return false;
+  if (!identity.clientId) return identity.method === 'cookie' ||
+    (identity.method === 'loopback' && !ctx.headers.has('authorization') && !ctx.query.has(URL_TOKEN_QUERY_PARAM));
+  if (identity.method !== 'bearer') return false;
+  const client = await auth.clients.get(identity.clientId);
+  if (client?.usesRelay) return false;
+  return client?.clientKind === 'desktop-local'
+    || (client?.clientKind === 'desktop' && client.authMethod === 'password');
+}
+
 export class AuthSecurityService extends Context.Service<AuthSecurityService, AuthSecurity>()(
   '@yuriai/gateway/AuthSecurityService',
 ) {}

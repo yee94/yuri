@@ -662,6 +662,7 @@ describe('createRemoteDesktopService', () => {
       attachSignals: false,
       exitOnShutdown: false,
       opencodeMode: 'shared-service',
+      opencodeUrl: 'http://127.0.0.1:1',
       remoteDesktopAdapter: adapter,
     });
 
@@ -757,5 +758,162 @@ describe('createRemoteDesktopService', () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
       void crypto;
     }
+  });
+
+  it('exposes in-process getCapability and openSession sharing occupancy, anti-sticky release, clipboard gating, and transport rebind', async () => {
+    const router = new GatewayRouter();
+    let startOpts: RemoteDesktopStartOptions | null = null;
+    const handled: unknown[] = [];
+    const sessionClose = vi.fn();
+
+    const adapter: RemoteDesktopAdapter = {
+      supported: true,
+      enabled: true,
+      platform: 'macos',
+      protocolVersion: 2,
+      codecs: ['h264', 'jpeg'],
+      virtualDisplay: true,
+      start: vi.fn(async (opts) => {
+        startOpts = opts;
+        opts.send({ type: 'ready', width: 1440, height: 900, clipboardChunks: true, virtualDisplay: true });
+        return {
+          handle: (msg: unknown) => {
+            handled.push(msg);
+          },
+          close: sessionClose,
+        };
+      }),
+    };
+
+    const svc = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
+    svc.register(router);
+
+    // 1) Live capability matches adapter
+    expect(svc.getCapability()).toEqual({
+      supported: true,
+      enabled: true,
+      platform: 'macos',
+      protocolVersion: 2,
+      codecs: ['h264', 'jpeg'],
+      virtualDisplay: true,
+    });
+
+    // 2) Open in-process session with clipboard initially denied
+    let clipboardAllowed = false;
+    const sent1: Array<string | Uint8Array> = [];
+    const closed1: Array<{ code?: number; reason?: string }> = [];
+    const onClosed = vi.fn();
+    const abort = new AbortController();
+
+    const opened = svc.openSession(
+      {
+        send(data) {
+          sent1.push(data);
+          return true;
+        },
+        close(code, reason) {
+          closed1.push({ code, reason });
+        },
+      },
+      {
+        ownerKey: 'swarm:dev-1:inst-1',
+        signal: abort.signal,
+        allowClipboard: () => clipboardAllowed,
+        onClosed,
+      },
+    );
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) throw new Error('expected ok');
+    const handle = opened.session;
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(svc.hasActiveSession()).toBe(true);
+
+    // Ready payload strips clipboardChunks when clipboard is not authorized
+    expect(JSON.parse(String(sent1[0]))).toEqual({
+      type: 'ready',
+      width: 1440,
+      height: 900,
+      clipboardChunks: false,
+      virtualDisplay: true,
+    });
+
+    // 3) Single-session occupancy is shared with legacy WebSocket and second openSession
+    const wsHandler = router.matchWs(REMOTE_DESKTOP_WS_PATH)!.handler;
+    const competingWs = createMockWs();
+    wsHandler.open?.(competingWs.ws, makeCtx({ authenticated: true, method: 'pairing', clientId: 'cli_ws' }));
+    expect(JSON.parse(String(competingWs.sent[0]))).toEqual({ type: 'error', code: 'occupied' });
+    expect(competingWs.closed?.code).toBe(1008);
+
+    const competingInProcess = svc.openSession({ send: () => true, close: () => {} });
+    expect(competingInProcess).toEqual({ ok: false, code: 'occupied' });
+
+    // 4) Clipboard denied in core: inbound clipboard rejected without closing session, copyId stripped, outbound clipboard suppressed
+    expect(handle.handleMessage({ type: 'clipboard', action: 'set', text: 'secret' })).toEqual({
+      ok: false,
+      code: 'clipboard_denied',
+    });
+    expect(handle.closed).toBe(false);
+    expect(handle.handleMessage({ type: 'keyEvent', action: 'down', code: 'KeyC', modifiers: 8, copyId: 99 })).toEqual({
+      ok: true,
+    });
+    expect(startOpts!.send({ type: 'clipboard', text: 'host-secret' })).toBe(false);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(handled).toEqual([{ type: 'keyEvent', action: 'down', code: 'KeyC', modifiers: 8 }]);
+    expect(sent1).toHaveLength(1);
+
+    // Dynamically enabling clipboard permits inbound & outbound clipboard immediately
+    clipboardAllowed = true;
+    expect(handle.handleMessage({ type: 'clipboard', action: 'set', text: 'allowed' })).toEqual({ ok: true });
+    expect(startOpts!.send({ type: 'clipboard', text: 'host-allowed' })).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(handled).toContainEqual({ type: 'clipboard', action: 'set', text: 'allowed' });
+    expect(JSON.parse(String(sent1[1]))).toEqual({ type: 'clipboard', text: 'host-allowed' });
+
+    // 5) Detach transport on path switch releases held KeyC immediately without closing adapter session
+    handle.detachTransport();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(handled).toContainEqual({ type: 'release' });
+    expect(sessionClose).toHaveBeenCalledTimes(0);
+    expect(svc.hasActiveSession()).toBe(true);
+
+    // 6) Rebind transport delivers frames on the new sink and requests a fresh keyframe
+    const sent2: Array<string | Uint8Array> = [];
+    expect(
+      handle.rebindTransport(
+        {
+          send(data) {
+            sent2.push(data);
+            return true;
+          },
+          close: () => {},
+        },
+        { requestKeyframe: true },
+      ),
+    ).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(handled[handled.length - 1]).toEqual({ type: 'keyframe' });
+
+    const keyframe = new Uint8Array(32);
+    keyframe[0] = 0x59;
+    keyframe[1] = 0x52;
+    keyframe[2] = 0x01;
+    keyframe[3] = 0x01;
+    keyframe[4] = 0x01;
+    expect(startOpts!.send(keyframe)).toBe(true);
+    expect(sent2[0]).toBeInstanceOf(Uint8Array);
+    expect(adapter.start).toHaveBeenCalledTimes(1);
+
+    // 7) Aborting signal immediately releases any held key and tears down native session
+    expect(handle.handleMessage({ type: 'keyEvent', action: 'down', code: 'ShiftLeft', modifiers: 1 })).toEqual({ ok: true });
+    await new Promise((r) => setTimeout(r, 15));
+    const releasesBeforeAbort = handled.filter((m) => (m as { type?: string }).type === 'release').length;
+    abort.abort();
+    expect(handle.closed).toBe(true);
+    expect(svc.hasActiveSession()).toBe(false);
+    expect(sessionClose).toHaveBeenCalledTimes(1);
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(handled.filter((m) => (m as { type?: string }).type === 'release').length).toBe(releasesBeforeAbort + 1);
   });
 });

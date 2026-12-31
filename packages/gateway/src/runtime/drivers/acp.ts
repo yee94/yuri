@@ -11,7 +11,8 @@ import type {
   RuntimeInstance,
   RuntimeSessionHandle,
 } from '../../core/types.ts';
-import { runtimeError, sessionEvents } from './shared.ts';
+import type { ProviderTransport } from '../../domains/swarm/provider/index.ts';
+import { runtimeError, sessionEvents, type ProviderTransportCapability } from './shared.ts';
 
 export const ACP_CAPABILITIES: RuntimeCapabilities = Object.freeze({
   sessions: true,
@@ -41,6 +42,8 @@ export interface AcpCommand {
   readonly command: string;
   readonly args?: ReadonlyArray<string>;
   readonly env?: Readonly<Record<string, string>>;
+  /** True only when the external ACP command accepts an isolated per-process Y6 provider endpoint. */
+  readonly isolatedProviderTransport?: boolean;
 }
 
 export interface AcpDriverOptions {
@@ -52,6 +55,7 @@ export interface AcpDriverOptions {
   readonly resolveCommand?: (instance: RuntimeInstance) => AcpCommand | null;
   readonly connect?: (instance: RuntimeInstance) => AcpTransport;
   readonly requestTimeoutMs?: number;
+  readonly providerTransport?: ProviderTransport;
 }
 
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
@@ -106,9 +110,29 @@ export class AcpRuntimeDriver implements AgentRuntimeDriver {
   readonly kind = 'acp' as const;
   private readonly connections = new Map<string, AcpConnection>();
 
-  constructor(private readonly options: AcpDriverOptions) {}
+  constructor(private readonly options: AcpDriverOptions) {
+    this.options.providerTransport?.reportCapabilityGap({
+      runtimeKind: this.kind,
+      reason: 'external_cli_transport_not_isolatable',
+      message:
+        'External ACP CLI runtime does not expose an isolated Y6 provider transport hook by default; Yuri never injects global proxy or system VPN.',
+    });
+  }
 
   readonly capabilities = () => ACP_CAPABILITIES;
+
+  readonly providerTransportCapability = (instance?: RuntimeInstance): ProviderTransportCapability => {
+    const command = instance ? this.options.resolveCommand?.(instance) : null;
+    if (this.options.providerTransport && command?.isolatedProviderTransport === true) {
+      return { supported: true, mode: 'isolated-loopback', isolated: true };
+    }
+    return {
+      supported: false,
+      mode: 'unsupported',
+      isolated: false,
+      reason: 'external_cli_transport_not_isolatable',
+    };
+  };
 
   readonly activeTurns = (instance: RuntimeInstance) =>
     Effect.sync(() =>

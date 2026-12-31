@@ -13,6 +13,12 @@ export const LlmBridge = Rpc.define({
           providerID: { type: 'string', minLength: 1 }, modelID: { type: 'string', minLength: 1 }, variant: { type: 'string' },
           messages: { type: 'array', minItems: 1, items: object }, tools: { type: 'array', items: object },
           cacheKey: { type: 'string', minLength: 1, maxLength: 256 }, maxOutputTokens: { type: 'integer', minimum: 1 },
+          providerBridge: {
+            type: 'object',
+            properties: { url: { type: 'string', minLength: 1 }, token: { type: 'string', minLength: 1 } },
+            required: ['url', 'token'],
+            additionalProperties: false,
+          },
         },
         required: ['providerID', 'modelID', 'messages', 'cacheKey'], additionalProperties: false,
       },

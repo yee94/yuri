@@ -82,10 +82,15 @@ const MANAGED_SKILL_MARKER = '.yuri-managed';
 
 export interface CustomizationSkill {
   readonly file?: string | null;
+  readonly guiFile?: string | null;
+  readonly privateSkillsRoot?: string | null;
   readonly projectsCommand?: string | null;
   readonly remoteCommand?: string | null;
   readonly fleetCommand?: string | null;
 }
+
+export const yuriPrivateSkillsRoot = (yuriDataDir: string): string =>
+  path.join(yuriDataDir, 'runtime', 'opencode', 'skills');
 
 export interface SkillBinding {
   readonly hostOrigin: string;
@@ -297,6 +302,115 @@ export async function installYuriOpenCodeSkill(skillsRoot: string): Promise<void
   if (firstRejected) throw firstRejected.reason;
 }
 
+/** Install built-in Yuri skills (`yuri` + `change-yuri`) into Yuri's private runtime skills directory. */
+export async function installYuriPrivateSkills(yuriDataDir: string): Promise<string> {
+  const root = yuriPrivateSkillsRoot(yuriDataDir);
+  await installYuriOpenCodeSkill(root);
+  return root;
+}
+
+export interface LegacySkillCleanupResult {
+  readonly removed: readonly string[];
+  readonly preserved: readonly { readonly id: string; readonly reason: string }[];
+  readonly backupDir?: string;
+}
+
+async function listRelativeFiles(dir: string, prefix = ''): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listRelativeFiles(full, rel)));
+    } else if (entry.isFile()) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+async function copyDirectoryRecursive(src: string, dest: string): Promise<void> {
+  await mkdir(dest, { recursive: true, mode: 0o700 });
+  const entries = await readdir(src, { withFileTypes: true });
+  for (const entry of entries) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      await copyDirectoryRecursive(s, d);
+    } else if (entry.isFile()) {
+      const content = await readFile(s);
+      await writeFile(d, content, { mode: 0o600 });
+    }
+  }
+}
+
+/**
+ * Migration helper: removes ONLY legacy Yuri-managed skill directories from a native OpenCode skills root
+ * when both the `.yuri-managed` marker AND every file matches shipped Yuri content (proving unmodified by user).
+ * Always creates a backup before removal and preserves user-owned or user-modified directories.
+ */
+export async function cleanupLegacyOpenCodeSkills(
+  nativeSkillsRoot: string,
+  backupDir: string,
+): Promise<LegacySkillCleanupResult> {
+  const removed: string[] = [];
+  const preserved: Array<{ id: string; reason: string }> = [];
+  const candidates: Array<{ id: string; spec?: ManagedSkillSpec }> = [
+    ...MANAGED_OPEN_CODE_SKILLS.map((spec) => ({ id: spec.id, spec })),
+    ...LEGACY_MANAGED_SKILL_IDS.map((id) => ({ id })),
+  ];
+
+  for (const { id, spec } of candidates) {
+    const dir = path.join(nativeSkillsRoot, id);
+    const stat = await lstat(dir).catch(() => null);
+    if (!stat) continue;
+    if (!stat.isDirectory()) {
+      preserved.push({ id, reason: 'not_a_directory' });
+      continue;
+    }
+    const marker = await readFile(path.join(dir, MANAGED_SKILL_MARKER), 'utf8').catch(() => null);
+    if (marker !== `${id}\n`) {
+      preserved.push({ id, reason: 'user_owned_no_yuri_marker' });
+      continue;
+    }
+    if (spec) {
+      const expected = new Map<string, string>();
+      for (const docName of spec.documents) {
+        expected.set(docName, await readFile(resolveAssetPath(docName, undefined, spec.assetSubdir), 'utf8'));
+      }
+      expected.set(MANAGED_SKILL_MARKER, `${id}\n`);
+      const actualFiles = await listRelativeFiles(dir);
+      let unmodified = true;
+      for (const rel of actualFiles) {
+        const expectedContent = expected.get(rel);
+        if (expectedContent === undefined) {
+          unmodified = false;
+          break;
+        }
+        const actualContent = await readFile(path.join(dir, rel), 'utf8').catch(() => null);
+        if (actualContent !== expectedContent) {
+          unmodified = false;
+          break;
+        }
+      }
+      if (!unmodified) {
+        preserved.push({ id, reason: 'user_modified_content' });
+        continue;
+      }
+    }
+    await copyDirectoryRecursive(dir, path.join(backupDir, id));
+    await rm(dir, { recursive: true, force: true });
+    removed.push(id);
+  }
+
+  return {
+    removed,
+    preserved,
+    ...(removed.length > 0 ? { backupDir } : {}),
+  };
+}
+
 export interface CustomizationSkillInstaller {
   (client: SkillSessionClient, sessionID: string, options?: CustomizationResolveOptions): Promise<CustomizationSkill>;
   readonly resolve: (
@@ -322,6 +436,39 @@ export function createCustomizationSkillInstaller({
   executable = process.execPath,
 }: CustomizationInstallerOptions): CustomizationSkillInstaller {
   const resources = new Map<string, Promise<string>>();
+  let guiResource: Promise<string> | null = null;
+  let privateSkillsReady: Promise<string> | null = null;
+
+  const ensurePrivateSkills = (): Promise<string> => {
+    if (!privateSkillsReady) {
+      privateSkillsReady = installYuriPrivateSkills(yuriDataDir).catch((error) => {
+        privateSkillsReady = null;
+        throw error;
+      });
+    }
+    return privateSkillsReady;
+  };
+
+  const prepareGui = (): Promise<string> => {
+    if (!guiResource) {
+      guiResource = (async () => {
+        const contents = await Promise.all(
+          GUI_SKILL_DOCUMENTS.map((name) => readFile(resolveAssetPath(name, sourceDir, 'gui-skill'), 'utf8')),
+        );
+        const hash = createHash('sha256').update(contents.join('\0')).digest('hex').slice(0, 16);
+        const directory = path.join(yuriDataDir, 'session-skills', `yuri-gui-customization-${hash}`);
+        await mkdir(path.join(directory, 'references'), { recursive: true, mode: 0o700 });
+        await Promise.all(
+          GUI_SKILL_DOCUMENTS.map((name, index) => writeAtomicFile(path.join(directory, name), contents[index]!, 0o600)),
+        );
+        return path.join(directory, 'SKILL.md');
+      })().catch((error) => {
+        guiResource = null;
+        throw error;
+      });
+    }
+    return guiResource;
+  };
 
   const prepare = (withRemote: boolean, withProjects: boolean, withFleet: boolean): Promise<string> => {
     const key = `${withRemote}:${withProjects}:${withFleet}`;
@@ -377,10 +524,16 @@ export function createCustomizationSkillInstaller({
     caller,
     { remoteBinding = null, projectBinding = null, fleetBinding = null } = {},
   ) => {
-    const file = await prepare(Boolean(remoteBinding), Boolean(projectBinding), Boolean(fleetBinding));
+    const [file, guiFile, privateSkillsRoot] = await Promise.all([
+      prepare(Boolean(remoteBinding), Boolean(projectBinding), Boolean(fleetBinding)),
+      prepareGui(),
+      ensurePrivateSkills(),
+    ]);
     const encode = (binding: SkillBinding) => Buffer.from(JSON.stringify({ ...binding, ...caller })).toString('base64url');
     return {
       file,
+      guiFile,
+      privateSkillsRoot,
       projectsCommand: projectBinding
         ? formatSessionSkillCommand(executable, path.join(path.dirname(file), 'projects.mjs'), encode(projectBinding), 'describe')
         : null,
@@ -439,10 +592,13 @@ export function createCustomizationSkillInstaller({
     const moveHint = projectsCommand
       ? ' To move a session to a Yuri project or multi-directory workspace, use the bound project helper (`move-session` with `projectId` from `list`) rather than `tools.opencode.session.move` alone (OpenCode only changes the raw directory and cannot bind Yuri workspace ownership).'
       : '';
+    const privateSkillsHint = skill.privateSkillsRoot
+      ? ` If global discovery is unavailable, read the staged ${YURI_SKILL_ID} and ${YURI_GUI_SKILL_ID} skill directories under ${skill.privateSkillsRoot}.`
+      : '';
     await put({
       sessionID,
       key: CUSTOMIZATION_SKILL_KEY,
-      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) before using these session-bound helpers.${moveHint}${projects}${remote}`,
+      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) (or skill({"id":"${YURI_GUI_SKILL_ID}"}) for GUI customization) before using these session-bound helpers.${privateSkillsHint}${moveHint}${projects}${remote}`,
     });
     if (fleetCommand) {
       const fleetLines = [

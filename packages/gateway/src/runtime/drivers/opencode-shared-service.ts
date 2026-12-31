@@ -15,7 +15,14 @@ import type { GatewayError } from '../../core/errors.ts';
 import { isSessionGenerateRequest } from '../../core/router.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
 import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
-import { openCodeSessionHandle, PRESERVE_UPSTREAM_EVENT_ID_TYPES, runtimeError, stripHopByHopHeaders } from './shared.ts';
+import type { ProviderTransport } from '../../domains/swarm/provider/index.ts';
+import {
+  openCodeSessionHandle,
+  PRESERVE_UPSTREAM_EVENT_ID_TYPES,
+  runtimeError,
+  stripHopByHopHeaders,
+  type ProviderTransportCapability,
+} from './shared.ts';
 import { discoverOpenCodeBinary } from './opencode-managed.ts';
 
 export const SHARED_SERVICE_INSTANCE_ID = 'opencode:shared';
@@ -86,6 +93,8 @@ export interface OpenCodeSharedServiceDriverOptions {
   readonly bridgeEvents?: boolean;
   readonly probeTimeoutMs?: number;
   readonly reconnectBackoffMs?: ReadonlyArray<number>;
+  /** Optional Y6 ProviderTransport used solely to surface non-isolatable capability gaps. */
+  readonly providerTransport?: ProviderTransport;
 }
 
 const nonEmpty = (value: unknown): string | undefined =>
@@ -325,7 +334,15 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
   private readonly sessionDirectories = new Map<string, string>();
   private readonly lifecycle = Semaphore.makeUnsafe(1);
 
-  private constructor(private readonly options: OpenCodeSharedServiceDriverOptions) {}
+  private constructor(private readonly options: OpenCodeSharedServiceDriverOptions) {
+    this.options.providerTransport?.reportCapabilityGap({
+      runtimeKind: this.kind,
+      instanceId: SHARED_SERVICE_INSTANCE_ID,
+      reason: 'shared_external_runtime_not_isolatable',
+      message:
+        'External shared OpenCode service cannot isolate Yuri Y6 provider routing without mutating native config or global proxy; use an isolated managed or built-in runtime.',
+    });
+  }
 
   static make(
     options: OpenCodeSharedServiceDriverOptions,
@@ -633,6 +650,13 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
     }
     return OPENCODE_SHARED_SERVICE_CAPABILITIES;
   };
+
+  readonly providerTransportCapability = (): ProviderTransportCapability => ({
+    supported: false,
+    mode: 'unsupported',
+    isolated: false,
+    reason: 'shared_external_runtime_not_isolatable',
+  });
 
   readonly currentEndpoint = (): SharedServiceEndpointInfo | null =>
     this.connection ? { url: this.connection.origin, port: this.connection.port } : null;
