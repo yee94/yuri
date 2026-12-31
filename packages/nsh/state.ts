@@ -11,7 +11,7 @@ const isDesktopLifecycle = () => {
   }
 };
 const runtimeForeground = () => (isDesktopLifecycle() ? true : lifecycle() === 'active');
-import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, connections, invalidateActiveSessionRead, native, observeRemoteEvents, query, sessionDraftHost, sessionPath, type ConnectionSnapshot, type NativeMessageStreamTransport, type RemoteRuntimeTarget } from './runtime';
+import { assistantPath, bindRemoteRequest, bindRequest, connections, invalidateActiveSessionRead, native, observeRemoteEvents, query, sessionDraftHost, sessionPath, type ConnectionSnapshot, type NativeMessageStreamTransport, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
@@ -245,7 +245,7 @@ export const app: SignalStore<ReturnType<typeof setApp.peek>> & { notificationCa
   notificationCatalog: notificationCatalogState,
 };
 
-let generation = 0, connectionRead = 0, reconnectPending = false, switching = false, pendingRetirement: 'suspend' | 'host' | undefined;
+let generation = 0, connectionRead = 0, reconnectPending = false, pendingRetirement: 'suspend' | 'host' | undefined;
 const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(), chatOperationResumptions = new Set<() => boolean>();
 const runtimeReady = signal(false);
 const singletonSessionWork = signal(emptySessionWork);
@@ -346,7 +346,7 @@ export const isCurrentHostScope = (captured: number, hostID: string) => {
   const rt = typeof resolveActiveHostRuntime === 'function' ? resolveActiveHostRuntime() : null;
   if (rt) return (rt.ready ? rt.ready() : Boolean(rt.runtimeScope())) && captured === rt.epoch() && rt.connection()?.id === hostID;
   const targetApp = typeof singletonApp !== 'undefined' ? singletonApp : app;
-  return !switching && captured === generation && targetApp.connection()?.id === hostID;
+  return captured === generation && targetApp.connection()?.id === hostID;
 };
 export const captureHostRequest = () => {
   const rt = typeof resolveActiveHostRuntime === 'function' ? resolveActiveHostRuntime() : null;
@@ -362,8 +362,8 @@ export function captureHostOperation(remote?: RemoteRuntimeTarget): CapturedHost
   const isFg = () => (typeof runtimeForeground === 'function' ? runtimeForeground() : lifecycle() === 'active');
   const scope = runtimeScopeFrom(targetApp.runtimeScope()), captured = generation, connection = targetApp.connection();
   const hostID = connection?.id, origin = connection?.url, authorizationID = connection?.authorizationID;
-  const admitted = runtimeReady() && !switching && isFg() && !!connection;
-  const current = () => admitted && runtimeReady() && !switching && isFg() && captured === generation
+  const admitted = runtimeReady() && isFg() && !!connection;
+  const current = () => admitted && runtimeReady() && isFg() && captured === generation
     && hostID === targetApp.connection()?.id && origin === targetApp.connection()?.url && authorizationID === targetApp.connection()?.authorizationID && sameRuntimeScope(scope, targetApp.runtimeScope());
   const send = remote ? bindRemoteRequest(scope, remote) : bindRequest(scope);
   return Object.freeze({
@@ -402,7 +402,7 @@ function invalidateCatalog(changed: readonly Domain[]) {
 /** One attempt through the existing root writer; no independent transport, timer or retry loop. */
 export async function awaitNotificationCatalogReady(scope: NotificationCatalogScope | null, current: () => boolean): Promise<void> {
   const expected = scope && { ...scope }, captured = currentCatalogScope();
-  const valid = () => !!expected && !!captured && current() && runtimeReady() && !switching && runtimeForeground()
+  const valid = () => !!expected && !!captured && current() && runtimeReady() && runtimeForeground()
     && expected.hostID === captured.hostID && expected.generation === captured.generation && sameCatalogScope(captured, currentCatalogScope());
   if (!valid()) throw new Error('notification_catalog_stale');
   if (!captured!.runtimeScope || !captured!.authorizationID || !/^[a-zA-Z0-9_-]{1,128}$/.test(captured!.authorizationID) || captured!.authorizationID === 'legacy') throw new Error('notification_catalog_unsupported');
@@ -444,16 +444,13 @@ export async function run(work: () => Promise<unknown>, options: { retry?: () =>
   catch (error) { publishFailure(error, current, options.retry); }
 }
 
-/** Call with forceReconnect only after native connection.connect succeeds. */
+/** Rebind native runtime leases after the local Host restarts. */
 export async function loadConnections(options: { forceReconnect?: boolean } = {}) {
   // Native may have replaced credentials without changing public id/url.
   // Fence old work immediately, even while the public snapshot is loading.
   if (options.forceReconnect) retireRuntimeAuthority();
   const read = ++connectionRead, saved = await connections();
   if (read !== connectionRead || !runtimeForeground()) return;
-  if (options.forceReconnect && saved.connections.some(c => c.id === saved.selected) && !isMobileSwarmSelected(swarmStatusSignal())) {
-    hadSwarmSelectionSignal.set(false);
-  }
   adoptConnections(saved);
 }
 const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); singletonApp.hostDisplayRevision.set(singletonApp.hostDisplayRevision() + 1); };
@@ -504,41 +501,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
   if (remoteScope) void remoteProjectCatalogCache.hydrateFromStorage(remoteScope, Storage);
 }
 
-async function runConnectionChange(call: () => Promise<unknown>, after?: () => Promise<void>, onError?: (read: number) => Promise<void>) {
-  if (switching) throw new Error('Connection switch in progress');
-  switching = true;
-  const read = ++connectionRead;
-  try {
-    const saved = connectionSnapshotFrom(await call());
-    if (read !== connectionRead || !runtimeForeground()) { if (after) throw new Error('Connection changed'); return; }
-    switching = false; adoptConnections(saved); if (after) await after();
-  } catch (failure) { switching = false; if (onError) await onError(read); throw failure; }
-  finally { switching = false; }
-}
-export async function switchConnection(connectionID: string) {
-  // Native select stops every stream, including when selecting the same id.
-  if (!switching && singletonApp.connection()?.id === connectionID) {
-    if (hadSwarmSelectionSignal() && !isMobileSwarmSelected(swarmStatusSignal())) {
-      hadSwarmSelectionSignal.set(false);
-      if (!singletonApp.online()) await refresh();
-    }
-    return;
-  }
-  // Native selection is atomic; failed selection preserves the previous view.
-  await runConnectionChange(() => native('connection.select', { id: connectionID }), async () => {
-    if (!isMobileSwarmSelected(swarmStatusSignal())) {
-      hadSwarmSelectionSignal.set(false);
-    }
-    await refresh();
-  }, async read => {
-    // Native selection can stop streams before rejecting an invalid saved id.
-    // Rebind the preserved connection without discarding its snapshots.
-    // Re-read Native's actual lease; never synthesize one or clone the old
-    // connection merely to make subscribers restart after a failed selection.
-    if (read === connectionRead && runtimeForeground()) await loadConnections().catch(() => {});
-  });
-}
-export const disconnectConnection = () => runConnectionChange(() => native('connection.disconnect'));
+
 
 const initialSwarmStatus: SwarmStatus = Object.freeze({
   available: false,
@@ -560,17 +523,12 @@ const initialSwarmCatalogState: SwarmCatalogState = Object.freeze({
 
 const swarmStatusSignal = signal<SwarmStatus>(initialSwarmStatus);
 const swarmStatusReadySignal = signal(false);
-const hadSwarmSelectionSignal = signal(false);
 const swarmCatalogStateSignal = signal<SwarmCatalogState>(initialSwarmCatalogState);
 let boundSwarmRouter: SwarmServiceRouter | null = null;
 let boundNativeSwarmTransport: ReturnType<typeof createNativeSwarmTransport> | null = null;
 
 export const swarmStatus: Accessor<SwarmStatus> = () => swarmStatusSignal();
 export const swarmStatusReady: Accessor<boolean> = () => swarmStatusReadySignal();
-export const hadSwarmSelection: Accessor<boolean> = () => hadSwarmSelectionSignal();
-export function clearSwarmSelectionGuard(): void {
-  hadSwarmSelectionSignal.set(false);
-}
 export const swarmCatalogState: Accessor<SwarmCatalogState> = () => {
   if (boundSwarmRouter) return boundSwarmRouter.state();
   return swarmCatalogStateSignal();
@@ -579,10 +537,7 @@ export const swarmCatalogState: Accessor<SwarmCatalogState> = () => {
 function applySwarmStatus(next: SwarmStatus): SwarmStatus {
   const prev = swarmStatusSignal();
   let identityToRetire: SwarmIdentity | null = null;
-  if (isMobileSwarmSelected(next)) {
-    hadSwarmSelectionSignal.set(true);
-  } else if (isMobileSwarmSelected(prev) && isMobileSwarmRevokedOrSignedOut(next)) {
-    hadSwarmSelectionSignal.set(true);
+  if (isMobileSwarmSelected(prev) && isMobileSwarmRevokedOrSignedOut(next)) {
     identityToRetire = resolveMobileSwarmIdentity(prev);
   }
   swarmStatusSignal.set(next);
@@ -697,8 +652,7 @@ export function startMobileSwarmRuntime(): {
 }
 
 /**
- * Y3 service-scoped catalog failover: switches only the catalog service node without
- * invoking whole-window `switchConnection`, preserving open sessions, live streams,
+ * Catalog failover changes only the service node, preserving open sessions, live streams,
  * scroll positions, drafts, and active media channels.
  */
 export async function switchCatalogServiceNode(options?: {
@@ -726,10 +680,6 @@ export async function retireSwarmAccount(identity: SwarmIdentity): Promise<void>
   }
   const targetKey = formatMobileSwarmIdentityKey(identity);
   const router = boundSwarmRouter;
-  const beforeKey = mobileSwarmAuthorizedAccountKey(swarmStatusSignal());
-  if (beforeKey === null || beforeKey === targetKey) {
-    hadSwarmSelectionSignal.set(true);
-  }
   if (router) {
     await router.retireIdentity(identity);
   }
@@ -769,7 +719,7 @@ export async function refresh() {
   let sessionIssues = samePrev ? prev.sessionIssues : undefined;
   selected.forEach(d => { status[d] = 'pending'; });
   notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: false, domains: { ...status }, error: null, ...(sessionIssues ? { sessionIssues } : {}) });
-  const aliveScope = () => started === generation && !switching;
+  const aliveScope = () => started === generation;
   const catalogCurrent = () => aliveScope() && runtimeReady() && turn === catalogRefreshGeneration && sameCatalogScope(scope, currentCatalogScope());
   const connectivityCurrent = () => catalogCurrent() && connectivityAtStart === connectivityRevision && !globalDisconnected;
   singletonApp.loading.set(true);
@@ -963,7 +913,7 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
   const makeAttentionSource = () => createProjectsAttentionSource({
     attention: projectsAttention, sessions: () => app.sessions(), request: captureHostRequest(), syncUnread: true,
     workSession: id => sessionWork().identities.get(id), onUnreadWriteFailure: failure => report(failure),
-    current: key => runtimeReady() && !switching && runtimeForeground() && key === JSON.stringify([generation, app.connection()?.id]),
+    current: key => runtimeReady() && runtimeForeground() && key === JSON.stringify([generation, app.connection()?.id]),
   });
   let attentionSource = makeAttentionSource();
   function syncAttentionScope() {
@@ -976,10 +926,10 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
     return key;
   }
   const stop = subscribeRuntimeEvents((event, payload) => {
-    if (!runtimeReady() || switching || !runtimeForeground() || !acceptsRootStream(payload, app.runtimeScope())) return;
-    if (onEvent && !switching) { const hostID = app.connection()?.id; if (hostID) { try { onEvent(event, { hostID, generation }); } catch (error) { report(error); } } }
+    if (!runtimeReady() || !runtimeForeground() || !acceptsRootStream(payload, app.runtimeScope())) return;
+    if (onEvent) { const hostID = app.connection()?.id; if (hostID) { try { onEvent(event, { hostID, generation }); } catch (error) { report(error); } } }
     const attentionEvent = sessionWorkLifecycleEvent(event);
-    if (!switching && isProjectsAttentionEvent(attentionEvent)) { const key = syncAttentionScope(); if (key) { attentionSource.setActive(key, true); attentionSource.accept(key, attentionEvent); } }
+    if (isProjectsAttentionEvent(attentionEvent)) { const key = syncAttentionScope(); if (key) { attentionSource.setActive(key, true); attentionSource.accept(key, attentionEvent); } }
     const changed = catalogDomains(event);
     if (!changed.length) return;
     invalidateCatalog(changed); changed.forEach(domain => { dirtyDomains.add(domain); scheduled.add(domain); });
@@ -991,7 +941,7 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
       if (started === generation && runtimeForeground() && !sessionTipsAlreadyRead(due)) onChange();
     }, 120);
   });
-  effect(() => { app.connection(); runtimeReady(); const active = runtimeForeground(); untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active && !switching); }); });
+  effect(() => { app.connection(); runtimeReady(); const active = runtimeForeground(); untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active); }); });
   cleanup(() => { stop(); if (timer) clearTimeout(timer); attentionSource.dispose(); if (attentionScope) projectsAttention.retire(attentionScope); });
 }
 
@@ -1015,7 +965,7 @@ export function runtimeLifecycle() {
     if (!active || !ready || !connection) return;
     const captured = generation;
     let alive = true, transportOpened = false;
-    const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, singletonApp.runtimeScope()) && !switching && runtimeForeground();
+    const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, singletonApp.runtimeScope()) && runtimeForeground();
     const work = createSessionWork({ current, request: bindRequest(scope), invalidateActiveRead: () => invalidateActiveSessionRead(scope), publish: v => singletonSessionWork.set(v), previous: untracked(singletonSessionWork) });
     effect(() => { const sessions = singletonApp.sessions(); untracked(() => work.setCatalog(sessions)); });
     void work.refresh();
@@ -1267,7 +1217,6 @@ export function createChat(target: ChatTarget, dependencies: {
   const chatRuntimeScope = () => (boundRuntime ? boundRuntime.runtimeScope() : singletonApp.runtimeScope());
   const chatEpoch = () => (boundRuntime ? boundRuntime.epoch() : generation);
   const chatRuntimeReady = () => (boundRuntime ? (boundRuntime.ready ? boundRuntime.ready() : Boolean(boundRuntime.runtimeScope())) : runtimeReady());
-  const chatSwitching = () => (boundRuntime ? false : switching);
   const chatOnline = () => (boundRuntime ? boundRuntime.online() : singletonApp.online());
   const peerWork = remote ? signal<ReturnType<typeof acquireRemoteSessionWork> | null>(null) : undefined;
   const chatSessionWork = () => peerWork ? peerWork()?.snapshot() ?? emptySessionWork : (boundRuntime ? boundRuntime.sessionWork() : singletonSessionWork());
@@ -1339,7 +1288,7 @@ export function createChat(target: ChatTarget, dependencies: {
   }
 
   const cacheKey = nativeHistoryCacheKey(chatConnection(), target);
-  const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(chatConnection(), target) && !chatSwitching() && chatRuntimeReady();
+  const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(chatConnection(), target) && chatRuntimeReady();
   const historySWR = createReadSWR(() => operationLane), historyMetadataSWR = createReadSWR(() => operationLane);
   let historyMetadataRevision = 0, historyValidatedAt: number | undefined, historyValidationRevision = 0;
   const invalidateHistoryMetadata = () => { historyMetadataRevision++; historyMetadataSWR.invalidate(); };
@@ -1525,7 +1474,7 @@ export function createChat(target: ChatTarget, dependencies: {
   let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
   let reorderingInbox: OperationLane | undefined;
 
-  const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && !chatSwitching() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
+  const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
   // The lane and its retirement flag are plain variables. Subscribe before they can short-circuit, or a
   // view computed while suspended (e.g. the send button) never hears that the lane was rebuilt.
   const current = () => { priv.laneRevision(); return laneCurrent(operationLane); };
@@ -1533,7 +1482,7 @@ export function createChat(target: ChatTarget, dependencies: {
     priv.laneRevision();
     if (!alive) return false;
     if (retiredAuthority) return !suspendedOperations;
-    if (!chatRuntimeReady() || chatSwitching()) return false;
+    if (!chatRuntimeReady()) return false;
     return operationLane.generation !== chatEpoch() || !sameRuntimeScope(operationLane.scope, chatRuntimeScope());
   };
   const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && isTopChatOwner();
@@ -1794,7 +1743,7 @@ export function createChat(target: ChatTarget, dependencies: {
     else setInt('laneRevision', v => v + 1);
   };
   function rebuildOperationLane() {
-    if (!alive || !suspendedOperations || !chatRuntimeReady() || chatSwitching() || !runtimeForeground() || chatConnection()?.id !== connectionID) return false;
+    if (!alive || !suspendedOperations || !chatRuntimeReady() || !runtimeForeground() || chatConnection()?.id !== connectionID) return false;
     const next = makeOperationLane();
     if (next.scope && next.scope.hostID !== connectionID) return false;
     batch(() => {

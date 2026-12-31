@@ -421,6 +421,7 @@ try {
   const registration = await provision.register({ accountId });
   const backup = formatSwarmRecovery({ ...registration, accountId });
   provision.dispose();
+  const localDeviceId = (await gwA.http('status')).body.self.deviceId;
   await runRealNshUiAgainstGateway({
     label: 'A-register-config',
     proxyPort: gwA.proxy.port,
@@ -430,8 +431,11 @@ try {
       'await app.setViewport(1180, 820);',
       'await app.waitFor("id:settings-swarm-account-summary");',
 
+      `await app.press(${JSON.stringify(`id:settings-swarm-device-expand-${localDeviceId}`)});`,
       // Config tab: real GET /config, POST /config/file/reconcile, native-import preview/apply
       'await app.press("id:settings-swarm-tab-config");',
+      'await app.waitFor("id:swarm-config-file");',
+      'await app.press("id:swarm-config-file");',
       'await app.press("id:settings-swarm-config-edit");',
       'await app.waitFor("id:settings-swarm-config-editor");',
       'await app.press("id:settings-swarm-config-reconcile");',
@@ -447,6 +451,9 @@ try {
   const statusA1 = await gwA.http('status');
   assert.equal(statusA1.body.connected, true);
   assert.equal(statusA1.body.workspaceReady, true);
+  const sample = await gwA.http('traffic?sample=1');
+  assert.equal(sample.status, 200);
+  assert.ok(Number.isSafeInteger(sample.body.sent) && Number.isSafeInteger(sample.body.received));
   assert.equal(statusA1.body.directoryUrl, authority.directoryUrl);
   assert.equal(Object.hasOwn(statusA1.body, 'relayUrl'), false);
   const networkId: string = statusA1.body.self.networkId;
@@ -746,7 +753,9 @@ try {
 
       // Services & Traffic tab: hits real monitor /api/yuri/swarm/services, /api/yuri/swarm/traffic, and /api/yuri/swarm/provider/traffic
       'await app.press("id:settings-swarm-tab-services");',
-      waitForLabel('settings.swarm.services.section'),
+      waitForLabel('settings.swarm.traffic.recent'),
+      waitForLabel('settings.swarm.traffic.window'),
+      'await app.waitUntil(() => app.texts().some(t => t.endsWith("B/s")));',
       'expect(app.texts()).not.toContain("folio");',
       ...(desktopServicesShot
         ? ['await app.wait(250);', `await app.screenshot(${JSON.stringify(desktopServicesShot)});`]
@@ -754,6 +763,7 @@ try {
 
       // Sync tab: real POST /sync/trigger + PUT /sync/policy
       'await app.press("id:settings-swarm-tab-account");',
+      `await app.press(${JSON.stringify(`id:settings-swarm-device-expand-${localDeviceId}`)});`,
       'await app.press("id:settings-swarm-tab-sync");',
       'await app.waitFor("id:settings-swarm-sync-now");',
       'await app.press("id:settings-swarm-sync-now");',
@@ -829,7 +839,9 @@ try {
         'await app.press("id:settings-nav-swarm");',
         'await app.waitFor("id:settings-swarm-tab-services");',
         'await app.press("id:settings-swarm-tab-services");',
-        waitForLabel('settings.swarm.services.section'),
+        waitForLabel('settings.swarm.traffic.recent'),
+        waitForLabel('settings.swarm.traffic.window'),
+        'await app.waitUntil(() => app.texts().some(t => t.endsWith("B/s")));',
         'await app.wait(250);',
         `await app.screenshot(${JSON.stringify(mobileServicesShot)});`,
       ],

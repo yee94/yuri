@@ -1,4 +1,4 @@
-import { Shader, View, colorScheme, lifecycle, reduceMotion, token } from 'nsh';
+import { Shader, View, colorScheme, lifecycle, reduceMotion, windowSize } from 'nsh';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { nativeThemeTokens } from './appearance-core';
 import { YuriMark } from './branding';
@@ -8,77 +8,86 @@ export function welcomePalette(override?: Readonly<Record<string, string>> | nul
   return override ? { ...override } : nativeThemeTokens(getDefaultTheme(colorScheme() === 'dark'));
 }
 
-// The four quarters are from image-loading.css; mobile-welcome.css sets
-// the two mask gradients, the outer ellipse and the slower opacity cycle.
-const welcomeDots = `
-struct Uniforms { foreground: vec4f, logoSize: f32, reduced: f32 }
-
-fn fade(start: f32, end: f32, value: f32) -> f32 {
-  return 1.0 - clamp((value - start) / (end - start), 0.0, 1.0);
+// Material colors sampled from the approved relief artwork.
+export function reliefPalette() {
+  const dark = colorScheme() === 'dark';
+  return { ...welcomePalette(), background: dark ? 'rgb(28,28,30)' : 'rgb(238,234,227)',
+    foreground: dark ? 'rgb(239,236,228)' : 'rgb(36,36,34)',
+    'muted-foreground': dark ? 'rgb(182,178,171)' : 'rgb(103,102,97)' } as Record<string, string>;
 }
 
-// CSS ease-in-out = cubic-bezier(.42, 0, .58, 1). Invert its x before reading y.
-fn easeInOut(x: f32) -> f32 {
-  var t = x;
-  for (var step = 0; step < 4; step = step + 1) {
-    let u = 1.0 - t;
-    let bx = 3.0 * u * t * (0.42 * u + 0.58 * t) + t * t * t;
-    let dx = 3.0 * (0.42 * u * u + 0.32 * u * t + 0.42 * t * t);
-    t = clamp(t - (bx - x) / dx, 0.0, 1.0);
-  }
-  return t * t * (3.0 - 2.0 * t);
+// The two sides of each crease share a phase. Only the paper moves.
+const relief = `
+struct Uniforms { dark: f32, reduced: f32 }
+fn cubic(v: vec4f, t: f32) -> f32 {
+  let u = 1.0-t;
+  return dot(v,vec4f(u*u*u,3.0*u*u*t,3.0*u*t*t,t*t*t));
 }
-
-fn mask(uv: vec2f, frame: vec4f, stops: vec2f) -> f32 {
-  let origin = (vec2f(1.0) - frame.xy) * frame.zw;
-  let local = uv - origin;
-  if (any(local < vec2f(0.0)) || any(local > frame.xy)) { return 0.0; }
-  let size = frame.xy * nsh.size;
-  let center = (local - frame.xy * 0.5) * nsh.size;
-  return fade(stops.x, stops.y, length(center) / length(size * 0.5));
+fn slope(v: vec4f, t: f32) -> f32 {
+  let u = 1.0-t;
+  return 3.0*dot(v.yzw-v.xyz,vec3f(u*u,2.0*u*t,t*t));
 }
-
 fn shade(uv: vec2f) -> vec4f {
-  let center = (uv - vec2f(0.5)) * nsh.size;
-  // Sample the CSS grid/masks before their -18 degree rotation and 0.94 scale.
-  let angle = 0.3141592654;
-  let grid = vec2f(center.x * cos(angle) - center.y * sin(angle),
-                  center.x * sin(angle) + center.y * cos(angle)) / 0.94 + nsh.size * 0.5;
-  let point = grid / nsh.size;
-  let outer = fade(0.28, 1.0, length((point - vec2f(0.5)) / vec2f(0.47, 0.46)));
-  let dot = length(fract(grid / 14.0) * 14.0 - vec2f(7.0));
-  let base = 0.24 * fade(0.9, 1.5, dot);
-
-  let first = array<vec4f, 5>(vec4f(.74,.64,.16,.20), vec4f(.64,.82,.84,.16),
-      vec4f(.83,.62,.82,.84), vec4f(.67,.75,.14,.82), vec4f(.74,.64,.16,.20));
-  let second = array<vec4f, 5>(vec4f(.54,.54,.30,.32), vec4f(.59,.51,.66,.30),
-      vec4f(.51,.62,.62,.68), vec4f(.62,.54,.34,.66), vec4f(.54,.54,.30,.32));
-  let drift = select(fract(nsh.time / 4.2) * 4.0, 0.0, uniforms.reduced > 0.5);
-  let quarter = u32(floor(drift));
-  let amount = easeInOut(fract(drift));
-  let a = mask(point, mix(first[quarter], first[quarter + 1u], amount), vec2f(.16,.72));
-  let b = mask(point, mix(second[quarter], second[quarter + 1u], amount), vec2f(.12,.74));
-  let breath = 1.0 - abs(2.0 * fract(nsh.time / 2.4) - 1.0);
-  let opacity = select(mix(0.6, 1.0, easeInOut(breath)), 1.0, uniforms.reduced > 0.5);
-  let glow = fade(1.1, 1.6, dot) * (a + b * (1.0 - a)) * opacity;
-
-  // The logo's stationary background halo uses a square 136% of the mark.
-  let haloRadius = uniforms.logoSize * .68 * sqrt(2.0);
-  let throughHalo = 1.0 - fade(.48, .72, length(center) / haloRadius);
-  return vec4f(uniforms.foreground.rgb, (base + glow * (1.0 - base)) * outer * throughHalo);
+  let dark = uniforms.dark > 0.5;
+  let time = select(nsh.time, 0.0, uniforms.reduced > 0.5);
+  let centered = uv - vec2f(.5);
+  let edge = length(centered / vec2f(select(.52,.59,dark),.49));
+  let mask = 1.0 - smoothstep(.40, 1.0, edge);
+  let point = centered * nsh.size / nsh.size.x * 100.0;
+  var crease = 0.0;
+  var lip = 0.0;
+  if (dark) {
+    let radius = length(point);
+    let angle = atan2(point.y,point.x);
+    // Include both neighbors on each side to cover the largest displacement.
+    let nearest = round((radius - 33.0) / 4.05);
+    for (var j = -2; j <= 2; j++) {
+      let i = nearest + f32(j);
+      if (i >= 0.0 && i < 8.0) {
+        let phase = (time + 1.05 + i*.41)*.523599;
+        let a = angle + .30*cos(phase);
+        let r = 33.0 + 4.05*i + (.36+i*.09)*(3.6*sin(3.0*a+.16*i)+1.7*sin(2.0*a-.19*i)+.65*cos(5.0*a+.07*i));
+        let d = radius - r - 1.35*sin(phase+angle);
+        crease += 1.0-smoothstep(.05,.24,abs(d));
+        lip += 1.0-smoothstep(.05,.24,abs(d-.14*cos(angle)-.26*sin(angle)));
+      }
+    }
+  } else {
+    // Project onto the two monotonic Beziers of the paper engraving.
+    let right = point.x + point.y*.5 > 0.0;
+    for (var j = 0; j < 10; j++) {
+        let i = f32(j);
+        let a = i*1.72;
+        let x = select(vec4f(-10.0-a,44.0-a*.5,8.0-a,86.0+a),vec4f(26.0-a,107.0+a*.75,64.0+a,139.0+a),right);
+        let y = select(vec4f(105.0,76.0,33.0-a,-5.0-a),vec4f(134.0+a,88.0+a,61.0+a,23.0-a),right);
+        let phase = (time+i*.29)*.571199;
+        let angle = .096*cos(phase)-.009;
+        let pos = mat2x2f(cos(angle),sin(angle),-sin(angle),cos(angle))*point + vec2f(60.0) + vec2f(.8*cos(phase),1.3*sin(phase));
+        if (pos.y < y.w || pos.y > y.x) { continue; }
+        var t = (pos.y-y.x)/(y.w-y.x);
+        for (var k = 0; k < 2; k++) { t -= (cubic(y,t)-pos.y)/slope(y,t); }
+        let normal = normalize(vec2f(-slope(y,t),slope(x,t)));
+        let d = (pos.x-cubic(x,t))*normal.x;
+        let weight = 1.0-i*.056;
+        crease += weight*(1.0-smoothstep(.04,.24,abs(d)));
+        lip += weight*(1.0-smoothstep(.04,.24,abs(d-.22*(normal.x+normal.y))));
+    }
+  }
+  let bg = select(vec3f(.93333,.91765,.89020),vec3f(.10980,.10980,.11765),dark);
+  let paper = mix(bg,vec3f(.216,.212,.22),select(0.0,.8*(1.0-min(edge,1.0)),dark));
+  let shadeColor = select(vec3f(.596,.545,.467),vec3f(.02,.02,.027),dark);
+  let groove = mix(paper,shadeColor,crease*select(.44,.68,dark));
+  return vec4f(mix(groove,vec3f(1.0),lip*select(.95,.157,dark)),mask);
 }`;
 
-/** Rotated dot-field halo and centered brand mark matching Web `yuri-welcome-art`. */
-export function MobileWelcomeArt(props: { compact?: boolean; palette?: Record<string, string>; active: boolean }) {
-  const colors = () => props.palette ?? welcomePalette();
-  const logoSize = () => (props.compact ? 112 : 144);
-  return (
-    <View testID="welcome-art" accessible={false}
-      style={{ flexGrow: 1, flexShrink: 1, minHeight: props.compact ? 200 : 280, maxHeight: 520, alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
-      <Shader testID="welcome-dots" source={welcomeDots} paused={!props.active || lifecycle() !== 'active' || reduceMotion()}
-        uniforms={{ foreground: colors().foreground || token('foreground'), logoSize: logoSize(), reduced: reduceMotion() ? 1 : 0 }}
-        accessible={false} style={{ position: 'absolute', left: -20, right: -20, top: 0, bottom: 0, pointerEvents: 'none' }} />
-      <YuriMark pixelSize={logoSize()} decorative testID="welcome-logo" />
+export function MobileWelcomeArt(props: { compact?: boolean; active: boolean }) {
+  const size = () => Math.min(456, windowSize().width || 390) * .8;
+  return <View testID="welcome-art" accessible={false} style={{ flexGrow: 1, flexShrink: 1, minHeight: props.compact ? 160 : 248, maxHeight: 520, alignItems: 'center', justifyContent: 'center', position: 'relative', overflow: 'hidden', marginHorizontal: -28 }}>
+    <Shader testID="welcome-grain" source={relief} paused={!props.active || lifecycle() !== 'active' || reduceMotion()}
+      uniforms={{ dark: colorScheme() === 'dark' ? 1 : 0, reduced: reduceMotion() ? 1 : 0 }}
+      accessible={false} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none' }} />
+    <View style={{ position: 'absolute', width: size(), height: size(), alignItems: 'center', justifyContent: 'center' }}>
+      <YuriMark pixelSize={size()*.47} reliefSize={size()} decorative testID="welcome-logo" />
     </View>
-  );
+  </View>;
 }

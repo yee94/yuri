@@ -49,6 +49,7 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
 
     // Ghost / removed fields must not be indexed
     expect(ids.has('instances.add')).toBe(false);
+    expect([...ids].some(id => id.startsWith('instances.'))).toBe(false);
     expect(ids.has('appearance.pwa-install-name')).toBe(false);
     expect(ids.has('appearance.pwa-orientation')).toBe(false);
     expect(ids.has('appearance.terminal-font-size')).toBe(false);
@@ -80,6 +81,7 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(searchSettingsFields('扫码', t).map(item => item.id)).toContain('swarm.invite');
     expect(searchSettingsFields('ssh', t).map(item => item.id)).toEqual(['swarm.invite']);
     expect(searchSettingsFields('节点更新', t).map(item => item.id)).toContain('swarm.devices');
+    expect(searchSettingsFields('远程桌面', t).map(item => item.id)).toContain('swarm.devices');
     expect(searchSettingsFields('folio', t).map(item => item.id)).toContain('swarm.sync');
     expect(searchSettingsFields('yuri.jsonc', t).map(item => item.id)).toContain('swarm.config');
     expect(searchSettingsFields('流量', t).map(item => item.id)).toContain('swarm.services');

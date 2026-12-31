@@ -41,10 +41,8 @@ export interface WideSidebarHeaderProps {
 
 export interface WideSidebarFooterProps {
   activeSection: () => WideSidebarActiveSection;
-  instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
   onOpenSettings: () => void;
   onOpenUsage: () => void;
-  onSwitchInstance?: (id?: string) => void;
   onScanQr?: () => void;
   onRemoteDesktop?: () => void;
 }
@@ -284,28 +282,11 @@ export function WideSidebarHeader(props: WideSidebarHeaderProps) {
   );
 }
 
-/** PC-style bottom utility bar (Settings, Usage, Instances/QR, Remote Desktop) replacing the phone TabBar in wide mode. */
+/** PC-style bottom utility bar (Settings, Usage, QR, Remote Desktop) replacing the phone TabBar in wide mode. */
 export function WideSidebarFooter(props: WideSidebarFooterProps) {
   const muted = () => String(token('muted-foreground'));
   const fg = () => String(token('foreground'));
   const usageActive = () => props.activeSection() === 'usage-insights';
-
-  const connectionMenuItems = computed((): NativeActionMenuItem[] => [
-    ...(props.instanceOptions ?? []).map(inst => ({
-      id: `inst:${inst.id}`,
-      label: inst.active ? `${inst.label} ✓` : inst.label,
-      icon: 'server' as const,
-      disabled: inst.disabled || inst.active,
-    })),
-    ...(props.onScanQr ? [{ id: 'scan', label: t('mobile.projects.menu.scanQr'), icon: 'scan-2' as const }] : []),
-    ...(props.onSwitchInstance ? [{ id: 'manage', label: t('mobile.projects.menu.switchInstance'), icon: 'server' as const }] : []),
-  ]);
-
-  function onSelectConnectionMenu(action: string) {
-    if (action === 'scan') props.onScanQr?.();
-    else if (action === 'manage') props.onSwitchInstance?.();
-    else if (action.startsWith('inst:')) props.onSwitchInstance?.(action.slice(5));
-  }
 
   return (
     <View
@@ -337,21 +318,11 @@ export function WideSidebarFooter(props: WideSidebarFooterProps) {
       >
         <Icon name="bar-chart-2" size={17} color={usageActive() ? fg() : muted()} />
       </Button>
-      <If when={!!props.onSwitchInstance || !!props.onScanQr}>
-        <NativeActionMenuButton
-          testID="wide-sidebar-instances"
-          title={text(app.connection()?.label) || 'Yuri'}
-          accessibilityLabel={t('mobile.projects.menu.switchInstance')}
-          items={connectionMenuItems()}
-          placement="top"
-          align="start"
-          coverOffset={-32}
-          style={iconBtn(32)}
-          activeStyle={mobilePressActiveStyle('icon')}
-          onSelect={onSelectConnectionMenu}
-        >
-          <Icon name="server" size={17} color={muted()} />
-        </NativeActionMenuButton>
+      <If when={!!props.onScanQr}>
+        <Button testID="wide-sidebar-scan" accessibilityLabel={t('mobile.projects.menu.scanQr')} style={iconBtn(32)}
+          activeStyle={mobilePressActiveStyle('icon')} onPress={() => props.onScanQr?.()}>
+          <Icon name="scan-2" size={17} color={muted()} />
+        </Button>
       </If>
       <If when={!!props.onRemoteDesktop}>
         <Button

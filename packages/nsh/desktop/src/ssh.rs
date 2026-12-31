@@ -1,7 +1,6 @@
 use crate::os::random_uuid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -21,21 +20,7 @@ pub struct SshHostConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_port: Option<u16>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SshConfigDiscoveryEntry {
-    pub alias: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_jump: Option<String>,
-}
+
 fn validate_ssh_token(value: &str, err_code: &str, allow_spaces: bool) -> Result<String, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -187,148 +172,6 @@ pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<
     Ok(args)
 }
 
-pub fn parse_ssh_config(content: &str) -> Vec<SshConfigDiscoveryEntry> {
-    let mut entries: Vec<SshConfigDiscoveryEntry> = Vec::new();
-    let mut alias_index: HashMap<String, usize> = HashMap::new();
-    let mut active_indices: Vec<usize> = Vec::new();
-
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, raw_val)) = split_ssh_config_kv(line) else {
-            continue;
-        };
-        let key_lower = key.to_ascii_lowercase();
-        let val = strip_quotes(raw_val.trim());
-
-        if key_lower == "match" {
-            active_indices.clear();
-            continue;
-        }
-        if key_lower == "host" {
-            active_indices.clear();
-            for token in raw_val.split_whitespace() {
-                let alias = strip_quotes(token);
-                if alias.is_empty()
-                    || alias.contains('*')
-                    || alias.contains('?')
-                    || alias.starts_with('!')
-                    || alias.starts_with('-')
-                    || alias.chars().any(|c| c.is_control())
-                {
-                    continue;
-                }
-                let idx = if let Some(&existing) = alias_index.get(alias) {
-                    existing
-                } else {
-                    let next_idx = entries.len();
-                    entries.push(SshConfigDiscoveryEntry {
-                        alias: alias.to_owned(),
-                        host_name: None,
-                        user: None,
-                        port: None,
-                        identity_file: None,
-                        proxy_jump: None,
-                    });
-                    alias_index.insert(alias.to_owned(), next_idx);
-                    next_idx
-                };
-                if !active_indices.contains(&idx) {
-                    active_indices.push(idx);
-                }
-            }
-            continue;
-        }
-
-        if active_indices.is_empty() || val.is_empty() {
-            continue;
-        }
-
-        for &idx in &active_indices {
-            let entry = &mut entries[idx];
-            match key_lower.as_str() {
-                "hostname" => {
-                    if entry.host_name.is_none() {
-                        entry.host_name = Some(val.to_owned());
-                    }
-                }
-                "user" => {
-                    if entry.user.is_none() {
-                        entry.user = Some(val.to_owned());
-                    }
-                }
-                "port" => {
-                    if entry.port.is_none()
-                        && let Ok(p) = val.parse::<u16>()
-                        && p > 0
-                    {
-                        entry.port = Some(p);
-                    }
-                }
-                "identityfile" => {
-                    if entry.identity_file.is_none() {
-                        entry.identity_file = Some(val.to_owned());
-                    }
-                }
-                "proxyjump" => {
-                    if entry.proxy_jump.is_none() && !val.eq_ignore_ascii_case("none") {
-                        entry.proxy_jump = Some(val.to_owned());
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    entries
-}
-
-fn split_ssh_config_kv(line: &str) -> Option<(&str, &str)> {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
-        i += 1;
-    }
-    if i == 0 || i >= bytes.len() {
-        return None;
-    }
-    let key = &line[..i];
-    let mut j = i;
-    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-        j += 1;
-    }
-    if j < bytes.len() && bytes[j] == b'=' {
-        j += 1;
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-    }
-    if j >= bytes.len() {
-        return None;
-    }
-    Some((key, &line[j..]))
-}
-
-fn strip_quotes(s: &str) -> &str {
-    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
-}
-
-pub fn discover_ssh_config() -> Vec<SshConfigDiscoveryEntry> {
-    let Some(home) = home_dir() else {
-        return Vec::new();
-    };
-    let path = home.join(".ssh").join("config");
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_ssh_config(&content)
-}
 fn make_ssh_agent(timeout_secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -923,50 +766,5 @@ mod tests {
         assert!(verified_request(&owner, &pending, &join, "r"));
         join["instanceId"] = json!("another");
         assert!(!verified_request(&owner, &pending, &join, "r"));
-    }
-
-    #[test]
-    fn parses_ssh_config_ignoring_wildcards_and_match_blocks() {
-        let content = r#"
-# Global defaults
-Host *
-    ServerAliveInterval 60
-    User ignored_global
-
-Host devbox staging-? !excluded
-    HostName 10.0.0.10
-    User alice
-    Port 2202
-    IdentityFile "~/.ssh/id_dev"
-    ProxyJump jump.example.com
-
-Match host *.internal
-    User match_ignored
-
-Host prod=alias
-    HostName=10.0.0.20
-    User=bob
-    Port=2222
-    ProxyJump=none
-
-Host devbox
-    HostName 10.0.0.99
-    User should_not_override_first_match
-"#;
-        let entries = parse_ssh_config(content);
-        assert_eq!(entries.len(), 2);
-
-        assert_eq!(entries[0].alias, "devbox");
-        assert_eq!(entries[0].host_name.as_deref(), Some("10.0.0.10"));
-        assert_eq!(entries[0].user.as_deref(), Some("alice"));
-        assert_eq!(entries[0].port, Some(2202));
-        assert_eq!(entries[0].identity_file.as_deref(), Some("~/.ssh/id_dev"));
-        assert_eq!(entries[0].proxy_jump.as_deref(), Some("jump.example.com"));
-
-        assert_eq!(entries[1].alias, "prod=alias");
-        assert_eq!(entries[1].host_name.as_deref(), Some("10.0.0.20"));
-        assert_eq!(entries[1].user.as_deref(), Some("bob"));
-        assert_eq!(entries[1].port, Some(2222));
-        assert_eq!(entries[1].proxy_jump, None);
     }
 }

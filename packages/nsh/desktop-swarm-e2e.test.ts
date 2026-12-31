@@ -936,10 +936,11 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       export const params = { desktop: true, platform: 'macos' };
       export function createHost(player) {
         const baseUrl = ${JSON.stringify(env.baseUrl)};
-        const runtimeScope = { hostID: 'desktop-swarm', lease: 'swarm-lease-1' };
+        const runtimeScope = { hostID: 'local', lease: 'swarm-lease-1' };
         const activeStreams = new Map();
         const fixtureNow = Date.now();
         let signInTriggered = false;
+        let statusReads = 0;
 
         async function triggerRealSignInFromSettings() {
           if (signInTriggered) return;
@@ -1003,12 +1004,13 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
 
         return {
           async call(name, input) {
+            if (name === 'desktop.localServer.ensure') return { status: { openCodeReady: true } };
             if (name === 'connection.list') {
               return {
-                selected: 'desktop-swarm',
+                selected: 'local',
                 runtimeScope,
                 connections: [
-                  { id: 'desktop-swarm', transportID: 'swarm-e2e-transport', label: 'MacBook Pro', url: baseUrl, lastUsedAt: 1 },
+                  { id: 'local', transportID: 'swarm-e2e-transport', label: 'MacBook Pro', url: baseUrl, lastUsedAt: 1 },
                 ],
               };
             }
@@ -1087,6 +1089,7 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
             if (name !== 'runtime.request') return null;
 
             const p = String(input.path || '');
+            if (p === '/api/yuri/swarm/status' && ++statusReads === 2) await triggerRealSignInFromSettings();
             // Forward EVERY /api/yuri/swarm/* call directly to the real YC createCatalog HTTP server (zero Swarm mocks!).
             if (p.startsWith('/api/yuri/swarm/')) {
               const method = String(input.method || 'GET').toUpperCase();
@@ -1102,12 +1105,6 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
               }
               return { status: res.status, body: parsed };
             }
-            if (p === '/api/hosts/fleet') {
-              // Opening Settings -> Instances triggers /api/hosts/fleet; simulate user signing into Swarm inside Settings.
-              void triggerRealSignInFromSettings();
-              return { status: 200, body: { hosts: [] } };
-            }
-
             // Existing local data & standard desktop routes
             if (p === '/api/config/settings') {
               return {
@@ -1195,9 +1192,8 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       // 2. Open Settings -> real POST /api/yuri/swarm/account/signIn emits desktop.swarm.authChanged -> main shell refreshes IMMEDIATELY without restarting or polling, and evicts poisoned Legacy Ghost Repo!
       'await app.press("id:desktop-footer-settings");',
       'await app.waitFor("id:desktop-settings-window");',
-      'await app.press("id:desktop-settings-nav-instances");',
-      'await app.waitFor("id:desktop-settings-close");',
-      'await app.press("id:desktop-settings-close");',
+      'expect(app.shows("id:desktop-settings-nav-instances")).toBe(false); await app.press("id:desktop-settings-nav-swarm");',
+      'await app.keyboard.press("Escape");',
       'await app.waitFor("id:desktop-settings-window", { state: "gone" });',
       `await app.waitFor(${JSON.stringify(peerRowId)});`,
       `expect(app.shows(${JSON.stringify(`${peerHeaderId} >> text:Mac Studio`)})).toBe(true);`,
@@ -1336,15 +1332,18 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       },
     };
     writeFileSync(path.join(appDir, 'nsh.json'), JSON.stringify(testManifest, null, 2));
+
     writeFileSync(
       hostPath,
       `
       export const params = { desktop: true, platform: 'macos' };
       export function createHost(player) {
         const baseUrl = ${JSON.stringify(env.baseUrl)};
-        const runtimeScope = { hostID: 'desktop-swarm-boot', lease: 'swarm-boot-lease-1' };
+        const runtimeScope = { hostID: 'local', lease: 'swarm-boot-lease-1' };
         const fixtureNow = Date.now();
-        let settingsToggleCount = 0;
+        let outageStarted = false;
+        let outageObserved = false;
+        let revoked = false;
 
         async function transitionStatus(mode) {
           await fetch(baseUrl + '/__test__/set-status-mode', {
@@ -1362,12 +1361,13 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
 
         return {
           async call(name, input) {
+            if (name === 'desktop.localServer.ensure') return { status: { openCodeReady: true } };
             if (name === 'connection.list') {
               return {
-                selected: 'desktop-swarm-boot',
+                selected: 'local',
                 runtimeScope,
                 connections: [
-                  { id: 'desktop-swarm-boot', transportID: 'swarm-boot-transport', label: 'MacBook Pro', url: baseUrl, lastUsedAt: 1 },
+                  { id: 'local', transportID: 'swarm-boot-transport', label: 'MacBook Pro', url: baseUrl, lastUsedAt: 1 },
                 ],
               };
             }
@@ -1381,11 +1381,17 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
             if (name !== 'runtime.request') return null;
 
             const p = String(input.path || '');
-            if (p === '/api/hosts/fleet') {
-              settingsToggleCount += 1;
-              if (settingsToggleCount === 1) void transitionStatus('http_503');
-              else if (settingsToggleCount === 2) void transitionStatus('revoked');
-              return { status: 200, body: { hosts: [] } };
+            if (p === '/api/yuri/swarm/account/pending' && !outageStarted) {
+              outageStarted = true;
+              await transitionStatus('http_503');
+            }
+            // Offline settings cannot fetch pending approvals. Its next status read
+            // simulates the directory coming back with the membership revoked.
+            if (p === '/api/yuri/swarm/status' && outageStarted && !revoked) {
+              if (outageObserved) {
+                revoked = true;
+                await transitionStatus('revoked');
+              } else outageObserved = true;
             }
             if (p.startsWith('/api/yuri/swarm/') || p === '/api/hosts') {
               const method = String(input.method || 'GET').toUpperCase();
@@ -1477,9 +1483,8 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
         '    //    MUST preserve authorized peer project/session in sidebar & transcript, show ONLY concise localized offline status (NO subagent copy, NO settings button), block sends, and NEVER call /api/hosts!',
         '    await app.press("id:desktop-footer-settings");',
         '    await app.waitFor("id:desktop-settings-window");',
-        '    await app.press("id:desktop-settings-nav-instances");',
-        '    await app.waitFor("id:desktop-settings-close");',
-        '    await app.press("id:desktop-settings-close");',
+        '    expect(app.shows("id:desktop-settings-nav-instances")).toBe(false); await app.press("id:desktop-settings-nav-swarm");',
+        '    await app.keyboard.press("Escape");',
         '    await app.waitFor("id:desktop-settings-window", { state: "gone" });',
         '    await app.waitFor("id:read-only-prompt-banner");',
         `    expect(app.shows(${JSON.stringify(peerRowId)})).toBe(true);`,
@@ -1500,9 +1505,8 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
         '    // 2) Simulate explicit revocation -> clears authorized Swarm data AND STILL never calls /api/hosts!',
         '    await app.press("id:desktop-footer-settings");',
         '    await app.waitFor("id:desktop-settings-window");',
-        '    await app.press("id:desktop-settings-nav-instances");',
-        '    await app.waitFor("id:desktop-settings-close");',
-        '    await app.press("id:desktop-settings-close");',
+        '    expect(app.shows("id:desktop-settings-nav-instances")).toBe(false); await app.press("id:desktop-settings-nav-swarm");',
+        '    await app.keyboard.press("Escape");',
         '    await app.waitFor("id:desktop-settings-window", { state: "gone" });',
         `    await app.waitFor(${JSON.stringify(peerRowId)}, { state: "gone" });`,
         '    expect(app.shows("text:Legacy Ghost Repo")).toBe(false);',
@@ -1568,15 +1572,16 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
         export const params = { desktop: true, platform: 'macos' };
         export function createHost() {
           const baseUrl = ${JSON.stringify(env.baseUrl)};
-          const runtimeScope = { hostID: 'desktop-swarm-fresh', lease: 'fresh-lease-1' };
+          const runtimeScope = { hostID: 'local', lease: 'fresh-lease-1' };
           return {
             async call(name, input) {
-              if (name === 'connection.list') {
+              if (name === 'desktop.localServer.ensure') return { status: { openCodeReady: true } };
+            if (name === 'connection.list') {
                 return {
-                  selected: 'desktop-swarm-fresh',
+                  selected: 'local',
                   runtimeScope,
                   connections: [
-                    { id: 'desktop-swarm-fresh', transportID: 'fresh-transport', label: 'MacBook Pro', url: baseUrl, lastUsedAt: 1 },
+                    { id: 'local', transportID: 'fresh-transport', label: 'MacBook Pro', url: baseUrl, lastUsedAt: 1 },
                   ],
                 };
               }

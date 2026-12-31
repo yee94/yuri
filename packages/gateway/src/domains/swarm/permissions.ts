@@ -70,6 +70,7 @@ export async function openDevicePolicies(directory: string, transport: Network, 
     self,
     list: service => transport.list(service),
     syncService: transport.syncService?.bind(transport),
+    trafficSample: transport.trafficSample?.bind(transport),
     request: (eligible, request, onRoute) => transport.request(eligible, request, onRoute),
     publish: (service, metadata, handler) => transport.publish(service, metadata, async (request, caller) => {
       const peer = caller.principal;

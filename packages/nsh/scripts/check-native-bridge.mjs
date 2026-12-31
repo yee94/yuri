@@ -278,29 +278,24 @@ import Foundation
   const store = await readFile(path.join(root, 'ios/ConnectionStore.swift'), 'utf8');
   const desktop = await readFile(path.join(root, 'ios/RemoteDesktopBridge.swift'), 'utf8');
   const desktopContract = desktop.slice(desktop.indexOf('enum RemoteDesktopWireMessage'), desktop.indexOf('/// A deadline'));
-  // Keep every production store method, including editor/version/replacement logic;
-  // substitute ONLY the Keychain initializer and persistence sink with memory.
-  function substitute(source, start, end, replacement) {
-    const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
-    if (from < 0 || to < from) throw new Error('Production ConnectionStore fixture boundary changed');
-    return source.slice(0, from) + replacement + source.slice(to);
-  }
-  let fixtureStore = store.replace('import Security\n', '');
-  fixtureStore = substitute(fixtureStore, '    init() throws {', '    var selected:', `    var saved = 0
-    var failNextWrite = false
-    private(set) var persisted = Data()
-    init() throws { state = State() }
-`);
-  fixtureStore = substitute(fixtureStore, '    private func persist(_ data: Data) throws {', '    func save(', `    private func persist(_ data: Data) throws {
-        if failNextWrite { failNextWrite = false; throw ConnectionEditorFailure.storage }
-        persisted = data
+  // Only the test harness can inject a transport for low-level request and lease checks.
+  const fixtureStore = store.replace('import Security\n', '') + `
+extension ConnectionStore {
+    var persisted: Data { get throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(state)
+    } }
+    func seed(url: URL, token: String, label: String, relay: RelayConfiguration? = nil) throws {
+        let id = UUID().uuidString.lowercased()
+        var next = state
+        next.connections.append(SavedConnection(id: id, label: label, url: url, token: token, lastUsedAt: 1,
+            relay: relay, editorVersion: UUID().uuidString, authorizationID: UUID().uuidString.lowercased()))
+        next.selected = id
+        try state.commit(next, persist: { _ in })
     }
-`);
-  const saveStart = fixtureStore.indexOf('    func save('), saveEnd = fixtureStore.indexOf('    func editor(', saveStart);
-  if (saveStart < 0 || saveEnd < saveStart) throw new Error('Production save/editor fixture boundary changed');
-  const saveBody = fixtureStore.slice(saveStart, saveEnd);
-  if (saveBody.split('try commit(next)').length !== 2) throw new Error('Production save commit boundary changed');
-  fixtureStore = fixtureStore.slice(0, saveStart) + saveBody.replace('try commit(next)', 'try commit(next); saved += 1') + fixtureStore.slice(saveEnd);
+}
+`;
   if (/\b(?:SecItem\w*|kSec\w*)\b|import Security/.test(fixtureStore)) throw new Error('Synthetic fixture must contain no Keychain operations');
   await writeFile(path.join(temporary, 'StoreFixture.swift'), fixtureStore + '\n' + desktopContract);
   await writeFile(path.join(temporary, 'Check.swift'), `
@@ -367,52 +362,13 @@ final class ProbeProtocol: URLProtocol {
             do { _ = try await call(name, args) } catch { return }
             throw NativeFailure.message("Expected rejection: \\(args["path"] ?? name)")
         }
-        _ = try await call("connection.connect", ["url": origin, "password": "fixture-password"])
-        try require(store.saved == 1, "validated connection was not saved")
+        for name in ["connect", "editor", "edit", "select", "rename", "remove", "disconnect"] {
+            try require(app.handlers["connection." + name] == nil, "Unexpected saved Host handler: " + name)
+        }
+        try require(store.selected == nil, "Unexpected saved Host")
+        try store.seed(url: URL(string: origin)!, token: CommandLine.arguments[4], label: "Synthetic direct")
+        bridge.stop()
         let savedID = store.selected!.id
-        func networkCount() async throws -> Int {
-            let (data, response) = try await URLSession.shared.data(from: URL(string: origin + "/fixture-audit")!)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let count = body["requests"] as? Int else { throw NativeFailure.message("Invalid synthetic network audit") }
-            return count
-        }
-        func editorRejected(_ code: ConnectionEditorFailure, _ method: String, _ args: [String: Any]) async throws {
-            do { _ = try await call(method, args) }
-            catch let failure as ConnectionEditorFailure { try require(failure == code, "Incorrect editor failure code"); return }
-            throw NativeFailure.message("Expected editor rejection")
-        }
-        var editorInvalidations = 0
-        bridge.onInvalidate = { _ in editorInvalidations += 1 }
-        let original = store.selected!, oldVersion = try store.editor(savedID)["version"] as! String
-        let stillCurrent = try bridge.resourceTransport()
-        let beforeMetadataNetwork = try await networkCount()
-        _ = try await call("connection.rename", ["id": savedID, "version": oldVersion, "label": "Renamed offline"])
-        let renamed = store.selected!, renamedVersion = try store.editor(savedID)["version"] as! String
-        try require(renamed.label == "Renamed offline" && renamed.id == original.id && renamed.url == original.url && renamed.token == original.token && renamed.relay == original.relay && renamed.lastUsedAt == original.lastUsedAt, "Rename changed authorization, candidate, identity or recency")
-        let afterRenameNetwork = try await networkCount()
-        try require(afterRenameNetwork == beforeMetadataNetwork && editorInvalidations == 0 && stillCurrent.isCurrent(), "Rename made a network request or invalidated the runtime")
-        _ = try await call("connection.edit", ["id": savedID, "version": renamedVersion, "label": "Edited offline", "url": origin])
-        let editedVersion = try store.editor(savedID)["version"] as! String
-        let edited = store.selected!, durableBeforeFailures = store.persisted
-        let editorPublic = try store.editor(savedID)
-        try require(editorPublic["token"] == nil && editorPublic["relay"] == nil, "Editor exposed credentials or trust anchors")
-        try await editorRejected(.pairingRequired, "connection.edit", ["id": savedID, "version": editedVersion, "label": "Must not save", "url": "https://new-origin.example.invalid"])
-        try await editorRejected(.stale, "connection.rename", ["id": savedID, "version": oldVersion, "label": "Stale name"])
-        try await editorRejected(.stale, "connection.edit", ["id": savedID, "version": renamedVersion, "label": "Stale candidate", "url": origin])
-        try await editorRejected(.stale, "connection.connect", ["id": savedID, "version": oldVersion, "label": "Stale authorization", "url": origin, "password": "fixture-password"])
-        try await editorRejected(.pairingRequired, "connection.connect", ["id": savedID, "version": editedVersion, "label": "Unauthorized origin", "url": "https://new-origin.example.invalid"])
-        let afterRejectNetwork = try await networkCount()
-        try require(afterRejectNetwork == beforeMetadataNetwork && editorInvalidations == 0 && store.persisted == durableBeforeFailures && stillCurrent.isCurrent(), "Local edit/rejection contacted a server, invalidated the runtime or changed storage")
-        store.failNextWrite = true
-        try await editorRejected(.storage, "connection.connect", ["id": savedID, "version": editedVersion, "label": "Failed reauthorization", "url": origin, "password": "fixture-password"])
-        let afterFailedReauthNetwork = try await networkCount()
-        try require(afterFailedReauthNetwork == afterRejectNetwork + 2, "Reauthorization did not use independent sign-in and access validation exactly once")
-        try require(store.persisted == durableBeforeFailures && store.selected?.id == savedID && store.selected?.label == edited.label && store.selected?.token == edited.token && store.selected?.url == edited.url && store.selected?.editorVersion == edited.editorVersion && editorInvalidations == 0 && stillCurrent.isCurrent(), "Failed replacement changed the old durable/in-memory credentials or live runtime")
-        let replacement = try await call("connection.connect", ["id": savedID, "version": editedVersion, "label": "Reauthorized", "url": origin, "password": "fixture-password"]) as? [String: Any]
-        try require(store.selected?.id == savedID && store.selected?.label == "Reauthorized" && store.selected?.lastUsedAt == original.lastUsedAt && store.selected?.editorVersion != edited.editorVersion && replacement?["runtimeInvalidated"] as? Bool == true && editorInvalidations == 1 && !stillCurrent.isCurrent(), "Successful replacement failed stable identity, selection, revision or single invalidation")
-        let durableReplacement = try JSONDecoder().decode(ConnectionEditorRecords.self, from: store.persisted)
-        try require(durableReplacement.selected == savedID && durableReplacement.connections.count == 1, "Replacement lost selected ID or changed record count")
         let snapshot = try JSONSerialization.data(withJSONObject: store.snapshot)
         try require(!String(decoding: snapshot, as: UTF8.self).contains("yuri_client"), "snapshot exposed credential")
         let legacy = try JSONDecoder().decode(SavedConnection.self, from: JSONEncoder().encode(store.selected!))
@@ -506,7 +462,7 @@ final class ProbeProtocol: URLProtocol {
         try await Task.sleep(nanoseconds: 30_000_000)
         var invalidations = 0
         bridge.onInvalidate = { _ in invalidations += 1 }
-        _ = try await call("connection.select", ["id": savedID])
+        bridge.stop()
         do { _ = try await staleResource.value; throw NativeFailure.message("Stale resource was accepted") } catch is CancellationError {} catch { try require(!capturedResource.isCurrent(), "Resource scope remained current") }
         try require(!capturedResource.isCurrent() && invalidations == 1, "Resource invalidation hook failed")
         for endpoint in ["/api/plain", "/api/redirect", "/api/fs/read?html", "/api/fs/read?oversized", "/api/client-auth/clients", "/api/auth/reset", "/api/%63lient-auth/clients", "/api/../auth/session", "/api/%2e%2e/auth/session", "/api/%252e%252e/auth/session", "//example.invalid/api/config/settings"] {
@@ -514,14 +470,9 @@ final class ProbeProtocol: URLProtocol {
         }
         let stale = Task { try await call("runtime.request", ["path": "/api/config/settings?slow"]) }
         try await Task.sleep(nanoseconds: 30_000_000)
-        _ = try await call("connection.select", ["id": savedID])
+        bridge.stop()
         do { _ = try await stale.value; throw NativeFailure.message("Stale request was accepted") } catch is CancellationError {}
         do { _ = try await bridge.uploadStagedAttachment(uploadScope, nil, Data("stale".utf8), "stale.txt", "text/plain"); throw NativeFailure.message("Stale upload was accepted") } catch RuntimeHostScopeFailure.stale {}
-        let pendingConnect = Task { try await call("connection.connect", ["url": origin, "password": "slow-fixture"]) }
-        try await Task.sleep(nanoseconds: 30_000_000)
-        _ = try await call("connection.select", ["id": savedID])
-        do { _ = try await pendingConnect.value; throw NativeFailure.message("Stale connect was accepted") } catch is CancellationError {}
-        try require(store.saved == 1, "stale connect changed persistence")
         let directStreamScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
         _ = try await call("runtime.stream", ["path": "/api/event?directory=%2Fold", "key": "chat", "mode": "sse", "ownerID": "old", "expectedHost": directStreamScope.publicValue])
         try await Task.sleep(nanoseconds: 30_000_000)
@@ -537,8 +488,6 @@ final class ProbeProtocol: URLProtocol {
             return count
         }
         bridge.stop()
-        try await rejected("connection.connect", ["pairingLink": CommandLine.arguments[2]])
-        try require(store.saved == 1, "rejected legacy pairing mutated saved connections")
         try require(try await relayUpgradeCount() == 0, "rejected legacy pairing dialed Relay")
         let relayConfig = try JSONSerialization.jsonObject(with: Data(CommandLine.arguments[3].utf8)) as! [String: Any]
         let savedRelay = RelayConfiguration(
@@ -546,9 +495,9 @@ final class ProbeProtocol: URLProtocol {
             serverId: relayConfig["serverId"] as! String,
             hostEncPubJwk: relayConfig["hostEncPubJwk"] as! [String: String]
         )
-        try store.save(url: URL(string: "https://relay.invalid")!, token: CommandLine.arguments[4], label: "Relay fixture", relay: savedRelay)
+        try store.seed(url: URL(string: "https://relay.invalid")!, token: CommandLine.arguments[4], label: "Relay fixture", relay: savedRelay)
         let relayID = store.selected!.id
-        _ = try await call("connection.select", ["id": relayID])
+        bridge.stop()
         let preservedRecords = try JSONDecoder().decode(ConnectionEditorRecords.self, from: store.persisted)
         try require(preservedRecords.connections.count == 2 && preservedRecords.connections.contains { $0.id == savedID } && preservedRecords.selected == relayID, "Saved Relay connection discarded the saved direct connection")
         try require(store.selected?.relay?.serverId == "native_fixture", "relay metadata not persisted")
@@ -580,7 +529,7 @@ final class ProbeProtocol: URLProtocol {
         func probe(_ scope: RuntimeHostScope) async throws -> Any? {
             try await call("connection.probeTrustedHTTPS", ["expectedHost": scope.publicValue])
         }
-        let beforeProbe = store.persisted
+        let beforeProbe = try store.persisted
         let reachable = try await probe(relayStreamScope)
         try require(reachable as? String == "reachable", "verified Host was not reachable")
         let noCandidate = try await probe(relayStreamScope)
@@ -597,7 +546,7 @@ final class ProbeProtocol: URLProtocol {
         try require(app.events.contains { ($0.1["data"] as? String)?.contains("原生 Relay 😀") == true }, "relay chunked UTF-8 SSE failed")
         let pendingProbe = Task { try await probe(relayStreamScope) }
         try await eventually("HTTPS probe did not reach URLSession", { ProbeProtocol.slowStarted })
-        _ = try await call("connection.select", ["id": relayID])
+        bridge.stop()
         do { _ = try await pendingProbe.value; throw NativeFailure.message("probe from a retired lease completed") }
         catch is CancellationError {}
         try await eventually("retiring the lease did not cancel the HTTPS probe", { ProbeProtocol.slowStopped })
@@ -617,7 +566,7 @@ final class ProbeProtocol: URLProtocol {
   await run('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary, path.join(root, 'ios/PasskeyPolicy.swift'), path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/AttachmentUploadPolicy.swift'), path.join(root, 'ios/AttachmentReceiptJournal.swift'), path.join(root, 'ios/VoiceRecognitionCore.swift'), path.join(root, 'ios/VoiceRecognitionRuntime.swift'), path.join(root, 'ios/VolcengineTTS.swift'), path.join(root, 'ios/RuntimeBridge.swift'), path.join(root, 'ios/SessionMessageStream.swift'), path.join(root, 'ios/SessionMessageStreamDirect.swift'), path.join(root, 'ios/connection-editor.swift'), path.join(root, 'ios/ResourceWebPreviewBridge.swift'), path.join(root, 'ios/GuiPluginPreviewBridge.swift'), path.join(root, 'ios/GuiPluginDeviceBridge.swift'), path.join(root, 'ios/GuiPluginResourceResolver.swift'), path.join(root, 'ios/GuiPluginRuntime.swift'), path.join(root, 'ios/GuiNetworkWire.swift'), path.join(root, 'ios/GuiNetworkGateway.swift'), path.join(root, 'ios/GuiNetworkLease.swift'), path.join(root, 'ios/RelayTunnel.swift'), path.join(root, 'ios/TerminalBridge.swift'), path.join(root, 'ios/TerminalTransport.swift'), path.join(temporary, 'StoreFixture.swift'), path.join(temporary, 'Check.swift'), '-o', path.join(temporary, 'check')]);
   const savedRelayJson = JSON.stringify({ relayUrl: `ws://127.0.0.1:${wire.port}`, serverId: 'native_fixture', hostEncPubJwk: keys.publicJwk });
   await run(path.join(temporary, 'check'), [`http://127.0.0.1:${server.address().port}`, relayLink, savedRelayJson, credential]);
-  if (!passwordIssued) throw new Error('Password endpoint did not receive required client-token issuance fields');
+  if (passwordIssued) throw new Error('Unexpected password login');
   if (directAttachments !== 2 || remoteAttachments !== 2) throw new Error('Attachment upload did not satisfy direct/Relay target and integrity contracts');
   if (redemptions !== 0) throw new Error(`Legacy pairing redeem must never be called; observed ${redemptions}`);
 } finally {

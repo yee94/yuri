@@ -336,73 +336,17 @@ describe('desktop sidebar topbar fullscreen left alignment', () => {
   });
 });
 
-function extractConnectedDeviceHelpers(): {
-  probeDesktopTargets: (targets: { id: string; label: string }[], check: (id: string) => Promise<boolean>, publish: (rows: { id: string }[]) => void) => () => void;
-  parseDesktopConnectedDevices: (raw: unknown) => Array<{ id: string; label: string; devicePlatform?: string }>;
-  desktopConnectedDeviceIcon: (devicePlatform?: string) => 'device-ios' | 'device-android' | 'device-desktop';
-} {
-  const start = sidebarSource.indexOf('export type DesktopConnectedDevice');
-  const end = sidebarSource.indexOf('\nfunction desktopFooterButtonStyle', start);
-  if (start < 0 || end < 0) throw new Error('Desktop connected device helpers not found');
-  const snippet = `${sidebarSource.slice(start, end)}\nexports.probeDesktopTargets = probeDesktopTargets;`;
-  const compiled = ts.transpileModule(snippet, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  vm.runInNewContext(compiled, { exports: mod.exports, module: mod, record, text });
-  return mod.exports as ReturnType<typeof extractConnectedDeviceHelpers>;
-}
-
-const { parseDesktopConnectedDevices, desktopConnectedDeviceIcon, probeDesktopTargets } = extractConnectedDeviceHelpers();
-
-describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConnections', () => {
-  it('exposes only confirmed remote hosts without waiting for offline peers or publishing after close', async () => {
-    const checked: string[] = [], snapshots: string[][] = [];
-    let resolveLate!: (enabled: boolean) => void;
-    const late = new Promise<boolean>(resolve => { resolveLate = resolve; });
-    const stop = probeDesktopTargets(['local', 'slow', 'offline', 'disabled', 'ready'].map(id => ({ id, label: id })), id => {
-      checked.push(id);
-      if (id === 'slow') return late;
-      if (id === 'offline') return Promise.reject(new Error('offline'));
-      return Promise.resolve(id === 'ready');
-    }, rows => snapshots.push(rows.map(row => row.id)));
-    await Promise.resolve();
-    expect(checked).toEqual(['slow', 'offline', 'disabled', 'ready']);
-    expect(snapshots).toEqual([['ready']]);
-    stop();
-    resolveLate(true);
-    await Promise.resolve();
-    expect(snapshots).toEqual([['ready']]);
-  });
-  it('filters online approved Swarm devices excluding self and revoked entries', () => {
-    const parsed = parseDesktopConnectedDevices({
-      self: { deviceId: 'self-device' },
-      devices: [
-        { deviceId: 'self-device', name: 'Current Mac', online: true, platform: 'macos' },
-        { deviceId: 'revoked-phone', name: 'Old iPhone', online: true, approvalState: 'revoked', platform: 'ios' },
-        { deviceId: 'offline-pad', name: 'Offline iPad', online: false, platform: 'ios' },
-        { deviceId: 'live-ios', name: 'Yee iPhone', online: true, platform: 'iOS' },
-        { deviceId: 'live-android', name: 'Pixel 9', online: true, platform: 'android' },
-      ],
-    });
-    expect(parsed).toEqual([
-      { id: 'live-ios', label: 'Yee iPhone', devicePlatform: 'iOS' },
-      { id: 'live-android', label: 'Pixel 9', devicePlatform: 'android' },
-    ]);
-    expect(() => parseDesktopConnectedDevices({})).toThrow('Invalid device list');
-    expect(() => parseDesktopConnectedDevices({ devices: [{ deviceId: 'missing-presence' }] })).toThrow('Presence unavailable');
-  });
-
-  it('maps connected device platforms to matching Electron sprite icons', () => {
-    expect(desktopConnectedDeviceIcon('iOS')).toBe('device-ios');
-    expect(desktopConnectedDeviceIcon('android')).toBe('device-android');
-    expect(desktopConnectedDeviceIcon('macos')).toBe('device-desktop');
-    expect(desktopConnectedDeviceIcon(undefined)).toBe('device-desktop');
+describe('desktop sidebar device navigation', () => {
+  it('opens Account & Devices without a separate connection list or probe', () => {
+    const button = sidebarSource.slice(sidebarSource.indexOf('function DesktopDeviceConnectionsButton'), sidebarSource.indexOf('const UPDATE_RING_SIZE'));
+    expect(button).toContain("desktopOpenSettings({ page: 'swarm' })");
+    expect(button).not.toContain('app.connections');
+    expect(button).not.toContain('desktop.remoteDesktop.available');
   });
 
   it('uses Electron footer icon set, 1.5px stroke width, and 18px devices-connected trigger instead of server', () => {
     expect(sidebarSource).toContain('const DESKTOP_FOOTER_ICON_STROKE = 1.5;');
-    expect(sidebarSource).toContain('name="devices-connected"');
+    expect(sidebarSource).toContain('icon="devices-connected"');
     expect(sidebarSource).toContain('size={18}');
     expect(sidebarSource).toContain('icon="settings-3"');
     expect(sidebarSource).toContain('icon="bar-chart-2"');

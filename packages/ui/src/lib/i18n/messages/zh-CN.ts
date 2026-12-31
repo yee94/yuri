@@ -264,6 +264,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.history.welcomeBack': '欢迎回来',
   'mobile.connect.history.continue': '继续连接',
   'mobile.connect.history.lastUsed': '上次连接的设备',
+  'mobile.connect.viewDevices': '查看设备列表',
   'mobile.connect.history.title': '历史连接',
   'mobile.connect.history.description': '点击设备即可连接。',
   'mobile.connect.history.rename': '重命名',

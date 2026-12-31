@@ -3,7 +3,6 @@ import { createNavStack } from 'nsh/base';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import type { BtwOwner } from './chat-btw-model';
 import type { ChangesSource } from './chat-changes-model';
-import type { ConnectionEditorMutation } from './connection-editor-core';
 import { createBotCreationContext, type BotDefaultContext } from './features-bot-defaults';
 import { t } from './i18n';
 import { createScopeLane } from './kit/scope';
@@ -22,7 +21,7 @@ import { SETTINGS_ENTRIES } from './settings-entries';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import type { RetentionController } from './settings-retention-controller';
 import type { createNativeSetupTour, SetupTourDetail } from './setup-tour';
-import { app, type createChat, epoch, run, switchConnection } from './state';
+import { app, type createChat, epoch, run } from './state';
 import type { TaskEditorCreationContext } from './task-editor-defaults';
 import type { ScheduledTaskRun } from './schedules-state';
 import { wideLayout } from './wide-layout';
@@ -38,8 +37,8 @@ export const appClass = {
 
 export type TourOwner = { id: string; hostID: string; identity: string; directory?: string; controller: ReturnType<typeof createNativeSetupTour> };
 export type Route =
-  | { kind: 'root' } | { kind: 'connect'; initialPanel?: 'swarm'; edit?: ConnectionEditorMutation } | { kind: 'connection-editor'; id: string }
-  | { kind: 'project'; project: Project; createWorktree?: boolean } | { kind: 'project-directory' } | { kind: 'remote-desktop' }
+  | { kind: 'root' } | { kind: 'connect'; initialPanel?: 'swarm' | 'devices' }
+  | { kind: 'project'; project: Project; createWorktree?: boolean } | { kind: 'project-directory' } | { kind: 'remote-desktop'; desktopTarget?: import('./swarm-desktop').SwarmDesktopTarget }
   | { kind: 'chat'; target: ChatTarget; messageID?: string; handoff?: NativeNewSessionPageHandoff; firstSend?: NativeFirstSendPresentation; forked?: boolean }
   | { kind: 'new-session'; project?: Project; directory?: string; initialPrompt?: string; remote?: import('./projects-remote-catalog').RemoteProjectDraftTarget }
   | { kind: 'project-search'; directory?: string } | { kind: 'session-switcher'; source?: ChatTarget }
@@ -230,13 +229,14 @@ export function replaceCollectionDirectory(directory: string | undefined, route:
 }
 
 export const settingsCallbacks: SettingsCallbacks = {
+  onOpenDesktop: desktopTarget => nav.push({ kind: 'remote-desktop', desktopTarget }),
   onOpen: route => {
     const source = topDisplayedRoute(), directory = route.directory ?? routeDirectory(source);
     const tourOwner = source?.kind === 'setup-tour' || source?.kind === 'setup-tour-detail' ? source.owner : source?.kind === 'settings' ? source.tourOwner : undefined;
     nav.push({ kind: 'settings', route: { ...route, ...(directory ? { directory } : {}) }, ...(tourOwner ? { tourOwner } : {}) });
   },
-  onBack: () => nav.pop(), onCollectionDirectory: replaceCollectionDirectory, onConnect: () => nav.push({ kind: 'connect' }),
-  onEditConnection: id => nav.push({ kind: 'connection-editor', id }), onAssistants: () => settingsCallbacks.onOpen({ page: 'assistants' }),
+  onBack: () => nav.pop(), onCollectionDirectory: replaceCollectionDirectory, onConnect: () => settingsCallbacks.onOpen({ page: 'swarm', target: 'swarm.invite' }),
+  onAssistants: () => settingsCallbacks.onOpen({ page: 'assistants' }),
   onManageQuotaCredentials: (provider, providerName, directory) => { const source = nav.routes().at(-1), hostID = app.connection()?.id; if (hostID && source?.kind === 'settings' && source.route.page === 'providers' && source.route.directory === directory) nav.push({ kind: 'settings-quota', provider, providerName, directory, hostID, generation: epoch() }); },
 };
 
@@ -248,7 +248,6 @@ export const createProjectsNavigation = (options: { onScanQr: () => void }): Pro
   onNewWorktree: project => nav.push({ kind: 'project', project, createWorktree: true }), onOpenArchivedSessions: () => nav.push({ kind: 'settings', route: { page: 'archived-sessions' } }),
   onRemoteDesktop: () => nav.push({ kind: 'remote-desktop' }), onNewSession: project => pushNewSession({ kind: 'new-session', project }),
   onWorktreeCreated: (project, directory) => pushNewSession({ kind: 'new-session', project, directory }), onScanQr: options.onScanQr,
-  onSwitchInstance: id => { if (id) void run(() => switchConnection(id)); else nav.push({ kind: 'settings', route: { page: 'instances' } }); },
 });
 
 export function pageScope() { return createScopeLane().displayCurrent; }
@@ -270,7 +269,7 @@ export function projectSearchCommands(options: { directory?: string; onOpenSetup
     ...(sourceRoute?.target.kind === 'session' && sourceChat ? [{ id: 'show-context-usage', title: t('commandPalette.item.showContextUsage'), group: 'commands' as const, onSelect: () => { if (!chatCurrent()) return; const route: Route = { kind: 'context-usage', source: sourceRoute, chat: sourceChat, current: chatCurrent }; if (wideLayout()) { nav.pop(); wideNavigation.showSide(route); } else closeAndOpen(route); } }] : []),
     ...(project ? [{ id: 'new-worktree', title: t('commandPalette.item.newWorktreeDraft'), group: 'commands' as const, onSelect: () => closeAndOpen({ kind: 'project', project, createWorktree: true }) }] : []),
     { id: 'project:add', title: t('commandPalette.item.addProject'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'project-directory' }) },
-    { id: 'connect', title: t('mobile.connect.connectButton'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'connect' }) },
+    { id: 'swarm', title: t('settings.swarm.page.title'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'settings', route: { page: 'swarm' } }) },
     { id: 'open-settings', title: t('commandPalette.item.openSettings'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'settings-home', directory }) },
   ];
 }

@@ -275,6 +275,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.history.welcomeBack': 'Bienvenido de nuevo',
   'mobile.connect.history.continue': 'Volver a conectar',
   'mobile.connect.history.lastUsed': 'Último dispositivo conectado',
+  'mobile.connect.viewDevices': 'Ver dispositivos',
   'mobile.connect.history.title': 'Historial de conexiones',
   'mobile.connect.history.description': 'Toca un dispositivo para conectarte.',
   'mobile.connect.history.rename': 'Cambiar nombre',

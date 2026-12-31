@@ -182,6 +182,8 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
   const lastSyncedCacheRef = new Map<string, readonly TandemOffer[]>();
   const hasSyncedInitial = new Set<string>();
   const activeStreams = new Map<string, TrackedStream>();
+  const totals = { sent: 0, received: 0 };
+  const trafficEpoch = crypto.randomUUID();
   const affinityByService = new Map<string, string>();
 
   function trackWithdrawal(promise: Promise<unknown>): void {
@@ -523,12 +525,14 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       });
 
       const metrics: StreamByteMetrics = {
+        totals,
         businessBytesSent: 0,
         businessBytesReceived: 0,
         wireBytesSent: 0,
         wireBytesReceived: 0,
       };
 
+      const transferStart = performance.now();
       await handleServerHttpOverStream(stream, caller.principal, handler, {
         signal: abortController.signal,
         metrics,
@@ -541,6 +545,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
             peerAlias: caller.principal.deviceId,
             pathKind: stream.route.path,
             reason: err?.code ?? 'ok',
+            transferMs: performance.now() - transferStart,
             businessBytesSent: finalMetrics.businessBytesSent,
             businessBytesReceived: finalMetrics.businessBytesReceived,
             wireBytesSent: finalMetrics.wireBytesSent,
@@ -880,6 +885,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       });
 
       const metrics: StreamByteMetrics = {
+        totals,
         businessBytesSent: 0,
         businessBytesReceived: 0,
         wireBytesSent: 0,
@@ -887,6 +893,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       };
 
       try {
+        const transferStart = performance.now();
         const response = await executeClientHttpOverStream(stream, req, {
           metrics,
           onComplete: (finalMetrics, err) => {
@@ -898,6 +905,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
               peerAlias: stream.peer.deviceId,
               pathKind: route.path,
               reason: err?.code ?? 'ok',
+              transferMs: performance.now() - transferStart,
               businessBytesSent: finalMetrics.businessBytesSent,
               businessBytesReceived: finalMetrics.businessBytesReceived,
               wireBytesSent: finalMetrics.wireBytesSent,
@@ -944,6 +952,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
 
   return {
     self,
+    trafficSample: () => ({ epoch: trafficEpoch, at: performance.now(), ...totals, active: activeStreams.size }),
     get membershipEpoch() {
       return membershipEpoch;
     },

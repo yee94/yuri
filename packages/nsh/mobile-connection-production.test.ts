@@ -19,9 +19,7 @@ const ISSUER = 'a'.repeat(64);
 const OTHER_ISSUER = 'c'.repeat(64);
 const TICKET = 'b'.repeat(64);
 const VALID_LOGIN_LINK = `yuri://login?issuer=${ISSUER}&ticket=${TICKET}`;
-import { formatSwarmRecovery, parseSwarmRecovery, recoverSwarmAccount } from './swarm-account-input';
 import { formatTandemLogin } from '../ui/src/lib/tandemLogin';
-import { mapSwarmError } from './swarm-bridge';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const connectionSurface = ts.createSourceFile('connection-surface.tsx', readFileSync(path.join(root, 'connection-surface.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
@@ -122,6 +120,7 @@ function fixture(
     loginNotice,
     pendingPasswordTarget,
     welcomeController,
+    welcomeSwarmProps: { pendingJoinRequestId: swarmForm.pendingJoinRequestId },
     swarmForm,
     setSwarmForm,
     swarmStatus: () => currentStatus,
@@ -184,8 +183,8 @@ it('external login links only prefill the login form and never submit or replace
   const f = fixture(async () => VALID_LOGIN_LINK);
   await f.handleLogin({ issuerId: ISSUER, ticket: TICKET }, { source: 'deeplink' });
   await f.handleLogin({ issuerId: ISSUER, ticket: 'd'.repeat(64) }, { source: 'deeplink' });
-  expect(f.swarmState.inviteInput).toBe(VALID_LOGIN_LINK);
-  expect(f.welcomeController.panel()).toBe('swarm');
+  expect(f.welcomeController.pairingLink()).toBe(VALID_LOGIN_LINK);
+  expect(f.welcomeController.panel()).toBe('more');
   expect(f.redeem).not.toHaveBeenCalled();
 });
 
@@ -293,10 +292,10 @@ it('ignores duplicate scan taps and returns silently when camera is cancelled on
   expect(fAndroid.loginNotice()).toBeNull();
 });
 
-it('connection-surface Swarm flow isolates invites from directory/keys, formats complete YR1 recovery bundle, and retries stale_membership via recoverSwarmAccount', async () => {
+it('dismisses only the current application and claims the next decision once', async () => {
   const swarmStatements = connectionSurface.statements.filter(statement => {
     if (ts.isFunctionDeclaration(statement)) {
-      return ['refreshWelcomeSwarm', 'runSwarmWelcomeAction'].includes(statement.name?.text ?? '');
+      return statement.name?.text === 'refreshWelcomeSwarm';
     }
     if (ts.isVariableStatement(statement)) {
       const txt = statement.getText(connectionSurface);
@@ -306,7 +305,7 @@ it('connection-surface Swarm flow isolates invites from directory/keys, formats 
   });
   const swarmCode = ts.transpileModule(
     swarmStatements.map(s => s.getText(connectionSurface).replace(/^export\s+/, '')).join('\n') +
-      '\n({ welcomeSwarmProps });',
+      '\n({ welcomeSwarmProps, refreshWelcomeSwarm });',
     { compilerOptions: { target: ts.ScriptTarget.ES2023 } },
   ).outputText;
 
@@ -320,136 +319,25 @@ it('connection-surface Swarm flow isolates invites from directory/keys, formats 
     return [getters, set] as const;
   }
 
-  const panel = cell<string | null>(null);
-  const currentStatus = cell<Record<string, unknown>>({
-    available: true,
-    connected: false,
-    accountState: 'signed_out',
-    hasBuiltInProfile: true,
-    usingBuiltInProfile: true,
-    directoryUrl: 'https://builtin.example.test',
-    issuerId: 'a'.repeat(64),
-    devices: [],
-    vpnFree: true,
+  const status = cell({ pendingJoinRequestId: 'first', connected: false });
+  const swarmAccountAction = vi.fn(async () => ({ state: 'active' }));
+  const enterSwarmProjects = vi.fn();
+  const { welcomeSwarmProps: pending, refreshWelcomeSwarm } = runInNewContext(swarmCode, {
+    createStore: makeStore, swarmStatus: status, refreshSwarmStatus: async () => status(),
+    claimingJoin: false, welcomeBusy: () => false, loginRedeemInFlight: false, getNativeSwarmTransport: () => null,
+    swarmAccountAction, enterSwarmProjects, record, text,
   });
-  const configureSwarm = vi.fn(async () => currentStatus());
-  const swarmAccountAction = vi.fn();
-  const refreshSwarmStatus = vi.fn(async () => currentStatus());
-  const startWatch = vi.fn(async () => {});
-
-  const { welcomeSwarmProps } = runInNewContext(swarmCode, {
-    URL,
-    createStore: makeStore,
-    welcomeController: { panel },
-    swarmStatus: currentStatus,
-    refreshSwarmStatus,
-    getNativeSwarmTransport: () => ({ startWatch }),
-    configureSwarm,
-    swarmAccountAction,
-    retireSwarmAccount: vi.fn(async () => {}),
-    resolveMobileSwarmIdentity: () => null,
-    parseLoginLink,
-    enterSwarmProjects: () => panel.set(null),
-    formatSwarmRecovery,
-    parseSwarmRecovery,
-    recoverSwarmAccount,
-    record,
-    text,
-    t: (key: string) => key,
-  }) as {
-    welcomeSwarmProps: {
-      mode: () => string;
-      inviteInput: () => string;
-      setInviteInput: (v: string) => void;
-      accountId: () => string;
-      setAccountId: (v: string) => void;
-      recoveryInput: () => string;
-      setRecoveryInput: (v: string) => void;
-      recoveryBundle: () => string | null;
-      pendingJoinRequestId: () => string | null;
-      directoryUrl: () => string;
-      issuerId: () => string;
-      error: () => string | null;
-      onSignIn: () => Promise<void>;
-      onRegister: () => Promise<void>;
-      onRecover: () => Promise<void>;
-      onCancelPending: () => void;
-      onConfirmRecovery: () => void;
-      onRefresh: () => Promise<void>;
-    };
-  };
-
-  panel.set('swarm');
-  welcomeSwarmProps.setInviteInput('yuri://tandem?accountId=studio&networkId=net-1&directoryUrl=https://evil.example');
-  await welcomeSwarmProps.onSignIn();
-  expect(welcomeSwarmProps.error()).toBe('settings.swarm.login.invalid');
-  expect(welcomeSwarmProps.directoryUrl()).toBe('');
-  expect(welcomeSwarmProps.issuerId()).toBe('');
-  expect(configureSwarm).not.toHaveBeenCalled();
-  expect(swarmAccountAction).not.toHaveBeenCalled();
-  currentStatus.set({ ...currentStatus(), pendingJoinRequestId: 'jr-100' });
-  await welcomeSwarmProps.onRefresh();
-  expect(welcomeSwarmProps.pendingJoinRequestId()).toBe('jr-100');
-
-  // Cancel pending stays dismissed across refresh
-  welcomeSwarmProps.onCancelPending();
-  expect(welcomeSwarmProps.pendingJoinRequestId()).toBeNull();
-  await welcomeSwarmProps.onRefresh();
-  expect(welcomeSwarmProps.pendingJoinRequestId()).toBeNull();
-
-  // 3. Register sends ONLY { accountId } and formats full YR1 recovery bundle
-  const recKey = 'cd'.repeat(32);
-  swarmAccountAction.mockResolvedValueOnce({
-    state: 'active',
-    networkId: 'net-reg-1',
-    accountRecoveryKey: recKey,
-    membershipEpoch: 1,
-  });
-  currentStatus.set({
-    ...currentStatus(),
-    connected: true,
-    accountState: 'active',
-    pendingJoinRequestId: undefined,
-    self: { issuerId: 'a'.repeat(64), accountId: 'owner', networkId: 'net-reg-1', appId: 'yuri', deviceId: 'd1', instanceId: 'i1' },
-  });
-  welcomeSwarmProps.setAccountId('owner');
-  await welcomeSwarmProps.onRegister();
-  expect(swarmAccountAction).toHaveBeenLastCalledWith('register', { accountId: 'owner' });
-  const expectedBundle = formatSwarmRecovery({
-    accountId: 'owner',
-    networkId: 'net-reg-1',
-    accountRecoveryKey: recKey,
-    membershipEpoch: 1,
-  });
-  expect(welcomeSwarmProps.recoveryBundle()).toBe(expectedBundle);
-  // Sheet stays open until user confirms saved
-  expect(panel()).toBe('swarm');
-  welcomeSwarmProps.onConfirmRecovery();
-  expect(welcomeSwarmProps.recoveryBundle()).toBeNull();
-  expect(panel()).toBeNull();
-
-  // 4. Recover rejects invite code, and retries stale_membership via recoverSwarmAccount
-  welcomeSwarmProps.setRecoveryInput(VALID_LOGIN_LINK);
-  const callsBeforeInvalid = swarmAccountAction.mock.calls.length;
-  await welcomeSwarmProps.onRecover();
-  expect(swarmAccountAction.mock.calls.length).toBe(callsBeforeInvalid);
-  expect(welcomeSwarmProps.error()).toBe('settings.swarm.account.invalidRecovery');
-
-  const recoverEpochs: number[] = [];
-  swarmAccountAction.mockImplementation(async (action: string, payload: Record<string, unknown>) => {
-    if (action === 'recover') {
-      const epoch = Number(payload.expectedEpoch);
-      recoverEpochs.push(epoch);
-      if (epoch < 3) {
-        throw mapSwarmError(new Error('stale_membership: recover failed'));
-      }
-      return { state: 'active', membershipEpoch: epoch };
-    }
-    return {};
-  });
-  welcomeSwarmProps.setRecoveryInput(expectedBundle);
-  await welcomeSwarmProps.onRecover();
-  expect(recoverEpochs).toEqual([1, 2, 3]);
-  expect(welcomeSwarmProps.error()).toBeNull();
-  expect(welcomeSwarmProps.recoveryInput()).toBe('');
+  await refreshWelcomeSwarm();
+  expect(pending.pendingJoinRequestId()).toBe('first');
+  pending.onCancelPending();
+  await refreshWelcomeSwarm();
+  expect(pending.pendingJoinRequestId()).toBeNull();
+  status.set({ pendingJoinRequestId: 'next', connected: false });
+  await refreshWelcomeSwarm();
+  expect(pending.pendingJoinRequestId()).toBe('next');
+  // A decision alone cannot enter Projects before the refreshed identity is connected.
+  await Promise.all([pending.onClaimDecision(() => true), pending.onClaimDecision(() => true)]);
+  expect(enterSwarmProjects).not.toHaveBeenCalled();
+  expect(swarmAccountAction).toHaveBeenCalledTimes(1);
+  expect(swarmAccountAction).toHaveBeenCalledWith('claimDecision', { joinRequestId: 'next' });
 });

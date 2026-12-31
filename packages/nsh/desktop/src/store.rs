@@ -88,17 +88,6 @@ impl SavedConnection {
         Value::Object(obj)
     }
 
-    pub fn editor_value(&self) -> Value {
-        let mut val = self.public_value();
-        if let Some(obj) = val.as_object_mut() {
-            obj.insert(
-                "version".into(),
-                json!(self.editor_version.as_deref().unwrap_or("legacy")),
-            );
-        }
-        val
-    }
-
     #[cfg(test)]
     fn transport_key(&self) -> String {
         if let Some(ssh_id) = &self.ssh_host_id {
@@ -327,15 +316,6 @@ impl ConnectionStore {
         id != LOCAL_CONNECTION_ID || self.local_registered
     }
 
-    pub fn editor(&self, id: &str) -> Result<Value, String> {
-        self.state
-            .connections
-            .iter()
-            .find(|c| c.id == id)
-            .map(SavedConnection::editor_value)
-            .ok_or_else(|| "connection_not_found".to_owned())
-    }
-
     #[cfg(test)]
     pub fn save(
         &mut self,
@@ -512,22 +492,6 @@ impl ConnectionStore {
         Ok(credentials_changed)
     }
 
-    pub fn rename(&mut self, id: &str, label: &str) -> Result<(), String> {
-        let trimmed = label.trim();
-        if trimmed.is_empty() {
-            return Err("invalid_label".to_owned());
-        }
-        let item = self
-            .state
-            .connections
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or_else(|| "connection_not_found".to_owned())?;
-        item.label = trimmed.to_owned();
-        item.editor_version = Some(random_uuid());
-        self.persist()
-    }
-
     #[cfg(test)]
     pub fn replace(
         &mut self,
@@ -615,6 +579,7 @@ impl ConnectionStore {
         Ok((conn, scope))
     }
 
+    #[cfg(test)]
     pub fn select(&mut self, id: &str) -> Result<bool, String> {
         if !self.is_registered(id) {
             return Err("host_unavailable".to_owned());
@@ -635,6 +600,7 @@ impl ConnectionStore {
         Ok(changed)
     }
 
+    #[cfg(test)]
     pub fn disconnect(&mut self, id: Option<&str>) -> Result<Option<String>, String> {
         let target_id = id
             .map(str::trim)
@@ -651,6 +617,7 @@ impl ConnectionStore {
         Ok(target_id)
     }
 
+    #[cfg(test)]
     pub fn remove(&mut self, id: &str) -> Result<bool, String> {
         let old = self.state.connections.iter().find(|c| c.id == id && c.ssh_host_id.is_none()).cloned();
         if let Some(removed) = old
@@ -695,33 +662,6 @@ impl ConnectionStore {
         Ok(())
     }
 
-    pub fn edit(&mut self, id: &str, label: Option<&str>, url: Option<&str>) -> Result<(), String> {
-        let mut url_changed = false;
-        let item = self
-            .state
-            .connections
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or_else(|| "connection_not_found".to_owned())?;
-        if let Some(l) = label {
-            let trimmed = l.trim();
-            if !trimmed.is_empty() {
-                item.label = trimmed.to_owned();
-            }
-        }
-        if let Some(u) = url {
-            let trimmed = u.trim();
-            if !trimmed.is_empty() && item.url != trimmed {
-                item.url = trimmed.to_owned();
-                url_changed = true;
-            }
-        }
-        item.editor_version = Some(random_uuid());
-        if url_changed {
-            self.rotate_lease_for(id);
-        }
-        self.persist()
-    }
 }
 
 #[derive(Clone)]

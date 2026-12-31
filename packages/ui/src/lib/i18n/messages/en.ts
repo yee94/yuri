@@ -263,6 +263,7 @@ export const dict = {
   'mobile.connect.history.welcomeBack': 'Welcome back',
   'mobile.connect.history.continue': 'Continue connecting',
   'mobile.connect.history.lastUsed': 'Last connected device',
+  'mobile.connect.viewDevices': 'View device list',
   'mobile.connect.history.title': 'Connection history',
   'mobile.connect.history.description': 'Tap a device to connect.',
   'mobile.connect.history.rename': 'Rename',

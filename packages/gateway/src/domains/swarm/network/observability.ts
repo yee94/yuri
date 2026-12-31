@@ -3,6 +3,7 @@ import type { TandemObserveEventKind } from './sdk-types.ts';
 export type NetworkObservationKind = TandemObserveEventKind;
 
 export interface NetworkObservationEvent {
+  readonly transferMs?: number;
   readonly streamId: string;
   readonly kind: NetworkObservationKind;
   readonly timestamp: number;
@@ -21,6 +22,7 @@ export interface NetworkObservationEvent {
 }
 
 export interface NetworkObservationInput {
+  readonly transferMs?: number;
   readonly streamId: string;
   readonly kind: NetworkObservationKind;
   readonly timestamp?: number;
@@ -119,6 +121,7 @@ export function createObservationBus(options: ObservationBusOptions = {}): Obser
         streamId: input.streamId,
         kind: input.kind,
         timestamp,
+        ...(input.transferMs !== undefined ? { transferMs: input.transferMs } : {}),
         ...(input.service !== undefined ? { service: input.service } : {}),
         ...(input.peerAlias !== undefined ? { peerAlias: sanitizePeerAlias(input.peerAlias) } : {}),
         ...(input.reason !== undefined ? { reason: sanitizeObservationReason(input.reason) } : {}),

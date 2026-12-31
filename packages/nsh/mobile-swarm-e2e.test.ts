@@ -1377,7 +1377,6 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
           app.runtimeScope.set({ hostID: 'legacy-host-1', lease: 'legacy-lease-1' });
           app.projects.set([{ id: 'legacy-local-1', name: 'Legacy Paired Project', path: '/legacy/paired' }]);
 
-          const wasSwarm = signal(false);
           const phaseSig = signal('boot');
           const shellKeySig = signal('none');
           const viewSig = signal<'home' | 'chat'>('home');
@@ -1387,7 +1386,6 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
 
           effect(() => {
             const st = swarmStatus();
-            if (isMobileSwarmSelected(st)) wasSwarm.set(true);
             const phase = resolveMobileHomeSurfacePhase({
               connectionsReady: true,
               connections: app.connections(),
@@ -1398,9 +1396,8 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
               everConnectedForHost: true,
               recoveryElapsed: false,
               swarmStatus: st,
-              previousSwarmSelected: wasSwarm(),
             });
-            const keys = resolveMobileHomeShellKeys(app.connection(), st, { previousSwarmSelected: wasSwarm() });
+            const keys = resolveMobileHomeShellKeys(st);
             phaseSig.set(phase.phase);
             shellKeySig.set(keys[0] ?? 'none');
           });

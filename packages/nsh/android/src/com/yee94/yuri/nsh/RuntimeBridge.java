@@ -75,7 +75,6 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private static final int GUI_READERS = 8;
 
     private Activity activity;
-    private final String appVersion;
     private final ConnectionStore store;
     private final RuntimeHostAuthority authority = new RuntimeHostAuthority();
     private final Object stateLock = new Object();
@@ -116,7 +115,6 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     public RuntimeBridge(Activity activity, ConnectionStore store) {
         this.activity = activity;
-        this.appVersion = readAppVersion(activity);
         this.store = store;
         this.worker = Executors.newCachedThreadPool(new ThreadFactory() {
             private final AtomicInteger count = new AtomicInteger();
@@ -139,51 +137,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     public void install(NshView target) {
         view = target;
         target.handle("connection.list", (data, reply) -> async(reply, () -> {
-            warmupSelectedRelay();
             return snapshot();
         }));
-        target.handle("connection.editor", (data, reply) -> async(reply, () -> {
-            return store.editor(string(data, "id"));
-        }));
-        target.handle("connection.rename", (data, reply) -> async(reply, () -> {
-            requireForeground();
-            store.edit(ConnectionEditorInput.parse(data, true));
-            return snapshot();
-        }));
-        target.handle("connection.edit", (data, reply) -> async(reply, () -> {
-            requireForeground();
-            store.edit(ConnectionEditorInput.parse(data, false));
-            return snapshot();
-        }));
-        target.handle("connection.select", (data, reply) -> async(reply, () -> {
-            requireForeground();
-            store.select(string(data, "id"));
-            YuriNotificationService.stop(activity);
-            stop();
-            warmupSelectedRelay();
-            return snapshot();
-        }));
-        target.handle("connection.disconnect", (data, reply) -> async(reply, () -> {
-            requireForeground();
-            store.unselect();
-            YuriNotificationService.stop(activity);
-            stop();
-            return snapshot();
-        }));
-        target.handle("connection.remove", (data, reply) -> async(reply, () -> {
-            requireForeground();
-            String id = string(data, "id");
-            ConnectionEditorConnection selected = store.selected();
-            boolean current = selected != null && selected.id.equals(id);
-            store.remove(id);
-            if (current) {
-                YuriNotificationService.stop(activity);
-                stop();
-            }
-            retryAuthorizationRetirementsBlocking();
-            return snapshot();
-        }));
-        target.handle("connection.connect", (data, reply) -> async(reply, () -> connect(data)));
         target.handle("runtime.request", (data, reply) -> async(reply, () -> request(data, false)));
         target.handle("runtime.remoteRequest", (data, reply) -> async(reply, () -> request(data, true)));
         target.handle("runtime.stream", (data, reply) -> {
@@ -222,7 +177,6 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         retired.close();
         if (active) {
             for (RelayTunnel tunnel : kept) tunnel.resume();
-            warmupSelectedRelay();
         }
     }
 
@@ -2358,115 +2312,6 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         return authority.isForeground() && selected != null && selected.id.equals(expected.hostID);
     }
 
-    // ----------------------------------------------------------------- connect
-
-    private Object connect(Object input) throws Exception {
-        requireForeground();
-        Map<String, Object> args = RuntimeBridgeJson.object(input);
-        if (args == null) args = new LinkedHashMap<>();
-        Object editingIDValue = args.get("id");
-        Object editingVersionValue = args.get("version");
-        String editingID = editingIDValue instanceof String ? (String) editingIDValue : null;
-        String editingVersion = editingVersionValue instanceof String ? (String) editingVersionValue : null;
-        if (editingID != null) {
-            if (editingVersion == null || editingID.isEmpty() || editingVersion.isEmpty()) {
-                throw new ConnectionEditorFailure(ConnectionEditorFailure.INVALID);
-            }
-            store.validateReplacement(editingID, editingVersion, args);
-        } else if (args.containsKey("id") || args.containsKey("version")) {
-            throw new ConnectionEditorFailure(ConnectionEditorFailure.INVALID);
-        }
-        final int attempt;
-        final int scope;
-        synchronized (stateLock) {
-            connectionAttempt += 1;
-            attempt = connectionAttempt;
-            scope = generation;
-        }
-        String pairing = args.get("pairingLink") instanceof String ? ((String) args.get("pairingLink")).trim() : "";
-        if (!pairing.isEmpty()) {
-            throw new RuntimeBridgeFailure("pairing_unsupported", "已移除旧配对链接，请使用账号登录");
-        }
-        String token = args.get("token") instanceof String ? (String) args.get("token") : "";
-        String label = args.get("label") instanceof String ? (String) args.get("label") : "";
-        String url = ConnectionEditorRecords.origin(string(input, "url"));
-        Object password = args.get("password");
-        if (password instanceof String && !((String) password).isEmpty()) {
-            ConnectionEditorConnection temporary = new ConnectionEditorConnection("", "", url, "", 0, null, null, null, null);
-            Map<String, Object> session = new LinkedHashMap<>();
-            session.put("password", password);
-            session.put("issueClientToken", Boolean.TRUE);
-            session.put("trustDevice", Boolean.TRUE);
-            session.put("clientKind", "mobile");
-            session.put("clientLabel", clientLabel());
-            session.put("devicePlatform", "android");
-            session.put("appVersion", appVersion);
-            HostLease.JsonResponse response = exchange(
-                makeRequest("/auth/session", temporary, "POST", session, true), temporary, null, attempt, scope);
-            Map<String, Object> body = RuntimeBridgeJson.object(response.body);
-            Object credential = body == null ? null : body.get("clientToken");
-            if (response.status != 200 || !(credential instanceof String) || ((String) credential).isEmpty()) {
-                throw new RuntimeBridgeFailure("unlock_failed", "设备解锁失败 (" + response.status + ")");
-            }
-            token = (String) credential;
-        }
-        ConnectionEditorConnection candidate = new ConnectionEditorConnection("", label, url, token, 0, null, null, null, null);
-        HostLease.JsonResponse settings = exchange(
-            makeRequest("/api/config/settings", candidate, "GET", null, false), candidate, null, attempt, scope);
-        checkAttempt(attempt, scope);
-        if (settings.status != 200) {
-            throw new RuntimeBridgeFailure("host_unavailable", "无法访问设备 (" + settings.status + ")，请检查连接授权");
-        }
-        checkAttempt(attempt, scope);
-        // Persist only after validation succeeds; a failed write keeps the previous selection.
-        if (editingID != null && editingVersion != null) {
-            String finalLabel = args.get("label") instanceof String ? (String) args.get("label") : label;
-            store.replace(editingID, editingVersion, url, token, finalLabel, null);
-        } else {
-            store.save(url, token, label, null);
-        }
-        ConnectionEditorConnection selected = store.selected();
-        boolean invalidated = editingID == null || (selected != null && selected.id.equals(editingID));
-        if (invalidated) {
-            stop();
-        }
-        retryAuthorizationRetirementsBlocking();
-        Map<String, Object> value = snapshot();
-        value.put("runtimeInvalidated", invalidated);
-        return value;
-    }
-
-    private HostLease.JsonResponse exchange(Request request, ConnectionEditorConnection connection, RelayTunnel tunnel,
-                                            int attempt, int scope) throws Exception {
-        checkAttempt(attempt, scope);
-        HostLease.JsonResponse response = executeJSON(request, connection, tunnel);
-        checkAttempt(attempt, scope);
-        return response;
-    }
-
-    private void checkAttempt(int attempt, int scope) throws RuntimeHostScopeFailure {
-        boolean foreground = authority.isForeground();
-        synchronized (stateLock) {
-            if (!foreground || attempt != connectionAttempt || scope != generation) throw RuntimeHostScopeFailure.stale();
-        }
-    }
-
-    private String clientLabel() { return "Yuri Native Android"; }
-
-    private static String readAppVersion(Activity activity) {
-        try {
-            return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-        } catch (Exception failure) {
-            return "0.1.0";
-        }
-    }
-
-    // ----------------------------------------------------------------- passkey management
-
-    /**
-     * Native management has a separate full UI-session cookie owner. It never promotes a
-     * client bearer, never uses Relay and never alters Host scope classification.
-     */
     private PasskeyTransport passkeyTransport(HostAdmission admission) throws Exception {
         final ConnectionEditorConnection connection = admission.connection;
         if (connection.relay != null) throw new PasskeyFailure(PasskeyFailure.LOCKED);
@@ -2627,17 +2472,6 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     private static String route(Request request) {
         return request.path + (request.query == null ? "" : "?" + request.query);
-    }
-
-    private void warmupSelectedRelay() {
-        if (!authority.isForeground()) return;
-        ConnectionEditorConnection selected = store.selected();
-        if (selected == null || selected.relay == null) return;
-        try {
-            tunnelFor(selected.relay).warmup();
-        } catch (Exception ignored) {
-            // Best-effort pre-connect only.
-        }
     }
 
     private RelayTunnel tunnelFor(ConnectionEditorRelay relay) throws Exception {

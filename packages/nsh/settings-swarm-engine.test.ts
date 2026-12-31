@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const EXTRA_CAPS = ['swarm.fixture.mode', 'swarm.fixture.calls'];
+const EXTRA_CAPS = ['swarm.fixture.mode', 'swarm.fixture.calls', 'desktop.remoteDesktop.status'];
 const FIXTURE_RECOVERY_BUNDLE =
   'YR1:alice:net-personal:1:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const FIXTURE_INVITE = `yuri://login?issuer=${'a'.repeat(64)}&ticket=${'c'.repeat(64)}`;
@@ -26,6 +26,15 @@ test('desktop checks node versions and waits for each restart before updating th
     'expect(app.shows("id:swarm-update-tag-dev-offline")).toBe(false);',
     'expect(app.shows("id:swarm-update-tag-dev-current")).toBe(false);',
     'expect(app.texts().filter(t => t === "Update available")).toHaveLength(2);',
+    'await app.press("id:settings-swarm-device-expand-dev-self");',
+    'await app.waitFor("id:desktop-remote-desktop-enable-switch");',
+    'expect(app.shows("id:desktop-remote-desktop-lock-switch")).toBe(true);',
+    'await app.press("id:settings-swarm-device-expand-dev-desk");',
+    'expect(app.shows("id:desktop-remote-desktop-enable-switch")).toBe(false);',
+    'await app.waitFor("id:swarm-desktop-dev-desk-inst-desk");',
+    'expect(app.shows("id:swarm-desktop-dev-desk-disabled")).toBe(false);',
+    'expect(app.shows("id:swarm-desktop-dev-linux-inst-linux")).toBe(false);',
+    'await app.press("id:settings-swarm-device-expand-dev-desk");',
     'await app.press("id:swarm-update");',
     'await app.waitFor("id:swarm-update", { state: "gone" });',
     'expect(app.shows("id:swarm-update-tag-dev-desk")).toBe(false);',
@@ -65,6 +74,9 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
       'await app.waitFor("id:settings-swarm-invite-create");',
       'const mainTexts = app.texts().join("\\n");',
       'expect(mainTexts).toContain("alice");',
+      'expect(app.shows("id:settings-swarm-tab-sync")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-tab-config")).toBe(false);',
+      'expect(mainTexts).toContain("Network monitor");',
       'expect(mainTexts).toContain("https://tandem.example.test");',
       'expect(mainTexts).not.toContain("Relay address");',
       'expect(mainTexts).not.toContain("wss://relay.example.test/v1/relay/service-v1");',
@@ -131,6 +143,14 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
       // Secondary view: Services & Traffic (on-demand refreshSection("services")) + back to account
       'await app.press("id:settings-swarm-tab-services");',
       'await app.waitFor("id:settings-swarm-tab-account");',
+      'await app.waitFor("id:swarm-network-rates");',
+      'expect(app.shows("id:settings-swarm-offer-provider-dev-desk")).toBe(false);',
+      'await app.waitFor("text:9.4 KB/s");',
+      'await app.waitFor("text:2.0 KB/s");',
+      'await app.press("id:swarm-network-filter-relay");',
+      'expect(app.shows("id:settings-swarm-traffic-row-call-1")).toBe(false);',
+      'await app.press("id:swarm-network-filter-direct");',
+      'await app.press("id:swarm-network-services");',
       'await app.waitFor("id:settings-swarm-offer-provider-dev-desk");',
       'expect(app.texts()).not.toContain("provider");',
       'await app.waitFor("id:settings-swarm-traffic-row-call-1");',
@@ -141,6 +161,7 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
       'await app.waitFor("id:settings-swarm-account-summary");',
 
       // Secondary view: Sync (honest error/incomplete state: never shows Up to date or raw error code)
+      'await app.press("id:settings-swarm-device-expand-dev-self");',
       'await app.press("id:settings-swarm-tab-sync");',
       'await app.waitFor("id:settings-swarm-sync-now");',
       'await app.waitFor("id:settings-swarm-scope-config");',
@@ -157,6 +178,9 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
 
       // Secondary view: Shared Config (JSONC editor hidden until settings-swarm-config-edit is pressed)
       'await app.press("id:settings-swarm-tab-config");',
+      'await app.waitFor("id:swarm-config-file");',
+      'expect(app.shows("id:settings-swarm-config-edit")).toBe(false);',
+      'await app.press("id:swarm-config-file");',
       'await app.waitFor("id:settings-swarm-config-edit");',
       'expect(app.shows("id:settings-swarm-config-editor")).toBe(false);',
       'await app.press("id:settings-swarm-config-edit");',

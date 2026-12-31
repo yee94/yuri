@@ -917,6 +917,16 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             <Icon name="arrow-right-s" size={15} color={p().mutedForeground} />
           </Button>
 
+          <Button testID="settings-provider-sharing" accessibilityLabel={t('settings.swarm.traffic.models')}
+            onPress={() => props.onOpen({ page: 'swarm', target: 'swarm.config' })}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, minHeight: 40, borderRadius: 10 }}
+            hoverStyle={{ backgroundColor: desktopGlassHoverFill() }} activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}>
+            <View style={{ width: 24, height: 24, borderRadius: 7, borderWidth: 1, borderColor: p().border, alignItems: 'center', justifyContent: 'center' }}>
+              <Icon name="devices-connected" size={14} color={p().foreground} />
+            </View>
+            <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>{t('settings.swarm.traffic.models')}</Text>
+            <Icon name="arrow-right-s" size={15} color={p().mutedForeground} />
+          </Button>
           <If when={state.ready()}>
             <If when={s.providers().length === 0}>
               <View style={{ paddingVertical: 28, paddingHorizontal: 12, alignItems: 'center', gap: 6 }}>

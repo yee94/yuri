@@ -19,7 +19,7 @@ describe('NSH external deep links', () => {
     expect(parseNativeDeepLink('yuri://changes/src/app.ts?staged=true')).toEqual({ type: 'changes', path: 'src/app.ts', staged: true });
     const diff = { type: 'changes', path: 'src/有空格 #1.ts', staged: true } as const;
     expect(parseNativeDeepLink(buildDeepLink(diff))).toEqual(diff);
-    expect(parseNativeDeepLink('yuri://view/instances')).toEqual({ type: 'view', target: 'instances' });
+    expect(parseNativeDeepLink('yuri://view/instances')).toBeNull();
     expect(parseNativeDeepLink('yuri://sessions?filter=attention')).toEqual({ type: 'sessions', filter: 'attention' });
     expect(deepLinkSettingsPage('providers')).toBe('providers');
     expect(deepLinkSettingsPage('global-config')).toBe('opencode');

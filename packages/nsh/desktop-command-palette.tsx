@@ -11,7 +11,7 @@ import { SETTINGS_ENTRIES } from './settings-entries';
 import { settingsSearchItems } from './settings-search-core';
 import { parseSwarmLoginLink } from './settings-swarm-core';
 import { app, refresh, sessionIndexCheckouts } from './state';
-import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { openNewDesktopWindow, syncHostPoolFromNative } from './desktop-window-manager';
 import { list, nameOf, record, text, unwrap, type Project, type Session } from './model';
 import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
 import { createRemoteProjectsList } from './projects-remote-list';
@@ -1028,7 +1028,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     const settings: PaletteItem[] = [];
     const seenSettingTitles = new Set<string>();
     for (const entry of SETTINGS_ENTRIES) {
-      const title = t(entry.page === 'instances' ? 'settings.page.remoteInstances.title' : entry.title);
+      const title = t(entry.title);
       seenSettingTitles.add(title.toLowerCase());
       pageMeta.set(entry.page, { title, icon: entry.icon });
       const extraKeywords = pageKeywords.get(entry.page)?.join(' ') ?? '';
@@ -1037,7 +1037,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         category: 'settings',
         title,
         subtitle: t('settings.view.home.title'),
-        keywords: `${entry.page} ${entry.page === 'instances' ? 'remote instances hosts server connection 远程 实例 主机 服务器 连接' : ''} ${extraKeywords}`.trim(),
+        keywords: `${entry.page} ${extraKeywords}`.trim(),
         icon: entry.icon,
         run: () => desktopOpenSettings({ page: entry.page }),
       });
@@ -3004,7 +3004,7 @@ export function DesktopAddProjectDialog() {
     desktopState.addProjectDialogOpen.set(false);
   }
 
-  function openRemoteInstanceSettings() {
+  function openDeviceSettings() {
     if (isBusy()) return;
     setState({
       machineMenuOpen: false,
@@ -3578,7 +3578,7 @@ export function DesktopAddProjectDialog() {
               }}
             />
             <Button
-              testID="desktop-add-project-add-ssh"
+              testID="desktop-add-project-add-device"
               disabled={isBusy()}
               style={{
                 height: 30,
@@ -3590,7 +3590,7 @@ export function DesktopAddProjectDialog() {
                 ...DESKTOP_BTN_TRANSITION,
               }}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={openRemoteInstanceSettings}
+              onPress={openDeviceSettings}
             >
               <Icon name="add" size={13} color={p().mutedForeground} />
               <Text style={{ fontSize: 12, color: p().mutedForeground, numberOfLines: 1, flexShrink: 1 }}>
@@ -3945,7 +3945,7 @@ export function DesktopAddProjectDialog() {
                 <Button
                   testID="desktop-add-project-open-settings"
                   disabled={isBusy()}
-                  accessibilityLabel={t('desktopHostSwitcher.sshError.openRemoteSettings')}
+                  accessibilityLabel={t('settings.swarm.page.title')}
                   style={{
                     height: 24,
                     paddingHorizontal: 8,
@@ -3960,11 +3960,11 @@ export function DesktopAddProjectDialog() {
                   }}
                   hoverStyle={desktopGlassPillHoverStyle()}
                   activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                  onPress={openRemoteInstanceSettings}
+                  onPress={openDeviceSettings}
                 >
                   <Icon name="settings-3" size={12} color={p().foreground} />
                   <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
-                    {t('desktopHostSwitcher.sshError.openRemoteSettings')}
+                    {t('settings.swarm.page.title')}
                   </Text>
                 </Button>
               </If>
@@ -4490,284 +4490,5 @@ export function DesktopAddProjectDialog() {
         </View>
       </View>
     </DesktopModalOverlay>
-  );
-}
-
-export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => boolean; embedded?: boolean; onClose?: () => void }) {
-  const { desktopOpenLoginRedeem, desktopOpenSettings, owner } = useDesktopWindowActions();
-  const p = () => desktopPalette();
-  const alive = createActive(undefined, false);
-  const canUseLoginLink = () => Boolean(app.connection());
-  const [form, setForm] = createStore({
-    mode: 'login' as 'login' | 'ssh',
-    loginLink: '',
-    error: '',
-  });
-
-  effect(() => {
-    if (props.open && !props.open()) {
-      untracked(() => setForm({ loginLink: '', error: '' }));
-    }
-  });
-
-  async function submitLoginLink() {
-    setForm('error', '');
-    let raw = form.loginLink().trim();
-    if (!raw) {
-      try {
-        raw = ((await Clipboard.readText()) ?? '').trim();
-      } catch {
-        raw = '';
-      }
-    }
-    const parsed = parseSwarmLoginLink(raw);
-    if (!parsed) {
-      if (alive()) setForm('error', t('settings.swarm.login.invalid'));
-      return;
-    }
-    if (!alive()) return;
-    setForm({ loginLink: '', error: '' });
-    props.onClose?.();
-    desktopOpenLoginRedeem(parsed);
-  }
-
-  const card = (
-    <View
-      testID="desktop-connection-card"
-      style={{
-        ...(props.embedded
-          ? {
-              width: '100%',
-              maxWidth: '100%',
-              borderRadius: 14,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              backgroundColor: desktopGlassInsetFill(),
-              padding: 16,
-            }
-          : {
-              ...desktopGlassModalStyle(20),
-              width: 460,
-              maxWidth: '92%',
-              padding: 24,
-            }),
-        gap: 14,
-      }}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <View style={{ gap: 2 }}>
-          <Text style={{ fontSize: 18, fontWeight: '600', color: p().foreground }}>
-            {t('onboarding.remoteConnection.title')}
-          </Text>
-          <If when={canUseLoginLink() && form.mode() === 'login'}>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              {t('settings.swarm.login.confirmHint')}
-            </Text>
-          </If>
-        </View>
-        <If when={props.modal === true}>
-          <Button
-            accessibilityLabel={t('dialog.common.actions.close')}
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 7,
-              alignItems: 'center',
-              justifyContent: 'center',
-              ...desktopSpringTransition(),
-            }}
-            hoverStyle={desktopCloseButtonHoverStyle(true)}
-            activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
-            onPress={() => props.onClose?.()}
-          >
-            <Icon name="close" size={16} color={p().mutedForeground} />
-          </Button>
-        </If>
-      </View>
-
-      <If when={!props.modal}>
-        <View style={{ gap: 6 }}>
-          <Text style={{ fontSize: 11, fontWeight: '600', color: p().mutedForeground }}>
-            {t('mobile.connect.saved.title')}
-          </Text>
-          <Each of={desktopInstanceChoices()} key={c => c.id}>
-            {c => {
-              const isActive = () => app.connection()?.id === c().id;
-              return (
-                <Button
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 9,
-                    borderRadius: 12,
-                    borderWidth: 0,
-                    backgroundColor: isActive() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: isActive() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
-                  onPress={() => {
-                    void switchDesktopWindowConnection(c().id, owner).catch(err => {
-                      if (alive()) setForm('error', err instanceof Error ? err.message : String(err));
-                    });
-                  }}
-                >
-                  <View>
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
-                      {c().id === 'local' ? t('desktopHostSwitcher.instance.local') : c().label}
-                    </Text>
-                    <If when={!!c().url}>
-                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>{c().url}</Text>
-                    </If>
-                  </View>
-                  <Icon name="arrow-right-s" size={16} color={p().mutedForeground} />
-                </Button>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
-
-      <If when={canUseLoginLink()}>
-        <Tabs
-          orientation="horizontal"
-          class="flex-row w-full"
-          style={{
-            width: '100%',
-            flexDirection: 'row',
-            backgroundColor: desktopGlassInsetFill(),
-            borderRadius: 10,
-            padding: 3,
-            gap: 3,
-          }}
-          indicatorClass="inset-y-[3px]"
-          indicatorStyle={{
-            borderRadius: 7,
-            backgroundColor: desktopGlassActiveFill(),
-          }}
-        >
-          {(
-            [
-              ['ssh', 'SSH'],
-              ['login', t('settings.swarm.login.link')],
-            ] as const
-          ).map(([id, textLabel]) => {
-            const active = () => form.mode() === id;
-            return (
-              <Tab
-                testID={`desktop-connect-tab-${id}`}
-                selected={active()}
-                class="flex-1"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  height: 28,
-                  borderRadius: 7,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: 'transparent',
-                  ...desktopSpringTransition(),
-                }}
-                hoverStyle={{ backgroundColor: active() ? 'transparent' : desktopGlassHoverFill() }}
-                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                onPress={() => setForm({ mode: id, error: '' })}
-              >
-                <Text style={{ fontSize: 12, fontWeight: active() ? '500' : '400', color: p().foreground }}>
-                  {textLabel}
-                </Text>
-              </Tab>
-            );
-          })}
-        </Tabs>
-      </If>
-
-      <If when={canUseLoginLink() && form.mode() === 'login'}>
-        <Input
-          testID="desktop-connect-login-input"
-          multiline
-          value={form.loginLink()}
-          onChange={e => setForm({ loginLink: e.value, error: '' })}
-          placeholder="yuri://login?..."
-          style={{
-            minHeight: 72,
-            paddingHorizontal: 10,
-            paddingVertical: 8,
-            borderRadius: 10,
-            borderWidth: 0.5,
-            borderColor: desktopGlassDividerColor(),
-            backgroundColor: desktopGlassInsetFill(),
-            color: p().foreground,
-            fontSize: 12,
-          }}
-        />
-      </If>
-
-      <If when={!canUseLoginLink() || form.mode() === 'ssh'}>
-        <Button onPress={() => {
-          props.onClose?.();
-          desktopOpenSettings({ page: 'swarm', target: 'swarm.invite' });
-        }} style={desktopButtonStyle('solid', 'md')}>
-          <Text style={{ color: p().foreground }}>{t('settings.swarm.nodes.add')}</Text>
-        </Button>
-      </If>
-
-      <If when={canUseLoginLink() && form.mode() === 'login' && !!form.error()}>
-        <Text testID="desktop-connect-login-error" style={{ fontSize: 12, color: p().error }}>{form.error()}</Text>
-      </If>
-
-      <If when={canUseLoginLink() && form.mode() === 'login'}>
-        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingTop: 2 }}>
-          <Button
-            testID="desktop-connect-submit"
-            style={{
-              ...desktopButtonStyle('solid', 'md'),
-              paddingHorizontal: 16,
-              gap: 6,
-            }}
-            hoverStyle={desktopButtonHoverStyle('solid')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={() => { void submitLoginLink(); }}
-          >
-            <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
-              {t('settings.swarm.login.paste')}
-            </Text>
-          </Button>
-        </View>
-      </If>
-    </View>
-  );
-
-  if (props.embedded) {
-    return card;
-  }
-
-  if (props.modal) {
-    return (
-      <DesktopModalOverlay
-        open={props.open ?? (() => true)}
-        onClose={() => props.onClose?.()}
-        zIndex={88}
-        padding={24}
-      >
-        {card}
-      </DesktopModalOverlay>
-    );
-  }
-
-  return (
-    <View
-      testID="desktop-welcome-screen"
-      desktop={{ windowDrag: true }}
-      style={{
-        flex: 1,
-        backgroundColor: p().background,
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-      }}
-    >
-      <View desktop={{ windowDrag: false }}>{card}</View>
-    </View>
   );
 }

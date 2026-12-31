@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createSwarmServiceRouter, type SwarmRouterTransport, type SwarmServiceRequest } from './swarm-service-router';
 import { SwarmError, type SwarmIdentity, type SwarmNetworkEnvironment, type SwarmRoute, type SwarmStatus } from './swarm-types';
 import {
+  connectMobileCatalogDevice,
   fetchMobileSwarmCatalogSnapshot,
   mutateMobileSwarmCatalog,
   openMobileSwarmSessionPage,
@@ -74,6 +75,27 @@ function makeStatus(): SwarmStatus {
 }
 
 describe('mobile-swarm-client (Y3 single-hop named services)', () => {
+  it('contacts only the selected computer and rejects stale or misdirected responses', async () => {
+    const calls: string[] = [];
+    let serving = 'dev-mac';
+    const transport: SwarmRouterTransport = {
+      identity: () => mobileIdentity, networkEnvironment: () => onlineEnv,
+      listRoutes: () => [makeRoute('catalog', 'dev-linux', 'gw-linux'), makeRoute('catalog', 'dev-mac', 'gw-mac')],
+      openStream: () => ({ close() {} }), verifyAuthority: async () => ({ valid: true }),
+      async request<T>(route: SwarmRoute) {
+        calls.push(route.offer.deviceId);
+        return { status: 200, headers: {}, body: { servingInstance: { deviceId: serving, gatewayId: 'gw-mac' } } as T };
+      },
+    };
+    const deps = { router: null, transport, status: makeStatus() };
+    expect(await connectMobileCatalogDevice(deps, 'dev-mac', () => true)).toBe(true);
+    expect(await connectMobileCatalogDevice(deps, 'dev-mac', () => calls.length < 2)).toBe(false);
+    serving = 'dev-linux';
+    expect(await connectMobileCatalogDevice(deps, 'dev-mac', () => true)).toBe(false);
+    expect(await connectMobileCatalogDevice(deps, 'dev-phone', () => true)).toBe(false);
+    expect(await connectMobileCatalogDevice({ ...deps, status: { ...deps.status, accountState: 'revoked' } }, 'dev-mac', () => true)).toBe(false);
+    expect(calls).toEqual(['dev-mac', 'dev-mac', 'dev-mac']);
+  });
   it('fetches catalog projects, sessions, and tasks via router and resolves verified device names only', async () => {
     const routesByService = new Map<string, SwarmRoute[]>([
       ['catalog', [makeRoute('catalog', 'dev-mac', 'gw-mac', 'lan')]],

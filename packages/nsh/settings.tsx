@@ -35,6 +35,7 @@ export { SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
 type IconName = Parameters<typeof Icon>[0]['name'];
 export type SettingsRoute = { page: SettingsPageID; entity?: string; create?: boolean; target?: string; directory?: string; collectionDraft?: SettingsCollectionDraft };
 export type SettingsCallbacks = SettingsCollectionCallbacks & {
+  onOpenDesktop?: (target: import('./swarm-desktop').SwarmDesktopTarget) => void;
   onOpen: (route: SettingsRoute) => void; onBack: () => void; onConnect: () => void;
   registerHeader?: SettingsHeaderRegistration; onProjects?: () => void; onAssistants?: () => void;
   onManageQuotaCredentials?: (provider: QuotaCredentialProvider, providerName: string, directory?: string) => void;

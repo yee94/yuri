@@ -127,7 +127,7 @@ export type DesktopContextTab =
   | { id: string; kind: 'btw'; title: string; sessionId: string; directory: string; remote?: RemoteRuntimeTarget }
   | { id: string; kind: 'chat'; title: string; target: ChatTarget };
 
-export type DesktopServicesTab = 'instance' | 'usage' | 'mcp';
+export type DesktopServicesTab = 'usage' | 'mcp';
 
 const STORAGE_KEY = 'yuri.nsh.desktop.layout.v1';
 const LAST_DRAFT_TARGET_STORAGE_KEY = 'yuri.nsh.desktop.lastDraftTarget.v1';
@@ -602,9 +602,8 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     commandPaletteOpen: false,
     shortcutsHelpOpen: false,
     servicesMenuOpen: false,
-    servicesTab: 'instance' as DesktopServicesTab,
+    servicesTab: 'mcp' as DesktopServicesTab,
     addProjectDialogOpen: false,
-    addConnectionDialogOpen: false,
     setupTourOpen: false,
     firstRunTourActive: false,
     sessionSwitcherOpen: false,
@@ -1219,7 +1218,6 @@ function createWindowActions(win: DesktopWindowState) {
     desktopHasOpenModal: bind(desktopHasOpenModal),
     desktopNavigateCodeBack: bind(desktopNavigateCodeBack),
     desktopNavigateCodeForward: bind(desktopNavigateCodeForward),
-    desktopOpenAddConnection: bind(desktopOpenAddConnection),
     desktopOpenAddProject: bind(desktopOpenAddProject),
     desktopOpenBrowserTab: bind(desktopOpenBrowserTab),
     desktopOpenCommandPalette: bind(desktopOpenCommandPalette),
@@ -2563,7 +2561,6 @@ export function desktopHasOpenModal(): boolean {
     desktopState.commandPaletteOpen() ||
     desktopState.shortcutsHelpOpen() ||
     desktopState.addProjectDialogOpen() ||
-    desktopState.addConnectionDialogOpen() ||
     desktopState.pendingLoginInvite() !== null
   );
 }
@@ -2573,7 +2570,6 @@ const CLOSED_MODALS: Partial<DesktopStateFields> = {
   commandPaletteOpen: false,
   shortcutsHelpOpen: false,
   addProjectDialogOpen: false,
-  addConnectionDialogOpen: false,
   pendingLoginInvite: null,
   sessionSwitcherOpen: false,
   servicesMenuOpen: false,
@@ -2597,9 +2593,6 @@ export function desktopOpenAddProject() {
   setDesktopState({ ...CLOSED_MODALS, addProjectDialogOpen: true });
 }
 
-export function desktopOpenAddConnection() {
-  setDesktopState({ ...CLOSED_MODALS, addConnectionDialogOpen: true });
-}
 
 export function desktopOpenSetupTour(open = true) {
   setDesktopState({ setupTourOpen: open });

@@ -97,6 +97,7 @@ function runLoginEngineScenario(options: {
           observedAt: Date.now(),
           expiresAt: Date.now() + 3600000,
         };
+        let networkTicks = 0;
         const statusSnapshot = () => {
           const self = selfIdentity();
           return {
@@ -159,6 +160,11 @@ function runLoginEngineScenario(options: {
             if (name === 'feedback.layout') return { top: 0 };
             if (name === 'native.diagnostics.status') return { schemaVersion: 2, mode: 'event-recorder', enabled: false, recordingLease: null, eventCount: 0, maxEntries: 0, maxBytes: 0 };
             if (name === 'swarm.status') return statusSnapshot();
+            if (name === 'swarm.observe') {
+              if (!input.sample) return { events: [{ service: 'catalog', path: 'lan', reason: 'http_200', appBytesTx: 400, appBytesRx: 624, durationMs: 500, atMs: 12345 }] };
+              networkTicks++;
+              return { epoch: 'mobile', at: networkTicks * 1000, active: 1, sent: 3072 * networkTicks, received: 4096 * networkTicks };
+            }
             if (name === 'swarm.network.state') {
               return { online: true, transportType: 'wifi', lanAllowed: true, relayAllowed: true, offlineDirectAllowed: false, externalVpnActive: false };
             }
@@ -271,6 +277,7 @@ function runLoginEngineScenario(options: {
             }
             if (name === 'test.audit') {
               return {
+                networkTicks,
                 accountState,
                 connected,
                 pendingJoinRequestId,
@@ -311,6 +318,8 @@ function runLoginEngineScenario(options: {
               <Input testID="harness-cmd-input" value={cmdJson()} onChange={e => cmdJson.set(e.value)} style={{ width: 60, height: 24 }} />
               <Button testID="harness-cmd-btn" style={{ width: 44, height: 24 }} onPress={() => {
                 const payload = JSON.parse(cmdJson());
+                if (payload.kind === 'devices') nav.push({ kind: 'connect', initialPanel: 'devices' });
+                if (payload.kind === 'network') nav.push({ kind: 'settings', route: { page: 'swarm' } });
                 void host.call('test.control', payload).then(() => {
                   cmdAck.set('CMD:' + (++cmdSeq));
                 });
@@ -389,6 +398,11 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       'await app.waitFor("id:welcome-hint");',
       'await app.wait(250);',
       `await app.screenshot(${JSON.stringify(path.join(shots, 'welcome.png'))});`,
+      'await app.press("id:welcome-more-options");',
+      'await app.wait(350);',
+      `await app.screenshot(${JSON.stringify(path.join(shots, 'options.png'))});`,
+      'await app.back();',
+      'await app.waitFor("id:welcome-options-sheet", { state: "gone" });',
       'await app.setViewport(320, 568);',
       'await app.wait(250);',
       `await app.screenshot(${JSON.stringify(path.join(shots, 'welcome-small.png'))});`,
@@ -409,11 +423,11 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       initialDeepLink: coldUrl,
       steps: [
         // Cold launch deep link waits for startup readiness and opens the masked login form.
-        'await app.waitFor("id:swarm-signin-btn");',
+        'await app.waitFor("id:welcome-pairing-submit");',
         'expect(app.shows("id:native-confirm-dialog")).toBe(false);',
         // Cancel must NOT redeem the ticket.
-        'await app.press("id:welcome-sheet-close");',
-        'await app.waitFor("id:welcome-swarm-panel", { state: "gone" });',
+        'await app.back();',
+        'await app.waitFor("id:welcome-options-sheet", { state: "gone" });',
         'const afterCancel = await readAudit();',
         'expect(afterCancel.redeemCalls).toEqual([]);',
         'expect(afterCancel.connectCalls).toEqual([]);',
@@ -421,8 +435,8 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
 
         // Warm deep link -> Sign in -> redeemLoginTicket -> pending approval -> zero projects before approval.
         'await sendControl({ kind: "emitNavLink", url: ' + JSON.stringify(coldUrl) + ' });',
-        'await app.waitFor("id:swarm-signin-btn");',
-        'await app.press("id:swarm-signin-btn");',
+        'await app.waitFor("id:welcome-pairing-submit");',
+        'await app.press("id:welcome-pairing-submit");',
         'await app.waitFor("id:swarm-pending-view");',
         'expect(app.texts().join(" ")).not.toContain("jr-ticket-1");',
         'expect(app.texts().join(" ")).not.toContain("Yuri Login Project");',
@@ -445,31 +459,60 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
         'const afterSwitchBlock = await readAudit();',
         'expect(afterSwitchBlock.redeemCalls).toHaveLength(1);',
         'expect(app.shows("text:Yuri Login Project")).toBe(true);',
+        'await sendControl({ kind: "network" });',
+        'await app.waitFor("id:settings-swarm-tab-services");',
+        'await app.press("id:settings-swarm-tab-services");',
+        'await app.waitFor("text:3.0 KB/s");',
+        'await app.waitFor("text:4.0 KB/s");',
+        'await app.waitFor("text:2.0 KB/s");',
+        'await app.back();',
+        'await app.waitFor("text:Yuri Login Project");',
+        'const stoppedAt = (await readAudit()).networkTicks;',
+        'expect(stoppedAt).toBeGreaterThanOrEqual(2);',
+        'await app.wait(1200);',
+        'expect((await readAudit()).networkTicks).toBe(stoppedAt);',
+        'await sendControl({ kind: "devices" });',
+        'await app.waitFor("id:welcome-device-dev-mac-1");',
+        'expect(app.shows("id:welcome-device-dev-phone-1")).toBe(false);',
+        'expect(app.layout("id:welcome-device-row-dev-mac-1").width).toBe(402);',
+        'await app.press("id:welcome-manage-dev-mac-1");',
+        'await app.press("id:welcome-device-rename");',
+        'await app.clear("id:welcome-device-name");',
+        'await app.type("id:welcome-device-name", "Office");',
+        'await app.press("id:welcome-device-save");',
+        'await app.waitFor("text:Office");',
+        'await app.press("id:welcome-device-dev-mac-1");',
+        'await app.waitFor("id:welcome-history", { state: "gone" });',
+        'await sendControl({ kind: "devices" });',
+        'await app.waitFor("text:Office");',
+        'await app.press("id:welcome-manage-dev-mac-1");',
+        'await app.press("id:welcome-device-remove");',
+        'await app.press("id:welcome-device-confirm");',
+        'await app.waitFor("id:welcome-empty-devices");',
       ],
     });
   }, 90_000);
 
-  test('unapproved login is one row beside saved devices and leaves navigation and scanning available', () => {
+  test('unapproved login ignores saved devices and leaves navigation and scanning available', () => {
     const link = `yuri://login?issuer=${TRUSTED_ISSUER}&ticket=${TICKET_ONE}`;
     runLoginEngineScenario({ holdApproval: true, steps: [
       'await app.waitFor("id:welcome-scan-qr");',
       `await sendControl({ kind: "setScan", value: ${JSON.stringify(link)} });`,
       'await app.press("id:welcome-scan-qr");',
       'await app.waitFor("id:swarm-pending-view");',
-      'await app.waitFor("id:welcome-history-row-office");',
+      'expect(app.shows("id:welcome-history-row-office")).toBe(false);',
       'await app.wait(3300);',
       'expect(app.shows("id:swarm-pending-view")).toBe(true);',
       'expect(app.shows("text:Yuri Login Project")).toBe(false);',
-      'await app.press("id:welcome-history-row-office");',
-      'await app.waitFor("id:welcome-history-error-office");',
       'await app.press("id:welcome-history-back");',
       'await app.waitFor("id:welcome-history", { state: "gone" });',
       'const before = await readAudit();',
-      'expect(before.connectCalls).toEqual(["office"]);',
+      'expect(before.connectCalls).toEqual([]);',
       'expect(before.claimCalls.length >= 1).toBe(true);',
       'await app.wait(1800);',
       'expect((await readAudit()).claimCalls.length).toBe(before.claimCalls.length);',
-      'await app.press("id:welcome-saved-device");',
+      'await app.press("id:welcome-more-options");',
+      'await app.press("id:welcome-open-history");',
       'await app.waitFor("id:swarm-pending-view");',
       'await app.wait(400);',
       'await app.press("id:welcome-history-scan");',
@@ -481,7 +524,7 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       'await app.press("id:welcome-remove-pending");',
       'expect(app.shows("id:native-confirm-dialog")).toBe(false);',
       'await app.waitFor("id:swarm-pending-view", { state: "gone" });',
-      'expect(app.shows("id:welcome-history-row-mini")).toBe(true);',
+      'expect(app.shows("id:welcome-history-row-mini")).toBe(false);',
     ] });
   }, 60000);
 
@@ -534,17 +577,17 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
     runLoginEngineScenario({
       canScan: false,
       steps: [
-        'await app.waitFor("id:welcome-tandem-login");',
-        'await app.press("id:welcome-tandem-login");',
-        'await app.waitFor("id:swarm-invite-input");',
-        'await app.type("id:swarm-invite-input", "yuri://connect?v=2&p=old");',
-        'await app.press("id:swarm-signin-btn");',
-        'await app.waitFor("id:swarm-sheet-error");',
+        'await app.waitFor("id:welcome-use-link");',
+        'await app.press("id:welcome-use-link");',
+        'await app.waitFor("id:welcome-pairing-link");',
+        'await app.type("id:welcome-pairing-link", "yuri://connect?v=2&p=old");',
+        'await app.press("id:welcome-pairing-submit");',
+        'await app.waitFor("id:welcome-sheet-error");',
         'expect(app.texts().join(" ")).toContain("This login link is invalid or has expired.");',
 
-        'await app.clear("id:swarm-invite-input");',
-        'await app.type("id:swarm-invite-input", ' + JSON.stringify(validPasteUrl) + ');',
-        'await app.press("id:swarm-signin-btn");',
+        'await app.clear("id:welcome-pairing-link");',
+        'await app.type("id:welcome-pairing-link", ' + JSON.stringify(validPasteUrl) + ');',
+        'await app.press("id:welcome-pairing-submit");',
         'expect(app.shows("id:native-confirm-dialog")).toBe(false);',
         'await app.waitFor("id:swarm-pending-view");',
         'expect(app.shows("id:swarm-claim-btn")).toBe(false);',
@@ -558,42 +601,17 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
     });
   }, 90_000);
 
-  test('self-hosted trusted directory configuration works with connection.link deep link and keeps manual controls intact', () => {
-    const customIssuer = '7'.repeat(64);
-    const customLink = `yuri://login?issuer=${customIssuer}&ticket=${TICKET_THREE}`;
-    runLoginEngineScenario({
-      canScan: true,
-      steps: [
-        // Legacy connection.link is rejected.
-        'await sendControl({ kind: "emitConnLink", url: "yuri://connect?v=2&p=old" });',
-        'await app.waitFor("id:app-login-toast");',
-        'expect(app.texts().join(" ")).toContain("This login link is invalid or has expired.");',
-
-        'await app.press("id:welcome-more-options");',
-        'await app.press("id:welcome-open-swarm-directory");',
-        'expect(app.shows("id:swarm-mode-register")).toBe(false);',
-        'expect(app.shows("id:swarm-mode-recover")).toBe(false);',
-        'await app.waitFor("id:swarm-directory-url");',
-        'await app.type("id:swarm-directory-url", "https://tandem.selfhosted.invalid");',
-        'await app.type("id:swarm-issuer-id", ' + JSON.stringify(customIssuer) + ');',
-        'await app.press("id:swarm-directory-save-btn");',
-        'await app.press("id:welcome-sheet-close");',
-        'await app.waitFor("id:welcome-swarm-panel", { state: "gone" });',
-
-        // Redeem self-hosted ticket via connection.link channel after user confirmation.
-        'await sendControl({ kind: "emitConnLink", url: ' + JSON.stringify(customLink) + ' });',
-        'await app.waitFor("id:swarm-signin-btn");',
-        'await app.press("id:swarm-signin-btn");',
-        'await app.waitFor("id:swarm-pending-view");',
-        'expect(app.shows("id:swarm-claim-btn")).toBe(false);',
-        'expect(app.shows("id:welcome-history-scan")).toBe(true);',
-        'await app.waitFor("text:Yuri Login Project");',
-        'const customAudit = await readAudit();',
-        'expect(customAudit.configureCalls).toEqual([{ directoryUrl: "https://tandem.selfhosted.invalid", issuerId: ' + JSON.stringify(customIssuer) + ' }]);',
-        'expect(customAudit.redeemCalls).toHaveLength(1);',
-        'expect(customAudit.redeemCalls[0]).toEqual({ ticket: ' + JSON.stringify(TICKET_THREE) + ', issuerId: ' + JSON.stringify(customIssuer) + ' });',
-        'expect(customAudit.connectCalls).toEqual([]);',
-      ],
-    });
+  test('More options never configures an issuer and opens the empty device list', () => {
+    runLoginEngineScenario({ canScan: true, steps: [
+      'await sendControl({ kind: "emitConnLink", url: "yuri://connect?v=2&p=old" });',
+      'await app.waitFor("id:app-login-toast");',
+      'await app.press("id:welcome-more-options");',
+      'expect(app.shows("id:welcome-open-swarm-directory")).toBe(false);',
+      'await app.press("id:welcome-open-history");',
+      'await app.waitFor("id:welcome-empty-devices");',
+      'await app.press("id:welcome-history-back");',
+      'await app.waitFor("id:welcome-history-motion", { state: "gone" });',
+      'expect((await readAudit()).configureCalls).toEqual([]);',
+    ] });
   }, 90_000);
 });

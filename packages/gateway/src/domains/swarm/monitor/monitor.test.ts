@@ -303,6 +303,18 @@ describe('swarm monitor — Slice 1: services & routing', () => {
 });
 
 describe('swarm monitor — Slice 2: traffic aggregation & redaction', () => {
+  it('reads live stream counters independently of retained history', async () => {
+    const env = createStubEnv();
+    const sample = { epoch: 'one', at: 1000, sent: 1024, received: 2048, active: 1 };
+    const monitor = await createMonitor({ network: { ...env.network, trafficSample: () => sample },
+      replica: env.replica, dataDir: await makeTempDir(), accounts: env.accounts });
+    try {
+      const response = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic?sample=1'),
+        { principal: env.self, signal: new AbortController().signal });
+      expect(await response.json()).toEqual(sample);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+    } finally { await monitor.close(); }
+  });
   it('returns empty traffic snapshot with zero summary when no streams observed', async () => {
     const dataDir = await makeTempDir();
     const env = createStubEnv();

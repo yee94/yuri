@@ -285,6 +285,29 @@ function selectRankedCatalogRoutes(deps: MobileSwarmRuntimeDeps) {
   );
 }
 
+/** A user-picked computer may fail over between paths, never to a different device. */
+export async function connectMobileCatalogDevice(deps: MobileSwarmRuntimeDeps, deviceId: string, current: () => boolean) {
+  const transport = deps.transport;
+  if (!transport || !isMobileSwarmConnected(deps.status) || !current() || deviceId === deps.status.self?.deviceId ||
+      !deps.status.devices.some(device => device.deviceId === deviceId)) return false;
+  const routes = () => selectRankedCatalogRoutes(deps).filter(route => route.offer.deviceId === deviceId);
+  if (!routes().length) await ensureMobileSwarmServiceWatch(deps, 'catalog', true);
+  for (const route of routes()) {
+    if (!current()) return false;
+    try {
+      const result = await transport.request(route, {
+        service: 'catalog', method: 'POST', path: '/page', body: { collection: 'projects', limit: 1 },
+      });
+      if (result.status === 401 || result.status === 403) return false;
+      if (result.status >= 200 && result.status < 300) {
+        const serving = record(record(result.body).servingInstance);
+        return current() && serving.deviceId === deviceId && serving.gatewayId === route.offer.instanceId;
+      }
+    } catch { /* Try the next eligible path to this same computer. */ }
+  }
+  return false;
+}
+
 function selectRankedSessionRoutes(
   deps: MobileSwarmRuntimeDeps,
   target?: MobileSwarmWriterTarget,

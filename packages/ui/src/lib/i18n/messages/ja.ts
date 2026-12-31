@@ -273,6 +273,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.history.welcomeBack': 'おかえりなさい',
   'mobile.connect.history.continue': '接続を再開',
   'mobile.connect.history.lastUsed': '前回接続したデバイス',
+  'mobile.connect.viewDevices': 'デバイス一覧を見る',
   'mobile.connect.history.title': '接続履歴',
   'mobile.connect.history.description': 'デバイスをタップして接続します。',
   'mobile.connect.history.rename': '名前を変更',

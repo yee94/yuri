@@ -275,6 +275,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.history.welcomeBack': 'З поверненням',
   'mobile.connect.history.continue': 'Підключитися знову',
   'mobile.connect.history.lastUsed': 'Останній підключений пристрій',
+  'mobile.connect.viewDevices': 'Переглянути список пристроїв',
   'mobile.connect.history.title': 'Історія підключень',
   'mobile.connect.history.description': 'Натисни пристрій, щоб підключитися.',
   'mobile.connect.history.rename': 'Перейменувати',

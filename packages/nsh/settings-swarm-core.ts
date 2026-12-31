@@ -242,6 +242,51 @@ export type SwarmTrafficSnapshot = {
   readonly entries: readonly SwarmTrafficEntry[];
 };
 
+export type TrafficSample = Readonly<{ epoch: string; at: number; sent: number; received: number; active: number }>;
+export type TrafficRate = Readonly<{ up: number; down: number }>;
+
+export function readTrafficSample(value: unknown): TrafficSample | null {
+  const { epoch, at, sent, received, active } = asRecord(value);
+  if (typeof epoch !== 'string' || !epoch || typeof at !== 'number' || !Number.isFinite(at) || at < 0) return null;
+  if (typeof sent !== 'number' || typeof received !== 'number' || typeof active !== 'number' ||
+      ![sent, received, active].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  return { epoch, at, sent, received, active };
+}
+
+export function trafficRate(previous: TrafficSample | null, next: TrafficSample): TrafficRate | null {
+  if (!previous || previous.epoch !== next.epoch || next.sent < previous.sent || next.received < previous.received) return null;
+  const seconds = (next.at - previous.at) / 1000;
+  if (seconds <= 0 || seconds > 4) return null;
+  return { up: (next.sent - previous.sent) / seconds, down: (next.received - previous.received) / seconds };
+}
+
+export function transferSpeed(entry: SwarmTrafficEntry): string {
+  const { bytesSent, bytesReceived } = entry;
+  const durationMs = optNumber(entry.detail?.transferMs) ?? entry.durationMs;
+  if (!durationMs || durationMs < 0 || bytesSent === undefined || bytesReceived === undefined || bytesSent < 0 || bytesReceived < 0 || !bytesSent && !bytesReceived) return '—';
+  return `${formatSwarmBytes(1000 * (bytesSent + bytesReceived) / durationMs)}/s`;
+}
+
+/** The native observer retains completed requests and stream-open notifications, not a live stream registry. */
+export function nativeTrafficEntries(value: unknown) {
+  const events = asRecord(value).events;
+  if (!Array.isArray(events)) throw new Error('traffic_unavailable');
+  return events.map((raw, index) => {
+    const event = asRecord(raw);
+    const durationMs = optNumber(event.durationMs);
+    const at = optNumber(event.atMs);
+    const code = Number(/^http_(\d+)$/.exec(text(event.reason))?.[1]);
+    const path = text(event.path);
+    return {
+      callId: `${at}-${index}`, operation: text(event.service),
+      transport: path === 'local' || path === 'lan' ? 'direct' : path,
+      status: code ? (code >= 400 ? 'failed' : 'completed') : 'unknown',
+      startedAt: at === undefined ? undefined : at - (durationMs ?? 0), durationMs,
+      bytesSent: optNumber(event.appBytesTx), bytesReceived: optNumber(event.appBytesRx),
+    };
+  }).reverse();
+}
+
 export type SwarmSyncScopeStatus = {
   readonly scope: string;
   readonly label?: string;
@@ -1299,9 +1344,16 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
   let changed = deps.changed;
   let owner: SwarmControllerDeps | null = deps;
   let disposed = false;
+  let trafficRevision = 0;
+  let monitorHistory: SwarmTrafficSnapshot | null = null;
+  let providerHistory: SwarmTrafficSnapshot | null = null;
 
   const emit = (patch: Partial<SwarmSettingsState>) => {
     if (disposed) return;
+    if (patch.trafficPhase === 'idle') {
+      trafficRevision++;
+      monitorHistory = providerHistory = null;
+    }
     state = { ...state, ...patch };
     changed?.(state);
   };
@@ -1392,35 +1444,31 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     }
   }
 
-  async function refreshTraffic() {
+  async function refreshTraffic(background = false) {
     const lane = captureLane();
     if (!lane) return;
-    emit({ trafficPhase: 'loading' });
+    const revision = ++trafficRevision;
+    if (!background) emit({ trafficPhase: 'loading' });
 
     const [monitorRes, providerRes] = await Promise.allSettled([
-      lane.request('/api/yuri/swarm/traffic'),
-      lane.request('/api/yuri/swarm/provider/traffic'),
+      lane.request('/api/yuri/swarm/traffic').then(parseSwarmTraffic),
+      lane.request('/api/yuri/swarm/provider/traffic').then(parseSwarmTraffic),
     ]);
-    if (!lane.current()) return;
-
-    const monitorSnapshot =
-      monitorRes.status === 'fulfilled' ? parseSwarmTraffic(monitorRes.value) : null;
-    const providerSnapshot =
-      providerRes.status === 'fulfilled' ? parseSwarmTraffic(providerRes.value) : null;
-
-    const merged = mergeSwarmTrafficSnapshots(monitorSnapshot, providerSnapshot);
-    if (merged) {
-      emit({ trafficPhase: 'ready', traffic: merged });
-      return;
-    }
+    if (!lane.current() || revision !== trafficRevision) return;
+    if (monitorRes.status === 'fulfilled') monitorHistory = monitorRes.value;
+    if (providerRes.status === 'fulfilled') providerHistory = providerRes.value;
 
     const monitorUnavailable =
       monitorRes.status === 'rejected' && isSwarmUnavailableError(monitorRes.reason);
     const providerUnavailable =
       providerRes.status === 'rejected' && isSwarmUnavailableError(providerRes.reason);
+    const unsupported = (result: PromiseSettledResult<SwarmTrafficSnapshot>) =>
+      result.status === 'rejected' && [404, 501].includes(Number(asRecord(result.reason).status));
+    const partial = (monitorRes.status === 'rejected' && (monitorHistory || !unsupported(monitorRes))) ||
+      (providerRes.status === 'rejected' && (providerHistory || !unsupported(providerRes)));
     emit({
-      trafficPhase: monitorUnavailable && providerUnavailable ? 'unavailable' : 'error',
-      traffic: null,
+      trafficPhase: monitorUnavailable && providerUnavailable ? 'unavailable' : partial ? 'error' : 'ready',
+      traffic: mergeSwarmTrafficSnapshots(monitorHistory, providerHistory),
     });
   }
 

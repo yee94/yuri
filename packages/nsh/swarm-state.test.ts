@@ -244,7 +244,6 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
       expect(retireSpy).toHaveBeenCalledWith(idAlpha);
       expect(state.swarmStatus().connected).toBe(false);
       expect(state.swarmStatus().accountState).toBe('signed_out');
-      expect(state.hadSwarmSelection()).toBe(true);
 
       // Async retirement race: start retiring idAlpha, then activate idBetaSameAccount before retire resolves
       let started!: () => void;
@@ -337,7 +336,7 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
     }
   });
 
-  it('prevents auto-fallback to legacy pairing on revocation/signOut, but allows explicit standalone connection selection', async () => {
+  it('ignores old host snapshots after revocation, sign-out and runtime restart', async () => {
     const state = await import('./state');
     const home = await import('./mobile-swarm-home');
 
@@ -371,14 +370,6 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
           runtimeScope: { hostID: selectedId, lease: `${selectedId}-lease` },
         };
       }
-      if (name === 'connection.select') {
-        selectedId = String(input.id ?? 'one');
-        return {
-          connections: [legacyConnOne, standaloneConnTwo],
-          selected: selectedId,
-          runtimeScope: { hostID: selectedId, lease: `${selectedId}-lease` },
-        };
-      }
       if (name === 'swarm.status') return currentSwarmStatus;
       if (name === 'swarm.network.state') {
         return { online: true, transportType: 'wifi', lanAllowed: true, relayAllowed: true, offlineDirectAllowed: false, externalVpnActive: false };
@@ -398,11 +389,8 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
     const runtime = state.startMobileSwarmRuntime();
     try {
       await flush();
-      expect(state.hadSwarmSelection()).toBe(true);
       expect(
-        home.resolveMobileHomeShellKeys(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
+        home.resolveMobileHomeShellKeys(state.swarmStatus()),
       ).toEqual(['swarm:issuer-1:acct-1:net-1:yuri:dev-phone:inst-phone']);
 
       // Simulate host-side revocation pushed via native event
@@ -422,7 +410,6 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
       await flush();
 
       expect(state.swarmStatus().accountState).toBe('revoked');
-      expect(state.hadSwarmSelection()).toBe(true);
       // Must NOT fall back to legacyConnOne even though it is still present in app.connection()
       expect(
         home.resolveMobileHomeSurfacePhase({
@@ -435,50 +422,16 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
           everConnectedForHost: true,
           recoveryElapsed: false,
           swarmStatus: state.swarmStatus(),
-          previousSwarmSelected: state.hadSwarmSelection(),
         }),
       ).toEqual({ phase: 'welcome', hasSaved: false, latest: null });
       expect(
-        home.resolveMobileHomeShellKeys(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
+        home.resolveMobileHomeShellKeys(state.swarmStatus()),
       ).toEqual([]);
       expect(
-        home.isMobileHomeInteractive(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
+        home.isMobileHomeInteractive(state.swarmStatus()),
       ).toBe(false);
 
-      // Explicit user selection of another standalone connection (two) clears the guard and enters it cleanly
-      await state.switchConnection('two');
-      expect(state.hadSwarmSelection()).toBe(false);
-      expect(state.app.connection()?.id).toBe('two');
-      expect(
-        home.resolveMobileHomeSurfacePhase({
-          connectionsReady: true,
-          connection: state.app.connection(),
-          connections: state.app.connections(),
-          online: true,
-          authExpired: false,
-          relayAuthFailed: false,
-          everConnectedForHost: true,
-          recoveryElapsed: false,
-          swarmStatus: state.swarmStatus(),
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
-      ).toEqual({ phase: 'connected' });
-      expect(
-        home.resolveMobileHomeShellKeys(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
-      ).toEqual([JSON.stringify(['two', 'https://ssh.example', 'auth-two'])]);
-      expect(
-        home.isMobileHomeInteractive(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
-      ).toBe(true);
-
-      // Re-enter Swarm, then sign out, then explicitly pick the SAME saved connection id ('two')
+      // Sign in again, sign out and simulate a stale native selection on restart.
       currentSwarmStatus = {
         available: true,
         connected: true,
@@ -497,7 +450,6 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
         vpnFree: true,
       };
       await state.refreshSwarmStatus();
-      expect(state.hadSwarmSelection()).toBe(true);
 
       const fullSelf = {
         issuerId: 'issuer-1',
@@ -508,26 +460,15 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
         instanceId: 'inst-phone',
       } as const;
       await state.retireSwarmAccount(fullSelf);
-      expect(state.hadSwarmSelection()).toBe(true);
       expect(
-        home.resolveMobileHomeShellKeys(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
+        home.resolveMobileHomeShellKeys(state.swarmStatus()),
       ).toEqual([]);
 
-      await state.switchConnection('two');
-      expect(state.hadSwarmSelection()).toBe(false);
-      expect(
-        home.resolveMobileHomeShellKeys(state.app.connection(), state.swarmStatus(), {
-          previousSwarmSelected: state.hadSwarmSelection(),
-        }),
-      ).toEqual([JSON.stringify(['two', 'https://ssh.example', 'auth-two'])]);
-
-      // Explicit forceReconnect (e.g. pairing/direct connect from welcome) also clears guard
-      await state.retireSwarmAccount(fullSelf);
-      expect(state.hadSwarmSelection()).toBe(true);
+      selectedId = 'two';
       await state.loadConnections({ forceReconnect: true });
-      expect(state.hadSwarmSelection()).toBe(false);
+      expect(home.resolveMobileHomeShellKeys(state.swarmStatus())).toEqual([]);
+      expect(home.isMobileHomeInteractive(state.swarmStatus())).toBe(false);
+      expect(harness.call.mock.calls.some(([name]) => name === 'connection.select')).toBe(false);
     } finally {
       runtime.dispose();
     }

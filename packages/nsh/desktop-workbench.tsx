@@ -1403,7 +1403,6 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     !desktopState.commandPaletteOpen() &&
     !desktopState.shortcutsHelpOpen() &&
     !desktopState.addProjectDialogOpen() &&
-    !desktopState.addConnectionDialogOpen() &&
     desktopState.pendingLoginInvite() === null;
 
   let markdownScrollRef: ScrollRef | null = null;
@@ -2878,7 +2877,6 @@ function DesktopNativeDiffCanvas(props: {
     !desktopState.commandPaletteOpen() &&
     !desktopState.shortcutsHelpOpen() &&
     !desktopState.addProjectDialogOpen() &&
-    !desktopState.addConnectionDialogOpen() &&
     desktopState.pendingLoginInvite() === null;
 
   const diffSelection = createDesktopDiffSelectionController({

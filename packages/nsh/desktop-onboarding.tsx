@@ -1,13 +1,11 @@
 import { cleanup, Clipboard, createAnimatedValue, effect, host, Image, lifecycle, openUrl, platform, reduceMotion, signal, Text, View } from 'nsh';
-import { Button, Input, Tab, Tabs } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
 import { YuriMark } from './branding';
 import { buildDesktopStartupConnectingRingUri } from './desktop-illustrations';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
 import { loadConnections, refresh } from './state';
-import { isSshPhaseBusy, sshPhaseLabel, type SshConnectionPhase } from './desktop-ssh-core';
-import { DesktopConnectionSurface } from './desktop-command-palette';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
@@ -46,14 +44,12 @@ export type DesktopBootPhase =
   | 'booting'
   | 'starting-local'
   | 'starting-opencode'
-  | 'connecting-remote'
   | 'syncing'
-  | 'remote-error'
   | 'ready'
   | 'needs-opencode'
   | 'local-error';
 
-export type DesktopStartupBootstrapKey = 'connecting' | 'connectingRemote' | 'startingApi';
+export type DesktopStartupBootstrapKey = 'connecting' | 'startingApi';
 
 export type DesktopStartupSplashAction = Readonly<{
   testID: string;
@@ -68,52 +64,42 @@ const DESKTOP_STARTUP_BOOTSTRAP_MESSAGES: Readonly<
 > = {
   en: {
     connecting: 'Connecting…',
-    connectingRemote: 'Connecting to remote instance…',
     startingApi: 'Starting OpenCode API…',
   },
   fr: {
     connecting: 'Connexion…',
-    connectingRemote: 'Connexion à l’instance distante…',
     startingApi: 'Démarrage de l’API OpenCode…',
   },
   'zh-CN': {
     connecting: '正在连接…',
-    connectingRemote: '正在连接远程实例…',
     startingApi: '正在启动 OpenCode API…',
   },
   'zh-TW': {
     connecting: '正在連線…',
-    connectingRemote: '正在連線至遠端執行個體…',
     startingApi: '正在啟動 OpenCode API…',
   },
   uk: {
     connecting: 'Підключення…',
-    connectingRemote: 'Підключення до віддаленого екземпляра…',
     startingApi: 'Запуск OpenCode API…',
   },
   es: {
     connecting: 'Conectando…',
-    connectingRemote: 'Conectando con la instancia remota…',
     startingApi: 'Iniciando la API de OpenCode…',
   },
   'pt-BR': {
     connecting: 'Conectando…',
-    connectingRemote: 'Conectando à instância remota…',
     startingApi: 'Iniciando a API do OpenCode…',
   },
   ko: {
     connecting: '연결 중…',
-    connectingRemote: '원격 인스턴스에 연결 중…',
     startingApi: 'OpenCode API 시작 중…',
   },
   pl: {
     connecting: 'Łączenie…',
-    connectingRemote: 'Łączenie ze zdalną instancją…',
     startingApi: 'Uruchamianie API OpenCode…',
   },
   ja: {
     connecting: '接続中…',
-    connectingRemote: 'リモートインスタンスに接続中…',
     startingApi: 'OpenCode API を起動中…',
   },
 };
@@ -133,17 +119,14 @@ export function isDesktopSplashPhase(phase: DesktopBootPhase): boolean {
     phase === 'booting' ||
     phase === 'starting-local' ||
     phase === 'starting-opencode' ||
-    phase === 'connecting-remote' ||
-    phase === 'syncing' ||
-    phase === 'remote-error'
+    phase === 'syncing'
   );
 }
 
 export function resolveDesktopStartupStatus(
   phase: DesktopBootPhase,
-  options?: { remoteHostLabel?: string; locale?: string; sshPhase?: SshConnectionPhase | null },
+  options?: { locale?: string },
 ): string {
-  const host = options?.remoteHostLabel?.trim() ?? '';
   switch (phase) {
     case 'booting':
       return desktopStartupBootstrapMessage('connecting', options?.locale);
@@ -151,24 +134,8 @@ export function resolveDesktopStartupStatus(
       return `${t('desktopHostSwitcher.sshPhase.startingServer')}…`;
     case 'starting-opencode':
       return desktopStartupBootstrapMessage('startingApi', options?.locale);
-    case 'connecting-remote': {
-      const base = host
-        ? t('desktopHostSwitcher.startup.connectingTo', { host }).replace(/\.{3}$/, '…')
-        : desktopStartupBootstrapMessage('connectingRemote', options?.locale);
-      if (options?.sshPhase && isSshPhaseBusy(options.sshPhase)) {
-        const step = sshPhaseLabel(options.sshPhase).replace(/\.{3}$/, '').replace(/…$/, '');
-        if (step) {
-          return `${base.replace(/…$/, '')} · ${step}…`;
-        }
-      }
-      return base;
-    }
     case 'syncing':
       return `${t('sessions.startupSync.title')}…`;
-    case 'remote-error':
-      return host
-        ? t('desktopHostSwitcher.toast.instanceUnreachable', { host })
-        : t('onboarding.desktopRecovery.remoteUnreachable.title');
     default:
       return '';
   }
@@ -444,8 +411,7 @@ function createAutoTimeout() {
 
 /**
  * Electron-aligned onboarding ChooserScreen:
- * - Tab 1: Local OpenCode recovery (auto-polling `/health`, manual retry, custom binary picker)
- * - Tab 2: Connect Remote Host (SSH / Swarm login link)
+ * - Local OpenCode recovery (auto-polling `/health`, manual retry, custom binary picker)
  * Also handles local Node.js server failure recovery cleanly.
  */
 export function DesktopOnboardingChooser(props: {
@@ -455,7 +421,6 @@ export function DesktopOnboardingChooser(props: {
   onRetryLocalServer: () => void;
 }) {
   const p = () => desktopPalette();
-  const activeTab = signal<'local' | 'remote'>('local');
   const copied = signal(false);
   const checking = signal(false);
   const applying = signal(false);
@@ -492,7 +457,7 @@ export function DesktopOnboardingChooser(props: {
   effect(() => {
     pollTimer.clear();
     const runId = ++pollRun;
-    if (props.mode !== 'needs-opencode' || activeTab() !== 'local' || celebratingReady() || installing()) return;
+    if (props.mode !== 'needs-opencode' || celebratingReady() || installing()) return;
     const isCurrent = () => alive && pollRun === runId;
     const tick = async () => {
       if (!isCurrent()) return;
@@ -555,7 +520,7 @@ export function DesktopOnboardingChooser(props: {
         if (alive && event?.requestId === requestId && installing()) installProgress.set(event);
       });
       const status = await native<OpenCodeStatus & { installFailure?: string; code?: string }>('desktop.localServer.installOpenCode', { requestId }, { timeout: 0 });
-      if (!alive || activeTab() !== 'local') return;
+      if (!alive) return;
       if (status?.installFailure) {
         const message = installError(status.installFailure);
         checkError.set(status.code ? `${message} (${status.code})` : message);
@@ -593,7 +558,7 @@ export function DesktopOnboardingChooser(props: {
       const res = (await native('desktop.localServer.setOpenCodeBinary', {
         opencodeBinary: trimmed,
       }, { timeout: 0 })) as OpenCodeStatus | null;
-      if (!alive || activeTab() !== 'local') return;
+      if (!alive) return;
       if (isOpenCodeAvailable(res)) triggerLocalReady();
       else checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
     } catch {
@@ -661,73 +626,9 @@ export function DesktopOnboardingChooser(props: {
                 <Text style={{ fontSize: 20, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
                   {t('onboarding.chooser.title')}
                 </Text>
-                <Text style={{ fontSize: 12.5, color: tp().fgMuted, textAlign: 'center', lineHeight: 18 }}>
-                  {t('onboarding.chooser.description')}
-                </Text>
               </View>
             </View>
 
-            {/* Two-Tab Liquid Glass Segmented Chooser (Local Install vs Connect Remote — matches Electron ChooserScreen) */}
-            <Tabs
-              orientation="horizontal"
-              class="flex-row w-full"
-              style={{
-                width: '100%',
-                flexDirection: 'row',
-                backgroundColor: desktopGlassInsetFill(),
-                borderRadius: 12,
-                borderWidth: 0.5,
-                borderColor: desktopGlassDividerColor(),
-                padding: 3,
-                gap: 3,
-              }}
-              indicatorClass="inset-y-[3px]"
-              indicatorStyle={{
-                borderRadius: 9,
-                backgroundColor: desktopGlassActiveFill(),
-              }}
-            >
-              {(
-                [
-                  ['local', 'onboarding.desktopRecovery.localUnavailable.useLocal'],
-                  ['remote', 'onboarding.chooser.tabs.connectRemote'],
-                ] as const
-              ).map(([id, labelKey]) => {
-                const active = () => activeTab() === id;
-                return (
-                  <Tab
-                    testID={`desktop-onboarding-tab-${id}`}
-                    selected={active()}
-                    class="flex-1"
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      height: 32,
-                      borderRadius: 9,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      paddingHorizontal: 12,
-                      backgroundColor: 'transparent',
-                      ...desktopSpringTransition(),
-                    }}
-                    onPress={() => activeTab.set(id)}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 13,
-                        fontWeight: active() ? '600' : '500',
-                        color: active() ? tp().fg : tp().fgMuted,
-                      }}
-                    >
-                      {t(labelKey)}
-                    </Text>
-                  </Tab>
-                );
-              })}
-            </Tabs>
-
-            {/* Tab 1: Local OpenCode Setup or Local Server Error */}
-            <If when={activeTab() === 'local'}>
               <If
                 when={props.mode === 'needs-opencode'}
                 else={() => (
@@ -764,26 +665,6 @@ export function DesktopOnboardingChooser(props: {
                       >
                         <Text style={{ fontSize: 12.5, fontWeight: '600', color: tp().ctaFg }}>
                           {t('onboarding.desktopRecovery.localUnavailable.retry')}
-                        </Text>
-                      </Button>
-                      <Button
-                        style={{
-                          height: 32,
-                          paddingHorizontal: 16,
-                          borderRadius: 999,
-                          borderWidth: 0.5,
-                          borderColor: desktopGlassDividerColor(),
-                          backgroundColor: 'transparent',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          ...desktopSpringTransition(),
-                        }}
-                        hoverStyle={desktopGlassPillHoverStyle({ prominent: true })}
-                        activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                        onPress={() => activeTab.set('remote')}
-                      >
-                        <Text style={{ fontSize: 12.5, color: tp().fg }}>
-                          {t('onboarding.chooser.tabs.connectRemote')}
                         </Text>
                       </Button>
                     </View>
@@ -1042,18 +923,6 @@ export function DesktopOnboardingChooser(props: {
                   </If>
                 </View>
               </If>
-            </If>
-
-            {/* Tab 2: Connect to Remote Host */}
-            <If when={activeTab() === 'remote'}>
-              <DesktopConnectionSurface
-                embedded
-                onClose={() => {
-                  void loadConnections({ forceReconnect: true }).then(() => refresh());
-                  props.onLocalReady();
-                }}
-              />
-            </If>
           </DesktopTourRise>
         )}
       >

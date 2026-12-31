@@ -264,14 +264,14 @@ test.each(['macos', 'windows'] as const)('one-click installation on %s waits for
 });
 
 describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
-  test('maps local, OpenCode API, remote, syncing, and remote-error startup phases to Electron status copy', () => {
+  test('only starts the local gateway, OpenCode API and session sync', () => {
     const zh = loadDesktopOnboarding({ locale: 'zh-CN' });
     expect(zh.isDesktopSplashPhase('booting')).toBe(true);
     expect(zh.isDesktopSplashPhase('starting-local')).toBe(true);
     expect(zh.isDesktopSplashPhase('starting-opencode')).toBe(true);
-    expect(zh.isDesktopSplashPhase('connecting-remote')).toBe(true);
+    expect(zh.isDesktopSplashPhase('connecting-remote')).toBe(false);
     expect(zh.isDesktopSplashPhase('syncing')).toBe(true);
-    expect(zh.isDesktopSplashPhase('remote-error')).toBe(true);
+    expect(zh.isDesktopSplashPhase('remote-error')).toBe(false);
     expect(zh.isDesktopSplashPhase('ready')).toBe(false);
     expect(zh.isDesktopSplashPhase('needs-opencode')).toBe(false);
     expect(zh.isDesktopSplashPhase('local-error')).toBe(false);
@@ -279,30 +279,12 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(zh.resolveDesktopStartupStatus('booting')).toBe('正在连接…');
     expect(zh.resolveDesktopStartupStatus('starting-local')).toBe('启动服务中…');
     expect(zh.resolveDesktopStartupStatus('starting-opencode')).toBe('正在启动 OpenCode API…');
-    expect(zh.resolveDesktopStartupStatus('connecting-remote')).toBe('正在连接远程实例…');
-    expect(zh.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Mac Studio' })).toBe(
-      '正在连接到 Mac Studio…',
-    );
     expect(zh.resolveDesktopStartupStatus('syncing')).toBe('正在同步会话…');
-    expect(zh.resolveDesktopStartupStatus('remote-error')).toBe('远程服务器不可达');
-    expect(zh.resolveDesktopStartupStatus('remote-error', { remoteHostLabel: 'Mac Studio' })).toBe(
-      '实例“Mac Studio”不可达',
-    );
     expect(zh.resolveDesktopStartupStatus('ready')).toBe('');
 
     const enMod = loadDesktopOnboarding({ locale: 'en' });
     expect(enMod.resolveDesktopStartupStatus('booting')).toBe('Connecting…');
     expect(enMod.resolveDesktopStartupStatus('starting-opencode')).toBe('Starting OpenCode API…');
-    expect(enMod.resolveDesktopStartupStatus('connecting-remote')).toBe('Connecting to remote instance…');
-    expect(
-      enMod.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Build Box' }),
-    ).toBe('Connecting to Build Box…');
-    expect(
-      enMod.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Build Box', sshPhase: 'bootstrapping' }),
-    ).toBe('Connecting to Build Box · Starting server…');
-    expect(
-      zh.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: '开发机', sshPhase: 'connecting' }),
-    ).toBe('正在连接到 开发机 · 连接 SSH 中…');
   });
 
   test('keeps the 120px Yuri portrait mark centered while anchoring single-line status text 24px below it', () => {
@@ -344,29 +326,25 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(statusContainer?.children ?? [], 'desktop-startup-splash-logo')).toBeUndefined();
   });
 
-  test('keeps portrait logo steady and renders recovery actions when remote startup fails', () => {
+  test('keeps portrait logo steady and renders recovery actions when local startup fails', () => {
     const { DesktopStartupSplash } = loadDesktopOnboarding({ locale: 'zh-CN' });
     const onRetry = vi.fn();
-    const onSwitchLocal = vi.fn();
 
     const tree = resolveTree(
       DesktopStartupSplash({
-        statusText: '实例“Mac Studio”不可达',
+        statusText: '启动失败',
         actions: [
-          { testID: 'desktop-startup-retry-remote', label: '重试', primary: true, onPress: onRetry },
-          { testID: 'desktop-startup-switch-local', label: '切换到 Local', onPress: onSwitchLocal },
+          { testID: 'desktop-startup-retry-local', label: '重试', primary: true, onPress: onRetry },
         ],
       }),
     );
 
     expect(findByTestId(tree, 'desktop-startup-splash-logo')?.props.pixelSize).toBe(120);
-    expect(collectText(findByTestId(tree, 'desktop-startup-splash-status'))).toBe('实例“Mac Studio”不可达');
+    expect(collectText(findByTestId(tree, 'desktop-startup-splash-status'))).toBe('启动失败');
     expect(findByTestId(tree, 'desktop-startup-splash-actions')).toBeDefined();
 
-    (findByTestId(tree, 'desktop-startup-retry-remote')?.props.onPress as () => void)();
-    (findByTestId(tree, 'desktop-startup-switch-local')?.props.onPress as () => void)();
+    (findByTestId(tree, 'desktop-startup-retry-local')?.props.onPress as () => void)();
     expect(onRetry).toHaveBeenCalledOnce();
-    expect(onSwitchLocal).toHaveBeenCalledOnce();
   });
 
   test('NativeStartup uses DesktopStartupSplash on desktop and preserves StartupConnectionSplash on mobile', () => {
@@ -464,13 +442,6 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               return { connection, runtimeScope: snapshot().leases[input.id], snapshot: snapshot() };
             }
             if (name === 'desktop.localServer.ensure') {
-              if (scenario === 'remote-with-local-window') {
-                throw new Error('local_connection_unavailable');
-              }
-              if (scenario === 'remote-ready' && ++localStartAttempts === 1) throw new Error('local_server_failed');
-              if ((scenario === 'local-new-window' || scenario === 'default-new-window') && input.select) {
-                throw new Error('local_start_must_preserve_remote_selection');
-              }
               registered = true;
               if (input.select) selected = local.id;
               return { status: { openCodeReady: true } };
@@ -567,121 +538,26 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               expect(app.count('id:desktop-new-session-editor')).toBe(1);
               expect(app.windowIds()).toEqual(['main']);
             ` : ''}
-            ${scenario === 'remote-with-local-window' ? `
-              await app.waitFor("Remote Workspace Repo");
-              await app.waitFor("id:desktop-app-root >> nth=1 >> id:desktop-onboarding-retry-server");
-              expect(app.count("id:desktop-onboarding-retry-server")).toBe(1);
-            ` : ''}
-            ${scenario === 'ssh-inventory-unavailable' ? `
-              const main = 'id:desktop-app-root >> nth=0 >> text:';
-              const ssh = 'id:desktop-app-root >> nth=1 >> text:';
-              await app.waitFor(main + 'Local Workspace Repo');
-              await app.waitFor(ssh + 'Local Workspace Repo');
-              expect(app.count(ssh + 'Remote Workspace Repo')).toBe(0);
-              expect(app.count(main + 'Remote Workspace Repo')).toBe(0);
-            ` : ''}
-            ${scenario === 'ssh-restore-failure' ? `
+            ${scenario !== 'first-run-chat' ? `
               await app.waitFor('Local Workspace Repo');
               expect(app.count('Remote Workspace Repo')).toBe(0);
+              expect(app.count('id:desktop-header-host-button')).toBe(0);
             ` : ''}
-            ${scenario === 'remote-delayed-activation' ? `
-              await app.waitFor('text:Connecting to Studio Box…');
-              await app.waitUntil(() => {
-                expect(app.count('id:desktop-startup-splash-actions')).toBe(0);
-                return app.shows('text:Remote Workspace Repo');
-              });
-            ` : ''}
-            ${scenario === 'remote-failure' ? `
-              await app.waitFor("id:desktop-startup-switch-local", { timeout: 15000 });
-              await app.press("id:desktop-startup-switch-local");
-            ` : ''}
-            ${scenario === 'remote-ready' || scenario === 'local-new-window' || scenario === 'instances-settings' ? `
-              await app.waitFor("Remote Workspace Repo");
-              await app.press("id:desktop-header-host-button");
-              await app.waitFor("id:desktop-services-open-window-remote-box");
-              await app.waitFor("id:desktop-services-open-window-local");
-            ` : ''}
-            ${scenario === 'remote-ready' ? `
-              await app.press("id:desktop-services-popover >> label:Settings");
-              await app.waitFor("id:desktop-settings-instance-self");
-              await app.press("id:desktop-settings-close");
-              await app.press("id:desktop-header-host-button");
-              await app.press("id:desktop-services-switch-local");
-              await app.waitFor('text:Instance "Local" is unreachable');
-              await app.waitFor("Remote Workspace Repo");
-              await app.press("id:desktop-header-host-button");
-              await app.press("id:desktop-services-switch-local");
-            ` : ''}
-            ${scenario === 'local-new-window' || scenario === 'instances-settings' ? `
-              await app.press("id:desktop-services-open-window-local");
-              await app.waitUntil(() => app.windowIds().includes("main-2"));
-              await app.waitFor("id:desktop-app-root >> nth=1 >> text:Local Workspace Repo");
-              const remote = 'id:desktop-app-root >> nth=0 >> id:';
-              const local = 'id:desktop-app-root >> nth=1 >> id:';
+            ${scenario === 'remote-with-local-window' || scenario === 'ssh-inventory-unavailable' ? `
+              await app.waitFor('id:desktop-app-root >> nth=1 >> text:Local Workspace Repo');
+              expect(app.count('Remote Workspace Repo')).toBe(0);
             ` : ''}
             ${scenario === 'instances-settings' ? `
-              for (const [window, model] of [[remote, 'remote'], [local, 'local']]) {
-                await app.press(window + 'desktop-footer-settings');
-                await app.waitFor(window + 'desktop-settings-nav-instances');
-                await app.press(window + 'desktop-settings-nav-instances');
-                if (model === 'remote') {
-                  await app.waitFor(window + 'desktop-settings-instance-self >> text:Studio Host');
-                  await app.waitFor(window + 'desktop-settings-instance-studio-relay');
-                  expect(app.count(window + 'desktop-settings-instance-studio-ssh')).toBe(0);
-                  expect(app.count(window + 'desktop-settings-instance-local')).toBe(0);
-                  expect(app.count(window + 'desktop-ssh-host-card-local-ssh')).toBe(0);
-                  expect(app.count(window + 'desktop-settings-add-host')).toBe(0);
-                  expect(app.count(window + 'desktop-settings-host-more-studio-relay')).toBe(0);
-                } else {
-                  await app.waitFor(window + 'desktop-settings-instance-local');
-                  await app.waitFor(window + 'desktop-settings-instance-remote-box');
-                  expect(app.count(window + 'desktop-ssh-host-card-local-ssh')).toBe(0);
-                  expect(app.count(window + 'desktop-settings-instance-studio-relay')).toBe(0);
-                  expect(app.count(window + 'desktop-settings-instance-studio-ssh')).toBe(0);
-                }
-                await app.press(window + 'desktop-settings-close');
-                await app.waitFor(window + 'desktop-settings-window', { state: 'gone' });
-              }
-            ` : ''}
-            ${scenario === 'local-new-window' ? `
-              const editor = 'settings-opencode-global-editor';
-              for (const [window, model] of [[remote, 'remote'], [local, 'local']]) {
-                await app.press(window + 'desktop-footer-settings');
-                await app.press(window + 'desktop-settings-nav-opencode');
-                await app.waitUntil(() => app.value(window + editor) === '{"model":"host/' + model + '"}');
-                await app.press(window + 'desktop-settings-nav-shortcuts');
-                await app.waitFor(window + (model === 'remote' ? 'desktop-shortcut-reset-toggle_sidebar' : 'desktop-shortcut-reset-leader_key'));
-                expect(app.count(window + (model === 'remote' ? 'desktop-shortcut-reset-leader_key' : 'desktop-shortcut-reset-toggle_sidebar'))).toBe(0);
-                await app.press(window + 'desktop-settings-close');
-                await app.waitFor(window + 'desktop-settings-window', { state: 'gone' });
-              }
-              await app.press(remote + 'desktop-footer-settings');
-              await app.press(remote + 'desktop-settings-nav-shortcuts');
-              await app.press(remote + 'desktop-shortcuts-reset-all');
-              await app.waitFor(remote + 'desktop-shortcut-reset-toggle_sidebar', { state: 'gone' });
-              await app.press(remote + 'desktop-settings-nav-opencode');
-              await app.waitUntil(() => app.value(remote + editor) === '{"model":"host/remote"}');
-              await app.clear(remote + editor);
-              await app.type(remote + editor, '{"model":"host/updated"}');
-              await app.press(remote + 'settings-opencode-global-save');
-              await app.waitFor('text:Configuration saved.');
-              await app.press(remote + 'desktop-settings-nav-shortcuts');
-              await app.press(remote + 'desktop-settings-nav-opencode');
-              await app.waitUntil(() => app.value(remote + editor) === '{"model":"host/updated"}');
-              await app.press(remote + 'desktop-settings-close');
-              await app.waitFor(remote + 'desktop-settings-window', { state: 'gone' });
-              await app.press(local + 'desktop-footer-settings');
-              await app.press(local + 'desktop-settings-nav-opencode');
-              await app.waitUntil(() => app.value(local + editor) === '{"model":"host/local"}');
-              await app.press(local + 'desktop-settings-nav-shortcuts');
-              await app.waitFor(local + 'desktop-shortcut-reset-leader_key');
-              await app.window("main-2").pressClose();
-              await app.waitFor("Remote Workspace Repo");
+              await app.press('id:desktop-footer-connections');
+              await app.waitFor('id:desktop-settings-nav-swarm');
+              expect(app.count('id:desktop-settings-nav-instances')).toBe(0);
+              expect(app.count('id:desktop-settings-instances-list')).toBe(0);
+              await app.waitFor('id:settings-swarm-scroll');
             ` : ''}
             ${scenario === 'new-after-close' ? `
               const first = 'id:desktop-app-root >> nth=0';
               await app.waitFor(first + ' >> text:Local Workspace Repo');
-              await app.waitFor('Remote Workspace Repo');
+              expect(app.count('Remote Workspace Repo')).toBe(0);
               await app.press(first + ' >> id:desktop-sidebar-toggle-button');
               await app.press(first + ' >> id:desktop-sidebar-toggle-button');
               await app.keyboard.press('mod+w');
@@ -691,31 +567,23 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.keyboard.press('mod+shift+n');
               await app.waitUntil(() => app.window('main').state()?.visible === true);
               await app.waitFor('Local Workspace Repo');
-              await app.waitFor('Remote Workspace Repo');
+              expect(app.count('Remote Workspace Repo')).toBe(0);
               await app.waitUntil(() => app.count('id:desktop-new-session-input') === 2);
               await app.keyboard.press('mod+shift+n');
               await app.waitUntil(() => app.count('id:desktop-new-session-input') === 3);
               expect(app.window('main-3').state()?.visible).toBe(true);
             ` : ''}
-            ${scenario === 'default-new-window' ? `
+            ${scenario === 'default-new-window' || scenario === 'local-new-window' ? `
               const primary = "id:desktop-app-root >> nth=0";
               const secondary = "id:desktop-app-root >> nth=1";
-              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+              await app.waitFor(primary + " >> text:Local Workspace Repo");
               await app.keyboard.press("mod+shift+n");
               await app.waitFor(secondary + " >> text:Local Workspace Repo");
-              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+              await app.waitFor(primary + " >> text:Local Workspace Repo");
               await app.window("main-2").pressClose();
               await app.host.send("test.selectDockNewWindow", {});
               await app.waitFor(secondary + " >> text:Local Workspace Repo");
-              await app.waitFor(primary + " >> text:Remote Workspace Repo");
-            ` : ''}
-            ${scenario === 'cold-local' || scenario === 'remote-failure' || scenario === 'remote-ready' ? `
-              await app.waitFor("Local Workspace Repo");
-            ` : ''}
-            ${scenario === 'remote-ready' ? `
-              await app.press("id:desktop-header-host-button");
-              await app.waitFor("id:desktop-services-open-window-local");
-              expect(app.count("id:desktop-services-open-window-local")).toBe(1);
+              await app.waitFor(primary + " >> text:Local Workspace Repo");
             ` : ''}
           });
         `);

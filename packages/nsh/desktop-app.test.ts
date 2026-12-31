@@ -3636,39 +3636,16 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos', pinnedSessions: true, extraSessionCount: 18 });
   }, 60_000);
 
-  test('opens Config Sync dialog from Remote Instances settings, switches direction, and applies selected items', () => {
+  test('the device shortcut opens account settings without a saved Host or SSH list', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
       await app.waitFor("Yuri Workspace");
-      await app.press("id:desktop-footer-settings");
-      await app.waitFor("id:desktop-settings-window");
-      await app.press("id:desktop-settings-nav-instances");
-      // SSH host appears only once (in the SSH section, never duplicated in the Instances list)
-      await app.waitFor("id:desktop-ssh-sync-config-dev-box");
-      await app.waitFor("id:desktop-settings-sync-config-ssh:dev-box", { state: "gone" });
-      await app.press("id:desktop-ssh-sync-config-dev-box");
-      await app.waitFor("id:desktop-config-sync-dialog");
-      await app.waitFor("id:desktop-config-sync-file-opencode.jsonc");
-      await app.waitFor("id:desktop-config-sync-dir-skills");
-      await app.waitFor("id:desktop-config-sync-credentials");
-      await app.waitFor("id:desktop-config-sync-magpie");
-
-      // Switch to pull direction and back to push
-      await app.press("id:desktop-config-sync-dir-pull");
-      await app.waitFor("id:desktop-config-sync-file-opencode.json");
-      await app.press("id:desktop-config-sync-dir-push");
-      await app.waitFor("id:desktop-config-sync-file-opencode.jsonc");
-
-      // Opt into provider credentials and apply sync
-      await app.press("id:desktop-config-sync-credentials");
-      await app.press("id:desktop-config-sync-apply");
-      await app.waitFor("Success");
-
-      // Close sync dialog without closing Settings window
-      await app.press("id:desktop-config-sync-close");
-      await app.waitFor("id:desktop-config-sync-dialog", { state: "gone" });
-      await app.waitFor("id:desktop-settings-window");
-    `, { platform: 'macos', localConnection: true, configSyncDemo: true });
+      await app.press("id:desktop-footer-connections");
+      await app.waitFor("id:settings-swarm-scroll");
+      expect(app.shows("id:desktop-settings-nav-instances")).toBe(false);
+      expect(app.shows("id:desktop-ssh-add-button")).toBe(false);
+      expect(app.shows("id:desktop-device-connections-popover")).toBe(false);
+    `, { platform: 'macos', localConnection: true });
   }, 60_000);
 
   test('previews a newly created external write tool file directly in the diff workbench without history unavailable error', () => {
@@ -4175,47 +4152,5 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(wideSidebarBox.x).toBeGreaterThanOrEqual(-1);
       expect(wideSidebarBox.x).toBeLessThanOrEqual(2);
     `, { platform: 'macos' });
-  }, 60_000);
-
-  test('imports one-line SSH command in Remote Instances settings with collapsed Advanced settings by default', () => {
-    runDesktopSmoke(`
-      await app.setViewport(1280, 800);
-      await app.waitFor("Yuri Workspace");
-      await app.press("id:desktop-footer-settings");
-      await app.waitFor("id:desktop-settings-window");
-      await app.press("id:desktop-settings-nav-instances");
-      await app.waitFor("id:desktop-ssh-add-button");
-
-      // Open Add SSH form: one-line command input is shown and Advanced settings are collapsed by default.
-      await app.press("id:desktop-ssh-add-button");
-      await app.waitFor("id:desktop-ssh-form");
-      await app.waitFor("id:desktop-ssh-input-command");
-      expect(app.shows("id:desktop-ssh-advanced-section")).toBe(false);
-      expect(app.shows("id:desktop-ssh-input-host")).toBe(false);
-
-      // Paste a one-line SSH command and verify live parsed preview.
-      await app.type("id:desktop-ssh-input-command", "ssh alice@dev-box.example -p 36000");
-      await app.waitFor("id:desktop-ssh-command-preview");
-      expect(app.texts().join("\\n")).toContain("alice@dev-box.example:36000");
-
-      // Expand Advanced settings and verify structured fields stay synced.
-      await app.press("id:desktop-ssh-advanced-toggle");
-      await app.waitFor("id:desktop-ssh-advanced-section");
-      expect(app.value("id:desktop-ssh-input-host")).toBe("dev-box.example");
-      expect(app.value("id:desktop-ssh-input-user")).toBe("alice");
-      expect(app.value("id:desktop-ssh-input-port")).toBe("36000");
-
-      // Editing a structured field updates the one-line command in sync.
-      await app.clear("id:desktop-ssh-input-port");
-      await app.type("id:desktop-ssh-input-port", "2222");
-      await app.waitUntil(() => app.value("id:desktop-ssh-input-command") === "ssh alice@dev-box.example -p 2222");
-
-      // Collapse Advanced settings again and save.
-      await app.press("id:desktop-ssh-advanced-toggle");
-      await app.waitFor("id:desktop-ssh-advanced-section", { state: "gone" });
-      await app.press("id:desktop-ssh-form-save");
-      await app.waitFor("id:desktop-ssh-form", { state: "gone" });
-      await app.waitFor("alice@dev-box.example:2222");
-    `, { platform: 'macos', localConnection: true });
   }, 60_000);
 });

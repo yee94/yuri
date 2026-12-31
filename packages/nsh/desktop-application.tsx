@@ -53,7 +53,6 @@ import { deviceChatPreferences, deviceChatPreferenceStore } from './settings-pre
 import {
   app,
   captureHostOperation,
-  disconnectConnection,
   epoch,
   loadConnections,
   refresh,
@@ -84,10 +83,6 @@ import {
   runWithHostRuntime,
   useHostRuntime,
 } from './desktop-host-pool';
-import {
-  resolveSshHostId,
-  type SshConnectionPhase,
-} from './desktop-ssh-core';
 import {
   closeDesktopMainWindow,
   focusAnyOpenDesktopWindow,
@@ -143,7 +138,6 @@ import {
   isDesktopSplashPhase,
   resolveDesktopStartupStatus,
   type DesktopBootPhase,
-  type DesktopStartupSplashAction,
 } from './desktop-onboarding';
 import {
   clearDesktopModHints,
@@ -181,7 +175,6 @@ import {
   DesktopWindowStateProvider,
   desktopCurrentDirectory,
   desktopHasOpenModal,
-  desktopOpenAddConnection,
   desktopOpenAddProject,
   desktopOpenCommandPalette,
   desktopOpenFileDiff,
@@ -242,11 +235,6 @@ const LazyDesktopShortcutsHelpDialog = createLazyComponent(() =>
 const LazyDesktopAddProjectDialog = createLazyComponent(() =>
   import('./desktop-command-palette').then(m => m.DesktopAddProjectDialog),
 );
-const LazyDesktopConnectionSurface = createLazyComponent<{
-  modal?: boolean;
-  open?: () => boolean;
-  onClose?: () => void;
-}>(() => import('./desktop-command-palette').then(m => m.DesktopConnectionSurface));
 const LazyDesktopLoginRedeemDialog = createLazyComponent<{
   login: () => import('../ui/src/lib/tandemLogin').TandemLogin | null;
   onClose: () => void;
@@ -669,7 +657,6 @@ function YuriDesktopShell(props: {
     desktopCurrentDirectory,
     desktopDismissToast,
     desktopHasOpenModal,
-    desktopOpenAddConnection,
     desktopOpenCommandPalette,
     desktopOpenContextTab,
     desktopOpenFileDiff,
@@ -820,7 +807,6 @@ function YuriDesktopShell(props: {
     paletteMounted: untracked(() => desktopState.commandPaletteOpen()),
     shortcutsMounted: untracked(() => desktopState.shortcutsHelpOpen()),
     addProjectMounted: untracked(() => desktopState.addProjectDialogOpen()),
-    addConnectionMounted: untracked(() => desktopState.addConnectionDialogOpen()),
     loginRedeemMounted: untracked(() => desktopState.pendingLoginInvite() !== null),
     setupTourMounted: untracked(() => desktopState.setupTourOpen()),
   });
@@ -853,9 +839,6 @@ function YuriDesktopShell(props: {
     if (desktopState.addProjectDialogOpen()) {
       untracked(() => { if (!shell.addProjectMounted()) setShell('addProjectMounted', true); });
     }
-    if (desktopState.addConnectionDialogOpen()) {
-      untracked(() => { if (!shell.addConnectionMounted()) setShell('addConnectionMounted', true); });
-    }
     if (desktopState.pendingLoginInvite() !== null) {
       untracked(() => { if (!shell.loginRedeemMounted()) setShell('loginRedeemMounted', true); });
     }
@@ -876,7 +859,6 @@ function YuriDesktopShell(props: {
   const isAlive = createActive(() => true, false);
   const localPollTimer = createTimeout();
   const bootTimeoutTimer = createTimeout();
-  const remoteStartupTimer = createTimeout();
   const deferredCommandTimer = createTimeout();
   const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(winState);
   cleanup(() => desktopLeaderKey.clear());
@@ -962,12 +944,9 @@ function YuriDesktopShell(props: {
   const [boot, setBoot] = createStore({
     phase: 'booting' as DesktopBootPhase,
     error: '',
-    remoteLabel: '',
-    sshPhase: null as SshConnectionPhase | null,
   });
   let bootAttempt = 0;
   let localServerUnavailable = false;
-  let manualServerPicker = false;
   let localFallbackAttempted = false;
   let activeHostLane: ScopeLaneController | null = null;
   const activeHostLaneSig = signal<ScopeLaneController | null>(null);
@@ -1085,13 +1064,6 @@ function YuriDesktopShell(props: {
   });
 
   const isBootCurrent = (attempt: number) => untracked(isAlive) && attempt === bootAttempt;
-  const isBootConnected = (connectionId: string) => {
-    const current = useHostRuntime();
-    const target = current?.connectionId === connectionId ? current : desktopHostPool.get(connectionId);
-    return target?.connection()?.id === connectionId &&
-      (target.online() || target.everConnectedForHost() || target.authExpired() || target.relayAuthFailed());
-  };
-
   function raceBootTimeout(work: Promise<unknown>, timeoutMs: number) {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -1117,34 +1089,10 @@ function YuriDesktopShell(props: {
     });
   }
 
-  async function connectRemoteStartup(conn: Pick<Connection, 'id' | 'label' | 'sshHostId'>) {
-    if (!untracked(isAlive)) return;
-    const attempt = ++bootAttempt;
-    remoteStartupTimer.clear();
-    setBoot({
-      remoteLabel: conn.label?.trim() || '',
-      error: '',
-      sshPhase: null,
-      phase: 'connecting-remote',
-    });
-    if (isBootConnected(conn.id)) {
-      setBoot({ sshPhase: null, phase: 'ready' });
-      return;
-    }
-
-    // A refresh can finish before the target gets its lease or recovers its transport.
-    remoteStartupTimer.schedule(() => {
-      if (!isBootCurrent(attempt) || untracked(boot.phase) !== 'connecting-remote') return;
-      setBoot({ sshPhase: null, phase: isBootConnected(conn.id) ? 'ready' : 'remote-error' });
-    }, REMOTE_STARTUP_TIMEOUT_MS);
-    void desktopHostPool.get(conn.id)?.refresh().catch(() => {});
-  }
-
   async function ensureLocalServerReady(forceSelect = false) {
     if (!untracked(isAlive)) return;
-    manualServerPicker = false;
     const attempt = ++bootAttempt;
-    setBoot({ remoteLabel: '', error: '', phase: 'starting-local' });
+    setBoot({ error: '', phase: 'starting-local' });
     try {
       const selectInNative = forceSelect && props.isPrimaryWindow;
       const result = (await native('desktop.localServer.ensure', {
@@ -1244,13 +1192,6 @@ function YuriDesktopShell(props: {
         await ensureLocalServerReady();
         return;
       }
-      if (boundId && boundId !== 'local') {
-        const boundConn = untracked(app.connections).find(c => c.id === boundId);
-        if (boundConn) {
-          await connectRemoteStartup(boundConn);
-          return;
-        }
-      }
       setBoot('phase', 'ready');
       return;
     }
@@ -1268,7 +1209,6 @@ function YuriDesktopShell(props: {
 
     await restoreDesktopWindowSessionOnStartup({
       ensureLocalReady: ensureLocalServerReady,
-      connectRemotePrimary: connectRemoteStartup,
     });
     markInitialDesktopStartupCompleted();
   };
@@ -1286,16 +1226,6 @@ function YuriDesktopShell(props: {
     });
   });
 
-  // Transition out of connecting/remote-error state as soon as the window's bound host becomes online
-  effect(() => {
-    const phase = boot.phase();
-    if (phase !== 'connecting-remote' && phase !== 'remote-error') return;
-    const boundId = winState.boundConnectionId();
-    if (boundId && boundId !== 'local' && isBootConnected(boundId)) {
-      remoteStartupTimer.clear();
-      setBoot({ error: '', sshPhase: null, phase: 'ready' });
-    }
-  });
   let wasLifecycleActive = untracked(() => lifecycle() === 'active');
   effect(() => {
     const active = lifecycle() === 'active';
@@ -1315,7 +1245,7 @@ function YuriDesktopShell(props: {
     }
   });
 
-  const toggleServicesTab = (tab: 'instance' | 'usage') => {
+  const toggleServicesTab = (tab: 'mcp' | 'usage') => {
     if (desktopState.activeMainTab() !== 'chat') {
       desktopOpenMainTab('chat');
     }
@@ -1331,7 +1261,7 @@ function YuriDesktopShell(props: {
       if (cmd !== 'toggle-services-menu') return;
       if (targetWindowId && targetWindowId !== props.windowId) return;
       if (!app.connection() || desktopHasOpenModal()) return;
-      toggleServicesTab('instance');
+      toggleServicesTab('mcp');
     }),
   );
 
@@ -1467,7 +1397,7 @@ function YuriDesktopShell(props: {
     if (desktopState.activeMainTab() !== 'chat') {
       desktopOpenMainTab('chat');
     }
-    const order = ['instance', 'usage', 'mcp'] as const;
+    const order = ['usage', 'mcp'] as const;
     if (!desktopState.servicesMenuOpen()) {
       setDesktopState('servicesMenuOpen', true);
       return;
@@ -1979,13 +1909,12 @@ function YuriDesktopShell(props: {
   effect(() => {
     if (!props.isPrimaryWindow || boot.phase() !== 'ready') return;
     if (isConnected()) {
-      manualServerPicker = false;
       localFallbackAttempted = false;
       return;
     }
     const boundId = winState.boundConnectionId();
     if (boundId && boundId !== 'local') return;
-    if (localServerUnavailable || manualServerPicker || localFallbackAttempted) return;
+    if (localServerUnavailable || localFallbackAttempted) return;
     localFallbackAttempted = true;
     untracked(() => { void ensureLocalServerReady(true); });
   });
@@ -2122,44 +2051,6 @@ function YuriDesktopShell(props: {
     );
   });
 
-  const remoteRecoveryActions = (): readonly DesktopStartupSplashAction[] => [
-    {
-      testID: 'desktop-startup-retry-remote',
-      label: t('desktopHostSwitcher.actions.retry'),
-      primary: true,
-      onPress: () => {
-        const boundId = untracked(winState.boundConnectionId);
-        if (!boundId || boundId === 'local') return;
-        const matched = untracked(app.connections).find(c => c.id === boundId);
-        if (!matched && !resolveSshHostId(boundId)) void syncHostPoolFromNative();
-        void connectRemoteStartup(matched ?? { id: boundId, label: boot.remoteLabel() });
-      },
-    },
-    {
-      testID: 'desktop-startup-switch-local',
-      label: t('desktopHostSwitcher.actions.switchToLocal'),
-      onPress: () => {
-        desktopResetForHostSwitch();
-        void ensureLocalServerReady(true);
-      },
-    },
-    {
-      testID: 'desktop-startup-choose-other',
-      label: t('onboarding.remoteConnection.actions.chooseDifferentServer'),
-      onPress: () => {
-        manualServerPicker = true;
-        const attempt = ++bootAttempt;
-        void disconnectConnection()
-          .catch(() => {})
-          .finally(() => {
-            if (!isBootCurrent(attempt)) return;
-            winState.boundConnectionId.set(null);
-            setBoot('phase', 'ready');
-          });
-      },
-    },
-  ];
-
   const rootBackgroundColor = () =>
     platform.os === 'macos' && boot.phase() === 'ready' && isConnected() && desktopState.firstRunTourActive()
       ? 'transparent'
@@ -2197,22 +2088,17 @@ function YuriDesktopShell(props: {
         }}
       />
 
-      {/* Electron-aligned startup splash (keeps centered Yuri portrait mark steady across local & remote boot phases) */}
+      {/* Electron-aligned startup splash (keeps centered Yuri portrait mark steady across startup phases) */}
       <If when={isDesktopSplashPhase(boot.phase())}>
         <DesktopStartupSplash
-          statusText={resolveDesktopStartupStatus(boot.phase(), {
-            remoteHostLabel: boot.remoteLabel(),
-            sshPhase: boot.sshPhase(),
-          })}
-          detailText={boot.phase() === 'remote-error' ? boot.error() : undefined}
-          actions={boot.phase() === 'remote-error' ? remoteRecoveryActions() : undefined}
+          statusText={resolveDesktopStartupStatus(boot.phase())}
         />
       </If>
 
       {/* Electron-aligned Onboarding Chooser (OpenCode CLI setup or local server recovery) */}
-      <If when={boot.phase() === 'needs-opencode' || boot.phase() === 'local-error'}>
+      <If when={boot.phase() === 'needs-opencode' || boot.phase() === 'local-error' || (boot.phase() === 'ready' && !isConnected() && localServerUnavailable)}>
         <DesktopOnboardingChooser
-          mode={boot.phase() === 'local-error' ? 'local-error' : 'needs-opencode'}
+          mode={boot.phase() === 'needs-opencode' ? 'needs-opencode' : 'local-error'}
           errorMessage={boot.error()}
           onLocalReady={() => {
             setBoot('phase', 'ready');
@@ -2223,11 +2109,6 @@ function YuriDesktopShell(props: {
             void ensureLocalServerReady(true);
           }}
         />
-      </If>
-
-      {/* Unconnected Welcome (only when local server is disabled/unavailable and no host is selected) */}
-      <If when={boot.phase() === 'ready' && !isConnected()}>
-        <LazyDesktopConnectionSurface />
       </If>
 
       {/* Switching between the tour and workspace must not repeat Host startup checks. */}
@@ -2380,10 +2261,10 @@ function YuriDesktopShell(props: {
                         ...DESKTOP_BTN_TRANSITION,
                       }}
                       hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                      onPress={() => desktopOpenAddConnection()}
+                      onPress={() => desktopOpenSettings({ page: 'swarm' })}
                     >
                       <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                        {t('sessionAuth.sshExpired.reconnect')}
+                        {t('settings.swarm.page.title')}
                       </Text>
                     </Button>
                   </View>
@@ -2681,13 +2562,6 @@ function YuriDesktopShell(props: {
           <If when={shell.addProjectMounted()}>
             <LazyDesktopAddProjectDialog />
           </If>
-          <If when={shell.addConnectionMounted()}>
-            <LazyDesktopConnectionSurface
-              modal
-              open={() => desktopState.addConnectionDialogOpen()}
-              onClose={() => desktopState.addConnectionDialogOpen.set(false)}
-            />
-          </If>
           <If when={shell.loginRedeemMounted()}>
             <LazyDesktopLoginRedeemDialog
               login={() => desktopState.pendingLoginInvite()}
@@ -2847,7 +2721,7 @@ export function YuriDesktopApp() {
         const isLocal = (id: string) => (getDesktopWindowState(id)?.boundConnectionId() ?? selected) === 'local';
         const focused = getFocusedDesktopWindowId();
         const targetId = (focused && isLocal(focused) ? focused : listDesktopWindowIds().find(isLocal))
-          ?? openNewDesktopWindow({ connectionId: 'local' });
+          ?? openNewDesktopWindow();
         const ref = getDesktopWindowRef(targetId);
         ref?.show();
         ref?.focus();
@@ -2949,7 +2823,7 @@ export function YuriDesktopApp() {
           case 'view':
             if (link.target === 'files') desktopOpenRightSidebar('files', { toggle: false });
             else if (link.target === 'update') desktopOpenSettings({ page: 'about', target: 'about.check-updates' });
-            else desktopOpenSettings({ page: link.target });
+            else if (link.target === 'mcp') desktopOpenSettings({ page: 'mcp' });
             break;
         }
       });

@@ -1,6 +1,6 @@
 import { component, signal, computed } from 'eficy';
 import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
-import { Scan, ChevronLeft, ChevronRight, Monitor, X, Maximize2, Columns3, Check, Link2, MoreHorizontal, Laptop, RotateCcw } from 'https://esm.sh/lucide-react@0.468.0?external=react';
+import { Scan, ChevronLeft, ChevronRight, Monitor, X, Maximize2, Columns3, Check, Link2, MoreHorizontal, Laptop, RotateCcw, ArrowRight, Camera, Pencil, Trash2, Clock, WifiOff, CircleAlert, Lock, Folder, LoaderCircle, Eye, EyeOff, RefreshCw } from 'https://esm.sh/lucide-react@0.468.0?external=react';
 
 const mark = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cGF0aCBmaWxsPSIjRkZGRkZGIiBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik00OC4zNCA2LjAzTDQ3LjYyIDYuMDdMNDYuOTUgNi4xMkw0Ni42NCA2LjE1TDQ2LjIwIDYuMjFMNDUuMzYgNi4zNEw0NC45NyA2LjQyTDQ0LjYxIDYuNDhMNDMuNTMgNi43M0w0My4yNyA2Ljc5TDQzLjAxIDYuODZMNDIuMTYgNy4xM0w0MS43NyA3LjI0TDQxLjIyIDcuNDFMNDAuMzggNy43MEwzOS4yNSA4LjEzTDM4Ljg0IDguMzBMMzguMjggOC41N0wzNy42MiA4Ljg1TDM3LjMwIDkuMDFMMzYuOTUgOS4yMEwzNi4yNSA5LjU5TDM1LjQ0IDEwLjA2TDM0Ljc0IDEwLjQ2TDM0LjQwIDEwLjY3TDMzLjc2IDExLjE2TDMzLjUxIDExLjM0TDMyLjk1IDExLjcxTDMyLjQxIDEyLjEwTDMxLjk4IDEyLjQyTDMxLjgxIDEyLjU2TDMxLjY0IDEyLjcxTDMxLjA2IDEzLjI2TDMwLjUzIDEzLjc1TDI5Ljg5IDE0LjM3TDI5LjMwIDE0LjkxTDI5LjExIDE1LjEwTDI4LjkwIDE1LjMzTDI4LjcxIDE1LjU3TDI4LjE3IDE2LjI5TDI3Ljc4IDE2Ljc3TDI3LjQyIDE3LjIyTDI3LjI2IDE3LjQ0TDI2Ljg3IDE3Ljk5TDI2LjU4IDE4LjQzTDI2LjI3IDE4Ljg3TDI1Ljk4IDE5LjMyTDI1Ljc3IDE5LjcxTDI1LjA0IDIxLjA5TDI0LjgzIDIxLjU0TDI0LjUxIDIyLjI3TDI0LjMyIDIyLjczTDI0LjExIDIzLjMxTDIzLjk3IDIzLjY5TDIzLjg0IDI0LjExTDIzLjYyIDI0Ljc5TDIzLjQ1IDI1LjM5TDIzLjM3IDI1Ljc5TDIzLjI2IDI2LjIyTDIzLjIwIDI2LjUyTDIzLjEwIDI3LjEwTDIzLjA0IDI3LjQ5TDIyLjkyIDI4LjM4TDIyLjg4IDI4Ljg3TDIyLjg1IDI5LjM2TDIyLjg0IDI5Ljg5TDIyLjgzIDMwLjM4TDIyLjgzIDMxLjAxTDIyLjg0IDMxLjQ1TDIyLjg3IDMxLjg1TDIyLjg5IDMyLjIxTDIzLjAyIDMzLjQxTDIzLjA4IDMzLjg5TDIzLjE0IDM0LjIwTDIzLjI0IDM0LjYzTDIzLjM2IDM1LjA2TDIzLjQ2IDM1LjUwTDIzLjYyIDM2LjEwTDIzLjc5IDM2LjY2TDIzLjk2IDM3LjE2TDI0LjE0IDM3LjY3TDI0LjQxIDM4LjM3TDI0LjU1IDM4LjcwTDI0LjkzIDM5LjUxTDI1LjM4IDQwLjQ4TDI1LjczIDQxLjIwTDI1Ljg1IDQxLjQ0TDI2LjEwIDQxLjg2TDI2LjM4IDQyLjMyTDI2Ljg5IDQzLjIxTDI3LjI1IDQzLjgzTDI3LjUwIDQ0LjMwTDI3LjgzIDQ0Ljg4TDI3Ljk2IDQ1LjE2TDI4LjE5IDQ1LjY1TDI4LjM0IDQ2LjAyTDI4LjUyIDQ2LjQ4TDI4LjY2IDQ2LjkwTDI4Ljg1IDQ3LjU0TDI5LjAyIDQ4LjE5TDI5LjA2IDQ4LjQxTDI5LjE0IDQ4Ljg5TDI5LjIzIDQ5LjQyTDI5LjI3IDQ5LjgyTDI5LjMwIDUwLjU4TDI5LjMwIDUxLjI0TDI5LjI3IDUyLjA5TDI5LjI1IDUyLjQ1TDI5LjIzIDUyLjY3TDI5LjE1IDUzLjM4TDI5LjA2IDUzLjk5TDI4Ljc4IDU1LjQwTDI4LjcxIDU1Ljc5TDI4LjUyIDU2LjYyTDI4LjM2IDU3LjIyTDI4LjExIDU3LjkzTDI3LjU5IDU5LjMxTDI3LjQ3IDU5LjYwTDI3LjMzIDU5Ljg4TDI2LjczIDYxLjEyTDI2LjY0IDYxLjI4TDI2LjI1IDYxLjkyTDI1Ljk2IDYyLjM4TDI1LjUzIDYzLjEwTDI1LjMxIDYzLjQ0TDI0Ljk2IDYzLjk2TDIzLjkyIDY1LjQxTDIzLjcwIDY1LjY5TDIzLjI1IDY2LjE5TDIzLjA1IDY2LjQyTDIyLjg5IDY2LjY0TDIyLjUyIDY3LjE0TDIyLjE0IDY3LjU4TDIxLjcyIDY4LjEwTDIxLjM2IDY4LjU2TDIxLjI1IDY4LjcwTDIxLjIzIDY4Ljc0TDIxLjIzIDY4Ljc4TDIxLjI2IDY4LjgyTDIxLjMwIDY4LjgzTDIxLjM0IDY4LjgzTDIyLjE4IDY4LjczTDIzLjE2IDY4LjYzTDIzLjM4IDY4LjYxTDI0LjEwIDY4LjYwTDI1LjA4IDY4LjYwTDI1LjQzIDY4LjYxTDI1Ljk3IDY4LjY0TDI2LjYzIDY4LjcyTDI3LjA4IDY4Ljc1TDI3LjI1IDY4Ljc4TDI4LjIyIDY4LjkyTDI5LjE5IDY5LjExTDI5LjQxIDY5LjE1TDMwLjEwIDY5LjMzTDMwLjcwIDY5LjQ5TDMxLjA4IDY5LjYxTDMxLjcyIDY5LjgxTDMyLjIzIDY5Ljk5TDMyLjk3IDcwLjI4TDMzLjc1IDcwLjYxTDM0LjQwIDcwLjkyTDM0LjgwIDcxLjExTDM1LjMxIDcxLjM4TDM2LjAwIDcxLjc5TDM2LjU1IDcyLjA5TDM2Ljg1IDcyLjI4TDM3LjU4IDcyLjc5TDM4LjEwIDczLjE0TDM4LjQ2IDczLjQxTDM4LjcwIDczLjYwTDM5LjgyIDc0LjQ5TDQwLjA2IDc0LjY4TDQwLjQ5IDc1LjAwTDQwLjc3IDc1LjIyTDQxLjEwIDc1LjUyTDQxLjU1IDc1Ljk2TDQxLjk4IDc2LjM1TDQyLjE3IDc2LjUzTDQyLjM5IDc2Ljc2TDQyLjcyIDc3LjE4TDQyLjkwIDc3LjM4TDQzLjAyIDc3LjUxTDQzLjQ3IDc3Ljk0TDQzLjc0IDc4LjI0TDQ0LjE1IDc4LjcxTDQ0LjY0IDc5LjI5TDQ0Ljk4IDc5LjcxTDQ1LjEzIDc5LjkyTDQ1LjI2IDgwLjE2TDQ1LjI4IDgwLjIwTDQ1LjI5IDgwLjI0TDQ1LjI3IDgwLjI3TDQ1LjIzIDgwLjI5TDQ1LjE5IDgwLjI3TDQ0Ljk1IDgwLjA4TDQ0Ljc1IDc5LjkwTDQ0LjQwIDc5LjU2TDQ0LjA3IDc5LjI2TDQzLjY0IDc4Ljg3TDQzLjQ0IDc4LjcwTDQyLjc3IDc4LjE2TDQyLjQyIDc3Ljg5TDQxLjUxIDc3LjI1TDQwLjc0IDc2LjY0TDM5Ljk2IDc2LjA1TDM5LjI2IDc1LjU4TDM4LjU0IDc1LjEyTDM3LjM5IDc0LjQ0TDM2LjU5IDczLjk2TDM2LjMxIDczLjgxTDM1Ljk1IDczLjYzTDM0LjgzIDczLjA5TDMzLjg5IDcyLjY3TDMzLjU3IDcyLjUyTDMzLjExIDcyLjM0TDMxLjc4IDcxLjg0TDMxLjYxIDcxLjc4TDMxLjIzIDcxLjY2TDMwLjc5IDcxLjU1TDI5LjgxIDcxLjI3TDI5LjIwIDcxLjExTDI5LjAzIDcxLjA3TDI4LjMzIDcwLjkzTDI3LjcxIDcwLjg0TDI3LjMyIDcwLjc3TDI3LjEwIDcwLjc0TDI2LjgzIDcwLjcxTDI2LjM5IDcwLjY4TDI1Ljg2IDcwLjYxTDI1LjI4IDcwLjU3TDI0Ljk2IDcwLjU2TDI0LjUyIDcwLjU2TDI0LjAzIDcwLjU2TDIzLjc2IDcwLjU4TDIzLjEwIDcwLjY0TDIyLjMwIDcwLjczTDIyLjA4IDcwLjc2TDIxLjE1IDcwLjkyTDIwLjcyIDcxLjAzTDIwLjMzIDcxLjEyTDE5Ljc0IDcxLjMxTDE5LjE1IDcxLjUxTDE4Ljc3IDcxLjY0TDE4LjQwIDcxLjgwTDE3Ljg3IDcyLjAzTDE3LjcxIDcyLjExTDE3LjU1IDcyLjIwTDE3LjIxIDcyLjQxTDE2Ljc0IDcyLjc1TDE2LjIyIDczLjA5TDE1LjkwIDczLjMzTDE1LjYxIDczLjU0TDE1LjMwIDczLjgwTDE0Ljk3IDc0LjA5TDE0LjUyIDc0LjUzTDE0LjI3IDc0Ljc4TDEzLjkwIDc1LjIzTDEzLjM0IDc1LjkyTDEzLjA5IDc2LjI0TDEyLjg5IDc2LjUzTDEyLjMxIDc3LjQ5TDEyLjE2IDc3Ljc2TDEyLjA2IDc3Ljk2TDExLjk3IDc4LjE2TDExLjg2IDc4LjQ1TDExLjg0IDc4LjQ5TDExLjg0IDc4LjU0TDExLjg1IDc4LjU4TDExLjg4IDc4LjYxTDExLjkzIDc4LjYyTDEyLjg4IDc4LjM3TDEzLjQwIDc4LjI2TDE0LjAxIDc4LjE0TDE0LjU0IDc4LjAzTDE0Ljg0IDc3Ljk3TDE1LjU5IDc3Ljg3TDE2LjU3IDc3Ljc3TDE3LjMyIDc3LjY3TDE3LjUwIDc3LjY2TDE3LjcyIDc3LjY1TDE4LjUyIDc3LjYzTDE5LjgyIDc3LjYzTDIwLjU4IDc3LjYzTDIxLjg3IDc3LjY3TDIyLjMxIDc3LjcwTDIyLjYyIDc3LjcyTDIzLjY1IDc3LjgyTDI0LjAwIDc3Ljg2TDI0LjU3IDc3Ljk1TDI1LjI0IDc4LjA0TDI1Ljk4IDc4LjE2TDI2LjQyIDc4LjI0TDI2LjkxIDc4LjMzTDI3LjI2IDc4LjM5TDI3LjY1IDc4LjQ3TDI4LjEzIDc4LjU2TDI4LjU3IDc4LjY3TDI4Ljk2IDc4Ljc0TDI5LjMxIDc4LjgzTDI5Ljc0IDc4LjkyTDMwLjEyIDc5LjA0TDMwLjk0IDc5LjI2TDMxLjU0IDc5LjQ0TDMyLjE4IDc5LjY0TDMyLjk4IDc5LjkxTDMzLjc5IDgwLjE1TDMzLjk2IDgwLjIxTDM1LjMwIDgwLjcxTDM2LjYzIDgxLjIyTDM3LjA0IDgxLjM5TDM3LjU4IDgxLjYwTDM4LjQ5IDgxLjk4TDM5LjQ4IDgyLjM5TDM5LjkyIDgyLjU5TDQwLjM2IDgyLjgxTDQwLjYwIDgyLjkyTDQxLjE4IDgzLjE4TDQxLjkyIDgzLjQ5TDQyLjQ0IDgzLjczTDQyLjg0IDgzLjkyTDQzLjczIDg0LjM0TDQ0LjQyIDg0LjY2TDQ1LjE1IDg1LjAwTDQ1LjUxIDg1LjE4TDQ2LjI5IDg1LjYwTDQ2LjY2IDg1Ljc3TDQ3LjEzIDg2LjAxTDQ3Ljc0IDg2LjI5TDQ4LjIyIDg2LjUyTDQ5LjU0IDg3LjE3TDUwLjEwIDg3LjQ2TDUwLjk0IDg3Ljg3TDUyLjA5IDg4LjQ1TDUzLjg1IDg5LjIyTDU0LjA1IDg5LjMxTDU0LjUyIDg5LjU2TDU0Ljg4IDg5Ljc0TDU1LjIxIDg5Ljg5TDU1LjU4IDkwLjA1TDU2LjY1IDkwLjUwTDU3LjIxIDkwLjc3TDU3LjcwIDkwLjk5TDU4LjE1IDkxLjE3TDU4LjQ4IDkxLjMxTDU4Ljk0IDkxLjQ3TDU5LjU0IDkxLjY3TDU5LjkyIDkxLjc5TDYwLjMwIDkxLjkyTDYwLjg4IDkyLjEzTDYxLjU5IDkyLjQwTDYyLjAxIDkyLjU1TDYyLjc4IDkyLjc4TDYzLjk5IDkzLjEwTDY0LjY4IDkzLjI4TDY1LjEyIDkzLjM3TDY1LjU1IDkzLjQ3TDY2LjI1IDkzLjYyTDY3LjM5IDkzLjgxTDY3Ljc1IDkzLjg1TDY4LjA2IDkzLjg4TDY5LjE3IDkzLjk1TDY5LjcwIDkzLjk5TDcwLjAyIDk0LjAwTDcwLjI0IDkzLjk5TDcwLjI4IDkzLjk4TDcwLjMyIDkzLjk2TDcwLjMxIDkzLjkyTDcwLjI4IDkzLjg5TDcwLjIxIDkzLjg0TDcwLjA5IDkzLjc5TDY5LjU1IDkzLjU3TDY5LjA2IDkzLjM1TDY4LjQ2IDkzLjA2TDY2LjY2IDkyLjA4TDY2LjAwIDkxLjcxTDY1LjczIDkxLjU1TDY1LjM1IDkxLjMxTDY0LjkxIDkxLjAxTDY0LjIzIDkwLjU4TDYzLjc1IDkwLjI1TDYzLjMyIDg5Ljk0TDYzLjAzIDg5LjczTDYxLjk5IDg4Ljg5TDYxLjQyIDg4LjQ2TDYxLjAxIDg4LjEyTDYwLjc0IDg3Ljg4TDYwLjIyIDg3LjM5TDU5LjY2IDg2LjgyTDU5LjEwIDg2LjI0TDU4LjYyIDg1Ljc4TDU4LjQzIDg1LjU5TDU4LjI0IDg1LjQwTDU3Ljk1IDg1LjA2TDU3LjUxIDg0LjU2TDU3LjA5IDg0LjA0TDU2LjQyIDgzLjI1TDU2LjAzIDgyLjc3TDU1Ljg3IDgyLjU2TDU1LjY0IDgyLjIzTDU1LjQwIDgxLjkxTDU0Ljk4IDgxLjI4TDU0Ljc4IDgwLjk4TDU0LjI1IDgwLjEwTDU0LjAwIDc5LjY4TDUzLjM3IDc4LjU1TDUzLjIwIDc4LjIzTDUyLjgxIDc3LjQzTDUyLjY0IDc3LjA3TDUyLjQ4IDc2LjY2TDUyLjEyIDc1LjY5TDUxLjk2IDc1LjIzTDUxLjg1IDc0Ljg5TDUxLjc2IDc0LjYwTDUxLjYwIDc0LjA0TDUxLjQxIDczLjIxTDUxLjM0IDcyLjgyTDUxLjI1IDcyLjM4TDUxLjE0IDcxLjc3TDUwLjk4IDcxLjAzTDUwLjc5IDcwLjI5TDUwLjYxIDY5LjY1TDUwLjQ1IDY5LjE0TDUwLjI2IDY4LjU5TDUwLjAwIDY3Ljk3TDQ5LjkxIDY3Ljc3TDQ5LjgyIDY3LjYxTDQ5LjYwIDY3LjIzTDQ5LjIxIDY2LjYzTDQ5LjA1IDY2LjQyTDQ4Ljg1IDY2LjE3TDQ4LjcxIDY2LjAwTDQ4LjU2IDY1Ljg0TDQ4LjE4IDY1LjQ2TDQ3Ljk1IDY1LjI1TDQ3Ljc0IDY1LjA4TDQ2LjcyIDY0LjI5TDQ2LjUyIDY0LjExTDQ2LjEyIDYzLjc1TDQ1LjI5IDYyLjk0TDQ1LjEwIDYyLjc1TDQ0LjY1IDYyLjI2TDQ0LjM3IDYxLjkxTDQzLjk5IDYxLjQxTDQzLjY0IDYwLjkwTDQzLjM4IDYwLjQ4TDQzLjE2IDYwLjEwTDQzLjAzIDU5Ljg2TDQyLjYzIDU5LjA2TDQyLjMxIDU4LjMzTDQyLjIzIDU4LjEyTDQyLjE2IDU3LjkxTDQyLjE1IDU3Ljg3TDQyLjE1IDU3LjgyTDQyLjE3IDU3Ljc4TDQyLjIxIDU3Ljc3TDQyLjI1IDU3Ljc4TDQyLjMyIDU3Ljg0TDQyLjQxIDU3Ljk0TDQyLjQ5IDU4LjA0TDQyLjY3IDU4LjMwTDQyLjgwIDU4LjQ4TDQzLjE5IDU4Ljk2TDQzLjk5IDU5Ljg2TDQ0LjE4IDYwLjA1TDQ0LjM4IDYwLjI0TDQ0LjU1IDYwLjM4TDQ1LjAyIDYwLjc4TDQ1Ljk3IDYxLjYwTDQ2LjM1IDYxLjkxTDQ2LjYzIDYyLjEzTDQ2Ljk5IDYyLjM5TDQ3LjU2IDYyLjc1TDQ3Ljc5IDYyLjg4TDQ5LjEzIDYzLjU5TDQ5Ljc3IDYzLjkxTDUwLjU0IDY0LjI3TDUxLjMxIDY0LjYyTDUxLjU5IDY0Ljc0TDUxLjk3IDY0Ljg5TDUzLjAyIDY1LjI3TDUzLjc3IDY1LjUzTDU0LjQwIDY1Ljc3TDU1LjEyIDY2LjAxTDU1LjY3IDY2LjE4TDU2LjU4IDY2LjQyTDU3LjUyIDY2LjcwTDU5LjE1IDY3LjE0TDU5Ljg0IDY3LjM1TDYwLjMwIDY3LjUxTDYwLjc1IDY3LjY5TDYwLjk2IDY3Ljc4TDYxLjIwIDY3LjkwTDYxLjQwIDY4LjAwTDYxLjU5IDY4LjExTDYxLjgxIDY4LjI2TDYyLjEwIDY4LjQ3TDYyLjI4IDY4LjYxTDYyLjQxIDY4LjcyTDYyLjY2IDY4Ljk3TDYyLjgxIDY5LjE0TDYyLjkzIDY5LjI4TDYzLjA2IDY5LjQ2TDYzLjIxIDY5LjY4TDY0LjEyIDcxLjE2TDY0LjMyIDcxLjQ2TDY0LjQ1IDcxLjY0TDY0LjY1IDcxLjg4TDY1LjE5IDcyLjUzTDY1LjQ5IDcyLjg2TDY1Ljg0IDczLjIwTDY2LjExIDczLjQ0TDY2LjMxIDczLjYxTDY2LjkxIDc0LjA4TDY3LjQxIDc0LjQ1TDY3LjY3IDc0LjYzTDY4LjA0IDc0Ljg3TDY4LjIzIDc0Ljk4TDY4LjI4IDc0Ljk5TDY4LjMyIDc0Ljk3TDY4LjMyIDc0LjkyTDY4LjMyIDc0Ljg4TDY4LjMxIDc0Ljg0TDY4LjIzIDc0LjY3TDY3LjU2IDczLjI3TDY3LjQ3IDczLjA2TDY3LjI3IDcyLjUyTDY3LjE2IDcyLjIzTDY2LjkzIDcxLjQ2TDY2Ljg5IDcxLjI4TDY2Ljg1IDcxLjA2TDY2LjgxIDcwLjc1TDY2Ljc5IDcwLjQ5TDY2Ljc4IDcwLjI3TDY2Ljc3IDcwLjAwTDY2Ljc3IDY5LjYwTDY2Ljc4IDY5LjM3TDY2LjgxIDY4Ljk3TDY2Ljg0IDY4LjcxTDY2LjkwIDY4LjQwTDY2Ljk1IDY4LjE0TDY3LjA2IDY3Ljc1TDY3LjEyIDY3LjU0TDY3LjI3IDY3LjEyTDY3LjQ0IDY2LjY2TDY3LjUxIDY2LjQ5TDY3LjYxIDY2LjI5TDY3Ljk4IDY1LjU4TDY4LjM4IDY0Ljc4TDY4LjUxIDY0LjUwTDY4LjU3IDY0LjM4TDY4LjY0IDY0LjI3TDY4Ljc0IDY0LjEyTDY4Ljc3IDY0LjA5TDY4LjgxIDY0LjA4TDY4Ljg1IDY0LjExTDY4Ljg2IDY0LjE2TDY4Ljg1IDY0LjIwTDY4LjgzIDY0LjMzTDY4Ljc5IDY0LjQ2TDY4LjczIDY0LjY3TDY4LjYwIDY1LjA1TDY4LjUxIDY1LjM1TDY4LjM5IDY1Ljc4TDY4LjMzIDY2LjA0TDY4LjIxIDY2LjYxTDY4LjA3IDY3LjQ5TDY4LjAxIDY3Ljk4TDY3Ljk4IDY4LjI5TDY3Ljk2IDY4Ljg3TDY3Ljk2IDY5LjMxTDY3Ljk4IDY5Ljc2TDY4LjAxIDcwLjExTDY4LjA2IDcwLjQ3TDY4LjE4IDcxLjAzTDY4LjIyIDcxLjIxTDY4LjM3IDcxLjcyTDY4LjQzIDcxLjg5TDY4LjUzIDcyLjE0TDY4Ljc1IDcyLjYzTDY4LjkzIDcyLjk4TDY5LjM5IDczLjgwTDY5LjU2IDc0LjExTDY5Ljc1IDc0LjUxTDcwLjA3IDc1LjIwTDcwLjI1IDc1LjcxTDcwLjY5IDc2Ljk3TDcxLjA0IDc3Ljg4TDcxLjE0IDc4LjE4TDcxLjI4IDc4LjY1TDcxLjQ2IDc5LjIwTDcxLjU4IDc5LjU0TDcxLjY5IDc5Ljc4TDcxLjc4IDc5Ljk4TDcxLjk0IDgwLjMwTDcyLjIyIDgwLjgxTDcyLjYyIDgxLjU2TDcyLjgyIDgxLjkxTDcyLjk4IDgyLjE3TDczLjMwIDgyLjY2TDczLjYyIDgzLjE0TDczLjgxIDgzLjM5TDc0LjI0IDgzLjk2TDc0LjQxIDg0LjE3TDc0LjU4IDg0LjM3TDc0LjgzIDg0LjYzTDc1LjA1IDg0Ljg0TDc1LjI2IDg1LjAyTDc1LjMwIDg1LjA0TDc1LjM0IDg1LjA1TDc1LjM3IDg1LjAyTDc1LjM3IDg0Ljk4TDc1LjM2IDg0Ljk0TDc1LjI0IDg0LjY1TDc0Ljk5IDg0LjA4TDc0LjYyIDgzLjIxTDc0LjQzIDgyLjY3TDc0LjA2IDgxLjU3TDczLjkyIDgxLjAxTDczLjY5IDc5LjkxTDczLjU3IDc5LjI2TDczLjUyIDc4LjkwTDczLjM3IDc3LjUzTDczLjMzIDc3LjE3TDczLjMyIDc2Ljg2TDczLjI5IDc2LjA2TDczLjI4IDc1Ljc1TDczLjI5IDc1LjQ0TDczLjMyIDc0LjgxTDczLjM0IDc0LjU1TDczLjU3IDcyLjc4TDczLjY5IDcyLjA3TDczLjgyIDcxLjQ2TDczLjk4IDcwLjU0TDc0LjAyIDcwLjI4TDc0LjEwIDY5LjcwTDc0LjE3IDY5LjA0TDc0LjIwIDY4LjY0TDc0LjIyIDY4LjE0TDc0LjIxIDY3LjgzTDc0LjIwIDY3LjYxTDc0LjE5IDY3LjM5TDc0LjE0IDY2Ljk5TDc0LjAxIDY2LjIwTDczLjk1IDY1Ljk0TDczLjgzIDY1LjUxTDczLjY3IDY1LjA1TDczLjUxIDY0LjY4TDczLjI3IDY0LjE5TDcyLjgxIDYzLjI4TDcyLjcwIDYzLjA0TDcyLjY1IDYyLjkxTDcyLjU5IDYyLjc1TDcyLjU0IDYyLjUzTDcyLjUxIDYyLjM1TDcyLjUwIDYyLjE4TDcyLjUwIDYyLjAwTDcyLjUwIDYxLjg2TDcyLjUyIDYxLjY5TDcyLjU1IDYxLjU2TDcyLjU4IDYxLjQzTDcyLjY1IDYxLjI2TDcyLjcyIDYxLjEwTDcyLjgxIDYwLjk0TDcyLjkzIDYwLjc2TDczLjAyIDYwLjY2TDczLjExIDYwLjU2TDczLjMxIDYwLjM4TDczLjY5IDYwLjA4TDczLjgyIDU5Ljk1TDczLjkzIDU5LjgyTDczLjk4IDU5Ljc0TDc0LjAyIDU5LjY2TDc0LjA2IDU5LjU4TDc0LjEwIDU5LjQ2TDc0LjEyIDU5LjMzTDc0LjE0IDU5LjI0TDc0LjE0IDU5LjE1TDc0LjE0IDU5LjA2TDc0LjEyIDU4Ljk3TDc0LjA5IDU4Ljg0TDc0LjA1IDU4LjcyTDc0LjAyIDU4LjYzTDczLjk2IDU4LjUyTDczLjkxIDU4LjQ0TDczLjgzIDU4LjMzTDczLjc4IDU4LjI3TDczLjY4IDU4LjE4TDczLjYxIDU4LjEzTDczLjUzIDU4LjA4TDczLjQ1IDU4LjA1TDczLjI4IDU4LjAwTDczLjA2IDU3Ljk3TDcyLjc0IDU3Ljk2TDcyLjQ4IDU3Ljk3TDcyLjI1IDU3Ljk5TDcxLjg2IDU4LjAzTDcxLjU5IDU4LjA4TDcwLjMzIDU4LjM1TDcwLjExIDU4LjQxTDY5LjQ3IDU4LjU5TDY5LjE3IDU4LjY5TDY4LjU4IDU4Ljg3TDY4LjQ0IDU4Ljg5TDY4LjMxIDU4LjkxTDY4LjI3IDU4LjkwTDY4LjI1IDU4Ljg3TDY4LjI2IDU4LjgzTDY4LjI4IDU4LjgwTDY4LjQ2IDU4LjY2TDY4LjY3IDU4LjUwTDY4LjkzIDU4LjMyTDY5LjIwIDU4LjE2TDY5LjU5IDU3Ljk1TDY5Ljc5IDU3Ljg1TDcwLjAwIDU3Ljc2TDcwLjIwIDU3LjY5TDcxLjI2IDU3LjM0TDcxLjc4IDU3LjE5TDcxLjk1IDU3LjE1TDcyLjU2IDU3LjAyTDcyLjc4IDU2Ljk4TDczLjE0IDU2Ljk0TDczLjcxIDU2LjkwTDczLjg1IDU2Ljg4TDczLjk3IDU2Ljg1TDc0LjEwIDU2LjgxTDc0LjIyIDU2Ljc1TDc0LjM0IDU2LjY5TDc0LjQ2IDU2LjYyTDc0LjU3IDU2LjU1TDc0LjY3IDU2LjQ3TDc0Ljc3IDU2LjM4TDc0LjgzIDU2LjMxTDc0Ljg5IDU2LjI1TDc0Ljk3IDU2LjE0TDc1LjA1IDU1Ljk4TDc1LjExIDU1LjgxTDc1LjEzIDU1LjczTDc1LjE1IDU1LjYwTDc1LjE2IDU1LjQ2TDc1LjE2IDU1LjMzTDc1LjE0IDU0LjkzTDc1LjEwIDU0LjQ5TDc1LjA3IDU0LjMxTDc1LjA1IDU0LjE4TDc1LjAwIDU0LjAxTDc0LjkyIDUzLjgwTDc0Ljg1IDUzLjY0TDc0Ljc2IDUzLjQ4TDc0LjYxIDUzLjI2TDc0LjQ0IDUzLjA1TDc0LjIzIDUyLjgyTDczLjk4IDUyLjU3TDczLjg5IDUyLjQ3TDczLjg2IDUyLjQzTDczLjg1IDUyLjM5TDczLjg2IDUyLjM1TDczLjg4IDUyLjMxTDczLjkyIDUyLjI5TDczLjk2IDUyLjI4TDc0LjA5IDUyLjI2TDc0LjI3IDUyLjI2TDc0LjU4IDUyLjI2TDc0Ljk0IDUyLjI5TDc1LjExIDUyLjMxTDc1LjI5IDUyLjM1TDc1LjU5IDUyLjQxTDc1Ljk0IDUyLjQ4TDc2LjUxIDUyLjYxTDc2Ljg2IDUyLjY3TDc3LjE3IDUyLjcwTDc3LjQ4IDUyLjcyTDc3Ljc1IDUyLjcxTDc3Ljk3IDUyLjY4TDc4LjE5IDUyLjY0TDc4LjM2IDUyLjU5TDc4LjUzIDUyLjUzTDc4LjY5IDUyLjQ1TDc4Ljg1IDUyLjM3TDc5LjAwIDUyLjI3TDc5LjEwIDUyLjE5TDc5LjIwIDUyLjEwTDc5LjI5IDUyLjAwTDc5LjM2IDUxLjg5TDc5LjQ1IDUxLjczTDc5LjUwIDUxLjYxTDc5LjU0IDUxLjQ4TDc5LjU3IDUxLjM1TDc5LjU4IDUxLjIyTDc5LjU3IDUxLjA5TDc5LjU2IDUwLjkxTDc5LjUzIDUwLjc4TDc5LjUwIDUwLjY1TDc5LjM2IDUwLjEzTDc5LjI1IDQ5Ljc1TDc5LjEzIDQ5LjI3TDc4Ljg4IDQ4LjQ3TDc4LjQ4IDQ3LjE0TDc4LjM0IDQ2LjcyTDc4LjA4IDQ1Ljg2TDc3Ljk5IDQ1LjU3TDc3Ljg5IDQ1LjIyTDc3LjY0IDQ0LjQxTDc3LjQ4IDQzLjg2TDc3LjM3IDQzLjQyTDc3LjI3IDQzLjA4TDc3LjExIDQyLjQ4TDc2Ljk0IDQxLjgzTDc2Ljg2IDQxLjQ0TDc2Ljc3IDQxLjA5TDc2LjY5IDQwLjY2TDc2LjU2IDQwLjA5TDc2LjM5IDM5LjIxTDc2LjI1IDM4LjQ3TDc2LjE4IDM4LjE2TDc2LjE0IDM4LjA0TDc2LjA4IDM3Ljg3TDc1Ljk5IDM3LjcyTDc1Ljg4IDM3LjUzTDc1LjU5IDM3LjEzTDc1LjM5IDM2Ljg4TDc1LjI4IDM2Ljc1TDc1LjA0IDM2LjQ5TDc0LjY1IDM2LjEyTDc0LjQ4IDM1Ljk3TDc0LjMwIDM1Ljg0TDczLjgwIDM1LjQ3TDczLjM1IDM1LjE3TDcyLjk3IDM0Ljk1TDcyLjQyIDM0LjY2TDcxLjgxIDM0LjM4TDcwLjQ0IDMzLjgzTDY5LjkwIDMzLjYyTDY5LjM5IDMzLjQ1TDY4LjI4IDMzLjExTDY3Ljc3IDMyLjk4TDY3LjY0IDMyLjkzTDY3LjQ4IDMyLjg2TDY3LjQ0IDMyLjg0TDY3LjQxIDMyLjgxTDY3LjQxIDMyLjc4TDY3LjQ0IDMyLjc1TDY3LjQ5IDMyLjc0TDY3LjcxIDMyLjczTDY3Ljk4IDMyLjc0TDY4LjIwIDMyLjc3TDY4LjgyIDMyLjg2TDY5LjMwIDMyLjkzTDcwLjE0IDMzLjA3TDcwLjg0IDMzLjIxTDcxLjEwIDMzLjI4TDcyLjE3IDMzLjU4TDcyLjcyIDMzLjc1TDcyLjk0IDMzLjgxTDczLjQ0IDMzLjk5TDczLjY1IDM0LjA3TDczLjg2IDM0LjE1TDc0LjU0IDM0LjQ4TDc0Ljk0IDM0LjY3TDc1LjMwIDM0Ljg2TDc1LjY5IDM1LjA4TDc1Ljk5IDM1LjI3TDc2LjI4IDM1LjQ4TDc2LjU4IDM1Ljc0TDc2Ljk4IDM2LjEwTDc3LjIxIDM2LjMwTDc3LjMyIDM2LjM4TDc3LjQwIDM2LjQwTDc3LjQ4IDM2LjQxTDc3LjU2IDM2LjM5TDc3LjYzIDM2LjM1TDc3Ljc0IDM2LjI4TDc3Ljg0IDM2LjE5TDc3Ljk2IDM2LjA2TDc4LjA3IDM1LjkyTDc4LjE0IDM1LjgwTDc4LjIwIDM1LjY5TDc4LjI2IDM1LjU2TDc4LjMwIDM1LjQ0TDc4LjMzIDM1LjMxTDc4LjM1IDM1LjE4TDc4LjM2IDM1LjA0TDc4LjM0IDM0LjczTDc4LjMxIDM0LjUxTDc4LjI4IDM0LjM0TDc4LjAzIDMzLjI1TDc3LjkyIDMyLjY0TDc3LjgyIDMyLjIwTDc3Ljc5IDMyLjAyTDc3Ljc3IDMxLjgwTDc3LjcyIDMxLjI3TDc3LjY1IDMwLjE2TDc3LjU3IDI5LjE4TDc3LjM5IDI3Ljk0TDc3LjM2IDI3LjcyTDc3LjI4IDI3LjMzTDc3LjIwIDI2Ljg5TDc3LjA0IDI2LjIwTDc3LjAwIDI2LjAyTDc2Ljg1IDI1LjUxTDc2LjY5IDI0Ljk1TDc2LjQ5IDI0LjM2TDc2LjQwIDI0LjExTDc2LjMxIDIzLjgxTDc2LjIzIDIzLjYwTDc2LjE0IDIzLjM5TDc2LjA1IDIzLjE5TDc1LjYxIDIyLjI3TDc1LjIzIDIxLjUxTDc0LjkzIDIwLjk2TDc0LjM4IDE5Ljk5TDczLjY0IDE4LjgyTDczLjE4IDE4LjE3TDcyLjk2IDE3Ljg5TDcyLjExIDE2LjkxTDcxLjI3IDE1Ljg3TDcwLjc3IDE1LjMwTDcwLjQ5IDE1LjAyTDcwLjE2IDE0LjcxTDY5LjYwIDE0LjIwTDY5LjE3IDEzLjgxTDY4Ljk0IDEzLjYwTDY4LjU0IDEzLjI1TDY4LjE2IDEyLjk0TDY3Ljc1IDEyLjU5TDY3LjU0IDEyLjQyTDY3LjIyIDEyLjE4TDY2LjY4IDExLjc5TDY1Ljk0IDExLjI5TDY1LjIwIDEwLjc5TDY0LjcxIDEwLjQ4TDY0LjA1IDEwLjEwTDYyLjY1IDkuMzNMNjIuMjkgOS4xNEw2Mi4wMSA5LjAxTDYxLjczIDguODdMNjAuODcgOC41MUw2MC4zNCA4LjI3TDU5LjkzIDguMDhMNTkuNjEgNy45NEw1OS4xNSA3Ljc3TDU4LjEzIDcuNDJMNTcuNzkgNy4zMkw1Ny41MCA3LjIzTDU2Ljg2IDcuMDNMNTYuMjYgNi44Nkw1NS4zOSA2LjY0TDU0Ljc0IDYuNDlMNTQuMzQgNi40Mkw1My44NiA2LjMzTDUzLjI5IDYuMjRMNTIuNTggNi4xNUw1Mi4zNiA2LjEyTDUxLjExIDYuMDRMNTAuNTMgNi4wMUw1MC4xMyA2LjAwTDQ5LjM4IDYuMDBMNDguNjYgNi4wMVpNODQuNzggMjMuNzlMODQuNjQgMjMuODFMODQuNTEgMjMuODRMODQuMDggMjMuOTVMODMuODcgMjQuMDNMODMuNjMgMjQuMTRMODMuNTEgMjQuMjFMODMuNDAgMjQuMjhMODMuMTggMjQuNDRMODIuOTkgMjQuNjJMODIuODQgMjQuNzlMODIuNjYgMjUuMDRMODIuNTIgMjUuMjdMODIuNDYgMjUuMzlMODIuMzkgMjUuNTVMODIuMzMgMjUuNzJMODIuMjggMjUuODRMODIuMTggMjYuMjNMODIuMTMgMjYuNDlMODIuMTIgMjYuNjNMODIuMTEgMjYuNzZMODIuMTIgMjYuODlMODIuMTMgMjcuMDdMODIuMTUgMjcuMjBMODIuMTggMjcuMzhMODIuMjMgMjcuNjBMODIuMjggMjcuNzdMODIuMzYgMjcuOThMODIuNDkgMjguMjZMODIuNTUgMjguMzhMODIuNjIgMjguNDlMODIuNzAgMjguNjBMODIuNzkgMjguNzBMODIuOTcgMjguOTBMODMuMDcgMjguOTlMODMuMjAgMjkuMTBMODMuNDIgMjkuMjZMODMuNTQgMjkuMzJMODMuNjYgMjkuMzlMODQuMDYgMjkuNTdMODQuMTkgMjkuNjFMODQuMzIgMjkuNjVMODQuNTggMjkuNzBMODQuNzEgMjkuNzJMODQuODQgMjkuNzNMODUuMTYgMjkuNzRMODUuMzMgMjkuNzNMODUuNDcgMjkuNzFMODUuODIgMjkuNjVMODYuMDMgMjkuNjBMODYuMTYgMjkuNTVMODYuMzYgMjkuNDdMODYuNjEgMjkuMzVMODYuNzYgMjkuMjZMODYuOTEgMjkuMTZMODcuMTYgMjguOThMODcuNDMgMjguNzRMODcuNTIgMjguNjVMODcuNjEgMjguNTVMODcuNzMgMjguMzZMODcuODggMjguMDlMODcuOTkgMjcuODRMODguMDQgMjcuNjdMODguMDggMjcuNTVMODguMTMgMjcuMjhMODguMTUgMjcuMTFMODguMTYgMjYuOTdMODguMTYgMjYuNjZMODguMTQgMjYuMzVMODguMTAgMjYuMDlMODguMDcgMjUuOTVMODguMDMgMjUuODNMODcuOTIgMjUuNTNMODcuODcgMjUuNDFMODcuNzggMjUuMjVMODcuNzIgMjUuMTRMODcuNjQgMjUuMDNMODcuNDggMjQuODJMODcuMjkgMjQuNjNMODcuMDggMjQuNDZMODYuODMgMjQuMjhMODYuNTkgMjQuMTVMODYuMzUgMjQuMDRMODYuMTAgMjMuOTVMODUuNjIgMjMuODNMODUuNDAgMjMuNzlMODUuMjcgMjMuNzhMODUuMDkgMjMuNzdMODQuOTEgMjMuNzhaTTYzLjkwIDM3Ljg0TDYzLjk1IDM3LjgzTDYzLjk5IDM3LjgzTDY0LjE1IDM3LjkyTDY0LjYzIDM4LjIzTDY1LjAxIDM4LjQ3TDY1LjYwIDM4Ljg3TDY2LjEwIDM5LjE2TDY2LjU0IDM5LjM5TDY2Ljc4IDM5LjUwTDY3LjAyIDM5LjYxTDY3LjQ0IDM5Ljc3TDY4LjM2IDQwLjEwTDY4Ljg4IDQwLjI1TDY5LjA1IDQwLjMwTDY5LjIyIDQwLjM0TDY5LjkyIDQwLjQ2TDcwLjE1IDQwLjQ5TDcwLjM3IDQwLjUyTDcxLjY2IDQwLjYxTDcyLjE1IDQwLjYzTDcyLjU5IDQwLjYyTDcyLjY4IDQwLjYzTDcyLjcyIDQwLjY1TDcyLjc1IDQwLjY4TDcyLjc3IDQwLjcyTDcyLjc2IDQwLjc3TDcyLjc0IDQwLjgxTDcyLjcxIDQwLjg0TDcyLjYwIDQwLjkxTDcyLjQxIDQxLjAzTDcyLjIyIDQxLjEzTDcyLjAxIDQxLjIyTDcxLjY4IDQxLjM1TDcxLjUxIDQxLjQxTDcxLjAwIDQxLjU2TDcwLjg3IDQxLjU5TDcwLjY1IDQxLjYyTDcwLjI1IDQxLjY3TDY5Ljk4IDQxLjY5TDY5LjYzIDQxLjY4TDY5LjMxIDQxLjY2TDY5LjAwIDQxLjYyTDY4LjgzIDQxLjU5TDY4LjY2IDQxLjU1TDY4LjExIDQxLjM3TDY3Ljc4IDQxLjI0TDY3LjQxIDQxLjA3TDY3LjA5IDQwLjkxTDY2LjgyIDQwLjc2TDY2LjYzIDQwLjY0TDY2LjQ1IDQwLjUxTDY1Ljk1IDQwLjEzTDY1LjY4IDM5LjkwTDY1LjM4IDM5LjY0TDY1LjA1IDM5LjMzTDY0Ljc3IDM5LjA0TDY0LjUxIDM4Ljc0TDY0LjExIDM4LjI2TDYzLjkyIDM4LjAxTDYzLjkwIDM3Ljk4TDYzLjg4IDM3LjkzTDYzLjg4IDM3Ljg5WiIvPjwvc3ZnPgo=';
 const word = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MjYuNzIzIDI4MCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJZdXJpIj48dGl0bGU+WXVyaTwvdGl0bGU+PGcgaWQ9ImxldHRlci1ZIiBmaWxsPSIjRkZGRkZGIiBmaWxsLXJ1bGU9ImV2ZW5vZGQiPjxwYXRoIGQ9Ik0yMjYuMDIgMTIuMjJMMjE4Ljc0IDEzLjUwTDIxMy4wMiAxNS40MEwyMDcuMDcgMTguMjlMMjAwLjYxIDIyLjczTDE5NC43MyAyNy45NUwxODguNzAgMzQuNzNMMTg0LjQ3IDQwLjYwTDE4MC4yMiA0Ny44OUwxNzYuOTAgNTUuMDBMMTczLjk0IDYyLjkwTDE3MS41NSA3MC4zN0wxNjguNTggODEuNDRMMTYzLjkzIDEwMy45MUwxNTkuNzQgMTI4LjMxTDE1OC4yMiAxMzkuMDlMMTU3LjQ4IDE0MS45OUwxNTQuODYgMTMyLjcxTDE1Mi40NSAxMjYuNTNMMTQ5Ljg3IDEyMS4wN0wxNDUuNjAgMTEzLjc4TDEzOC42MiAxMDMuOTJMMTAzLjkyIDU5LjY3TDk2LjU3IDQ5LjM0TDkxLjUyIDQwLjQyTDg5Ljg5IDM2LjU0TDg4LjQ4IDMxLjkyTDg3LjcwIDI3Ljc2TDg3LjYzIDI0LjE0TDg4LjEwIDIxLjE2TDg5LjEzIDE4LjM1TDkwLjkxIDE1Ljk0TDkzLjM0IDE0LjE5TDkzLjU1IDEzLjA2TDkzLjE0IDEyLjcxTDkyLjU0IDEyLjcwTDEyLjA5IDEyLjkxTDEyLjAwIDE0LjA5TDE2LjkyIDE2LjIzTDIwLjYyIDE4LjI3TDI1LjY4IDIxLjU1TDMwLjk4IDI1LjU1TDM4LjM3IDMyLjcwTDQyLjU3IDM3Ljg1TDY2LjQ4IDcxLjk2TDk4Ljk4IDExNC43OUwxMDcuNjUgMTI3LjE0TDExMS42NSAxMzMuODdMMTE1LjYzIDE0Mi42MkwxMTguMTAgMTUwLjA0TDExOS45OCAxNTkuNTJMMTIwLjkzIDE3MS41OEwxMjAuODQgMjA0Ljg3TDEyMC4xOCAyMTMuOTJMMTE5LjUzIDIxOC43MkwxMTguNjIgMjIzLjQ2TDExNi45MCAyMjkuMjRMMTE0LjgwIDIzNC4yMkwxMTEuODAgMjM5LjQ0TDEwNy44OCAyNDQuODFMMTAzLjc1IDI0OS4yM0wxMDAuMTggMjUyLjQ5TDk0LjM3IDI1Ni44Mkw4Ni45NyAyNjAuODhMODEuMjkgMjYyLjkwTDgwLjkzIDI2My45N0w4MS4yOCAyNjQuNDFMODMuMDkgMjY0LjQ0TDE5NC40NCAyNjQuMzhMMTk0LjU3IDI2My4yOUwxOTQuMTMgMjYyLjkxTDE4OC44OSAyNjEuNTRMMTgyLjE5IDI1OC44MkwxNzcuNTIgMjU2LjA3TDE3My4yMyAyNTIuNzNMMTcwLjI3IDI0OS43MEwxNjcuNzcgMjQ2LjMwTDE2NS41NiAyNDIuMDFMMTYzLjcxIDIzNi45MUwxNjIuMjEgMjI5LjgyTDE2MS40NiAyMjQuNDRMMTYwLjg4IDIxNi41OUwxNjAuNjMgMjA1LjcwTDE2MC44MCAxNjcuNTdMMTYxLjUxIDE1Ny4zMUwxNjIuNzEgMTQ2LjQ5TDE2NC40NyAxMzUuNzVMMTY3LjE5IDEyMi43NUwxNjkuNjMgMTEzLjQyTDE3Mi42NiAxMDQuMjZMMTc2LjU2IDk0LjgwTDE3OS4xOSA4OS4zNkwxODMuMDYgODIuNTVMMTg4LjQ4IDc0LjU1TDE5Ni44MSA2NC4xOEwyMDYuMzMgNTQuMDNMMjIwLjc3IDQwLjIzTDIyOS45MSAzMi4zMEwyMzguOTEgMjUuMTdMMjQ3LjMzIDE5LjMxTDI1My42NiAxNS44M0wyNTkuOTIgMTMuNjdMMjYwLjM2IDEzLjI5TDI2MC40NSAxMi43M0wyNjAuMDggMTIuMjZMMjU5LjUwIDEyLjEzTDIzMi44NyAxMi4wMFoiLz48L2c+PGcgaWQ9ImxldHRlci11ciIgZmlsbD0iI0ZGRkZGRiIgZmlsbC1ydWxlPSJldmVub2RkIj48cGF0aCBkPSJNNDk5LjAxIDExMS41NUw0OTQuNjcgMTEyLjA1TDQ5MS4xMyAxMTIuODNMNDgzLjc1IDExNS40M0w0NzYuMzggMTE5LjU0TDQ2OS4zMiAxMjUuMjFMNDYyLjE2IDEzMy40MEw0NTYuOTMgMTQxLjUwTDQ1Mi4yNyAxNTEuMjdMNDQ4LjcxIDE2MC44N0w0NDguMzkgMTYwLjY1TDQ0OC4yOSAxNTkuNDVMNDQ4LjI4IDExMi4yNEw0NDguMDMgMTExLjY5TDQyNi40MCAxMTcuMTBMMzkyLjE3IDEyNi43MkwzOTIuMDUgMTI3Ljg4TDM5OC42MiAxMzAuNzlMNDAxLjYwIDEzMi44NEw0MDMuNzcgMTM0LjkzTDQwNS45MCAxMzcuODZMNDA3LjU2IDE0MS4wNkw0MDguNTcgMTQzLjkwTDQwOS41MiAxNDguMDFMNDEwLjEwIDE1Mi4yMEw0MTAuNDAgMTU5LjQ2TDQxMC4zNyAyMjYuMDRMNDEwLjAwIDIzMi42OUw0MDguNzEgMjQxLjA0TDQwNy4zMyAyNDUuNjdMNDA1LjIzIDI0OS45OUw0MDIuNDAgMjUzLjg5TDM5OC40NCAyNTcuNjJMMzk0LjM3IDI2MC4xOUwzODkuMzYgMjYyLjI0TDM4Ny42MCAyNjIuNTFMMzg2LjQyIDI2Mi4zNUwzODEuMzIgMjYwLjU1TDM3Ni41OSAyNTcuOTJMMzcyLjMzIDI1NC41NUwzNjkuNjggMjUxLjI2TDM2Ny42NyAyNDcuNTVMMzY2LjM3IDI0NC4xOEwzNjUuMDUgMjM4LjI5TDM2NC4yMCAyMjYuMjNMMzY0LjI3IDEyNC41NEwzNjQuMjEgMTEyLjQzTDM2My45NiAxMTEuOTNMMzIzLjk0IDEyMC44M0wzMDcuNTcgMTI0LjkzTDMwNy41MCAxMjYuMTBMMzExLjUzIDEyNy4zMkwzMTQuMjkgMTI4LjUyTDMxNi44NCAxMzAuMTJMMzE5LjA5IDEzMi4xM0wzMjAuOTMgMTM0LjUyTDMyMi4zNiAxMzcuMTZMMzI0LjA3IDE0Mi45MkwzMjQuNzEgMTQ3LjcyTDMyNC45NiAxNTQuMzdMMzI1LjAxIDIxNi4xMUwzMjQuNzQgMjIwLjMzTDMyMy43OCAyMjQuNDRMMzIyLjMzIDIyOC4zOUwzMTkuNzkgMjMzLjE3TDMxNi43MCAyMzcuNjRMMzEzLjEwIDI0MS43MkwzMDkuMDIgMjQ1LjMyTDMwNS41OSAyNDcuNzlMMjk5Ljc1IDI1MC44OUwyOTMuNTIgMjUzLjEzTDI4NS44MCAyNTQuNTNMMjgwLjM2IDI1NC42NUwyNzQuMzggMjUzLjgxTDI2OS4yNCAyNTIuMTJMMjY0LjQ3IDI0OS41M0wyNjAuNDMgMjQ1LjkwTDI1Ny4yMyAyNDEuNTJMMjU1LjEyIDIzNy4yMEwyNTMuNjggMjMyLjYwTDI1Mi4zOSAyMjUuNDZMMjUxLjcwIDIxNS44MUwyNTEuNjYgMTg3LjM2TDI1MS42NyAxMTguOTZMMjUxLjYzIDExNS4zM0wyNTEuMjkgMTE0Ljg4TDE5NS4wNCAxMjIuOTRMMTk0LjQ0IDEyMy4wNkwxOTQuMTYgMTIzLjU4TDE5NC4zOCAxMjQuNzFMMTk4LjMwIDEyNi4yNUwyMDIuMDAgMTI4LjI3TDIwNi4xMCAxMzEuODBMMjA3Ljk2IDEzNC4xOEwyMDkuNzEgMTM3LjM0TDIxMS42NyAxNDMuNjZMMjEyLjI1IDE0Ny4yNEwyMTIuODMgMTU1LjY5TDIxMi45OCAyMjEuNjZMMjEzLjk2IDIyOC44NUwyMTYuMjUgMjM2Ljk4TDIxOS44MSAyNDQuNjJMMjIzLjI1IDI0OS41OEwyMjYuODMgMjUzLjY3TDIzMC45NiAyNTcuMjJMMjM0Ljk0IDI1OS45M0wyMzkuMTMgMjYyLjMxTDI0NC42OSAyNjQuNjNMMjQ4LjcxIDI2NS45MEwyNTQuMDEgMjY3LjEwTDI1OS4zOSAyNjcuODlMMjYyLjQyIDI2OC4wMEwyNzYuMzMgMjY3LjgyTDI4Mi4zMCAyNjYuOTBMMjg5LjMzIDI2NS4xNEwyOTguODEgMjYxLjI4TDMwMi41MiAyNTkuMjZMMzA4LjA4IDI1NS42NUwzMTIuNzkgMjUxLjg1TDMxNy42MCAyNDcuMjVMMzIwLjg2IDI0My42N0wzMjQuNTIgMjM4Ljg3TDMyNC44OSAyMzkuMjhMMzI0Ljg2IDI2Mi44OUwzMjUuMzIgMjYzLjIyTDM4NC42MyAyNjMuNjVMMzg4LjYxIDI2NC40M0w0NzUuNzcgMjY0LjQxTDQ3Ni4yMSAyNjQuMDVMNDc2LjIyIDI2My40Nkw0NzUuODUgMjYyLjk4TDQ3MC42MSAyNjEuNTVMNDY2LjY5IDI2MC4wMEw0NjEuOTkgMjU3LjMyTDQ1OC42NiAyNTQuNzJMNDU2LjUyIDI1Mi41OEw0NTQuMjkgMjQ5LjcyTDQ1Mi41MyAyNDYuNTZMNDUxLjAwIDI0Mi42M0w0NDkuOTYgMjM4LjU0TDQ0OS4xMyAyMzMuMTZMNDQ4Ljc1IDIyNS45MUw0NDguNzQgMTkzLjIyTDQ0OS4wMyAxODYuNTdMNDQ5LjY1IDE4MS4xN0w0NTEuODMgMTcwLjUyTDQ1NC4xMiAxNjMuNjZMNDU2LjQwIDE1OC43NUw0NTguODQgMTU0LjU4TDQ2MS40NSAxNTEuMjZMNDY0LjUwIDE0OC4zMkw0NjcuOTIgMTQ1Ljg1TDQ3Mi4yNyAxNDMuNzdMNDc3LjQ5IDE0Mi4yOEw0ODIuMzEgMTQxLjg4TDQ4Ny43NSAxNDIuMTFMNDkyLjQ4IDE0My4wN0w0OTYuNDkgMTQ0LjM2TDUwMS40NiAxNDYuNDlMNTA2Ljc3IDE0OS4zNEw1MDguNDMgMTQ5LjY0TDUxMS4xNCAxNDguNTJMNTE0LjY1IDE0Ni4xN0w1MTcuNzEgMTQzLjI1TDUyMC4wNCAxNDAuNDhMNTIzLjU4IDEzNC4xOEw1MjUuMzUgMTI4LjQzTDUyNS42NyAxMjYuMDRMNTI1LjU1IDEyMy42NEw1MjQuOTIgMTIxLjMxTDUyMy43NyAxMTkuMjJMNTIyLjA5IDExNy40OUw1MTkuNjIgMTE1Ljc2TDUxNi40MCAxMTQuMTJMNTEzLjAwIDExMi45MUw1MDguODcgMTEyLjAyTDUwNC42NyAxMTEuNTBaIi8+PC9nPjxnIGlkPSJsZXR0ZXItaSIgZmlsbD0iI0ZGRkZGRiIgZmlsbC1ydWxlPSJldmVub2RkIj48cGF0aCBkPSJNNTg3Ljg3IDExMC45Mkw1NTUuMTggMTE5LjU1TDUzNi4wMSAxMjQuOTFMNTM0LjQ4IDEyNS42OUw1MzQuNzUgMTI2Ljc1TDUzOC43NCAxMjguMTJMNTQxLjg5IDEyOS44OEw1NDMuODEgMTMxLjM1TDU0NS45MCAxMzMuNTNMNTQ3LjU1IDEzNi4wNEw1NDguODIgMTM4Ljc2TDU1MC41MSAxNDUuMTZMNTUxLjI3IDE1NS40MUw1NTEuMTYgMjI4LjY1TDU1MC40NCAyMzUuODdMNTQ5LjAxIDI0Mi45OEw1NDcuMzAgMjQ3LjQ4TDU0NC45MyAyNTEuNjZMNTQxLjM4IDI1NS43N0w1MzcuNTYgMjU4LjczTDUzMi43OCAyNjEuMjVMNTI3LjYxIDI2Mi44OUw1MjYuOTIgMjYzLjc0TDUyNy4xNCAyNjQuMjVMNTI3LjY5IDI2NC40MEw1NDcuNjcgMjY0LjM4TDYxMy4wNCAyNjQuNDNMNjE0LjI1IDI2NC40MEw2MTQuNzIgMjY0LjExTDYxNC40MiAyNjMuMDNMNjA4LjYzIDI2MS4zMUw2MDMuNzEgMjU5LjAzTDYwMC4yNSAyNTYuNjJMNTk3LjU3IDI1NC4xOEw1OTUuMjQgMjUxLjQxTDU5My43MiAyNDguODFMNTkyLjEyIDI0NC45MUw1OTAuNzggMjM5LjY1TDU5MC4wMSAyMzMuNjVMNTg5Ljc0IDIyNS4xOEw1ODkuNzIgMTExLjM5TDU4OS42MiAxMTAuODRMNTg5LjA2IDExMC42MVoiLz48cGF0aCBkPSJNNTYyLjA1IDUwLjk0TDU1Ny44MCA1Mi4yMEw1NTQuMDUgNTQuMTNMNTUwLjc4IDU2Ljc5TDU0Ny42MyA2MC40NUw1NDUuNTggNjQuMTRMNTQ0LjAxIDY5LjMyTDU0My40NyA3My41MUw1NDMuOTUgNzguMzJMNTQ1LjExIDgyLjM3TDU0Ny4yMSA4Ni42OUw1NDkuNzQgOTAuMDZMNTUzLjQ2IDkzLjE0TDU1Ny42OCA5NS40NUw1NjEuNjkgOTYuNzVMNTY2LjQ4IDk3LjI5TDU3MS4yOCA5Ni44Mkw1NzUuODcgOTUuMzZMNTgwLjA5IDkzLjAzTDU4My4zMyA5MC4zM0w1ODYuMjkgODYuNTJMNTg4LjI3IDgyLjc5TDU4OS41NSA3OC4xNUw1ODkuODggNzMuMzRMNTg5LjM5IDY5LjE0TDU4OC4yNCA2NS4wOUw1ODYuMDAgNjAuODNMNTgyLjk0IDU3LjEwTDU3OS43MCA1NC4zOUw1NzUuOTcgNTIuNDBMNTcxLjM5IDUwLjkzTDU2Ni41OCA1MC40OVoiLz48L2c+PC9zdmc+Cg==';
@@ -10,18 +10,158 @@ const designs = [
   {name:'棱镜', note:'冷光玻璃 · 极光紫', color:'#b9a5ff'},
   {name:'浮雕', note:'浅色纸面 · 暖灰', color:'#ede6d8'},
 ];
-const focus = signal(1);
-const layout = signal<'all'|'pair'|'single'>('all');
+const focus = signal(3);
+type Tone = 'light'|'dark';
+const tone = signal<Tone>('light');
+const layout = signal<'all'|'pair'|'single'|'split'>('split');
 const compact = signal(false);
-const page = signal<'home'|'options'|'devices'|'project'>('home');
-const pending = signal(false);
-const project = signal('');
-const shown = computed(() => layout.value === 'all' ? [1,2,3] : layout.value === 'pair' ? [0,focus.value] : [focus.value]);
-function reset(){ pending.value = false; page.value = 'home'; }
-function scan(){ pending.value = true; page.value = 'devices'; }
-function enter(label:string){ project.value = label; page.value = 'project'; }
-function select(id:number){ focus.value = id; if (layout.value === 'all' || id === 0) layout.value = 'single'; }
-function move(amount:number){ focus.value = (focus.value+amount+2)%3+1; }
+type Page = 'home'|'devices'|'camera'|'project';
+type Sheet = 'options'|'link'|'device'|'rename'|'remove'|'password'|'issue'|'folder'|'';
+type Status = 'pending'|'offline'|'saved'|'recent'|'expired'|'denied'|'locked'|'revoked'|'connecting'|'approved';
+type Device = {id:number,name:string,status:Status};
+const page=signal<Page>('home'), sheet=signal<Sheet>(''), closing=signal(false);
+const speed=signal(1), replay=signal(0), reverse=signal(false), expanded=signal(false);
+const scene=signal('home'), draft=signal(''), error=signal(''), toast=signal(''), visible=signal(false);
+const selected=signal(0), issue=signal(''), folder=signal('');
+const initial=():Device[]=>[{id:1,name:'MacBook Pro',status:'recent'},{id:2,name:'Mac mini',status:'saved'}];
+const devices=signal<Device[]>(initial());
+const current=computed(()=>devices.value.find(d=>d.id===selected.value));
+const pending=computed(()=>devices.value.some(d=>d.status==='pending'));
+const statusNames:Record<Status,string>={pending:'等待批准中',offline:'离线',saved:'已保存',recent:'上次连接的设备',expired:'登录链接已过期',denied:'申请未获批准',locked:'需要密码',revoked:'授权已撤销',connecting:'连接中…',approved:'已批准'};
+const issues:Record<string,[string,string,string]>={
+ permission:['无法使用相机','请在系统设置中允许 Yuri 使用相机，或改用登录链接。','允许后重试'],
+ invalid:['无法识别二维码','请扫描电脑端「添加设备」里的二维码。','重新扫码'],
+ expired:['登录链接已过期','请在电脑上刷新二维码，然后重新扫码。','重新扫码'],
+ issuer:['登录来源不匹配','请使用已登录电脑上显示的二维码。','重新扫码'],
+ network:['暂时无法连接','检查网络后再试，已保存的设备不会受影响。','重试'],
+ denied:['申请未获批准','请与电脑上的使用者确认后，再发起登录申请。','重新扫码'],
+ revoked:['授权已撤销','重新扫码并获批准后，才能继续访问这台设备。','重新扫码'],
+ offline:['设备离线','请确认电脑已开机、联网，并且 Yuri 正在运行。','重新连接'],
+ };
+const scenes=[['欢迎与登录',['home','欢迎页'],['options','更多选项'],['scan','扫码过程'],['link','粘贴登录链接']],['设备管理',['devices','设备列表'],['hover','整行悬停'],['pressed','整行按下'],['empty','空列表'],['pending','等待批准'],['accept','批准并进入'],['device','设备半浮层'],['rename','重命名'],['remove','移除确认'],['password','密码验证'],['connecting','连接中'],['project','项目列表']],['异常与恢复',['permission','相机未授权'],['invalid','二维码无效'],['expired','链接过期'],['issuer','来源不符'],['network','网络异常'],['denied','审批拒绝'],['offline','设备离线'],['revoked','授权撤销'],['badpass','密码错误'],['badlink','链接格式错误']]] as const;
+const demoLink='yuri://login?demo=studio';
+let timer=0,closingTimer=0,noticeTimer=0,returnPage:Page='home';
+let previousSheet:Sheet='';
+function wait(ms:number,fn:()=>void){clearTimeout(timer);timer=window.setTimeout(fn,ms*(speed.value||.25));}
+function notify(message:string){clearTimeout(noticeTimer);toast.value=message;noticeTimer=window.setTimeout(()=>toast.value='',2300);}
+function change(id:number,status:Status){devices.value=devices.value.map(d=>d.id===id?{...d,status}:d);}
+function clearSheet(){clearTimeout(closingTimer);closing.value=false;sheet.value='';expanded.value=false;previousSheet='';error.value='';draft.value='';visible.value=false;}
+function go(next:Page,back=false){
+  clearTimeout(timer);clearSheet();toast.value='';
+  if(devices.value.some(d=>d.status==='connecting'))devices.value=devices.value.map(d=>d.status==='connecting'?{...d,status:'saved'}:d);
+  reverse.value=back;page.value=next;
+}
+function open(next:Sheet,parent:Sheet=''){
+  clearTimeout(closingTimer);closing.value=false;expanded.value=false;visible.value=false;toast.value='';error.value='';previousSheet=parent;
+  draft.value=next==='rename'?(current.value?.name||''):'';sheet.value=next;
+}
+function close(){if(closing.value)return;closing.value=true;closingTimer=window.setTimeout(clearSheet,220*speed.value);}
+function backSheet(){if(previousSheet)open(previousSheet);else close();}
+function fail(kind:string){issue.value=kind;open('issue');}
+function reset(){go('home');devices.value=initial();selected.value=0;scene.value='home';replay.value++;}
+function request(){
+  go('devices');selected.value=0;
+  devices.value=[{id:0,name:'Studio',status:'pending'},...devices.value.filter(d=>d.id!==0)];
+}
+function scan(){
+  if(page.value!=='camera')returnPage=page.value;
+  go('camera');wait(2200,request);
+}
+function approve(){
+  if(!pending.value)return;
+  change(0,'approved');
+  if(page.value==='devices'&&!sheet.value&&!devices.value.some(d=>d.status==='connecting')){wait(680,()=>{if(page.value==='devices'&&!sheet.value&&devices.value.some(d=>d.id===0&&d.status==='approved')){selected.value=0;go('project');}});}
+  else notify('Studio 已获批准');
+}
+function deny(){if(!pending.value)return;change(0,'denied');if(selected.value===0&&sheet.value==='device')fail('denied');}
+function pick(d:Device){
+  selected.value=d.id;
+  if(d.status==='pending'){open('device');return;}
+  connect();
+}
+function connect(){
+  const d=current.value;if(!d)return;
+  if(d.status==='locked'){open('password');return;}
+  if(['offline','denied','expired','revoked'].includes(d.status)){fail(d.status);return;}
+  if(d.status==='pending'||d.status==='connecting')return;
+  go('devices');change(d.id,'connecting');
+  wait(1200,()=>{
+    if(!devices.value.some(row=>row.id===d.id&&row.status==='connecting'))return;
+    devices.value=devices.value.map(row=>row.id===d.id?{...row,status:'recent'}:row.status==='recent'?{...row,status:'saved'}:row);
+    if(page.value==='devices'&&!sheet.value){selected.value=d.id;go('project');}
+  });
+}
+function retry(){const kind=issue.value;if(kind==='offline'){change(selected.value,'saved');connect();}else if(kind==='network'){clearSheet();request();}else scan();}
+function saveName(){const name=draft.value.trim();if(!name){error.value='请输入设备名称';return;}if(devices.value.some(d=>d.id!==selected.value&&d.name===name)){error.value='已有同名设备';return;}devices.value=devices.value.map(d=>d.id===selected.value?{...d,name}:d);close();notify('名称已更新');}
+function remove(){const id=selected.value;devices.value=devices.value.filter(d=>d.id!==id);close();notify('已从本机移除');}
+function submitLink(){const link=draft.value.trim();if(!link)return;if(link!==demoLink){error.value=link.includes('expired')?'链接已过期，请在电脑上刷新二维码':'登录链接无效，请重新粘贴';return;}request();}
+function unlock(){if(draft.value!=='1234'){error.value='密码错误，请重试';return;}change(selected.value,'saved');connect();}
+function preview(id:string){
+  reset();scene.value=id;
+  if(id==='home')return;
+  if(id==='scan'){scan();return;}
+  if(id==='options'||id==='link'){open(id);return;}
+  if(id==='badlink'){open('options');draft.value='https://studio.example';submitLink();return;}
+  if(['permission','invalid','expired','issuer','network'].includes(id)){fail(id);return;}
+  go('devices');selected.value=1;
+  if(id==='empty'){devices.value=[];return;}
+  if(id==='pending'||id==='accept'||id==='denied'){request();if(id==='accept')wait(1150,approve);if(id==='denied'){deny();fail('denied');}return;}
+  if(id==='device'||id==='rename'||id==='remove'){open(id,id==='device'?'':'device');return;}
+  if(id==='password'||id==='badpass'){change(1,'locked');open('password','device');if(id==='badpass'){draft.value='0000';unlock();}return;}
+  if(id==='offline'||id==='revoked'){change(1,id);fail(id);return;}
+  if(id==='connecting')connect();if(id==='project')go('project');
+}
+const shown = computed(() => {
+  if(layout.value==='split')return (['light','dark'] as const).map(mode=>({id:focus.value,mode}));
+  const ids=layout.value==='all'?[1,2,3]:layout.value==='pair'?[0,focus.value]:[focus.value];
+  return ids.map(id=>({id,mode:tone.value}));
+});
+function select(id:number){ focus.value = id; if (layout.value === 'all' || (layout.value==='pair'&&id===0)) layout.value = 'single'; }
+function move(amount:number){const first=layout.value==='pair'?1:0;const count=designs.length-first;focus.value=(focus.value-first+amount+count)%count+first;}
+const tonesCss=`
+.yr .phone.light{color-scheme:light;--bg:#f6f6f5;--ink:#1c1d21;--muted:#62636b;--rule:#16162220;--fill:#1415200d;--panel:#fff;--danger:#af302f;--good:#176647}
+.yr .phone.dark{color-scheme:dark;--danger:#ffa5a0;--good:#8fdfba}
+.yr .light .word,.yr .light .foot img{filter:invert(1)}
+.yr .dark .word,.yr .dark .foot img{filter:none}
+.yr .phone.light .device-list{--hover-fill:rgba(35,32,27,.055);--press-fill:rgba(35,32,27,.115)}
+.yr .phone.dark .device-list{--hover-fill:rgba(255,255,255,.075);--press-fill:rgba(255,255,255,.145)}
+.yr .phone.light .veil{background:#14151d47}
+.yr .phone.light .drawer{box-shadow:0 -3cqw 14cqw #20203019}
+.yr .phone.light .banner{box-shadow:0 4px 20px #1d18201a}
+.yr .phone.light .camera{--fill:#ffffff20;--muted:#e5e6ec;--ink:white}
+.yr .phone.light.v0 .dots{filter:invert(1);opacity:.76}
+.yr .phone.light.v0 .portrait{background:#202124}
+.yr .phone.light.v1{--bg:#f0f5fc;--ink:#112540;--muted:#526783;--panel:#fafcff;--rule:#213e641d;--fill:#365d8d0e}
+.yr .light.v1 .art:before{background:radial-gradient(circle,#a9cef888,transparent 45%)}
+.yr .light.v1 .orbit{border-color:#719cd76e}.yr .light.v1 .one{border-color:#4d81c094}
+.yr .light.v1 .star,.yr .light.v1 .orbit b{background:#3267b2;box-shadow:0 0 1cqw #5088cf77}
+.yr .light.v1 .ring{background:radial-gradient(circle at 35% 27%,#fff,#deecff 64%,#bbcfe9);border-color:#99b8e3;box-shadow:inset 1px 2px 3px white,0 2cqw 7cqw #507cbc25}
+.yr .light.v1 .portrait{background:linear-gradient(146deg,#112e55 35%,#5476aa)}
+.yr .phone.light.v2{--bg:#f8f6fc;--ink:#241e39;--muted:#655e77;--panel:#fdfbff;--fill:#4930790d;--rule:#40227320}
+.yr .light.v2 .field:before{opacity:.67}.yr .light.v2 .ribbon{opacity:.75;box-shadow:0 2cqw 5cqw #5e4fbd29}
+.yr .light.v2 .prism{background:linear-gradient(135deg,#ffffffea,#ebe7ff75 40%,#fdfaff65 72%,#ffffffed);box-shadow:inset 1px 2px 2px white,inset -2px -2px 8px #b691ff69,0 4cqw 9cqw #52499336}
+.yr .light.v2 .portrait{background:linear-gradient(146deg,#201742 30%,#524385 78%,#846cba)}
+.yr .phone.light.v3{--bg:#eeeae3;--ink:#242422;--muted:#676661;--panel:#fafaf8;--fill:#17130b0d;--rule:#17130b1d}
+.yr .light.v3 .stamp{background:transparent;box-shadow:none;width:60cqw}
+.yr .light.v3 .seal{overflow:visible;clip-path:none}
+.yr .light.v3 .stamp .carve{width:45cqw;height:45cqw;filter:drop-shadow(-.25cqw -.38cqw .16cqw #fffffff0) drop-shadow(.22cqw .36cqw .18cqw #796a5559) drop-shadow(.95cqw 1.3cqw 1.05cqw #65584940)}
+.yr .light.v3 .portrait{width:45cqw;background:linear-gradient(143deg,#fffefa 1%,#f4f1eb 50%,#dfd8ce 100%)}
+.yr .light.v3 .brass{top:32.4%;left:76.3%;width:2.75cqw;height:2.75cqw;background:linear-gradient(130deg,#f1d9a0,#b68a4b 49%,#8e693a 76%,#d3b476)}
+.yr .light.v3 .art .field{mask-image:radial-gradient(ellipse 52% 49% at 50% 50%,#000 40%,transparent 98%)}
+.yr .light.v3 .paper-grain{display:none}
+.yr .dark.v3 .engraving{display:none}
+.yr .light.v3 .engraving{position:absolute;width:120cqw;height:120cqw;left:50%;top:50%;translate:-50% -50%;overflow:visible}
+.yr .engraving g{transform-box:view-box;transform-origin:50% 50%;animation:fold calc(11s * var(--speed)) ease-in-out infinite;animation-delay:calc(var(--phase) * var(--speed))}
+@keyframes fold{0%,100%{transform:rotate(-5deg) translate(-.6px,-.5px)}45%{transform:rotate(6deg) translate(1px,-1.4px)}74%{transform:rotate(1deg) translate(-.4px,1.2px)}}
+.yr .phone.dark.v3{--bg:#1c1c1e;--ink:#efece4;--muted:#b6b2ab;--panel:#29292b;--fill:#fff8e710;--rule:#fff6db20}
+.yr .dark.v3 .art .field{background:radial-gradient(ellipse closest-side,#373638,transparent)}
+.yr .dark.v3 .stamp{background:linear-gradient(145deg,#414144,#29292c 53%,#1f1f21);box-shadow:calc(1.2cqw - var(--px)*2.7cqw) calc(2.3cqw - var(--py)*2.4cqw) 5.4cqw #0009,calc(-1.4cqw + var(--px)*2cqw) calc(-1.8cqw + var(--py)*1.6cqw) 4.8cqw #f8f5ef0f,inset .15cqw .22cqw .4cqw #fff4}
+.yr .dark.v3 .stamp .carve{filter:drop-shadow(calc(.74cqw - var(--px)*1.4cqw) calc(1.15cqw - var(--py)*1.1cqw) .86cqw #000c) drop-shadow(calc(-.32cqw + var(--px)*.56cqw) calc(-.36cqw + var(--py)*.52cqw) .36cqw #fff5)}
+.yr .dark.v3 .portrait{background:linear-gradient(137deg,#aeaead,#69696b 46%,#48484b 80%,#3d3c3e)}
+.yr .dark.v3 .brass{background:radial-gradient(circle at 44% 38%,#ffdda0,#c28e4e 54%,#815636);box-shadow:0 .45cqw 1cqw #0009,0 0 2cqw #ecb96e38}
+.yr .caption .tone-label{display:inline;font-size:12px;margin-left:8px;color:#bcbcc5}
+@media(max-width:590px){.yr .pair .caption .tone-label{display:inline}.yr .pair .caption{flex-wrap:nowrap}.yr .pair .caption button{width:27px;height:27px}.yr .pair .caption .tone-label{margin-left:5px;font-size:11px}}
+`;
 const css = `
 .yr{background:#101012;color:#f1f1f3;min-height:100vh;padding:clamp(14px,3vw,40px);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;--line:#ffffff18;line-height:1.45;color-scheme:dark}
 .yr *{box-sizing:border-box}.yr button{font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;color:inherit;transition:background .18s,opacity .18s,transform .18s;white-space:nowrap}.yr button:focus-visible{outline:2px solid #85acff;outline-offset:3px}.yr button:active{transform:scale(.975)}.yr button:hover{opacity:.82}.yr button svg{flex:none}
@@ -30,14 +170,79 @@ const css = `
 .yr .art{position:relative;flex:1;display:grid;place-items:center;isolation:isolate}.yr .portrait{position:absolute;width:37cqw;aspect-ratio:1;mask:url(${mark}) center/contain no-repeat;-webkit-mask:url(${mark}) center/contain no-repeat;background:white}.yr .field{position:absolute;inset:0 -7.2cqw;overflow:hidden;pointer-events:none}.yr .dots{position:absolute;width:105cqw;aspect-ratio:1;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-15deg);background:radial-gradient(circle,#ffffff77 .26cqw,transparent .35cqw) center/3.6cqw 3.6cqw;mask-image:radial-gradient(ellipse,#000 15%,transparent 70%)}
 .yr .v1 .art::before{content:'';position:absolute;width:140cqw;aspect-ratio:1;background:radial-gradient(circle at 50% 50%,#36568a80,transparent 38%),radial-gradient(ellipse at 63% 46%,#274c932e,transparent 53%);z-index:-2}.yr .v1 .portrait{width:34cqw;background:linear-gradient(156deg,#fff 40%,#adc9ff 95%)}.yr .orbit{position:absolute;top:50%;left:50%;border:1px solid #a2c7ff35;border-radius:50%;transform:translate(-50%,-50%) rotate(-30deg);width:94cqw;height:37cqw}.yr .orbit b{position:absolute;border-radius:50%;width:1.7cqw;height:1.7cqw;background:#fff;box-shadow:0 0 3px 1px #e0f5ff,0 0 14px 3px #5195ff}.yr .orbit.one{border-color:#a7cdff61}.yr .one b{left:49%;top:-.95cqw}.yr .orbit.two{width:72cqw;height:57cqw;transform:translate(-50%,-50%) rotate(35deg);border-style:dashed;border-color:#adcaff3a}.yr .two b{right:-.8cqw;top:49%;width:1.1cqw;height:1.1cqw}.yr .orbit.three{width:53cqw;height:91cqw;transform:translate(-50%,-50%) rotate(-24deg)}.yr .three b{left:49%;bottom:-.7cqw;background:#7db4ff;width:1.2cqw;height:1.2cqw}.yr .star{position:absolute;border-radius:50%;background:#c7dcff;box-shadow:0 0 4px #8db9ff}.yr .v1 .ring{position:absolute;width:49cqw;aspect-ratio:1;border-radius:50%;border:1px solid #adceff36;background:radial-gradient(circle at 50% 55%,#0f1729 0%,#111d33ef 55%,#36568a7a 72%);box-shadow:inset 5px 7px 18px #8abfff24,inset 1px 1px 0 #e4eeff44,0 0 38px #448cff25}
 .yr .v2 .field{inset:-12cqw -8cqw;mask-image:linear-gradient(transparent,#000 21%,#000 76%,transparent)}.yr .v2 .field::before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse 47% 22% at 23% 56%,#669affd9,transparent),radial-gradient(ellipse 51% 24% at 76% 38%,#dd9fffcb,transparent),radial-gradient(ellipse 38% 29% at 57% 57%,#6246d6,transparent);filter:blur(3cqw)}.yr .ribbon{position:absolute;top:50%;left:50%;width:156cqw;height:43cqw;transform:translate(-50%,-50%) rotate(-26deg);background:linear-gradient(180deg,#ffeaffb8,transparent 3%,#aeceff45 25%,#6257f34f 55%,transparent 96%,#d3dcff88);border-radius:50%;border-top:1px solid #fff9;box-shadow:0 -2cqw 6cqw #d6bdff48}.yr .ribbon.second{transform:translate(-50%,-50%) rotate(-41deg);height:23cqw;opacity:.75}.yr .prism{position:absolute;width:55cqw;aspect-ratio:1;transform:rotate(-12deg);border-radius:32%;background:linear-gradient(135deg,#fff8,#d2d7ff22 24%,#15124177 56%,#ffffff22 80%,#e2cdff99);border:1px solid #ffffff80;backdrop-filter:blur(4cqw);box-shadow:inset 1px 1px 1px 0 white,inset -2px -2px 7px #c9b4ff90,0 5cqw 12cqw #04001266}.yr .v2 .portrait{width:39cqw;background:linear-gradient(127deg,#c7edff 2%,white 46%,#fff8ff 63%,#c9b6ff 95%)}
-.yr .v3 .field{background:radial-gradient(ellipse closest-side,#d7d3cb,transparent)}.yr .relief{position:absolute;left:50%;top:50%;border-radius:50%;aspect-ratio:1;transform:translate(-50%,-50%);box-shadow:-1px -1px 1px #fff,1px 1px 1px #bcb7ad}.yr .stamp{position:absolute;width:54cqw;aspect-ratio:1;border-radius:50%;background:linear-gradient(145deg,#fcfbf8,#dbd7cf);box-shadow:1.5cqw 2.8cqw 6cqw #776e6044,-2cqw -2cqw 6cqw #fff9,inset 1px 1px 1px white;display:grid;place-items:center}.yr .v3 .portrait{width:40cqw;background:linear-gradient(135deg,#fefefe,#d9d5ca)}.yr .stamp .carve{width:40cqw;height:40cqw;filter:drop-shadow(.8cqw 1.2cqw 1cqw #6d615565) drop-shadow(-.5cqw -.4cqw .5cqw white)}.yr .brass{position:absolute;top:39%;left:75.7%;height:3.35cqw;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 32% 25%,#ffe6ac,#ad723b 63%,#795027);box-shadow:0 2px 4px #50391447}
+.yr .v3 .field{background:radial-gradient(ellipse closest-side,#d7d3cb,transparent)}.yr .stamp{position:absolute;width:54cqw;aspect-ratio:1;border-radius:50%;background:linear-gradient(145deg,#fcfbf8,#dbd7cf);box-shadow:1.5cqw 2.8cqw 6cqw #776e6044,-2cqw -2cqw 6cqw #fff9,inset 1px 1px 1px white;display:grid;place-items:center}.yr .v3 .portrait{width:40cqw;background:linear-gradient(135deg,#fefefe,#d9d5ca)}.yr .stamp .carve{width:40cqw;height:40cqw;filter:drop-shadow(.8cqw 1.2cqw 1cqw #6d615565) drop-shadow(-.5cqw -.4cqw .5cqw white)}.yr .brass{position:absolute;top:39%;left:75.7%;height:3.35cqw;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 32% 25%,#ffe6ac,#ad723b 63%,#795027);box-shadow:0 2px 4px #50391447}
 .yr .copy{position:relative;padding:3cqw 0 15cqw}.yr .copy h2{font-size:11cqw;line-height:1.2;font-weight:600;letter-spacing:-.045em;margin:0}.yr .copy p{font-size:4.86cqw;color:var(--muted);margin:3cqw 0 0;line-height:1.6}.yr .phone .scan{width:100%;min-height:14.35cqw;gap:3cqw;border-radius:99px;font-size:4.4cqw;font-weight:550;background:var(--ink);color:var(--bg)}.yr .phone svg{width:5.5cqw;height:5.5cqw}.yr .phone .more{margin:3cqw auto 0;min-height:10cqw;color:var(--muted);font-size:3.7cqw}.yr .small .copy{padding-bottom:8cqw}.yr .small .art{max-height:99cqw}.yr .small .word{width:23cqw}.yr .small .v1 .art::before{width:100cqw}.yr .small .phone{padding-top:6cqw;padding-bottom:4cqw}
 .yr .nav{display:grid;grid-template-columns:11cqw auto 11cqw;align-items:center;text-align:center;margin:0 -3cqw 6cqw;font-size:4.4cqw;font-weight:600}.yr .nav button,.yr .device button{width:10cqw;height:10cqw;border-radius:50%;background:var(--fill)}.yr .device{display:flex;align-items:center;gap:3.5cqw;min-height:22cqw;border-bottom:1px solid var(--rule)}.yr .device>svg{width:7cqw;height:7cqw}.yr .device span{flex:1;font-weight:500}.yr .device small{display:block;color:var(--muted);margin-top:1cqw;font-size:3.4cqw}.yr .phone .device{justify-content:flex-start;text-align:left;width:100%;white-space:normal}.yr .foot{margin-top:auto;display:flex;flex-direction:column;gap:1cqw}.yr .foot button,.yr .sheet button{min-height:12cqw}.yr .shade{position:absolute;z-index:3;inset:0;background:#0006;backdrop-filter:blur(4px)}.yr .sheet{position:absolute;bottom:0;left:0;right:0;padding:4cqw 7cqw 7cqw;background:var(--bg);display:flex;flex-direction:column;border-radius:8cqw 8cqw 0 0;z-index:4}.yr .sheet button{justify-content:flex-start;gap:3cqw}.yr .sheet button:last-child{justify-content:center;border-top:1px solid var(--rule);color:var(--muted)}.yr .sim{justify-content:center;margin:22px auto 0;color:#aaaab2;font-size:13px}.yr .sim button{border:1px solid var(--line);border-radius:10px;padding:8px 14px}.yr .sim .ok{background:#eeeef1;color:#141417}
-.yr .device .cancel-wait{width:auto;height:auto;min-height:44px;background:transparent}
-.yr .cancel-wait span{display:grid;place-items:center;min-height:34px;padding:0 16px;border-radius:999px;background:var(--ink);color:var(--bg);font-size:14px;font-weight:500}
 @media(max-width:850px){.yr .all{grid-template-columns:repeat(3,minmax(270px,1fr));justify-content:start;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 0 16px}.yr .all article{scroll-snap-align:start}.yr .caption span{font-size:11px}.yr .top{gap:16px}.yr .group button{padding:7px 10px}}@media(max-width:590px){.yr .all{grid-template-columns:repeat(3,min(84vw,370px))}.yr .pair{gap:8px}.yr .pair .caption span{display:none}.yr .tools{gap:8px;padding:12px 0}.yr .group button{font-size:12px;padding:6px 9px}.yr .top{padding-bottom:14px}.yr .pair .frame{border-radius:15px}.yr .caption{margin-bottom:8px}.yr .small.all{grid-template-columns:repeat(3,min(84vw,320px))}.yr .brand img{width:54px}.yr .tools .utility{padding:4px}.yr .sim{margin-top:12px}}
 `;
 
+const motionCss=`
+.yr .top{padding-bottom:12px}.yr .tools{padding:12px 0}.yr .bar,.yr .controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.yr .bar{padding-bottom:18px;justify-content:space-between}.yr .controls{font-size:13px;color:#bababf}.yr .controls button,.yr select{border-radius:9px;background:#212125;color:#eeeef3;border:1px solid var(--line);font-size:13px;min-height:36px;padding:7px 11px}.yr select{font-family:inherit;max-width:100%;cursor:pointer}.yr .controls button.yes{background:#e9f3ec;color:#183b28}.yr .controls button.no{color:#ffaaa4}.yr .controls .mode{color:#95959e;font-size:12px}.yr .hint{text-align:center;font-size:12px;color:#9b9ba4;margin:20px 0 0}.yr .phone{padding:0;--danger:#ff9997;--good:#8fdab2;--panel:#222225;--curve:cubic-bezier(.2,.78,.2,1);--time:calc(440ms * var(--speed))}.yr .v1{--panel:#171d29}.yr .v2{--panel:#211f2d}.yr .v3{--panel:#f9f8f4;--danger:#ae382b;--good:#286843}.yr .small .phone{padding:0}.yr .screen{position:absolute;inset:0;display:flex;flex-direction:column;padding:7cqw 7.2cqw 5.8cqw;overflow:hidden;animation:forward var(--time) var(--curve) both;transform-origin:50% 0;transition:scale var(--time) var(--curve),filter var(--time) var(--curve)}.yr .small .screen{padding-top:6cqw;padding-bottom:4cqw}.yr .screen.reverse{animation-name:backward}.yr .screen.under{scale:.963;filter:brightness(.83)}.yr .screen.under .art *{animation-play-state:paused!important}.yr .home{animation-name:arrive}.yr .home .copy,.yr .home>.scan,.yr .home>.more{animation:rise var(--time) var(--curve) both}.yr .home .copy{animation-delay:calc(.09s * var(--speed))}.yr .home>.scan,.yr .home>.more{animation-delay:calc(.16s * var(--speed))}.yr .art{animation:reveal calc(.85s * var(--speed)) var(--curve) both}.yr .dots{animation:drift calc(16s * var(--speed)) ease-in-out infinite alternate}.yr .orbit{animation:orbit calc(15s * var(--speed)) ease-in-out infinite alternate}.yr .orbit.two{animation-direction:alternate-reverse;animation-duration:calc(19s * var(--speed))}.yr .orbit.three{animation-duration:calc(21s * var(--speed))}.yr .star:nth-child(4n){animation:glimmer calc(3.2s * var(--speed)) ease-in-out infinite alternate}.yr .star:nth-child(3n){animation:glimmer calc(4.6s * var(--speed)) ease-in-out infinite alternate-reverse}.yr .v1 .ring{animation:breathe calc(4s * var(--speed)) ease-in-out infinite alternate}.yr .v2 .ribbon,.yr .v2 .field:before{animation:diffract calc(6.4s * var(--speed)) ease-in-out infinite alternate}.yr .v2 .second{animation-direction:alternate-reverse}.yr .v2 .prism{overflow:hidden;animation:floatGlass calc(6s * var(--speed)) ease-in-out infinite alternate}.yr .prism:after{position:absolute;content:'';inset:-60%;background:linear-gradient(110deg,transparent 39%,#fff4 47%,#fff1 51%,transparent 56%);animation:light calc(7s * var(--speed)) ease-in-out infinite}
+@keyframes forward{from{opacity:.3;transform:translateX(28%)}to{opacity:1;transform:translateX(0)}}@keyframes backward{from{opacity:.4;transform:translateX(-18%)}to{opacity:1;transform:translateX(0)}}@keyframes arrive{from{opacity:.1}to{opacity:1}}@keyframes rise{from{opacity:0;translate:0 3cqw}to{opacity:1;translate:0 0}}@keyframes reveal{from{opacity:0;transform:scale(.89)}to{opacity:1;transform:scale(1)}}@keyframes drift{to{transform:translate(-50%,-50%) rotate(9deg) scale(1.05)}}@keyframes orbit{from{rotate:-16deg}to{rotate:34deg}}.yr .orbit{transform-origin:center;translate:-50% -50%;transform:rotate(-30deg)}.yr .orbit.two{transform:rotate(35deg)}.yr .orbit.three{transform:rotate(-24deg)}@keyframes glimmer{from{filter:brightness(.68)}to{filter:brightness(1.65)}}@keyframes breathe{to{filter:brightness(1.29);transform:scale(1.027)}}@keyframes diffract{from{translate:-2% -5%;filter:hue-rotate(-12deg)}to{translate:3% 8%;filter:hue-rotate(19deg)}}@keyframes floatGlass{from{transform:translateY(-1cqw) rotate(-13deg)}to{transform:translateY(1cqw) rotate(-7deg)}}@keyframes light{0%,12%{transform:translateX(-65%)}62%,100%{transform:translateX(65%)}}@keyframes slideUp{from{transform:translateY(104%)}to{transform:translateY(0)}}@keyframes slideDown{to{transform:translateY(106%)}}@keyframes spin{to{transform:rotate(360deg)}}@keyframes beam{from{top:6%}to{top:93%}}@keyframes fadeOut{to{opacity:0}}@keyframes pulse{50%{opacity:.35}}@keyframes rowIn{from{opacity:0;transform:translateY(2cqw)}to{opacity:1;transform:translateY(0)}}
+.yr .phone .veil{position:absolute;inset:0;background:#0007;backdrop-filter:blur(4px);z-index:4;animation:arrive calc(.24s * var(--speed)) both}.yr .phone .veil:hover{opacity:1}.yr .phone .veil:active{transform:none}.yr .phone .drawer{position:absolute;z-index:5;bottom:0;left:0;right:0;border-radius:7cqw 7cqw 0 0;background:var(--panel);border-top:1px solid var(--rule);box-shadow:0 -3cqw 12cqw #0002;display:flex;flex-direction:column;max-height:91%;padding-bottom:5cqw;animation:slideUp var(--time) cubic-bezier(.17,.85,.25,1) both;transition:height var(--time) var(--curve),translate .22s ease-out}.yr .phone .drawer.tall{height:91%}.yr .phone .drawer.out{animation:slideDown calc(.22s * var(--speed)) ease-in both}.yr .phone .veil.out{animation:fadeOut calc(.22s * var(--speed)) ease-in both}.yr .grip{touch-action:none;cursor:grab;height:6.5cqw;flex-shrink:0;display:grid;place-items:center}.yr .grip:before{content:'';width:10cqw;height:1.1cqw;background:var(--muted);opacity:.48;border-radius:99px}.yr .drawer-head{display:grid;align-items:center;grid-template-columns:10cqw 1fr 10cqw;padding:0 4cqw 2cqw;text-align:center;font-weight:600;font-size:4.4cqw}.yr .drawer-head button,.yr .phone button.round{border-radius:50%;width:9cqw;height:9cqw;background:var(--fill);padding:0}.yr .drawer-body,.yr .items{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:none}.yr .drawer-body{padding:3cqw 6cqw;animation:rowIn calc(.3s * var(--speed)) both}.yr .phone button.line,.yr .line{display:flex;align-items:center;text-align:left;justify-content:flex-start;gap:3cqw;min-height:13cqw;width:100%;padding:1.5cqw 0;border-bottom:1px solid var(--rule);font-size:4cqw}.yr .line span{flex:1}.yr .line:last-child{border:0}.yr .line svg:last-child{color:var(--muted);width:4.5cqw}.yr .line:hover,.yr .phone .press:hover{background:var(--fill)}.yr .fieldbox{display:flex;align-items:center;padding:0 3.4cqw;gap:2cqw;min-height:13cqw;background:var(--fill);border:1px solid var(--rule);border-radius:3.6cqw}.yr .fieldbox:focus-within{border-color:var(--muted)}.yr .fieldbox input{width:0;min-width:0;flex:1;color:var(--ink);border:0;padding:0;font:inherit;background:transparent;outline:0;font-size:4cqw}.yr .fieldbox input::placeholder{color:var(--muted)}.yr .fieldbox button{min-height:11cqw;min-width:8cqw}.yr .phone .muted,.yr .phone .desc{color:var(--muted);font-size:3.6cqw;line-height:1.6}.yr .desc{margin:1cqw 0 4cqw}.yr .phone .danger{color:var(--danger)}.yr .phone .problem{display:flex;gap:1.8cqw;align-items:flex-start;font-size:3.6cqw;line-height:1.48;color:var(--danger);margin-top:2.3cqw}.yr .problem svg{width:4cqw;height:5cqw}.yr .phone .cta{width:100%;min-height:12.6cqw;background:var(--ink);color:var(--bg);border-radius:99px;font-weight:550;margin:4cqw 0 2cqw}.yr .phone .cta.delete{background:#b72d38;color:white}.yr .phone button:disabled{opacity:.35;cursor:default}.yr .phone .quiet{width:100%;font-size:3.8cqw;color:var(--muted);min-height:11cqw}.yr .phone .intro{text-align:center;padding:3cqw 1cqw 2cqw}.yr .intro>svg{width:10cqw;height:10cqw;margin:0 auto 3cqw;display:block}.yr .intro h3{font-size:5.1cqw;font-weight:600;margin:0 0 1cqw;overflow-wrap:anywhere}.yr .phone .device{flex-wrap:nowrap;gap:2cqw;animation:rowIn var(--time) both}.yr .phone .press{display:flex;align-items:center;text-align:left;justify-content:flex-start;gap:3.5cqw;flex:1;min-width:0;height:auto;min-height:18cqw;background:none;border-radius:0;width:auto}.yr .press>svg{width:7cqw;height:7cqw}.yr .device span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yr .device small{font-size:3.25cqw}.yr .device .round{background:transparent}.yr .phone .items{flex:1}.yr .items .empty{height:100%;display:grid;place-content:center;text-align:center;gap:3cqw;justify-items:center;color:var(--muted)}.yr .empty svg{height:10cqw;width:10cqw}.yr .items .line{min-height:18cqw}.yr .foot{padding-top:3cqw;align-items:center}.yr .foot img{width:9cqw;opacity:.4;margin-bottom:2cqw}.yr .v3 .foot img{filter:invert(1)}.yr .spin{animation:spin calc(1s * var(--speed)) linear infinite}.yr .dot{display:inline-block;vertical-align:middle;width:1.5cqw;height:1.5cqw;border-radius:50%;background:currentColor;margin-right:1.6cqw;animation:pulse calc(2s * var(--speed)) infinite}.yr .phone .banner{position:absolute;top:5cqw;left:50%;translate:-50% 0;max-width:90%;white-space:nowrap;background:var(--panel);color:var(--ink);box-shadow:0 3px 18px #0003;z-index:8;border:1px solid var(--rule);border-radius:99px;padding:3cqw 4cqw;display:flex;gap:2cqw;align-items:center;font-size:3.6cqw;animation:rowIn .25s both}.yr .banner svg{color:var(--good)}.yr .camera{background:radial-gradient(ellipse at 50% 45%,#3a4051,#0d0f14 68%);color:white}.yr .finder{position:relative;width:65cqw;aspect-ratio:1;margin:auto;display:grid;place-items:center;background:#ffffff06;border:1px solid #ffffff47;border-radius:7cqw}.yr .finder>svg{width:18cqw;height:18cqw;opacity:.42}.yr .finder:after{content:'';position:absolute;height:2px;left:6%;right:6%;border-radius:99px;background:#dbf7ff;box-shadow:0 0 14px 3px #a2caff9e;animation:beam calc(1.25s * var(--speed)) ease-in-out infinite alternate}.yr .camera p{text-align:center;margin-bottom:10cqw;font-size:4cqw}.yr .camera .quiet{color:#dce2ef!important}.yr .device .round svg{width:5cqw}.yr .phone .tiny{font-size:3.3cqw}.yr .mobile-title{display:none}.yr.instant *,.yr.instant *:before,.yr.instant *:after{animation:none!important;transition:none!important}
+@media(prefers-reduced-motion:reduce){.yr *,.yr *:before,.yr *:after{animation:none!important;transition:none!important}}@media(max-width:600px){.yr .controls .mode{display:none}.yr .bar{gap:8px}.yr .controls{gap:5px}.yr .controls button,.yr select{font-size:12px;padding:7px 9px}.yr .pair .caption strong{font-size:13px}.yr .top{gap:10px}.yr .hint{line-height:1.65}.yr .small.pair{grid-template-columns:repeat(2,minmax(0,1fr))}}
+`;
+
+const paperCss=`
+/* Native 对照：滚动区域两侧不留白。整行统一绘制 hover / pressed，内容与分隔线内缩。
+   主操作和尾部菜单分别命中，两个热区相邻且覆盖整行高度，不缩放单个按钮。 */
+.yr .phone .device-list{--inset:7.2cqw;margin-inline:calc(-1 * var(--inset));padding-inline:0;overflow-x:hidden;--hover-fill:rgba(255,255,255,.065);--press-fill:rgba(255,255,255,.13)}
+.yr .v3 .device-list{--hover-fill:rgba(37,32,21,.052);--press-fill:rgba(37,32,21,.105)}
+.yr .phone .device-list .device{position:relative;gap:0;align-items:stretch;min-height:22cqw;padding:0;border:0;border-radius:0;transition:background-color 160ms ease-out}
+.yr .device-list .device::after{content:'';position:absolute;inset:auto var(--inset) 0;height:1px;background:var(--rule);pointer-events:none}
+.yr .phone .device-list .device button{height:auto;min-height:22cqw;background:transparent;border-radius:0;transform:none;opacity:1;-webkit-tap-highlight-color:transparent;transition:none;outline-offset:-3px}
+.yr .phone .device-list .device .press{padding-inline:var(--inset) 2cqw}
+.yr .phone .device-list .device .round{width:calc(10cqw + var(--inset));padding-right:var(--inset);flex-shrink:0}
+.yr .phone .device-list .device .cancel-wait{padding:0 var(--inset) 0 8px;flex-shrink:0}
+.yr .cancel-wait span{display:grid;place-items:center;min-height:34px;padding:0 16px;border-radius:999px;background:var(--ink);color:var(--bg);font-size:14px;font-weight:500}
+.yr .phone .device-list .device button:disabled{opacity:.6}
+@media(hover:hover){.yr .device-list .device:hover{background-color:var(--hover-fill)}}
+.yr .device-list .device[data-state=hover]{background-color:var(--hover-fill)}
+.yr .phone .device-list .device:active,.yr .phone .device-list .device:has(button:active),.yr .phone .device-list .device[data-state=pressed]{background-color:var(--press-fill);transition-duration:45ms}
+.yr .phone .loginbox{padding:0 1.6cqw 0 4cqw;min-height:14cqw;gap:2.7cqw;border-radius:4cqw}
+.yr .loginbox>svg{color:var(--muted);width:5cqw}
+.yr .loginbox input{min-height:12cqw}
+.yr .phone .loginbox button{border-radius:50%;background:var(--ink);color:var(--bg);width:10.4cqw;height:10.4cqw;min-height:0;animation:rise calc(180ms * var(--speed)) ease-out both}
+.yr .concise .drawer-body{padding:2cqw 6cqw 1.5cqw}
+.yr .phone .concise .cta{border-radius:4cqw;margin:3cqw 0 1cqw;min-height:14cqw}
+.yr .concise .grip{height:8cqw}
+.yr .v3 .art{--px:0;--py:0;animation:none;isolation:isolate;user-select:none}
+.yr .v3 .art .field{background:none;overflow:hidden;mask-image:radial-gradient(ellipse 59% 49% at center,black 48%,transparent 100%)}
+.yr .v3 .stamp{isolation:isolate;background:linear-gradient(145deg,#f3f1ec,#e3e0d8);box-shadow:1cqw 1.7cqw 3.3cqw #766e5f32,-1cqw -1.5cqw 3cqw #ffffff9c,inset .16cqw .2cqw .28cqw #fff}
+.yr .v3 .seal{position:absolute;inset:0;border-radius:50%;clip-path:circle(50% at center);overflow:hidden;display:grid;place-items:center}
+.yr .v3 .brass{left:76%;top:32.5%;translate:-50% -50%;width:3.1cqw;height:3.1cqw;background:linear-gradient(140deg,#e4c390,#b28248 60%,#966837);box-shadow:inset .1cqw .16cqw .19cqw #fff7,.15cqw .32cqw .5cqw #57381440}
+.yr .v3 .paper-grain{position:absolute;top:50%;left:50%;width:138cqw;height:138cqw;translate:-50% -50%;pointer-events:none;--groove:#a59c8c66;--lip:#ffffffd4}
+.yr .dark.v3 .paper-grain{--groove:#050507ae;--lip:#ffffff28}
+.yr .v3 .paper-grain g{transform-box:view-box;transform-origin:center;animation:grainFlow calc(12s * var(--speed)) cubic-bezier(.42,0,.58,1) infinite;animation-delay:calc(var(--phase) * var(--speed))}
+@keyframes grainFlow{
+  0%,100%{transform:translate(-1.5px,.75px) rotate(-16deg)}
+  36%{transform:translate(1.5px,1.2px) rotate(10deg)}
+  59%{transform:translate(1px,-1.7px) rotate(18deg)}
+  82%{transform:translate(-1.2px,-1px) rotate(-5deg)}
+}
+`;
+// The two strokes of a groove move together. Its shadow and lip stay at a fixed contrast.
+const grooves=Array.from({length:8},(_,i)=>{
+  const points=Array.from({length:128},(_,j)=>{
+    const a=j*Math.PI/64;
+    const depth=.36+i*.09;
+    const r=33+4.05*i+depth*(3.6*Math.sin(3*a+.16*i)+1.7*Math.sin(2*a-.19*i)+.65*Math.cos(5*a+.07*i));
+    return `${(69+r*Math.cos(a)).toFixed(2)} ${(69+r*Math.sin(a)).toFixed(2)}`;
+  });
+  return 'M'+points.join('L')+'Z';
+});
+const folds=Array.from({length:10},(_,i)=>{
+  const a=i*1.72;
+  return `M ${-10-a} 105 C ${44-a*.5} 76 ${8-a} ${33-a} ${86+a} ${-5-a} M ${26-a} ${134+a} C ${107+a*.75} ${88+a} ${64+a} ${61+a} ${139+a} ${23-a}`;
+});
+function PaperGrain(){
+  return <svg className="paper-grain" viewBox="0 0 138 138" fill="none" strokeWidth=".24" strokeLinejoin="round">
+    {grooves.map((path,i)=><g key={i} style={{'--phase':`${-1.05-i*.41}s`} as any}>
+      <path d={path} stroke="var(--groove)"/>
+      <path d={path} transform="translate(.14 .26)" stroke="var(--lip)"/>
+    </g>)}
+  </svg>;
+}
 function Art({id}:{id:number}){
   return <div aria-hidden="true" className="art">
     <div className="field">
@@ -47,57 +252,169 @@ function Art({id}:{id:number}){
         {['one','two','three'].map(key=><div key={key} className={'orbit '+key}><b/></div>)}
       </>}
       {id===2 && <><div className="ribbon"/><div className="ribbon second"/></>}
-      {id===3 && Array.from({length:10},(_,i)=><i className="relief" key={i} style={{width:(61+i*6)+'cqw',opacity:(10-i)*.074}}/>)}
+      {id===3 && <><PaperGrain/><svg className="engraving" viewBox="0 0 120 120" fill="none" strokeWidth=".25">
+        {folds.map((line,i)=><g key={i} style={{'--phase':`${-i*.29}s`} as any} opacity={1-i*.056}>
+          <path d={line} stroke="#988b77" strokeOpacity=".44"/>
+          <path d={line} transform="translate(.22 .22)" stroke="#fffefb"/>
+        </g>)}
+      </svg></>}
     </div>
     {id===1 && <div className="ring"/>}
     {id===2 && <div className="prism"/>}
-    {id===3 ? <div className="stamp"><div className="carve"><div className="portrait"/></div><i className="brass"/></div> : <div className="portrait"/>}
+    {id===3 ? <div className="stamp"><div className="seal"><div className="carve"><div className="portrait"/></div><i className="brass"/></div></div> : <div className="portrait"/>}
   </div>
 }
-const Phone = component(({id}:{id:number})=>{
+const InputBox=component(({placeholder,action,secret=false}:{placeholder:string,action:()=>void,secret?:boolean})=><>
+  <div className="fieldbox">
+    <input aria-label={placeholder} value={draft.value} placeholder={placeholder} autoComplete="off" spellCheck={false} maxLength={sheet.value==='rename'?30:180} type={secret&&!visible.value?'password':'text'}
+      onChange={e=>{draft.value=e.currentTarget.value;error.value=''}} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)action()}}/>
+    {secret&&<button aria-label="切换密码显示" onClick={()=>visible.value=!visible.value}>{visible.value?<EyeOff/>:<Eye/>}</button>}
+  </div>
+  {error.value&&<div role="alert" className="problem"><CircleAlert/>{error.value}</div>}
+</>);
+const LoginField=component(()=><>
+  <form className="fieldbox loginbox" onSubmit={e=>{e.preventDefault();submitLink()}}>
+    <Link2/>
+    <input type="text" inputMode="url" enterKeyHint="go" placeholder="粘贴登录链接" aria-label="登录链接" aria-invalid={!!error.value} autoComplete="off" autoCapitalize="none" spellCheck={false}
+      value={draft.value} onChange={e=>{draft.value=e.currentTarget.value;error.value=''}}/>
+    {draft.value.trim()&&<button type="submit" aria-label="登录" title="登录"><ArrowRight/></button>}
+  </form>
+  {error.value&&<div role="alert" className="problem"><CircleAlert/>{error.value}</div>}
+</>);
+const PanelContent=component(()=>{
+  const d=current.value;
+  switch(sheet.value){
+    case 'options':return <>
+      <LoginField/>
+      <button className="cta" onClick={()=>go('devices')}>查看设备列表</button>
+    </>;
+    case 'link':return <>
+      <p className="desc">在电脑端打开「添加设备」，复制登录链接。</p>
+      <LoginField/>
+      <button className="quiet" onClick={scan}><Scan/>扫码登录</button>
+    </>;
+    case 'device':return d?<>
+      <div className="intro">{d.id===1?<Laptop/>:<Monitor/>}<h3>{d.name}</h3><p className="muted">{statusNames[d.status]}</p></div>
+      {d.status!=='pending'&&<button className="line" onClick={()=>open('rename','device')}><Pencil/><span>重命名</span><ChevronRight/></button>}
+      <button className="line danger" onClick={()=>open('remove','device')}><Trash2/><span>从本机移除</span></button>
+    </>:null;
+    case 'rename':return <><InputBox placeholder="设备名称" action={saveName}/><button className="cta" onClick={saveName}>保存</button></>;
+    case 'remove':return <><div className="intro"><Trash2/><h3>移除「{d?.name}」？</h3><p className="muted">{d?.status==='pending'?'本机将停止等待。电脑端的申请仍然保留。':'只移除本机记录，电脑上的项目不受影响。'}</p></div><button className="cta delete" onClick={remove}>从本机移除</button><button className="quiet" onClick={backSheet}>取消</button></>;
+    case 'password':return <><div className="intro"><Lock/><h3>{d?.name}</h3></div><InputBox placeholder="设备密码" action={unlock} secret/><button className="cta" onClick={unlock} disabled={!draft.value}>解锁并连接</button></>;
+    case 'issue':{
+      const [name,detail,button]=issues[issue.value];
+      return <><div className="intro danger">{issue.value==='permission'?<Camera/>:['offline','network'].includes(issue.value)?<WifiOff/>:issue.value==='expired'?<Clock/>:<CircleAlert/>}<h3 style={{color:'var(--ink)'}}>{name}</h3><p className="muted">{detail}</p></div>
+        <button className="cta" onClick={retry}><RefreshCw/>{button}</button>
+        {issue.value==='offline'?<button className="quiet" onClick={close}>返回设备列表</button>:<button className="quiet" onClick={()=>open('link','issue')}>使用登录链接</button>}
+      </>;
+    }
+    case 'folder':return <><div className="intro"><Folder/><h3>{folder.value}</h3><p className="muted">{project.value}</p></div><button className="cta" onClick={close}>完成</button></>;
+    default:return null;
+  }
+});
+const titles={options:'更多选项',link:'登录链接',device:'设备管理',rename:'重命名',remove:'',password:'验证身份',issue:'',folder:'项目详情','':''};
+let drag:null|{pointer:number,y:number,start:number,el:HTMLElement}=null;
+function dragStart(e:any){
+  if(closing.value)return;
+  e.currentTarget.setPointerCapture(e.pointerId);
+  drag={pointer:e.pointerId,y:e.clientY,start:Date.now(),el:e.currentTarget.parentElement};
+}
+function dragMove(e:any){
+  if(!drag||e.pointerId!==drag.pointer)return;
+  const delta=e.clientY-drag.y;
+  drag.el.style.transition='none';drag.el.style.translate=`0 ${Math.max(-24,delta<0?delta*.22:delta)}px`;
+}
+function dragEnd(e:any){
+  if(!drag||drag.pointer!==e.pointerId)return;
+  const {el,y,start}=drag;drag=null;const delta=e.clientY-y;
+  el.style.transition='';el.style.translate='';
+  if(e.type==='pointercancel')return;
+  if(delta>Math.min(90,el.offsetHeight*.24)||(delta>24&&delta/Math.max(1,Date.now()-start)>.55)){if(expanded.value)expanded.value=false;else close();}
+  else if(delta<-28&&sheet.value!=='options')expanded.value=true;
+}
+const Drawer=component(()=> <>
+  <button className={'veil'+(closing.value?' out':'')} aria-label="关闭浮层" onClick={close}/>
+  <div role="dialog" aria-label={titles[sheet.value]||'提示'} className={'drawer'+(closing.value?' out':'')+(sheet.value==='options'?' concise':expanded.value?' tall':'')}>
+    <div className="grip" title={sheet.value==='options'?'下拉收起':'上拉展开，下拉收起'} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd}/>
+    {sheet.value!=='options'&&<div className="drawer-head"><div>{previousSheet&&<button aria-label="上一级" onClick={backSheet}><ChevronLeft/></button>}</div><span>{titles[sheet.value]}</span><button onClick={close} aria-label="关闭"><X/></button></div>}
+    <div className="drawer-body" key={sheet.value}><PanelContent/></div>
+  </div>
+</>);
+const DeviceList=component(()=> <>
+  <div className="nav"><button aria-label="返回" onClick={()=>go('home',true)}><ChevronLeft/></button>设备</div>
+  <div className="items device-list" onPointerDown={()=>{if(scene.value==='hover'||scene.value==='pressed')scene.value='devices'}}>
+    {!devices.value.length&&<div className="empty"><Monitor/>还没有设备<small>扫描电脑上的二维码添加设备</small></div>}
+    {devices.value.map(d=>{
+      const problem=['expired','revoked','denied','offline'].includes(d.status);
+      return <div className="device" key={d.id} data-state={d.id===1&&!sheet.value?scene.value:undefined}>
+        <button className="press" disabled={d.status==='connecting'} aria-label={(problem?'查看原因':d.status==='pending'?'查看申请':'连接')+' · '+d.name} onClick={()=>pick(d)}>
+          {d.status==='connecting'?<LoaderCircle className="spin"/>:d.id===1?<Laptop/>:<Monitor/>}
+          <span>{d.name}<small className={problem?'danger':''} style={{color:d.status==='approved'?'var(--good)':undefined}}>{d.status==='pending'&&<i className="dot"/>}{statusNames[d.status]}</small></span>
+        </button>
+        {d.status==='pending'?<button className="cancel-wait" onClick={()=>{devices.value=devices.value.filter(item=>item.id!==d.id||item.status!=='pending')}}><span>取消</span></button>:
+          <button className="round" aria-label={'管理 · '+d.name} onClick={()=>{selected.value=d.id;open('device')}}><MoreHorizontal/></button>}
+      </div>
+    })}
+  </div>
+  <div className="foot"><img src={mark} alt=""/><button onClick={scan}><Scan/>扫码登录</button><button className="muted" onClick={()=>open('link')}>粘贴登录链接</button></div>
+</>);
+const Screen=component(({id}:{id:number})=>{
+  const p=page.value;
+  return <div key={p+'-'+replay.value} className={'screen '+p+(reverse.value?' reverse':'')+(sheet.value&&!closing.value?' under':'')} inert={sheet.value?'':undefined}>
+    {p==='home'&&<>
+      <img src={word} alt="Yuri" className="word"/><Art id={id}/>
+      <div className="copy"><h2>欢迎</h2><p>连接电脑，从这里继续。</p></div>
+      <button className="scan" onClick={scan}><Scan/>扫码登录</button>
+      <button className="more" onClick={()=>open('options')}>更多选项</button>
+    </>}
+    {p==='devices'&&<DeviceList/>}
+    {p==='camera'&&<>
+      <div className="nav"><button aria-label="关闭扫码" onClick={()=>go(returnPage,true)}><X/></button>扫码登录</div>
+      <div className="finder"><Camera/></div><p>对准电脑上的登录二维码</p>
+      <button className="quiet" onClick={()=>{go(returnPage,true);open('link')}}>使用登录链接</button>
+    </>}
+    {p==='project'&&<>
+      <div className="nav"><button aria-label="返回设备" onClick={()=>go('devices',true)}><ChevronLeft/></button>项目</div>
+      <div className="line"><Monitor/><span>{project.value}</span><small style={{color:'var(--good)'}}>已连接</small></div>
+      <div className="items">{['Yuri','Tandem','Folio'].map(name=><button key={name} className="line" onClick={()=>{folder.value=name;open('folder')}}><Folder/><span>{name}</span><ChevronRight/></button>)}</div>
+      <button className="quiet" onClick={()=>go('devices',true)}>切换设备</button>
+    </>}
+  </div>
+});
+const Phone = component(({id,mode}:{id:number,mode:Tone})=>{
   const d=designs[id];
-  const devices=page.value==='devices';
-  const home=page.value==='home'||page.value==='options';
+  const label=mode==='light'?'亮色':'暗色';
+  const note=(mode==='light'?['黑白点阵','雾蓝星轨','透光玻璃','暖白压纹']:['黑白点阵','深空星轨','极光玻璃','石墨压纹'])[id];
+
   return <article>
-    <div className="caption"><div><strong>{d.name}</strong><span>{d.note}</span></div>
-      <button aria-label={layout.value==='single'?'并排浏览':'放大'+d.name} onClick={()=>{if(layout.value==='single')layout.value='all';else{focus.value=id;layout.value='single'}}}>{layout.value==='single'?<Columns3 size={15}/>:<Maximize2 size={14}/>}</button>
+    <div className="caption"><div><strong>{d.name}</strong><span className="tone-label">{label}</span><span>{note}</span></div>
+      <button aria-label={layout.value==='single'?'明暗对照':'放大'+d.name+label} onClick={()=>{if(layout.value==='single')layout.value='split';else{focus.value=id;tone.value=mode;layout.value='single'}}}>{layout.value==='single'?<Columns3 size={15}/>:<Maximize2 size={14}/>}</button>
     </div>
-    <div className="frame"><section className={'phone v'+id} aria-label={d.name}>
-      {home ? <>
-        <img src={word} alt="Yuri" className="word"/>
-        <Art id={id}/>
-        <div className="copy"><h2>欢迎</h2><p>连接电脑，从这里继续。</p></div>
-        <button className="scan" onClick={scan}><Scan/>扫码登录</button>
-        <button className="more" onClick={()=>page.value='options'}>更多选项</button>
-        {page.value==='options' && <><button className="shade" aria-label="收起" onClick={()=>page.value='home'}/><div className="sheet">
-          <button onClick={()=>page.value='devices'}><Monitor/>设备</button>
-          <button onClick={scan}><Link2/>粘贴登录链接</button>
-          <button onClick={()=>page.value='home'}>取消</button>
-        </div></>}
-      </> : <>
-        <div className="nav"><button aria-label="返回" onClick={()=>page.value=devices?'home':'devices'}><ChevronLeft/></button>{devices?'设备':project.value}</div>
-        {devices ? <>
-          {pending.value && <div className="device"><Monitor/><span>Studio<small>等待批准中</small></span><button className="cancel-wait" onClick={()=>pending.value=false}><span>取消</span></button></div>}
-          {['MacBook Pro','Mac mini'].map((name,i)=><button className="device" key={name} onClick={()=>enter(name)}>{i?<Monitor/>:<Laptop/>}<span>{name}<small>{i?'已保存':'上次连接的设备'}</small></span><MoreHorizontal/></button>)}
-          <div className="foot"><button onClick={scan}><Scan/>扫码登录</button><button onClick={scan}>粘贴登录链接</button></div>
-        </> : <><div className="device"><Check/><span>已连接<small>{project.value}</small></span></div><div className="foot"><button onClick={reset}>回到欢迎页</button></div></>}
-      </>}
+    <div className="frame"><section className={'phone v'+id+' '+mode} aria-label={d.name+label}>
+      <Screen id={id}/>
+      {sheet.value&&<Drawer key={replay.value}/>}
+      {toast.value&&<div className="banner" role="status"><Check/>{toast.value}</div>}
     </section></div>
   </article>
 });
-const App = component(()=> <main className="yr bg-background text-foreground"><style>{css}</style><div className="wrap">
+const App = component(()=> <main style={{'--speed':speed.value} as any} className={'yr bg-background text-foreground'+(speed.value===0?' instant':'')} onKeyDown={e=>{if(e.key==='Escape'){if(sheet.value)close();else if(page.value!=='home')go(page.value==='project'?'devices':page.value==='camera'?returnPage:'home',true)}}}><style>{css+motionCss+paperCss+tonesCss}</style><div className="wrap">
   <div className="top"><div className="brand"><img src={word} alt="Yuri"/><h1>欢迎页设计</h1></div>
-    <div className="group">{(['all','pair','single'] as const).map((key,i)=><button key={key} aria-pressed={layout.value===key} onClick={()=>{if(focus.value===0)focus.value=1;layout.value=key}}>{['三版并排','对照原版','单独看'][i]}</button>)}</div>
+    <div className="group" role="group" aria-label="外观">{(['light','dark','split'] as const).map((key,i)=><button key={key} aria-pressed={layout.value==='split'?key==='split':tone.value===key} onClick={()=>{if(key==='split'){layout.value='split';return;}tone.value=key;if(layout.value==='split')layout.value='single'}}>{['亮色','暗色','明暗对照'][i]}</button>)}</div>
+    <div className="group">{(['all','pair','single'] as const).map((key,i)=><button key={key} aria-pressed={layout.value===key} onClick={()=>{if(focus.value===0&&key!=='single')focus.value=1;layout.value=key}}>{['三版并排','对照原版','单独看'][i]}</button>)}</div>
   </div>
   <div className="tools"><div className="group">{designs.map((d,i)=><button key={i} aria-pressed={layout.value!=='all'&&focus.value===i} onClick={()=>select(i)}><i className="swatch" style={{background:d.color}}/>{d.name}</button>)}</div>
     <div className="row">{layout.value!=='all' && <><button className="utility" aria-label="上一个" onClick={()=>move(-1)}><ChevronLeft size={16}/></button><button className="utility" aria-label="下一个" onClick={()=>move(1)}><ChevronRight size={16}/></button></>}
       <div className="group">{['390 × 844','320 × 568'].map((name,i)=><button key={i} aria-pressed={compact.value===!!i} onClick={()=>compact.value=!!i}>{name}</button>)}</div>
     </div>
   </div>
-  <div className={'gallery '+layout.value+(compact.value?' small':'')}>{shown.value.map(id=><Phone id={id} key={id}/>)}</div>
-  <div className="sim">{page.value==='home' ? <span>点「扫码登录」预览设备列表，所有方案同步切换。</span> : <>
-    {page.value==='devices' && pending.value && <button className="ok" onClick={()=>{pending.value=false;enter('Studio')}}><Check size={16}/>模拟电脑批准</button>}
-    <button onClick={reset}><RotateCcw size={14}/>重置预览</button>
-  </>}</div>
+  <div className="bar">
+    <div className="controls"><span className="mode">预览场景</span><select aria-label="预览场景" value={scene.value} onChange={e=>preview(e.currentTarget.value)}>{scenes.map(([name,...items])=><optgroup key={name} label={name}>{items.map(([key,label])=><option key={key} value={key}>{label}</option>)}</optgroup>)}</select>
+      <button onClick={()=>preview(scene.value)}><RotateCcw size={14}/>重播</button><button onClick={reset}>回到首页</button>
+    </div>
+    {pending.value&&<div className="controls"><span className="mode">模拟电脑端</span><button className="yes" onClick={approve}><Check size={15}/>允许</button><button className="no" onClick={deny}>拒绝</button></div>}
+    <div className="group">{[[1,'正常'],[2,'慢放'],[0,'无动效']].map(([n,label])=><button key={n} aria-pressed={speed.value===n} onClick={()=>{speed.value=Number(n)}}>{label}</button>)}</div>
+  </div>
+  <div className={'gallery '+(layout.value==='split'?'pair':layout.value)+(compact.value?' small':'')}>{shown.value.map(({id,mode},index)=><Phone id={id} mode={mode} key={id+'-'+index}/>)}</div>
+  <div className="hint">{sheet.value==='password'?'示例密码 1234。请勿输入真实密码。':sheet.value==='link'||sheet.value==='options'?<><button className="utility" onClick={()=>{draft.value=demoLink;error.value=''}}>填入示例链接</button>点击框内箭头或按回车登录，请勿使用真实凭据。</>:sheet.value?'拖动浮层顶部横条可展开或收起，也可以点击背景关闭。':page.value==='devices'?'点设备名称连接，点「…」重命名或从本机移除。':'交互原型 · 扫码、设备、登录和审批均使用模拟数据，不访问相机或真实账号。'}</div>
 </div></main>);
 export default App;

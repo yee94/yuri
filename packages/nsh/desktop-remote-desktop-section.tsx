@@ -4,10 +4,10 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createStore } from './kit';
 import { DesktopSpinner } from './desktop-motion';
-import { SettingsSwitch } from './settings-controls';
+import { SettingsActionRow, SettingsSwitch, type SettingsOperation } from './settings-controls';
+import { fetchFleetSnapshot, SELF_HOST_ID } from './desktop-host-profile-core';
+import { DesktopHostProfileModal, type DesktopHostProfileTarget } from './desktop-host-profile-modal';
 import { useDesktopWindowActions } from './desktop-state';
-import { openSwarmRemoteDesktopWindow } from './desktop-remote-desktop-window';
-import { listSwarmDesktopTargets, type SwarmDesktopTarget } from './swarm-desktop';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -61,7 +61,30 @@ async function callRemoteDesktopRequestPermission(
   return (await host.call('desktop.remoteDesktop.requestPermission', { permission })) as DesktopRemoteDesktopStatus;
 }
 
-export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
+export function LocalDeviceSettings(props: { active: () => boolean; operation: SettingsOperation }) {
+  const { desktopShowToast } = useDesktopWindowActions();
+  const [state, set] = createStore({ profile: null as DesktopHostProfileTarget | null, loading: false });
+  async function openProfile() {
+    const op = props.operation;
+    if (!op?.current() || state.loading()) return;
+    set('loading', true);
+    try {
+      const { self } = await fetchFleetSnapshot(op.request);
+      if (op.current()) set('profile', { hostId: SELF_HOST_ID, label: self.name, node: self, source: 'local' });
+    } catch {
+      if (op.current()) desktopShowToast(t('settings.swarm.toast.loadFailed'), 'error');
+    } finally {
+      set('loading', false);
+    }
+  }
+  return <View>
+    <SettingsActionRow separated label={t('settings.remoteInstances.agentProfile.title')} disabled={state.loading()} onPress={() => { void openProfile(); }} />
+    <DesktopHostProfileModal target={state.profile} onClose={() => set('profile', null)} onSaved={() => set('profile', null)} />
+    <DesktopRemoteDesktopSection active={props.active} />
+  </View>;
+}
+
+function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
   const { desktopShowToast } = useDesktopWindowActions();
   if (platform.os !== 'macos' && platform.os !== 'windows') return null;
   const isMac = platform.os === 'macos';
@@ -70,21 +93,15 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
   const p = desktopPalette;
   const [st, setSt] = createStore({
     status: null as DesktopRemoteDesktopStatus | null,
-    swarmTargets: [] as readonly SwarmDesktopTarget[],
     loading: false,
     busy: false,
     error: false,
   });
 
-  async function refreshSwarmTargets() {
-    const res = await listSwarmDesktopTargets({ mode: 'gateway' });
-    setSt('swarmTargets', res.targets);
-  }
-
   async function refreshStatus() {
     setSt('loading', true);
     try {
-      const [next] = await Promise.all([callRemoteDesktopStatus(), refreshSwarmTargets().catch(() => {})]);
+      const next = await callRemoteDesktopStatus();
       setSt({ status: next, error: false });
     } catch {
       setSt('error', true);
@@ -179,7 +196,7 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
   const vddMissing = () => isWindows && current()?.virtualDisplayDriverMissing === true;
 
   return (
-    <If when={supported() || st.swarmTargets().length > 0}>
+    <If when={supported()}>
       <View testID="desktop-remote-desktop-section" style={{ gap: 6 }}>
         <If when={supported()}>
         <View
@@ -566,69 +583,6 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
             </View>
           </If>
         </View>
-        </If>
-
-        <If when={st.swarmTargets().length > 0}>
-          <View
-            testID="desktop-remote-desktop-swarm-devices"
-            style={{
-              borderRadius: 12,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              backgroundColor: desktopGlassInsetFill(),
-              overflow: 'hidden',
-            }}
-          >
-            <Each of={st.swarmTargets()} key={item => item.hostId}>
-              {(target, idx) => (
-                <View
-                  style={{
-                    paddingHorizontal: 14,
-                    paddingVertical: 9,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    ...(idx() > 0
-                      ? { borderTopWidth: 0.5, borderTopColor: desktopGlassDividerColor() }
-                      : {}),
-                  }}
-                >
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
-                    <Icon name="computer" size={14} color={p().mutedForeground} />
-                    <Text
-                      class="truncate"
-                      style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}
-                    >
-                      {target().name}
-                    </Text>
-                    <If when={Boolean(target().platform)}>
-                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                        {target().platform === 'windows' ? 'Windows' : target().platform === 'macos' ? 'macOS' : target().platform}
-                      </Text>
-                    </If>
-                  </View>
-                  <Button
-                    testID={`desktop-remote-desktop-open-swarm-${target().deviceId}`}
-                    accessibilityLabel={t('remoteDesktop.title')}
-                    style={{
-                      ...desktopButtonStyle('secondary', 'sm'),
-                      height: 26,
-                      paddingHorizontal: 10,
-                      borderRadius: 7,
-                    }}
-                    hoverStyle={desktopButtonHoverStyle('secondary')}
-                    activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                    onPress={() => openSwarmRemoteDesktopWindow(target())}
-                  >
-                    <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                      {t('remoteDesktop.title')}
-                    </Text>
-                  </Button>
-                </View>
-              )}
-            </Each>
-          </View>
         </If>
 
         <If when={st.error()}>

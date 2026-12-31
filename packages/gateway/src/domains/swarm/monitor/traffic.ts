@@ -41,6 +41,7 @@ interface InternalTrafficRecord {
   retransmits?: number;
   firstByteMs?: number;
   durationMs?: number;
+  transferMs?: number;
   startedAt: number;
   endedAt?: number;
   service?: string;
@@ -236,6 +237,8 @@ export class TrafficTracker {
       rec.reason = cleanReason;
     }
 
+    // A later SDK close notification may have only a coarse timestamp.
+    rec.transferMs ??= finiteNonNegative(event.transferMs);
     switch (event.kind) {
       case 'ready':
       case 'route_changed':
@@ -346,6 +349,7 @@ export class TrafficTracker {
         ...(rec.extraDetail ?? {}),
       };
       if (rec.service) detailObj.service = rec.service;
+      if (rec.transferMs !== undefined) detailObj.transferMs = rec.transferMs;
       if (rec.previousTransport && rec.previousTransport !== 'unknown') {
         detailObj.previousTransport = rec.previousTransport;
       }

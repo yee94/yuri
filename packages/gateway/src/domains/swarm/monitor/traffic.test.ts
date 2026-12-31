@@ -447,9 +447,14 @@ describe('swarm monitor — TrafficTracker normal close vs real failures (Defect
           expect(catalogOffers.length).toBeGreaterThan(0);
 
           // 1) Normal RPC over real Tandem stream
+          const before = netA.trafficSample!();
           const okRes = await netA.request(catalogOffers, new Request('http://swarm.local/ping'));
           expect(okRes.status).toBe(200);
           expect(await okRes.json()).toEqual({ ok: true, data: 'hello-tandem' });
+          const after = netA.trafficSample!();
+          expect(after.epoch).toBe(before.epoch);
+          expect(after.sent).toBeGreaterThan(before.sent);
+          expect(after.received).toBeGreaterThan(before.received);
 
           // Wait for Tandem SDK observe() loop (20ms poll) to drain real finishClose('closed')
           const okDeadline = Date.now() + 1000;
@@ -486,6 +491,7 @@ describe('swarm monitor — TrafficTracker normal close vs real failures (Defect
           expect(catalogEntries.length).toBeGreaterThan(0);
           expect(catalogEntries.every((e) => e.status === 'completed' && e.reason !== 'closed')).toBe(true);
           expect(catalogEntries.some((e) => (e.bytesSent ?? 0) > 0 && (e.bytesReceived ?? 0) > 0)).toBe(true);
+          expect(catalogEntries.some((e) => Number(e.detail?.transferMs) > 0)).toBe(true);
           expect(trackerA.getServiceHint('catalog', netB.self.deviceId)?.health).toBe('healthy');
 
           expect(providerEntries.length).toBeGreaterThan(0);

@@ -79,8 +79,8 @@ import { createDebouncedCallback, createKeySet, createPullToRefresh, createRunti
 
 export interface ProjectsNavigation {
   active?: boolean; onOpenChat: (target: ChatTarget) => void; onOpenProject: (project: Project) => void; onOpenFiles: (directory: string, project?: Project) => void; onOpenChanges: (directory: string, project?: Project) => void;
-  onAddProject: () => void; onEditProject: (project: Project) => void; onNewSession?: (project?: Project) => void; onScanQr?: () => void; onSwitchInstance?: (id?: string) => void; onRemoteDesktop?: () => void; onOpenSearch?: () => void;
-  leadingActions?: () => JSX.Element; onNewWorktree?: (project: Project) => void; onWorktreeCreated?: (project: Project, directory: string) => void; onOpenArchivedSessions?: () => void; activeProjectId?: string; instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
+  onAddProject: () => void; onEditProject: (project: Project) => void; onNewSession?: (project?: Project) => void; onScanQr?: () => void; onRemoteDesktop?: () => void; onOpenSearch?: () => void;
+  leadingActions?: () => JSX.Element; onNewWorktree?: (project: Project) => void; onWorktreeCreated?: (project: Project, directory: string) => void; onOpenArchivedSessions?: () => void; activeProjectId?: string;
 }
 /** `visible`: on screen or revealable (covered by a pushed route); `active`: the interactive top page. */
 export type ProjectsHomeProps = ProjectsNavigation & Partial<RemoteProjectNavigation> & {
@@ -1748,11 +1748,9 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const addMenu = {
     testID: 'projects-open-menu', get label() { return t('mobile.projects.menu.label'); }, get active() { return viewMenu.active; },
     get options() {
-      const instances = props.instanceOptions ?? [];
       return ([
         { testID: 'projects-option-chat', label: t('mobile.projects.menu.newChat'), icon: 'chat-new', onSelect: openNewSession }, { testID: 'projects-option-project', label: t('mobile.projects.menu.newProject'), icon: 'folder', onSelect: () => props.onAddProject() },
         ...(props.onScanQr ? [{ testID: 'projects-option-scan', label: t('mobile.projects.menu.scanQr'), icon: 'scan-2' as const, onSelect: () => props.onScanQr?.() }] : []),
-        ...(props.onSwitchInstance && instances.length ? instances.map(inst => ({ testID: `projects-option-${inst.id}`, label: inst.label, icon: 'server' as const, accessibilityLabel: t('desktopHostSwitcher.actions.switchToAria', { instance: inst.label }), disabled: inst.disabled || inst.active, selected: inst.active, onSelect: () => { if (props.instanceOptions?.some(o => o.id === inst.id && !o.disabled && !o.active)) props.onSwitchInstance?.(inst.id); } })) : props.onSwitchInstance ? [{ testID: 'projects-option-instance', label: t('mobile.projects.menu.switchInstance'), icon: 'server' as const, onSelect: () => props.onSwitchInstance?.() }] : []),
         ...(props.onRemoteDesktop ? [{ testID: 'projects-option-desktop', label: t('remoteDesktop.title'), icon: 'computer' as const, onSelect: () => props.onRemoteDesktop?.() }] : []),
       ] as const).map(opt => ({ ...opt, symbol: addMenuSymbols[opt.icon] }));
     },

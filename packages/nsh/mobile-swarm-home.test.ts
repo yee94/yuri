@@ -109,15 +109,15 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
       swarmStatus: connectedSwarm,
     });
     expect(phase).toEqual({ phase: 'connected' });
-    expect(resolveMobileHomeShellKeys(null, connectedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
-    expect(isMobileHomeInteractive(null, connectedSwarm)).toBe(true);
+    expect(resolveMobileHomeShellKeys(connectedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
+    expect(isMobileHomeInteractive(connectedSwarm)).toBe(true);
   });
 
   it('isolates different issuers with identical accountId/networkId/deviceId/instanceId and different device/app identities', () => {
     expect(expectedFullKey).not.toBe(expectedOtherIssuerKey);
     expect(mobileSwarmAuthorizedAccountKey(connectedOtherIssuerSameAccount)).toBe(expectedOtherIssuerKey);
-    expect(resolveMobileHomeShellKeys(null, connectedSwarm)).not.toEqual(
-      resolveMobileHomeShellKeys(null, connectedOtherIssuerSameAccount),
+    expect(resolveMobileHomeShellKeys(connectedSwarm)).not.toEqual(
+      resolveMobileHomeShellKeys(connectedOtherIssuerSameAccount),
     );
     const otherDevice: SwarmStatus = {
       ...connectedSwarm,
@@ -127,8 +127,8 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
       ...connectedSwarm,
       self: { ...swarmSelf, appId: 'yuri-beta' },
     };
-    expect(resolveMobileHomeShellKeys(null, otherDevice)).not.toEqual(resolveMobileHomeShellKeys(null, connectedSwarm));
-    expect(resolveMobileHomeShellKeys(null, otherApp)).not.toEqual(resolveMobileHomeShellKeys(null, connectedSwarm));
+    expect(resolveMobileHomeShellKeys(otherDevice)).not.toEqual(resolveMobileHomeShellKeys(connectedSwarm));
+    expect(resolveMobileHomeShellKeys(otherApp)).not.toEqual(resolveMobileHomeShellKeys(connectedSwarm));
   });
 
   it('rejects incomplete offline identity missing issuerId or device/instance identity (never falls back to accountId:networkId)', () => {
@@ -146,7 +146,7 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
     };
     expect(resolveMobileSwarmIdentity(missingIssuer)).toBeNull();
     expect(isMobileSwarmSelected(missingIssuer)).toBe(false);
-    expect(resolveMobileHomeShellKeys(null, missingIssuer)).toEqual([]);
+    expect(resolveMobileHomeShellKeys(missingIssuer)).toEqual([]);
   });
 
   it('existing legacy connection does NOT mix or hijack shell key when Swarm is selected', () => {
@@ -163,7 +163,7 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
     });
     expect(phase).toEqual({ phase: 'connected' });
     // Exclusively mounts Swarm account shell even when a legacy connection exists
-    expect(resolveMobileHomeShellKeys(legacyConn, connectedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
+    expect(resolveMobileHomeShellKeys(connectedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
   });
 
   it('transient disconnect of same authorized Swarm account stays in Swarm mode without falling back to legacy pairing', () => {
@@ -186,10 +186,10 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
         swarmStatus: offlineAuthorizedSwarm,
       }),
     ).toEqual({ phase: 'connected' });
-    expect(resolveMobileHomeShellKeys(null, offlineAuthorizedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
+    expect(resolveMobileHomeShellKeys(offlineAuthorizedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
 
     // Even WITH an existing legacy connection, stays exclusively on Swarm shell key!
-    expect(resolveMobileHomeShellKeys(legacyConn, offlineAuthorizedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
+    expect(resolveMobileHomeShellKeys(offlineAuthorizedSwarm)).toEqual([`swarm:${expectedFullKey}`]);
   });
 
   it('revocation or sign-out exits Swarm mode cleanly and does NOT silently fall back to an old legacy connection', () => {
@@ -207,14 +207,13 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
       everConnectedForHost: true,
       recoveryElapsed: false,
       swarmStatus: revokedSwarm,
-      previousSwarmSelected: true,
     });
     expect(phase).toEqual({ phase: 'welcome', hasSaved: false, latest: null });
-    expect(resolveMobileHomeShellKeys(legacyConn, revokedSwarm, { previousSwarmSelected: true })).toEqual([]);
-    expect(isMobileHomeInteractive(legacyConn, revokedSwarm, { previousSwarmSelected: true })).toBe(false);
+    expect(resolveMobileHomeShellKeys(revokedSwarm)).toEqual([]);
+    expect(isMobileHomeInteractive(revokedSwarm)).toBe(false);
   });
 
-  it('preserves standalone non-Swarm local / SSH connection flow when Swarm is not selected', () => {
+  it('ignores persisted direct and SSH connections when signed out', () => {
     expect(isMobileSwarmSelected(unconfiguredSwarm)).toBe(false);
     expect(
       resolveMobileHomeSurfacePhase({
@@ -228,11 +227,9 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
         recoveryElapsed: false,
         swarmStatus: unconfiguredSwarm,
       }),
-    ).toEqual({ phase: 'connected' });
-    expect(resolveMobileHomeShellKeys(legacyConn, unconfiguredSwarm)).toEqual([
-      JSON.stringify([legacyConn.id, legacyConn.url, legacyConn.authorizationID]),
-    ]);
-    expect(isMobileHomeInteractive(legacyConn, unconfiguredSwarm)).toBe(true);
+    ).toEqual({ phase: 'welcome', hasSaved: false, latest: null });
+    expect(resolveMobileHomeShellKeys(unconfiguredSwarm)).toEqual([]);
+    expect(isMobileHomeInteractive(unconfiguredSwarm)).toBe(false);
   });
 
   it('never fabricates connectivity while Swarm is pending approval or missing identity', () => {
@@ -253,7 +250,7 @@ describe('mobile-swarm-home (clean Swarm-first architecture)', () => {
     };
     expect(isMobileSwarmSelected(pending)).toBe(false);
     expect(isMobileSwarmSelected(forged)).toBe(false);
-    expect(resolveMobileHomeShellKeys(null, pending)).toEqual([]);
-    expect(resolveMobileHomeShellKeys(null, forged)).toEqual([]);
+    expect(resolveMobileHomeShellKeys(pending)).toEqual([]);
+    expect(resolveMobileHomeShellKeys(forged)).toEqual([]);
   });
 });

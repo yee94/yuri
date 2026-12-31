@@ -5,12 +5,17 @@ import { isCameraScanCancelled } from './mobile-init-model';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { assistantQRMatrix } from './assistants-qr';
+import { NetworkRates } from './settings-swarm-traffic';
+import { nativeAccountLane } from './settings-swarm-native';
 import { createSwarmUpdates, DeployNode } from './settings-swarm-nodes';
+import { createLazyComponent } from './lazy-component';
+import { listSwarmDesktopTargets, type SwarmDesktopTarget } from './swarm-desktop';
 import { AGENT_HOST_ACCESS_LEVELS, type AgentHostAccess } from './desktop-host-profile-core';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createInterval } from './kit';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
+import { nav } from './app-navigation';
 import { nativeEditorTextStyle } from './native-editor-style';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
@@ -47,6 +52,7 @@ import {
   classifySwarmLoginError,
   createSwarmSettingsController,
   formatSwarmBytes,
+  transferSpeed,
   formatSwarmLoginLink,
   formatSwarmLoginRemaining,
   isSwarmLoginTicketExpired,
@@ -76,6 +82,40 @@ import { SettingsTarget } from './settings-target';
 import { asRecord } from './settings-protocol';
 
 const isDesktop = () => platform?.desktop === true;
+const LocalDeviceSettings = createLazyComponent<{ active: () => boolean; operation: import('./settings-controls').SettingsOperation }>(
+  () => import('./desktop-remote-desktop-section').then(m => m.LocalDeviceSettings),
+);
+
+function DeviceDesktopActions(props: { deviceId: string; active: boolean; operation: import('./settings-controls').SettingsOperation | null; onOpen?: (target: SwarmDesktopTarget) => void }) {
+  const [state, set] = createStore({ targets: [] as readonly SwarmDesktopTarget[] });
+  effect(() => {
+    const id = props.deviceId;
+    const op = props.operation;
+    set('targets', []);
+    if (!props.active || (isDesktop() && !op?.current())) return;
+    let current = true;
+    cleanup(() => { current = false; });
+    void listSwarmDesktopTargets({
+      mode: isDesktop() ? 'gateway' : 'native',
+      fetchJson: op ? async path => ({ status: 200, body: await op.request(path, 'GET') }) : undefined,
+    }).then(result => {
+      if (current) set('targets', result.targets.filter(target => target.deviceId === id && target.supported && target.enabled));
+    });
+  });
+  return <Each of={state.targets()} key={target => target.hostId}>{target => (
+    <SettingsActionRow separated testID={`swarm-desktop-${target().deviceId}-${target().instanceId}`}
+      label={state.targets().length > 1 ? `${t('remoteDesktop.title')} · ${target().name}` : t('remoteDesktop.title')}
+      onPress={() => {
+        const selected = target();
+        if (!props.active) return;
+        if (isDesktop()) {
+          void import('./desktop-remote-desktop-window').then(m => {
+            if (props.active && state.targets().includes(selected)) m.openSwarmRemoteDesktopWindow(selected);
+          });
+        } else props.onOpen?.(selected);
+      }} />
+  )}</Each>;
+}
 
 const ACCESS_LABEL_KEY: Readonly<Record<AgentHostAccess, I18nKey>> = {
   off: 'settings.swarm.permissions.access.off',
@@ -107,6 +147,18 @@ function serviceLabel(service: string, fallback?: string) {
     return t(SERVICE_LABEL_KEY[service as SwarmAuthorizedService]);
   }
   return fallback || service;
+}
+
+const trafficFilters = ['all', 'direct', 'relay', 'failed'] as const;
+type TrafficFilter = typeof trafficFilters[number];
+const trafficFilterKeys: Record<TrafficFilter, I18nKey> = {
+  all: 'commandPalette.filter.all', direct: 'settings.swarm.transport.direct',
+  relay: 'settings.swarm.transport.relay', failed: 'settings.swarm.traffic.status.failed',
+};
+function transferTime(at?: number): string {
+  if (!at) return '';
+  const date = new Date(at);
+  return [date.getHours(), date.getMinutes(), date.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
 }
 
 const HEALTH_LABEL_KEY: Readonly<Record<SwarmServiceHealth, I18nKey>> = {
@@ -269,13 +321,14 @@ function StatusPill(props: { label: string; tone: 'online' | 'warn' | 'neutral';
   );
 }
 
-function NavEntryRow(props: { testID: string; label: string; separated?: boolean; onPress: () => void }) {
+function NavEntryRow(props: { expanded?: boolean; testID: string; label: string; value?: string; separated?: boolean; onPress: () => void }) {
   const p = () => settingsPalette();
   return (
     <SettingsRow layout="flush" separated={props.separated}>
       <Button
         testID={props.testID}
         accessibilityLabel={props.label}
+        accessibilityState={{ expanded: props.expanded }}
         onPress={props.onPress}
         class="flex-row items-center min-w-0 active:bg-accent"
         style={{ ...settingsRowGeometry(), ...settingsRowColumnsGeometry() }}
@@ -287,7 +340,8 @@ function NavEntryRow(props: { testID: string; label: string; separated?: boolean
         >
           {props.label}
         </Text>
-        <Icon name="arrow-right-s" size={16} color={p().chevron} />
+        <If when={!!props.value}><SettingsValue>{props.value}</SettingsValue></If>
+        <Icon name={props.expanded ? 'arrow-down-s' : 'arrow-right-s'} size={16} color={p().chevron} />
       </Button>
     </SettingsRow>
   );
@@ -342,10 +396,11 @@ function ToggleChip(props: {
 
 /**
  * Unified NSH Account & Devices settings surface (Desktop, iPad wide pane, Mobile):
- * Single primary Account & Devices page with on-demand secondary views (Sync, Shared config, Services).
+ * Network monitoring belongs to the connection. Sync and sharing belong to this device.
  */
 export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { active?: boolean }) {
   const pageActive = () => props.active !== false && lifecycle() === 'active';
+  const mobile = !isDesktop() ? nativeAccountLane(pageActive) : undefined;
   const [ui, setUi] = createStore({
     tab: (swarmTabForTarget(props.target) ?? 'account') as SwarmTab,
     scanning: false,
@@ -356,6 +411,9 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     loginNow: Date.now(),
     expandedDeviceId: null as string | null,
     expandedCallId: null as string | null,
+    showServices: false,
+    showFileActions: false,
+    filter: 'all' as TrafficFilter,
     configEditorOpen: false,
     configDraft: '',
     configSavedContent: '',
@@ -373,6 +431,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   >({
     active: () => props.active !== false,
     retainVisibleDesktop: true,
+    injected: mobile,
     buildDeps: (current, op, changed): SwarmControllerDeps => ({
       request: op?.request ?? (async () => { throw new Error('settings_operation_stale'); }),
       current,
@@ -404,7 +463,8 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   const reveal = (node: ViewRef) => { void navigation.reveal(node); };
 
   function openSection(next: SwarmTab) {
-    setUi({ tab: next, error: '', notice: '' });
+    scroll?.scrollTo({ y: 0, animated: false });
+    setUi({ tab: next, filter: 'all', expandedCallId: null, showServices: false, error: '', notice: '' });
     if (next !== 'account') {
       void lane.controller.refreshSection(next);
     }
@@ -445,6 +505,13 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   });
 
   const busy = () => st().busyAction !== null;
+  const transfers = computed(() => {
+    const rows = st().traffic?.entries ?? [];
+    const filter = ui.filter();
+    if (filter === 'all') return rows;
+    return rows.filter(row => filter === 'failed' ? row.status === 'failed'
+      : row.transport === filter || (filter === 'direct' && row.transport === 'udp'));
+  });
   const configDirty = () => ui.configDraft() !== ui.configSavedContent();
   const configValid = () => !ui.configDraft().trim() || validateSwarmConfigJsonc(ui.configDraft());
 
@@ -964,7 +1031,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
             >
               <Icon name="refresh" size={isDesktop() ? 14 : 18} />
             </SettingsHeaderIconButton>
-            <If when={ui.tab() === 'config' && ui.configEditorOpen() && st().configPhase === 'ready'}>
+            <If when={ui.tab() === 'config' && ui.showFileActions() && ui.configEditorOpen() && st().configPhase === 'ready'}>
               <SettingsConfirmButton
                 inNavigationBar={!!props.registerHeader}
                 testID="settings-swarm-config-save"
@@ -1046,6 +1113,8 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     <SettingsValue numberOfLines={0}>{st().status?.directoryUrl}</SettingsValue>
                   </SettingsRow>
                 </If>
+                <NavEntryRow testID="settings-swarm-tab-services" separated label={t('settings.swarm.tabs.services')}
+                  onPress={() => openSection('services')} />
               </SettingsGroup>
             </If>
           </SettingsTarget>
@@ -1096,6 +1165,12 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
             <If when={st().statusPhase !== 'unavailable' && signedIn() && !st().recoveryCredentials}>
               <SettingsGroup alignWithRows label={t('settings.swarm.devices.section')} actions={
                 <View class="flex-row items-center gap-2">
+                  <If when={!isDesktop()}>
+                    <SettingsHeaderIconButton testID="settings-swarm-mobile-devices" placement="group" accessibilityLabel={t('mobile.connect.viewDevices')}
+                      onPress={() => nav.push({ kind: 'connect', initialPanel: 'devices' })}>
+                      <Icon name="computer" size={18} color={p().label} />
+                    </SettingsHeaderIconButton>
+                  </If>
                   <If when={updates.visible()}>
                     <SettingsActionButton compact desktopPrimary testID="swarm-update" label={t('settings.swarm.nodes.update')}
                       spinning={updates.updating()} disabled={updates.updating() || updates.checking()} onPress={() => { void updates.update(); }} />
@@ -1203,7 +1278,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                 <Each of={st().status?.devices ?? []} key={d => d.deviceId}>
                   {(device, idx) => {
                     const isSelf = () => device().deviceId === selfDeviceId();
-                    const expanded = () => !isSelf() && ui.expandedDeviceId() === device().deviceId;
+                    const expanded = () => ui.expandedDeviceId() === device().deviceId;
                     const displayName = () => device().name?.trim() || t('settings.swarm.devices.unknown');
                     const updateStatus = () => updates.status(device().deviceId);
                     return (
@@ -1211,11 +1286,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                         <SettingsRow
                           separated={idx() > 0 || !!st().loginTicket}
                           centered
-                          onLabelPress={
-                            isSelf()
-                              ? undefined
-                              : () => setUi('expandedDeviceId', expanded() ? null : device().deviceId)
-                          }
+                          onLabelPress={mobile && isSelf() ? undefined : () => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
                           label={displayName()}
                           labelIcon={swarmDeviceIcon(device().name, device().platform)}
                           labelAccessory={<If when={!!updateStatus()}>
@@ -1238,21 +1309,32 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                                 )}
                                 tone={device().approvalState === 'revoked' ? 'neutral' : device().online ? 'online' : 'neutral'}
                               />
-                              <Button
-                                testID={`settings-swarm-device-expand-${device().deviceId}`}
-                                accessibilityLabel={displayName()}
-                                accessibilityState={{ expanded: expanded() }}
-                                onPress={() => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
-                                class="items-center justify-center"
-                                style={{ width: 24, height: 24, borderRadius: 6 }}
-                              >
-                                <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={15} color={p().chevron} />
-                              </Button>
                             </If>
+                            <If when={!mobile || !isSelf()}><Button
+                              testID={`settings-swarm-device-expand-${device().deviceId}`}
+                              accessibilityLabel={displayName()}
+                              accessibilityState={{ expanded: expanded() }}
+                              onPress={() => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
+                              class="items-center justify-center"
+                              style={{ width: 24, height: 24, borderRadius: 6 }}
+                            >
+                              <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={15} color={p().chevron} />
+                            </Button></If>
                           </View>
                         </SettingsRow>
 
-                        <If when={expanded()}>
+                        <If when={expanded() && isSelf()}>
+                          <NavEntryRow testID="settings-swarm-tab-sync" separated label={t('settings.swarm.traffic.sync')} onPress={() => openSection('sync')} />
+                          <NavEntryRow testID="settings-swarm-tab-config" separated label={t('settings.swarm.traffic.models')} onPress={() => openSection('config')} />
+                          <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
+                            <LocalDeviceSettings active={pageActive} operation={lane.lifetime.operation()!} />
+                          </If>
+                        </If>
+                        <If when={expanded() && !isSelf()}>
+                          <If when={device().online && device().approvalState === 'approved' && device().services.includes('desktop')}>
+                            <DeviceDesktopActions deviceId={device().deviceId} active={pageActive()} operation={lane.lifetime.operation()} onOpen={props.onOpenDesktop} />
+                          </If>
+                          <If when={!mobile}>
                           <SettingsSelectRow
                             testID={`settings-swarm-access-${device().deviceId}`}
                             separated
@@ -1291,6 +1373,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                             </View>
                           </SettingsRow>
 
+                          </If>
                           <SettingsActionRow
                             testID={`settings-swarm-revoke-${device().deviceId}`}
                             separated
@@ -1305,27 +1388,6 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   }}
                 </Each>
               </SettingsGroup>
-              {/* Secondary view entries */}
-              <SettingsGroup>
-                <NavEntryRow
-                  testID="settings-swarm-tab-sync"
-                  label={t('settings.swarm.tabs.sync')}
-                  onPress={() => openSection('sync')}
-                />
-                <NavEntryRow
-                  testID="settings-swarm-tab-config"
-                  separated
-                  label={t('settings.swarm.tabs.config')}
-                  onPress={() => openSection('config')}
-                />
-                <NavEntryRow
-                  testID="settings-swarm-tab-services"
-                  separated
-                  label={t('settings.swarm.tabs.services')}
-                  onPress={() => openSection('services')}
-                />
-              </SettingsGroup>
-
               {/* Subtle sign out at bottom */}
               <SettingsGroup>
                 <SettingsActionRow
@@ -1343,79 +1405,27 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         {/* SECONDARY VIEW: SERVICES & TRAFFIC */}
         <If when={ui.tab() === 'services'}>
           <SettingsTarget id="swarm.services" target={props.target} onReveal={reveal}>
-            <SettingsGroup label={t('settings.swarm.services.section')}>
-              <If when={st().servicesPhase === 'unavailable'}>
-                <SettingsRow label={t('settings.swarm.status.unavailable')} />
-              </If>
-              <If when={st().servicesPhase === 'ready' && st().services.length === 0}>
+            <NetworkRates operation={mobile ?? lane.lifetime.operation()} active={pageActive() && !!st().status?.connected}
+              refreshLog={() => lane.controller.refreshTraffic(true)} />
+            <SettingsGroup label={t('settings.swarm.traffic.recent')}>
+              <If when={!!st().traffic?.entries.length}>
                 <SettingsRow layout="stacked">
-                  <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
-                    {t('settings.swarm.services.empty')}
-                  </Text>
-                </SettingsRow>
-              </If>
-              <Each of={st().services} key={s => `${s.service}:${s.instanceId}`}>
-                {(offer, idx) => (
-                  <SettingsRow
-                    testID={`settings-swarm-offer-${offer().service}-${offer().deviceId}`}
-                    separated={idx() > 0}
-                    label={serviceLabel(offer().service)}
-                    description={[
-                      offer().deviceName || t('settings.swarm.devices.unknown'),
-                      offer().transport === 'unknown' ? undefined : t(TRANSPORT_LABEL_KEY[offer().transport]),
-                      offer().latencyMs !== undefined ? `${Math.round(offer().latencyMs!)} ms` : undefined,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  >
-                    <StatusPill
-                      label={t(HEALTH_LABEL_KEY[offer().health])}
-                      tone={
-                        offer().health === 'healthy'
-                          ? 'online'
-                          : offer().health === 'degraded'
-                            ? 'warn'
-                            : 'neutral'
-                      }
-                    />
-                  </SettingsRow>
-                )}
-              </Each>
-            </SettingsGroup>
-
-            <SettingsGroup label={t('settings.swarm.traffic.section')}>
-              <If when={st().trafficPhase === 'unavailable'}>
-                <SettingsRow label={t('settings.swarm.status.unavailable')} />
-              </If>
-
-              <If when={Boolean(st().traffic?.summary)}>
-                <SettingsRow layout="stacked">
-                  <View class="flex-row flex-wrap items-center" style={{ gap: 14 }}>
-                    <If when={st().traffic?.summary?.activeStreams !== undefined}>
-                      <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, fontVariant: ['tabular-nums'] }}>
-                        {`${t('settings.swarm.traffic.activeStreams')}: ${st().traffic!.summary!.activeStreams}`}
-                      </Text>
-                    </If>
-                    <If when={st().traffic?.summary?.bytesSent !== undefined}>
-                      <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, fontVariant: ['tabular-nums'] }}>
-                        {`${t('settings.swarm.traffic.sent')}: ${formatSwarmBytes(st().traffic!.summary!.bytesSent)}`}
-                      </Text>
-                    </If>
-                    <If when={st().traffic?.summary?.bytesReceived !== undefined}>
-                      <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, fontVariant: ['tabular-nums'] }}>
-                        {`${t('settings.swarm.traffic.received')}: ${formatSwarmBytes(st().traffic!.summary!.bytesReceived)}`}
-                      </Text>
-                    </If>
-                    <If when={st().traffic?.summary?.retransmits !== undefined}>
-                      <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, fontVariant: ['tabular-nums'] }}>
-                        {`${t('settings.swarm.traffic.retransmits')}: ${st().traffic!.summary!.retransmits}`}
-                      </Text>
-                    </If>
+                  <View class="flex-row flex-wrap items-center" style={{ gap: 5 }}>
+                    <Each of={trafficFilters} key={key => key}>{key => (
+                      <Button testID={`swarm-network-filter-${key()}`} accessibilityLabel={t(trafficFilterKeys[key()])}
+                        accessibilityState={{ selected: ui.filter() === key() }}
+                        style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8, backgroundColor: ui.filter() === key() ? p().inset : 'transparent' }}
+                        hoverStyle={{ backgroundColor: p().rowHover }} onPress={() => setUi({ filter: key(), expandedCallId: null })}>
+                        <Text style={{ ...settingsType('helper'), color: ui.filter() === key() ? p().label : p().secondaryLabel }}>{t(trafficFilterKeys[key()])}</Text>
+                      </Button>
+                    )}</Each>
                   </View>
                 </SettingsRow>
               </If>
-
-              <If when={st().trafficPhase === 'ready' && (st().traffic?.entries.length ?? 0) === 0}>
+              <If when={st().trafficPhase === 'unavailable' || st().trafficPhase === 'error'}>
+                <SettingsRow label={t(st().traffic ? 'settings.swarm.traffic.stale' : 'settings.swarm.status.unavailable')} />
+              </If>
+              <If when={st().trafficPhase === 'ready' && !transfers().length}>
                 <SettingsRow separated={Boolean(st().traffic?.summary)} layout="stacked">
                   <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
                     {t('settings.swarm.traffic.empty')}
@@ -1423,23 +1433,24 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                 </SettingsRow>
               </If>
 
-              <Each of={st().traffic?.entries ?? []} key={e => e.callId}>
-                {(entry, idx) => {
+              <Each of={transfers()} key={e => e.callId}>
+                {entry => {
                   const expanded = () => ui.expandedCallId() === entry().callId;
+                  const title = () => serviceLabel(entry().operation.split('.')[0]!, entry().operation);
                   const routeLine = () => {
                     const hop = [entry().sourceDevice, entry().targetDevice].filter(Boolean).join(' → ');
                     const via = t(TRANSPORT_LABEL_KEY[entry().transport]);
-                    return [hop, via].filter(Boolean).join(' · ');
+                    return [transferTime(entry().startedAt), hop, via].filter(Boolean).join(' · ');
                   };
                   return (
                     <View>
                       <SettingsRow
                         layout="flush"
-                        separated={idx() > 0 || Boolean(st().traffic?.summary)}
+                        separated
                       >
                         <Button
                           testID={`settings-swarm-traffic-row-${entry().callId}`}
-                          accessibilityLabel={entry().operation}
+                          accessibilityLabel={title()}
                           accessibilityHint={routeLine()}
                           accessibilityState={{ expanded: expanded() }}
                           onPress={() => setUi('expandedCallId', expanded() ? null : entry().callId)}
@@ -1449,12 +1460,21 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                         >
                           <View class="flex-1 min-w-0" style={{ gap: 2 }}>
                             <Text style={{ ...settingsType('label'), color: p().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                              {entry().operation}
+                              {title()}
                             </Text>
                             <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, numberOfLines: 2 }}>
                               {routeLine()}
                             </Text>
                           </View>
+                          <View style={{ alignItems: 'flex-end', gap: 3 }}>
+                            <Text style={{ ...settingsType('helper'), color: p().label, fontVariant: ['tabular-nums'] }}>
+                              {`↑ ${entry().bytesSent === undefined ? '—' : formatSwarmBytes(entry().bytesSent)}   ↓ ${entry().bytesReceived === undefined ? '—' : formatSwarmBytes(entry().bytesReceived)}`}
+                            </Text>
+                            <Text accessibilityLabel={t('settings.swarm.traffic.average')} style={{ ...settingsType('helper'), color: p().secondaryLabel, fontVariant: ['tabular-nums'] }}>
+                              {transferSpeed(entry())}
+                            </Text>
+                          </View>
+                          <If when={!narrow() || entry().status === 'failed'}>
                           <StatusPill
                             label={t(TRAFFIC_STATUS_LABEL_KEY[entry().status])}
                             tone={
@@ -1465,12 +1485,16 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                                   : 'neutral'
                             }
                           />
+                          </If>
                           <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={15} color={p().chevron} />
                         </Button>
                       </SettingsRow>
                       <If when={expanded()}>
                         <SettingsRow separated layout="stacked" testID={`settings-swarm-traffic-detail-${entry().callId}`}>
                           <View class="flex-row flex-wrap items-center" style={{ gap: 12 }}>
+                            <Text style={{ ...settingsType('helper'), color: p().label }}>
+                              {`${t(TRAFFIC_STATUS_LABEL_KEY[entry().status])} · ${t('settings.swarm.traffic.average')} ${transferSpeed(entry())}`}
+                            </Text>
                             <If when={entry().bytesSent !== undefined}>
                               <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, fontVariant: ['tabular-nums'] }}>
                                 {`${t('settings.swarm.traffic.sent')}: ${formatSwarmBytes(entry().bytesSent)}`}
@@ -1496,13 +1520,11 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                                 {`${t('settings.swarm.traffic.duration')}: ${Math.round(entry().durationMs!)} ms`}
                               </Text>
                             </If>
-                            <Each of={Object.entries(entry().detail ?? {})} key={kv => kv[0]}>
-                              {kv => (
-                                <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
-                                  {`${kv()[0]}: ${String(kv()[1])}`}
-                                </Text>
-                              )}
-                            </Each>
+                            <If when={typeof entry().detail?.httpStatus === 'number'}>
+                              <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
+                                {`HTTP ${entry().detail?.httpStatus}`}
+                              </Text>
+                            </If>
                           </View>
                         </SettingsRow>
                       </If>
@@ -1510,6 +1532,49 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   );
                 }}
               </Each>
+            </SettingsGroup>
+            <SettingsGroup>
+              <NavEntryRow testID="swarm-network-services" label={t('settings.swarm.traffic.health')}
+                expanded={ui.showServices()} onPress={() => setUi('showServices', !ui.showServices())} />
+              <If when={ui.showServices()}>
+              <If when={st().servicesPhase === 'unavailable'}>
+                <SettingsRow label={t('settings.swarm.status.unavailable')} />
+              </If>
+              <If when={st().servicesPhase === 'ready' && st().services.length === 0}>
+                <SettingsRow layout="stacked">
+                  <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
+                    {t('settings.swarm.services.empty')}
+                  </Text>
+                </SettingsRow>
+              </If>
+              <Each of={st().services} key={s => `${s.service}:${s.instanceId}`}>
+                {offer => (
+                  <SettingsRow
+                    testID={`settings-swarm-offer-${offer().service}-${offer().deviceId}`}
+                    separated
+                    label={serviceLabel(offer().service)}
+                    description={[
+                      offer().deviceName || t('settings.swarm.devices.unknown'),
+                      offer().transport === 'unknown' ? undefined : t(TRANSPORT_LABEL_KEY[offer().transport]),
+                      offer().latencyMs !== undefined ? `${Math.round(offer().latencyMs!)} ms` : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  >
+                    <StatusPill
+                      label={t(HEALTH_LABEL_KEY[offer().health])}
+                      tone={
+                        offer().health === 'healthy'
+                          ? 'online'
+                          : offer().health === 'degraded'
+                            ? 'warn'
+                            : 'neutral'
+                      }
+                    />
+                  </SettingsRow>
+                )}
+              </Each>
+              </If>
             </SettingsGroup>
           </SettingsTarget>
         </If>
@@ -1620,7 +1685,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                       const meta = () => {
                         const parts: string[] = [];
                         if (scope().appliedEntries !== undefined && scope().totalEntries !== undefined) {
-                          parts.push(`${scope().appliedEntries}/${scope().totalEntries}`);
+                          if (scope().appliedEntries! < scope().totalEntries!) parts.push(`${scope().appliedEntries}/${scope().totalEntries}`);
                         }
                         if (scope().remainingBytes !== undefined && scope().remainingBytes! > 0) {
                           parts.push(t('settings.swarm.sync.remainingBytes', { size: formatSwarmBytes(scope().remainingBytes) }));
@@ -1853,12 +1918,9 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                 label={t('settings.swarm.config.section')}
                 description={ui.configEditorOpen() && !configValid() ? t('settings.swarm.config.invalidJson') : undefined}
               >
-                <SettingsRow label={st().config!.fileName}>
-                  <StatusPill
-                    label={t(CONFIG_STATE_LABEL_KEY[st().config!.state])}
-                    tone={st().config!.state === 'synced' ? 'online' : 'warn'}
-                  />
-                </SettingsRow>
+                <NavEntryRow testID="swarm-config-file" expanded={ui.showFileActions()}
+                  label={st().config!.fileName} onPress={() => setUi('showFileActions', !ui.showFileActions())}
+                  value={t(CONFIG_STATE_LABEL_KEY[st().config!.state])} />
                 <If when={st().config!.pendingRebuild}>
                   <SettingsRow separated label={t('settings.swarm.config.pendingRebuild')}>
                     <StatusPill label={t('settings.swarm.config.pendingRebuild')} tone="warn" />
@@ -1896,6 +1958,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     </SettingsRow>
                   )}
                 </Each>
+                <If when={ui.showFileActions()}>
                 <SettingsRow separated layout="stacked">
                   <View class="flex-row flex-wrap items-center gap-2">
                     <SettingsActionButton
@@ -1934,6 +1997,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                       onChange={next => setUi('configDraft', next)}
                     />
                   </SettingsRow>
+                </If>
                 </If>
               </SettingsGroup>
             </If>

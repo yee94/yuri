@@ -41,12 +41,7 @@ function ProjectsFixture() {
         <ProjectsHome active={visible()} onOpenChat={target => { opened.set(target.title); targetDirectory.set(target.directory); }}
           onOpenProject={() => {}} onOpenFiles={() => {}} onOpenChanges={() => {}} onAddProject={() => opened.set('Add project requested')} onEditProject={() => {}}
           onOpenArchivedSessions={() => opened.set('Archived sessions opened')}
-          onSwitchInstance={id => switched.set(id ? `Selected instance: ${id}` : '')}
-          instanceOptions={[
-            { id: 'fixture', label: 'Current fixture', active: true, disabled: false },
-            { id: 'unavailable', label: 'Unavailable fixture', active: false, disabled: true },
-            { id: 'remote', label: 'Remote fixture', active: false, disabled: false },
-          ]} />
+          />
       </View>
       <Text>{restoreAudit()}</Text><Text>{settleAudit()}</Text><Text>{switched()}</Text><Text>{opened()}</Text><Text testID="fixture-open-directory">{targetDirectory()}</Text>
     </View>

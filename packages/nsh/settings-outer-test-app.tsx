@@ -8,18 +8,16 @@ import { captureHostOperation } from './state';
 language.set('en');
 function SettingsOuterTestApp() {
   const boot = settingsEngineFixtureBoot();
-  const audit = signal(''), instanceAction = signal('');
+  const audit = signal('');
   const providerAudit = signal(''), preflightArmed = signal(false);
   const nav = createNavStack<SettingsRoute | { page: 'home' }>([{ page: 'home' }]);
   const callbacks = {
     onOpen: (route: SettingsRoute) => nav.push(route),
     onBack: () => nav.pop(),
     onConnect: () => undefined,
-    onEditConnection: (id: string) => instanceAction.set(`edit:${id}`),
   };
   return <If when={boot.mounted()}><View class="flex-1"><View class="gap-2 p-2">
     <Button testID="settings-project-fixture-open" disabled={!boot.active()} onPress={() => callbacks.onOpen({ page: 'projects' })}><Text>Open project settings</Text></Button>
-    <If when={!!instanceAction()}><Text>{instanceAction()}</Text></If>
     <Button testID="settings-provider-fixture-preflight" disabled={!boot.active() || preflightArmed()} onPress={() => {
       const operation = captureHostOperation();
       if (operation.current()) void operation.request('/fixture/providers/preflight', 'PUT', { mode: 'fail-next-settings-read' }).then(() => { if (operation.current()) preflightArmed.set(true); });

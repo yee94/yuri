@@ -26,7 +26,6 @@ use crate::resources::{
     materialize_lease, new_resource_lease, remote_headers_and_prefix, remove_lease_files, resource_leases_root,
     sanitize_file_name, sha256_hex, validate_resource_path,
 };
-use crate::ssh::discover_ssh_config;
 use crate::store::{
     ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
     StagedAttachmentStore, staged_attachments_dir,
@@ -507,21 +506,6 @@ fn store_desktop_image_cache(
             }
         }));
     }
-}
-
-fn close_tunnels(rt: &Handle, tunnels: Vec<RelayTunnel>) {
-    if tunnels.is_empty() {
-        return;
-    }
-    rt.spawn(async move {
-        for t in tunnels {
-            t.close().await;
-        }
-    });
-}
-
-fn reject_legacy_connection_connect(_args: &Value) -> &'static str {
-    "pairing_unsupported"
 }
 
 fn contains_sensitive_login_or_token(raw: &str) -> bool {
@@ -1884,65 +1868,6 @@ pub fn register(
     }
     {
         let st = Arc::clone(&state);
-        host.handle("connection.editor", move |call| {
-            let id = call.data().get("id").and_then(Value::as_str).unwrap_or("");
-            let guard = st.lock().unwrap();
-            match guard.store.editor(id) {
-                Ok(v) => call.resolve(v),
-                Err(e) => call.reject(e),
-            }
-        });
-    }
-    {
-        let st = Arc::clone(&state);
-        handle_async(host, "connection.rename", rt.clone(), move |call| {
-            let st = Arc::clone(&st);
-            async move {
-                let data = call.data().clone();
-                let id = data.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                let label = data.get("label").and_then(Value::as_str).unwrap_or("").to_owned();
-                let res = tokio::task::spawn_blocking(move || {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.store.rename(&id, &label).map(|()| guard.store.snapshot())
-                })
-                .await
-                .map_err(|e| format!("task_join_failed: {e}"))
-                .and_then(|r| r);
-                match res {
-                    Ok(snap) => call.resolve(snap),
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let st = Arc::clone(&state);
-        handle_async(host, "connection.edit", rt.clone(), move |call| {
-            let st = Arc::clone(&st);
-            async move {
-                let data = call.data().clone();
-                let id = data.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                let label = data.get("label").and_then(Value::as_str).map(str::to_owned);
-                let url = data.get("url").and_then(Value::as_str).map(str::to_owned);
-                let res = tokio::task::spawn_blocking(move || {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .store
-                        .edit(&id, label.as_deref(), url.as_deref())
-                        .map(|()| guard.store.snapshot())
-                })
-                .await
-                .map_err(|e| format!("task_join_failed: {e}"))
-                .and_then(|r| r);
-                match res {
-                    Ok(snap) => call.resolve(snap),
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let st = Arc::clone(&state);
         let rt_warmup = rt.clone();
         handle_async(host, "connection.activate", rt.clone(), move |call| {
             let st = Arc::clone(&st);
@@ -1987,122 +1912,6 @@ pub fn register(
             }
         });
     }
-    {
-        let st = Arc::clone(&state);
-        handle_async(host, "connection.select", rt.clone(), move |call| {
-            let st = Arc::clone(&st);
-            async move {
-                let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                let res = tokio::task::spawn_blocking(move || {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    let voice_inv = guard.voice_invalidator.clone();
-                    guard
-                        .store
-                        .select(&id)
-                        .map(|_| (guard.store.snapshot(), voice_inv))
-                })
-                .await
-                .map_err(|e| format!("task_join_failed: {e}"))
-                .and_then(|r| r);
-                match res {
-                    Ok((snap, voice_inv)) => {
-                        if let Some(inv) = voice_inv {
-                            inv.invalidate_all();
-                        }
-                        call.resolve(snap);
-                    }
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        handle_async(host, "connection.disconnect", rt.clone(), move |call| {
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            async move {
-                let id = call
-                    .data()
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let res = tokio::task::spawn_blocking(move || {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    let voice_inv = guard.voice_invalidator.clone();
-                    guard.store.disconnect(id.as_deref()).map(|target| {
-                        let old = match target {
-                            Some(ref hid) => guard.stop_streams_for_host(hid),
-                            None => Vec::new(),
-                        };
-                        (guard.store.snapshot(), old, voice_inv)
-                    })
-                })
-                .await
-                .map_err(|e| format!("task_join_failed: {e}"))
-                .and_then(|r| r);
-                match res {
-                    Ok((snap, old, voice_inv)) => {
-                        if !old.is_empty() {
-                            close_tunnels(&rt_clone, old);
-                        }
-                        if let Some(inv) = voice_inv {
-                            inv.invalidate_all();
-                        }
-                        call.resolve(snap);
-                    }
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        handle_async(host, "connection.remove", rt.clone(), move |call| {
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            async move {
-                let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                let res = tokio::task::spawn_blocking(move || {
-                    let result = {
-                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        match guard.store.remove(&id) {
-                            Ok(_) => {
-                                let old = guard.stop_streams_for_host(&id);
-                                let disk_root = guard.image_cache.disk_config().0;
-                                Ok((guard.store.snapshot(), old, disk_root))
-                            }
-                            Err(e) => Err(e),
-                        }
-                    };
-                    if let Ok((snap, old, disk_root)) = result {
-                        DesktopImageCache::remove_host_on_disk(&disk_root, &id);
-                        Ok((snap, old))
-                    } else {
-                        result.map(|(snap, old, _)| (snap, old))
-                    }
-                })
-                .await
-                .map_err(|e| format!("task_join_failed: {e}"))
-                .and_then(|r| r);
-                match res {
-                    Ok((snap, old)) => {
-                        if !old.is_empty() {
-                            close_tunnels(&rt_clone, old);
-                        }
-                        call.resolve(snap);
-                    }
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    host.handle("connection.connect", |call| {
-        let code = reject_legacy_connection_connect(call.data());
-        call.reject(code);
-    });
 
     // ---- Runtime HTTP requests ----
     {
@@ -4606,20 +4415,6 @@ pub fn register(
         });
     }
 
-    {
-        let rdc = Arc::clone(&rd_client);
-        handle_async(host, "desktop.remoteDesktop.available", rt.clone(), move |call| {
-            let client = Arc::clone(&rdc);
-            async move {
-                let id = call.data().get("hostId").and_then(Value::as_str).unwrap_or("").to_owned();
-                match client.available(&id).await {
-                    Ok(available) => call.resolve(json!(available)),
-                    Err(code) => call.reject(code),
-                }
-            }
-        });
-    }
-
     // ---- Native macOS Remote Desktop host settings & permissions ----
     {
         let rd = Arc::clone(&remote_desktop_host);
@@ -5257,12 +5052,6 @@ pub fn register(
         }
     }
 
-    handle_async(host, "desktop.ssh.discoverConfig", rt.clone(), |call| async move {
-        match tokio::task::spawn_blocking(discover_ssh_config).await {
-            Ok(entries) => call.resolve(json!({ "entries": entries })),
-            Err(e) => call.reject(format!("ssh_discover_join: {e}")),
-        }
-    });
     {
         let srv = Arc::clone(&local_server);
         handle_async(host, "desktop.ssh.deploy", rt.clone(), move |call| {
@@ -5426,30 +5215,6 @@ mod tests {
         assert!(!super::is_session_message_page_path("/api/session/ses_123/message/msg_1"));
         assert!(!super::is_session_message_page_path("/api/session//message"));
         assert!(!super::is_session_message_page_path("/api/session/ses_123"));
-    }
-
-    #[test]
-    fn legacy_connection_connect_is_unconditionally_rejected() {
-        assert_eq!(
-            super::reject_legacy_connection_connect(&json!({
-                "pairingLink": "yuri://connect?v=2&p=eyJ2IjoyfQ"
-            })),
-            "pairing_unsupported"
-        );
-        assert_eq!(
-            super::reject_legacy_connection_connect(&json!({
-                "url": "https://peer.example.invalid",
-                "password": "secret"
-            })),
-            "pairing_unsupported"
-        );
-        assert_eq!(
-            super::reject_legacy_connection_connect(&json!({
-                "url": "https://peer.example.invalid",
-                "token": "tok"
-            })),
-            "pairing_unsupported"
-        );
     }
 
     #[test]

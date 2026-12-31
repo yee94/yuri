@@ -8,7 +8,9 @@ export type NavigationLink = Exclude<DeepLinkIntent, { type: 'login' }>;
 
 export function parseNativeDeepLink(url: string) {
   if (url.length > 16384) return null;
-  return parseDeepLink(url);
+  const intent = parseDeepLink(url);
+  if ((intent?.type === 'view' && intent.target === 'instances') || (intent?.type === 'settings' && intent.section === 'instances')) return null;
+  return intent;
 }
 
 export function nativeLoginLink(url: string): TandemLogin | null {

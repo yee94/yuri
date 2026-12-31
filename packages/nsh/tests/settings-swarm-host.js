@@ -4,7 +4,7 @@ const FIXTURE_RECOVERY_KEY = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829
 
 /** Synthetic Host aligned with real Gateway /api/yuri/swarm/* routes for headless NSH engine regression. */
 export function createHost() {
-  const scope = settingsEngineFixtureScope('swarm-settings-fixture');
+  const scope = settingsEngineFixtureScope('local');
   let mode = 'normal';
   let accountState = 'signed_out';
   let membershipEpoch = 0;
@@ -98,12 +98,16 @@ export function createHost() {
   const issuerId = 'a'.repeat(64);
   const calls = [];
   const updated = new Set();
+  let ticks = 0;
 
   return {
     call(name, input) {
       if (name === 'connection.list') return scope.connection(input);
       if (name === 'settings.fixture.scope') return scope.control(input);
       if (name === 'camera.canScan') return false;
+      if (name === 'desktop.remoteDesktop.status') {
+        return { supported: true, enabled: true, ready: true, screenRecording: 'granted', accessibility: true, lockOnDisconnect: true };
+      }
       if (name === 'settings.fixture.scopeAudit') return scope.audit(input);
       if (name === 'swarm.fixture.mode') {
         mode = input.mode || 'normal';
@@ -117,6 +121,13 @@ export function createHost() {
       scope.admit(input);
       const { path, method = 'GET', body } = input;
       calls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/desktop/offers?refresh=1') {
+        return { status: 200, body: { offers: [
+          { deviceId: 'dev-desk', instanceId: 'inst-desk' },
+          { deviceId: 'dev-desk', instanceId: 'disabled', enabled: false },
+          { deviceId: 'dev-linux', instanceId: 'inst-linux' },
+        ] } };
+      }
       if (path === '/api/yuri/swarm/nodes') {
         return { status: 200, body: { nodes: ['desk','linux','current','offline'].map(id => ({ deviceId: `dev-${id}`, instanceId: `inst-${id}` })) } };
       }
@@ -384,6 +395,10 @@ export function createHost() {
         };
       }
 
+      if (path === '/api/yuri/swarm/traffic?sample=1' && method === 'GET') {
+        ticks++;
+        return { status: 200, body: { epoch: 'fixture', at: ticks * 1000, sent: 4096 + ticks * 2048, received: 8192 + ticks * 5120, active: 1 } };
+      }
       if (path === '/api/yuri/swarm/traffic' && method === 'GET') {
         return {
           status: 200,

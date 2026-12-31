@@ -3,6 +3,8 @@ import { colorScheme } from './appearance-colors';
 import { resolveActiveBrandAsset } from './chrome-decorations-catalog';
 import markBlack from './assets/brand/yuri-b-mark-black.svg';
 import markWhite from './assets/brand/yuri-b-mark-white.svg';
+import reliefLight from './assets/brand/welcome-light.png';
+import reliefDark from './assets/brand/welcome-dark.png';
 import wordmarkBlack from './assets/brand/yuri-wordmark-black.svg';
 import wordmarkWhite from './assets/brand/yuri-wordmark-white.svg';
 
@@ -28,10 +30,11 @@ function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack | stri
 }
 
 /** The approved Yuri B silhouette follows the rendering window's appearance and active full brand replacement. */
-export function YuriMark(props: YuriBrandProps) {
-  const dimension = () => props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
+export function YuriMark(props: YuriBrandProps & { reliefSize?: number }) {
   const isDark = () => props.dark ?? (colorScheme() === 'dark');
-  const src = () => (!props.builtIn ? resolveActiveBrandAsset('mark', isDark()) : undefined) ?? (isDark() ? markWhite : markBlack);
+  const replacement = () => !props.builtIn ? resolveActiveBrandAsset('mark', isDark()) : undefined;
+  const dimension = () => props.reliefSize && !replacement() ? props.reliefSize : props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
+  const src = () => replacement() ?? (props.reliefSize ? (isDark() ? reliefDark : reliefLight) : (isDark() ? markWhite : markBlack));
   return <BrandImage {...props} src={src} width={dimension} height={dimension} />;
 }
 

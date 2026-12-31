@@ -114,7 +114,6 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var lastNetworkSignature: String?
     private var retryWakeups: [UUID: () -> Void] = [:]
     private var generation = 0
-    private var connectionAttempt = 0
     private var tunnels: [String: RelayTunnel] = [:]
     /// Network signature when shared tunnels were parked for background; a different network on return closes them.
     private var parkedNetworkSignature: String??
@@ -192,51 +191,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         pathMonitor.start(queue: pathMonitorQueue)
         app.handle("connection.list") { [weak self] _ async throws -> Any? in
-            self?.warmupSelectedRelay()
             return self?.snapshot
-        }
-        app.handle("connection.editor") { [weak self] input async throws -> Any? in
-            guard let self else { return nil }
-            return try self.store.editor(self.string(input, "id"))
-        }
-        app.handle("connection.rename") { [weak self] input async throws -> Any? in
-            guard let self else { return nil }
-            try self.requireForeground()
-            try self.store.edit(ConnectionEditorInput(input, rename: true))
-            return self.snapshot
-        }
-        app.handle("connection.edit") { [weak self] input async throws -> Any? in
-            guard let self else { return nil }
-            try self.requireForeground()
-            try self.store.edit(ConnectionEditorInput(input))
-            return self.snapshot
-        }
-        app.handle("connection.select") { [weak self] input async throws -> Any? in
-            guard let self else { return nil }
-            try self.requireForeground()
-            let id = try self.string(input, "id")
-            if id != self.store.selected?.id { try await self.retirePushSelection() }
-            try self.store.select(id); self.stop(); self.warmupSelectedRelay(); return self.snapshot
-        }
-        app.handle("connection.disconnect") { [weak self] _ async throws -> Any? in
-            guard let self else { return nil }
-            try self.requireForeground()
-            try await self.retirePushSelection()
-            try self.store.unselect(); self.stop(); return self.snapshot
-        }
-        app.handle("connection.remove") { [weak self] input async throws -> Any? in
-            guard let self else { return nil }
-            try self.requireForeground()
-            let id = try self.string(input, "id")
-            let current = self.store.selected?.id == id
-            if current { try await self.retirePushSelection() }
-            try self.store.remove(id)
-            if current { self.stop() }
-            await self.retryAuthorizationRetirements()
-            return self.snapshot
-        }
-        app.handle("connection.connect") { [weak self] input async throws -> Any? in
-            guard let self else { return nil }; return try await self.connect(input)
         }
         app.handle("connection.trustedHTTPSOrigin") { [weak self] input async throws -> Any? in
             guard let self, let body = input as? [String: Any], Set(body.keys) == ["expectedHost"] else {
@@ -318,7 +273,6 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         } else {
             Task { for tunnel in kept { await tunnel.resume() } }
         }
-        warmupSelectedRelay()
     }
     func stop() {
         hostAuthority.rotate(hostID: store.selected?.id)
@@ -357,7 +311,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let management = passkeySessions; passkeySessions.removeAll(); management.values.forEach { $0.retire() }
         let gui = guiResources; guiResources.removeAll(); gui.values.forEach { $0() }
         retireGuiLanes()
-        generation += 1; connectionAttempt += 1; streams.values.forEach { $0.cancel() }; streams.removeAll(); streamTokens.removeAll()
+        generation += 1; streams.values.forEach { $0.cancel() }; streams.removeAll(); streamTokens.removeAll()
         streamScopes.removeAll()
         chatStreamOwner = nil
         runtimeRequests.values.forEach { $0.cancel() }; runtimeRequests.removeAll()
@@ -435,12 +389,6 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         guard hostAuthority.isForeground, scope == generation, let selected = store.selected,
               selected.id == connection.id, selected.url == connection.url, selected.token == connection.token, selected.relay == connection.relay, selected.authorizationID == connection.authorizationID else { throw CancellationError() }
         if let expected, !hostAuthority.matches(expected, hostID: selected.id) { throw CancellationError() }
-    }
-    private func warmupSelectedRelay() {
-        guard hostIO == nil, hostAuthority.isForeground, let relay = store.selected?.relay else { return }
-        if let transport = try? tunnel(for: relay) {
-            Task { await transport.warmup() }
-        }
     }
     private func takeGuiLane(_ relay: RelayConfiguration, generation lane: Int) throws -> RelayTunnel {
         if let index = idleGuiLanes.lastIndex(where: { $0.scope == relay.scope && $0.generation == lane }) {
@@ -2134,98 +2082,6 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         else if hostPath.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil { localPath = "/" + hostPath.replacingOccurrences(of: "\\", with: "/") }
         else { throw NativeFailure.message("Host 返回了无效的附件绝对路径") }
         return ["uri": URL(fileURLWithPath: localPath).absoluteString, "name": name, "mime": mime, "size": data.count]
-    }
-    private static let deviceDedupeDefaultsKey = "com.yee94.yuri.nsh.deviceDedupeId"
-    private static func mobileDedupeKey() -> String {
-        let defaults = UserDefaults.standard
-        if let existing = defaults.string(forKey: deviceDedupeDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
-            return "mobile:\(existing)"
-        }
-        let generated = UUID().uuidString.lowercased()
-        defaults.set(generated, forKey: deviceDedupeDefaultsKey)
-        return "mobile:\(generated)"
-    }
-    private static var clientAppVersion: String {
-        let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "0.1.0" : trimmed
-    }
-    private func connect(_ input: Any?) async throws -> Any {
-        try requireForeground()
-        let args = input as? [String: Any] ?? [:]
-        let editingID = args["id"] as? String
-        let editingVersion = args["version"] as? String
-        if let editingID {
-            guard let editingVersion, !editingID.isEmpty, !editingVersion.isEmpty else { throw ConnectionEditorFailure.invalid }
-            try store.validateReplacement(id: editingID, version: editingVersion, input: args)
-        } else if args["id"] != nil || args["version"] != nil { throw ConnectionEditorFailure.invalid }
-        let pairing = (args["pairingLink"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !pairing.isEmpty {
-            throw NativeFailure.message("pairing_unsupported")
-        }
-        connectionAttempt += 1
-        let attempt = connectionAttempt
-        let scope = generation
-        func checkCurrent() throws {
-            try Task.checkCancellation()
-            guard hostAuthority.isForeground, attempt == connectionAttempt, scope == generation else { throw CancellationError() }
-        }
-        func send(_ request: URLRequest, connection: SavedConnection, tunnel: RelayTunnel? = nil) async throws -> (Int, Any) {
-            try checkCurrent()
-            let ticket = UUID()
-            let work = Task {
-                try checkCurrent()
-                return try await self.json(request, connection: connection, candidateTunnel: tunnel)
-            }
-            runtimeRequests[ticket] = work
-            defer { runtimeRequests.removeValue(forKey: ticket) }
-            do {
-                let result = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
-                try checkCurrent(); return result
-            } catch { try checkCurrent(); throw error }
-        }
-        var token = args["token"] as? String ?? ""
-        let label = (args["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let url = try Self.origin(try string(input, "url"))
-        if let password = args["password"] as? String, !password.isEmpty {
-            let temporary = SavedConnection(id: "", label: "", url: url, token: "", lastUsedAt: 0)
-            let loginBody: [String: Any] = [
-                "password": password,
-                "issueClientToken": true,
-                "trustDevice": true,
-                "clientKind": "mobile",
-                "clientLabel": "Yuri Native iOS",
-                "devicePlatform": "ios",
-                "dedupeKey": Self.mobileDedupeKey(),
-                "appVersion": Self.clientAppVersion,
-            ]
-            let (status, response) = try await send(makeRequest("/auth/session", connection: temporary, method: "POST", body: loginBody, authentication: true), connection: temporary)
-            try checkCurrent()
-            guard status == 200, let credential = (response as? [String: Any])?["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("unlock_failed") }
-            token = credential
-        }
-        let candidate = SavedConnection(id: "", label: label, url: url, token: token, lastUsedAt: 0, relay: nil)
-        let (status, _) = try await send(makeRequest("/api/config/settings", connection: candidate), connection: candidate)
-        try checkCurrent()
-        if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
-        guard status == 200 else { throw NativeFailure.message("host_unavailable") }
-        let invalidated = editingID == nil || store.selected?.id == editingID
-        if invalidated, store.selected != nil {
-            try await retirePushSelection()
-            try checkCurrent()
-        }
-        // Persist only after validation succeeds; failed writes preserve the selected connection.
-        if let editingID, let editingVersion {
-            let requestedLabel = (args["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            try store.replace(id: editingID, version: editingVersion, url: url, token: token, label: requestedLabel.isEmpty ? label : requestedLabel, relay: nil)
-        } else { try store.save(url: url, token: token, label: label, relay: nil) }
-        if invalidated {
-            stop()
-        }
-        await retryAuthorizationRetirements()
-        var value = snapshot
-        value["runtimeInvalidated"] = invalidated
-        return value
     }
     private func stream(path: String, key: String, admission: HostAdmission) throws {
         let connection = admission.connection, scope = admission.generation, expected = admission.expectedHost

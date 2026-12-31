@@ -3,7 +3,6 @@ import { Button } from 'nsh/base';
 import { appClass, btwRoutes, nav, openChat, pageScope, replaceCollectionDirectory, retentionController, settingsCallbacks, type Route } from './app-navigation';
 import { AssistantContactCard, type createContactCardBranches } from './assistants-contact-card';
 import { NativeBtwContent, NativeBtwPage } from './chat-btw';
-import { NativeConnectionEditor } from './connection-editor';
 import { detailHeaderHeight } from './detail-chat-column';
 import { DetailPaneHeader, DetailPanePage } from './detail-pane-page';
 import { t } from './i18n';
@@ -91,11 +90,6 @@ export function Files(props: { directory: string; path: string; registering?: bo
       }); }}><Text class="text-foreground">{text(item().name)}</Text></Button>
     )}</List>
   </NavPage>;
-}
-
-export function ConnectionEditorPage(props: { route: Extract<Route, { kind: 'connection-editor' }> }) {
-  const current = pageScope(), active = () => nav.routes().at(-1) === props.route;
-  return <NativeConnectionEditor id={props.route.id} active={active()} current={current} onCancel={() => { if (current() && active()) nav.pop(); }} onSaved={snapshot => { if (current() && active()) { app.connections.set(snapshot.connections); nav.pop(); } }} onReauthorize={edit => { if (current() && active()) nav.push({ kind: 'connect', edit }); }} />;
 }
 
 /** Keep the settings page/Scroll mounted; Settings owns retained edits and pending confirmations. */

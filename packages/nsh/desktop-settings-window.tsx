@@ -1,3 +1,4 @@
+import { useHostRuntime } from './desktop-host-pool';
 import { cleanup, computed, effect, platform, Scroll, Text, untracked, View } from 'nsh';
 import { Button, Input, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import { retentionController } from './app-navigation';
@@ -5,7 +6,6 @@ import { AssistantAvatarDirtyProvider } from './assistants-avatar';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { AssistantDetails } from './assistants-details';
 import { showNativeConfirm } from './confirm-dialog';
-import { NativeConnectionEditor } from './connection-editor';
 import { BotEditor } from './features';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -22,26 +22,6 @@ import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import { app, loadConnections, refresh, run } from './state';
-import { DesktopConfigSyncDialog } from './desktop-config-sync';
-import type { ConfigSyncTarget } from './desktop-config-sync-core';
-import {
-  fetchFleetSnapshot,
-  fleetIndexByHostId,
-  fleetNodeForConnection,
-  type FleetHostNode,
-  type FleetSnapshot,
-} from './desktop-host-profile-core';
-import {
-  DesktopHostProfileChips,
-  DesktopHostProfileModal,
-  type DesktopHostProfileTarget,
-} from './desktop-host-profile-modal';
-import { DesktopRemoteDesktopSection } from './desktop-remote-desktop-section';
-import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
-import { DesktopRemoteRoleDiagram } from './desktop-remote-topology';
-import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
-import { useHostRuntime } from './desktop-host-pool';
-import { extractSshErrorCode, formatSshErrorMessage, resolveSshHostId } from './desktop-ssh-core';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -112,7 +92,7 @@ const DESKTOP_SETTINGS_ENTRIES: readonly DesktopSettingsNavEntry[] = (() => {
   for (const entry of SETTINGS_ENTRIES) {
     result.push({
       page: entry.page,
-      title: entry.page === 'instances' ? 'settings.page.remoteInstances.title' : entry.title,
+      title: entry.title,
       group: entry.group,
       icon: entry.icon,
     });
@@ -172,111 +152,38 @@ export function DesktopSettingsWindow() {
   const { desktopState } = useDesktopWindowActions();
   const [shell, setShell] = createStore({
     navWidth: 216,
-    syncTarget: null as ConfigSyncTarget | null,
-    fleetRefreshNonce: 0,
-    profileTarget: null as DesktopHostProfileTarget | null,
   });
-
-  let suppressSettingsClose = false;
-  const dismissSubModal = (fn: () => void) => {
-    suppressSettingsClose = true;
-    fn();
-    queueMicrotask(() => {
-      suppressSettingsClose = false;
-    });
-  };
-
-  effect(() => {
-    if (!desktopState.settingsOpen()) {
-      untracked(() => {
-        if (shell.syncTarget() !== null) setShell('syncTarget', null);
-        if (shell.profileTarget() !== null) setShell('profileTarget', null);
-      });
-    }
-  });
-
   return (
-    <>
-      <DesktopModalOverlay
-        testID="desktop-settings-window"
-        open={() => desktopState.settingsOpen()}
-        onClose={() => {
-          if (
-            suppressSettingsClose ||
-            shell.syncTarget() !== null ||
-            shell.profileTarget() !== null
-          ) {
-            return;
-          }
-          desktopState.settingsOpen.set(false);
-        }}
-        zIndex={80}
-        padding={28}
-      >
-        {() => (
-          <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
-            {() => (
-              <DesktopSettingsWindowBody
-                navWidth={shell.navWidth}
-                setNavWidth={next => setShell('navWidth', next)}
-                onSyncConfig={target => setShell('syncTarget', target)}
-                fleetRefreshNonce={shell.fleetRefreshNonce}
-                onConfigureAgentProfile={target => setShell('profileTarget', target)}
-              />
-            )}
-          </Each>
-        )}
-      </DesktopModalOverlay>
-
-      <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
-        {() => (
-          <>
-            <DesktopConfigSyncDialog
-              target={() => (desktopState.settingsOpen() ? shell.syncTarget() : null)}
-              onClose={() => dismissSubModal(() => setShell('syncTarget', null))}
-            />
-
-            <DesktopHostProfileModal
-              target={() => (desktopState.settingsOpen() ? shell.profileTarget() : null)}
-              onClose={() => dismissSubModal(() => setShell('profileTarget', null))}
-              onSaved={() => setShell('fleetRefreshNonce', shell.fleetRefreshNonce() + 1)}
-              onProbed={() => setShell('fleetRefreshNonce', shell.fleetRefreshNonce() + 1)}
-            />
-          </>
-        )}
-      </Each>
-    </>
+    <DesktopModalOverlay testID="desktop-settings-window" open={() => desktopState.settingsOpen()}
+      onClose={() => desktopState.settingsOpen.set(false)} zIndex={80} padding={28}>
+      {() => (
+        <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
+          {() => <DesktopSettingsWindowBody navWidth={shell.navWidth} setNavWidth={next => setShell('navWidth', next)} />}
+        </Each>
+      )}
+    </DesktopModalOverlay>
   );
 }
 
 function DesktopSettingsWindowBody(props: {
   navWidth: () => number;
   setNavWidth: (next: number) => void;
-  onSyncConfig: (target: ConfigSyncTarget) => void;
-  fleetRefreshNonce: () => number;
-  onConfigureAgentProfile: (target: DesktopHostProfileTarget) => void;
 }) {
   const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const navSelection = () => p().dark ? desktopGlassActiveFill() : desktopColorWithAlpha(p().foreground, 0.10);
   const [ui, setUi] = createStore({
     search: '',
-    editingConnectionId: null as string | null,
     quotaCredentialsTarget: null as QuotaCredentialsTarget | null,
     shortcutsActive: false,
     collectionNav: { blocked: false, back: () => undefined } as SettingsCollectionNavigation,
   });
 
   const activeRoute = () => desktopState.settingsRoute();
-  const instancesScope = computed(() => {
-    const connection = app.connection();
-    return connection ? JSON.stringify([connection.id, connection.url, connection.authorizationID]) : '';
-  });
-
   effect(() => {
     if (!desktopState.settingsOpen()) {
       untracked(() => {
-        setUi({ search: '', editingConnectionId: null, quotaCredentialsTarget: null });
+        setUi({ search: '', quotaCredentialsTarget: null });
       });
     }
   });
@@ -326,9 +233,9 @@ function DesktopSettingsWindowBody(props: {
   const isSubEntity = () => Boolean(activeRoute().entity || activeRoute().create);
   const isFocusedProjectModal = () => activeRoute().page === 'projects' && Boolean(activeRoute().entity);
   const isCustomDesktopPane = () =>
-    ui.shortcutsActive() || activeRoute().page === 'instances' || activeRoute().page === 'assistants';
+    ui.shortcutsActive() || activeRoute().page === 'assistants';
   const isMasterDetailPage = () => !isCustomDesktopPane() && MASTER_DETAIL_PAGES.has(activeRoute().page);
-  const isSubOverlayOpen = () => ui.editingConnectionId() !== null || ui.quotaCredentialsTarget() !== null;
+  const isSubOverlayOpen = () => ui.quotaCredentialsTarget() !== null;
 
   function clearMasterDetailSelection() {
     const r = activeRoute();
@@ -398,11 +305,7 @@ function DesktopSettingsWindowBody(props: {
                   onOpen={next => desktopState.settingsRoute.set(next)}
                   onBack={() => desktopState.settingsOpen.set(false)}
                   onCollectionNavigation={next => setUi('collectionNav', next)}
-                  onConnect={() => {
-                    desktopState.settingsOpen.set(false);
-                    desktopState.addConnectionDialogOpen.set(true);
-                  }}
-                  onEditConnection={id => setUi('editingConnectionId', id)}
+                  onConnect={() => desktopState.settingsRoute.set({ page: 'swarm', target: 'swarm.invite' })}
                   onManageQuotaCredentials={handleManageQuotaCredentials}
                 />
               )}
@@ -513,7 +416,6 @@ function DesktopSettingsWindowBody(props: {
                       hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                       onPress={() => {
                         setUi({
-                          editingConnectionId: null,
                           quotaCredentialsTarget: null,
                           shortcutsActive: false,
                         });
@@ -572,14 +474,12 @@ function DesktopSettingsWindowBody(props: {
                             onPress={() => {
                               if (item().page === 'shortcuts') {
                                 setUi({
-                                  editingConnectionId: null,
                                   quotaCredentialsTarget: null,
                                   shortcutsActive: true,
                                 });
                                 return;
                               }
                               setUi({
-                                editingConnectionId: null,
                                 quotaCredentialsTarget: null,
                                 shortcutsActive: false,
                               });
@@ -621,31 +521,7 @@ function DesktopSettingsWindowBody(props: {
           <ResizablePanel minSize={360}>
             <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.10)' : desktopColorWithAlpha(p().foreground, 0.025) }}>
               <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
-                <If when={ui.editingConnectionId() !== null}>
-                  <Each of={ui.editingConnectionId() ? [ui.editingConnectionId()!] : []} key={id => id}>
-                    {idAccessor => (
-                      <DesktopNavPageProvider
-                        showTitle
-                        headerHeight={44}
-                        trailingAction={renderSettingsClose}
-                        onPop={() => setUi('editingConnectionId', null)}
-                        backTestID="desktop-settings-connection-back"
-                      >
-                        <NativeConnectionEditor
-                          id={idAccessor()}
-                          active
-                          current={() => desktopState.settingsOpen()}
-                          onCancel={() => setUi('editingConnectionId', null)}
-                          onSaved={snapshot => {
-                            app.connections.set(snapshot.connections);
-                            setUi('editingConnectionId', null);
-                          }}
-                        />
-                      </DesktopNavPageProvider>
-                    )}
-                  </Each>
-                </If>
-                <If when={ui.editingConnectionId() === null && ui.quotaCredentialsTarget() !== null}>
+                <If when={ui.quotaCredentialsTarget() !== null}>
                   <Each
                     of={ui.quotaCredentialsTarget() ? [ui.quotaCredentialsTarget()!] : []}
                     key={target => `${target.provider}:${target.directory ?? ''}`}
@@ -671,23 +547,6 @@ function DesktopSettingsWindowBody(props: {
                 <If when={!isSubOverlayOpen() && ui.shortcutsActive()}>
                   <DesktopShortcutsSettingsPane />
                 </If>
-                <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}>
-                  <Each of={[instancesScope()]} key={scope => scope}>
-                    {() => (
-                      <DesktopHostsSettingsPane
-                        active={() => desktopState.settingsOpen() && !isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}
-                        onSyncConfig={props.onSyncConfig}
-                        fleetRefreshNonce={props.fleetRefreshNonce}
-                        onConfigureAgentProfile={props.onConfigureAgentProfile}
-                        onEdit={id => setUi('editingConnectionId', id)}
-                        onAddHost={() => {
-                          desktopState.settingsOpen.set(false);
-                          desktopState.addConnectionDialogOpen.set(true);
-                        }}
-                      />
-                    )}
-                  </Each>
-                </If>
                 <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'assistants'}>
                   <DesktopAssistantsSettingsPane directory={activeRoute().directory} route={activeRoute} />
                 </If>
@@ -698,11 +557,7 @@ function DesktopSettingsWindowBody(props: {
                     onOpen={next => desktopState.settingsRoute.set(next)}
                     onClearDetail={clearMasterDetailSelection}
                     onCollectionNavigation={next => setUi('collectionNav', next)}
-                    onConnect={() => {
-                      desktopState.settingsOpen.set(false);
-                      desktopState.addConnectionDialogOpen.set(true);
-                    }}
-                    onEditConnection={id => setUi('editingConnectionId', id)}
+                    onConnect={() => desktopState.settingsRoute.set({ page: 'swarm', target: 'swarm.invite' })}
                     onManageQuotaCredentials={handleManageQuotaCredentials}
                   />
                 </If>
@@ -733,11 +588,7 @@ function DesktopSettingsWindowBody(props: {
                             onOpen={next => desktopState.settingsRoute.set(next)}
                             onBack={handleBack}
                             onCollectionNavigation={next => setUi('collectionNav', next)}
-                            onConnect={() => {
-                              desktopState.settingsOpen.set(false);
-                              desktopState.addConnectionDialogOpen.set(true);
-                            }}
-                            onEditConnection={id => setUi('editingConnectionId', id)}
+                            onConnect={() => desktopState.settingsRoute.set({ page: 'swarm', target: 'swarm.invite' })}
                             onManageQuotaCredentials={handleManageQuotaCredentials}
                           />
                         )}
@@ -781,7 +632,6 @@ function DesktopSettingsMasterDetailLayout(props: {
   onClearDetail: () => void;
   onCollectionNavigation: (navigation: SettingsCollectionNavigation) => void;
   onConnect: () => void;
-  onEditConnection: (id: string) => void;
   onManageQuotaCredentials: (provider: QuotaCredentialProvider, providerName: string, directory?: string) => void;
 }) {
   const p = () => desktopPalette();
@@ -864,7 +714,6 @@ function DesktopSettingsMasterDetailLayout(props: {
                   onOpen={next => props.onOpen(next)}
                   onBack={props.onClearDetail}
                   onConnect={props.onConnect}
-                  onEditConnection={props.onEditConnection}
                   onManageQuotaCredentials={props.onManageQuotaCredentials}
                 />
               )}
@@ -955,7 +804,6 @@ function DesktopSettingsMasterDetailLayout(props: {
                   onCollectionNavigation={props.onCollectionNavigation}
                   onCollectionDirectory={openScope}
                   onConnect={props.onConnect}
-                  onEditConnection={props.onEditConnection}
                   onManageQuotaCredentials={props.onManageQuotaCredentials}
                 />
               )}
@@ -1894,693 +1742,6 @@ function DesktopAssistantsSettingsPane(props: {
           </DesktopNavPageProvider>
         </If>
       </View>
-    </View>
-  );
-}
-
-function DesktopHostsSettingsPane(props: {
-  active: () => boolean;
-  onSyncConfig: (target: ConfigSyncTarget) => void;
-  onEdit: (id: string) => void;
-  onAddHost: () => void;
-  fleetRefreshNonce: () => number;
-  onConfigureAgentProfile: (target: DesktopHostProfileTarget) => void;
-}) {
-  const { desktopShowToast, desktopState, owner } = useDesktopWindowActions();
-  const runtime = useHostRuntime();
-  const isLocalWindow = () => runtime?.connectionId === 'local';
-  const p = () => desktopPalette();
-  const alive = createActive(undefined, false);
-  const [state, setState] = createStore({ busyId: null as string | null, fleet: null as FleetSnapshot | null });
-  const scopeLane = createScopeLane({ active: props.active, requireLifecycleActive: false });
-  let fleetFlight = 0;
-
-  async function loadFleet() {
-    const lane = scopeLane.lane();
-    if (!lane) return;
-    const flight = ++fleetFlight;
-    try {
-      const snapshot = await fetchFleetSnapshot(lane.request);
-      if (flight !== fleetFlight || !lane.current() || !alive()) return;
-      setState('fleet', snapshot);
-    } catch {
-      // Fleet metadata is optional; failures stay silent so the page keeps loading.
-    }
-  }
-
-  effect(() => {
-    const active = props.active();
-    const lane = scopeLane.lane();
-    void props.fleetRefreshNonce();
-    if (!active || !lane) return;
-    untracked(() => {
-      void loadFleet();
-    });
-  });
-
-  // Separate this computer's own host row from outbound Relay/Direct servers so master/slave roles never mix.
-  const localInstance = computed(() =>
-    desktopInstanceChoices().find(conn => conn.id === 'local') ?? null,
-  );
-  const externalNonSshInstances = computed(() =>
-    desktopInstanceChoices().filter(
-      conn => conn.id !== 'local' && conn.transport !== 'ssh' && !resolveSshHostId(conn),
-    ),
-  );
-
-  const scopedFleet = () => scopeLane.displayCurrent() ? state.fleet() : null;
-  const remoteInstances = computed(() => scopedFleet()?.hosts.filter(host => host.source !== 'ssh') ?? []);
-
-  function renderRemoteHosts(title: I18nKey, hosts: () => readonly FleetHostNode[], includeCurrent = false) {
-    return (
-      <View style={{ gap: 8 }}>
-        <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground }}>{t(title)}</Text>
-        <View style={{ borderRadius: 12, borderWidth: 0.5, borderColor: desktopGlassDividerColor(), backgroundColor: desktopGlassInsetFill(), overflow: 'hidden' }}>
-          <If when={includeCurrent && Boolean(runtime?.connection())}>
-            {renderRemoteHost(() => scopedFleet()?.self, true, () => false)}
-          </If>
-          <Each of={hosts()} key={node => node.id}>
-            {(node, index) => renderRemoteHost(node, false, () => includeCurrent || index() > 0)}
-          </Each>
-        </View>
-      </View>
-    );
-  }
-
-  function renderOutboundRoleCard() {
-    return (
-      <View
-        testID="desktop-outbound-role-card"
-        style={{
-          borderRadius: 14,
-          borderWidth: 0.5,
-          borderColor: desktopColorWithAlpha(p().primary, p().dark ? 0.28 : 0.22),
-          backgroundColor: desktopColorWithAlpha(p().primary, p().dark ? 0.065 : 0.045),
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 14,
-        }}
-      >
-        <DesktopRemoteRoleDiagram role="outbound" width={132} height={58} />
-        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 5,
-                paddingHorizontal: 7,
-                paddingVertical: 2,
-                borderRadius: 999,
-                backgroundColor: desktopColorWithAlpha(p().primary, p().dark ? 0.2 : 0.12),
-              }}
-            >
-              <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: p().primary }} />
-              <Text style={{ fontSize: 10.5, fontWeight: '600', color: p().primary }}>
-                {t('settings.remoteInstances.topology.outbound.badge')}
-              </Text>
-            </View>
-          </View>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: p().foreground }}>
-            {t('settings.remoteInstances.topology.outbound.title')}
-          </Text>
-          <Text style={{ fontSize: 11.5, lineHeight: 16.5, color: p().mutedForeground }}>
-            {t('settings.remoteInstances.topology.outbound.description')}
-          </Text>
-        </View>
-        <If when={isLocalWindow()}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <Button
-              testID="desktop-settings-add-host"
-              style={desktopButtonStyle('solid', 'sm')}
-              hoverStyle={desktopButtonHoverStyle('solid')}
-              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={props.onAddHost}
-            >
-              <Icon name="add" size={13} color={p().foreground} />
-              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                {t('desktopHostSwitcher.actions.addInstance')}
-              </Text>
-            </Button>
-          </View>
-        </If>
-      </View>
-    );
-  }
-
-  function renderRemoteHost(node: () => FleetHostNode | undefined, current: boolean, divider: () => boolean) {
-    const label = () => node()?.name || (current ? runtime?.connection()?.label : '') || '';
-    return (
-      <View
-        testID={`desktop-settings-instance-${current ? 'self' : node()?.id}`}
-        style={{ paddingHorizontal: 14, paddingVertical: 11, borderTopWidth: divider() ? 0.5 : 0, borderTopColor: desktopGlassDividerColor(), flexDirection: 'row', alignItems: 'center', gap: 11 }}
-      >
-        <View style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: current ? desktopGlassActiveFill() : desktopGlassInsetFill(), alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          <Icon name={current ? 'computer' : node()?.source === 'relay' ? 'cloud' : 'server'} size={15} color={current ? p().foreground : p().mutedForeground} />
-        </View>
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>{label()}</Text>
-            <If when={current}>
-              <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: desktopGlassActiveFill() }}>
-                <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>{t('desktopHostSwitcher.header.current')}</Text>
-              </View>
-            </If>
-          </View>
-          <DesktopHostProfileChips node={node} />
-        </View>
-        <If when={!current && Boolean(node())}>
-          <Button
-            testID={`desktop-settings-remote-desktop-${node()?.id}`}
-            accessibilityLabel={t('remoteDesktop.title')}
-            tooltip={t('remoteDesktop.title')}
-            style={desktopIconButtonStyle('ghost', 'sm')}
-            hoverStyle={desktopIconButtonHoverStyle('ghost')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={() => {
-              const target = node();
-              if (!target) return;
-              desktopState.settingsOpen.set(false);
-              openDesktopRemoteDesktopWindow({ hostId: target.id, label: label() });
-            }}
-          >
-            <Icon name="computer" size={14} color={p().mutedForeground} />
-          </Button>
-        </If>
-        <If when={Boolean(node())}>
-          <Button
-            testID={`desktop-settings-agent-profile-${node()?.id}`}
-            accessibilityLabel={t('settings.remoteInstances.agentProfile.action')}
-            style={desktopIconButtonStyle('ghost', 'sm')}
-            hoverStyle={desktopIconButtonHoverStyle('ghost')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={() => {
-              const target = node();
-              if (target) props.onConfigureAgentProfile({ hostId: target.id, label: label(), source: target.source, node: target });
-            }}
-          >
-            <Icon name="equalizer-2" size={14} color={p().mutedForeground} />
-          </Button>
-        </If>
-        <If when={current && Boolean(runtime?.connection())}>
-          <Button
-            testID={`desktop-settings-sync-config-${runtime?.connectionId}`}
-            accessibilityLabel={t('settings.remoteInstances.sidebar.actions.syncConfig')}
-            style={desktopButtonStyle('secondary', 'sm')}
-            hoverStyle={desktopButtonHoverStyle('secondary')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={() => {
-              const connection = runtime?.connection();
-              if (!connection) return;
-              props.onSyncConfig({ connectionId: connection.id, label: label(), transport: connection.transport, sshHostId: resolveSshHostId(connection) ?? undefined });
-            }}
-          >
-            <Icon name="arrow-left-right" size={12} color={p().mutedForeground} />
-            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>{t('settings.remoteInstances.sidebar.actions.syncConfig')}</Text>
-          </Button>
-        </If>
-      </View>
-    );
-  }
-
-  return (
-    <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}>
-      <View
-        style={{
-          ...desktopHeaderBarStyle(44),
-          paddingLeft: 18,
-          paddingRight: 10,
-        }}
-      >
-        <Text
-          style={{
-            fontSize: 14,
-            fontWeight: '600',
-            color: p().foreground,
-            flex: 1,
-            numberOfLines: 1,
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {t('settings.page.remoteInstances.title')}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <DesktopSettingsCloseButton />
-        </View>
-      </View>
-
-      <Scroll
-        style={{ flex: 1, backgroundColor: 'transparent' }}
-        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 20, width: '100%' }}
-      >
-        {/* Current Host Identity Card (separated from outbound remote instances) */}
-        <View style={{ gap: 8 }}>
-          <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground }}>
-            {t('settings.remoteInstances.topology.currentHost')}
-          </Text>
-          <View
-            testID="desktop-settings-current-host-card"
-            style={{
-              borderRadius: 12,
-              borderWidth: 0.5,
-              borderColor: desktopGlassDividerColor(),
-              backgroundColor: desktopGlassInsetFill(),
-              overflow: 'hidden',
-            }}
-          >
-            <If
-              when={isLocalWindow()}
-              else={() => renderRemoteHost(() => scopedFleet()?.self, true, () => false)}
-            >
-              {() => {
-                const localConn = () => localInstance();
-                const selfNode = (): FleetHostNode | undefined => scopedFleet()?.self;
-                const localLabel = () => selfNode()?.name || localConn()?.label || t('desktopHostSwitcher.instance.local');
-                return (
-                  <View
-                    testID="desktop-settings-instance-local"
-                    style={{
-                      paddingHorizontal: 14,
-                      paddingVertical: 11,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 11,
-                    }}
-                  >
-                    <View
-                      style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: 8,
-                        backgroundColor: desktopGlassActiveFill(),
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <Icon name="computer" size={15} color={p().foreground} />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: '500',
-                            color: p().foreground,
-                            numberOfLines: 1,
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {localLabel()}
-                        </Text>
-                        <View
-                          style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 1,
-                            borderRadius: 5,
-                            backgroundColor: desktopGlassActiveFill(),
-                          }}
-                        >
-                          <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
-                            {t('desktopHostSwitcher.header.current')}
-                          </Text>
-                        </View>
-                      </View>
-                      <DesktopHostProfileChips testID="desktop-settings-agent-chips-local" node={selfNode} />
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                      <If when={Boolean(selfNode())}>
-                        <Button
-                          testID="desktop-settings-agent-profile-local"
-                          accessibilityLabel={t('settings.remoteInstances.agentProfile.action')}
-                          style={desktopIconButtonStyle('ghost', 'sm')}
-                          hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                          onPress={() => {
-                            const target = selfNode();
-                            if (!target) return;
-                            props.onConfigureAgentProfile({
-                              hostId: target.id,
-                              label: localLabel(),
-                              source: target.source,
-                              node: target,
-                            });
-                          }}
-                        >
-                          <Icon name="equalizer-2" size={14} color={p().mutedForeground} />
-                        </Button>
-                      </If>
-                      <Button
-                        testID="desktop-settings-open-window-local"
-                        accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
-                        style={desktopIconButtonStyle('ghost', 'sm')}
-                        hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                        activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => {
-                          desktopState.settingsOpen.set(false);
-                          openNewDesktopWindow({ connectionId: 'local' });
-                        }}
-                      >
-                        <Icon name="window" size={14} color={p().mutedForeground} />
-                      </Button>
-                    </View>
-                  </View>
-                );
-              }}
-            </If>
-          </View>
-        </View>
-
-        {/* Domain 1: Outbound — This machine connects to & controls other Yuri servers */}
-        <View style={{ gap: 12 }}>
-          {renderOutboundRoleCard()}
-
-          <If
-            when={isLocalWindow()}
-            else={() => (
-              <View style={{ gap: 12 }}>
-                <If
-                  when={remoteInstances().length > 0}
-                  else={() => (
-                      <View
-                        style={{
-                          borderRadius: 12,
-                          borderWidth: 0.5,
-                          borderColor: desktopGlassDividerColor(),
-                          backgroundColor: desktopGlassInsetFill(),
-                          paddingHorizontal: 14,
-                          paddingVertical: 12,
-                        }}
-                      >
-                        <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                          {t('settings.remoteInstances.topology.outbound.empty')}
-                        </Text>
-                      </View>
-                  )}
-                >
-                  {renderRemoteHosts('settings.remoteInstances.topology.outbound.relayGroup', remoteInstances, false)}
-                </If>
-              </View>
-            )}
-          >
-            <View style={{ gap: 14 }}>
-              <View style={{ gap: 8 }}>
-                <Text style={{ fontSize: 12, fontWeight: '600', color: p().mutedForeground }}>
-                  {t('settings.remoteInstances.topology.outbound.relayGroup')}
-                </Text>
-
-                <View
-                  testID="desktop-settings-instances-list"
-                  style={{
-                    borderRadius: 12,
-                    borderWidth: 0.5,
-                    borderColor: desktopGlassDividerColor(),
-                    backgroundColor: desktopGlassInsetFill(),
-                    overflow: 'hidden',
-                  }}
-                >
-                  <If when={externalNonSshInstances().length === 0}>
-                    <View style={{ paddingHorizontal: 14, paddingVertical: 13 }}>
-                      <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                        {t('settings.remoteInstances.topology.outbound.empty')}
-                      </Text>
-                    </View>
-                  </If>
-
-                  <Each of={externalNonSshInstances()} key={c => c.id}>
-                    {(conn, idx) => {
-                      const isSelected = () => runtime?.connectionId === conn().id;
-                      const label = () => conn().label;
-                      const isBusy = () => state.busyId() === conn().id;
-                      const node = (): FleetHostNode | undefined =>
-                        fleetNodeForConnection(state.fleet(), { id: conn().id, label: label() });
-                      const renderProfileButton = () => (
-                        <If when={Boolean(node())}>
-                          <Button
-                            testID={`desktop-settings-agent-profile-${conn().id}`}
-                            accessibilityLabel={t('settings.remoteInstances.agentProfile.action')}
-                            style={desktopIconButtonStyle('ghost', 'sm')}
-                            hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                            onPress={() => {
-                              const target = node();
-                              if (!target) return;
-                              props.onConfigureAgentProfile({
-                                hostId: target.id,
-                                label: label(),
-                                source: target.source,
-                                node: target,
-                              });
-                            }}
-                          >
-                            <Icon name="equalizer-2" size={14} color={p().mutedForeground} />
-                          </Button>
-                        </If>
-                      );
-                      const remoteOverflowItems = (): NativeActionMenuItem[] => [
-                        {
-                          id: 'open-window',
-                          label: t('desktopHostSwitcher.actions.openInNewWindow'),
-                          icon: 'window',
-                        },
-                        {
-                          id: 'edit',
-                          label: t('desktopHostSwitcher.actions.edit'),
-                          icon: 'pencil',
-                        },
-                        {
-                          id: 'delete',
-                          label: t('desktopHostSwitcher.actions.delete'),
-                          icon: 'delete-bin',
-                          role: 'destructive',
-                          separated: true,
-                          disabled: isBusy(),
-                        },
-                      ];
-
-                      return (
-                        <View
-                          testID={`desktop-settings-instance-${conn().id}`}
-                          style={{
-                            paddingHorizontal: 14,
-                            paddingVertical: 11,
-                            borderTopWidth: idx() > 0 ? 0.5 : 0,
-                            borderTopColor: desktopGlassDividerColor(),
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 11,
-                          }}
-                        >
-                          <View
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 8,
-                              backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                            }}
-                          >
-                            <Icon
-                              name={conn().transport === 'relay' ? 'cloud' : 'server'}
-                              size={15}
-                              color={isSelected() ? p().foreground : p().mutedForeground}
-                            />
-                          </View>
-
-                          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                              <Text
-                                style={{
-                                  fontSize: 13,
-                                  fontWeight: '500',
-                                  color: p().foreground,
-                                  numberOfLines: 1,
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {label()}
-                              </Text>
-                              <If when={conn().transport === 'relay'}>
-                                <View
-                                  style={{
-                                    paddingHorizontal: 6,
-                                    paddingVertical: 1,
-                                    borderRadius: 5,
-                                    borderWidth: 0.5,
-                                    borderColor: desktopGlassDividerColor(),
-                                    backgroundColor: desktopGlassInsetFill(),
-                                  }}
-                                >
-                                  <Text style={{ fontSize: 10, color: p().mutedForeground }}>
-                                    {t('settings.remoteInstances.clientAuth.state.viaRelay')}
-                                  </Text>
-                                </View>
-                              </If>
-                              <If when={isSelected()}>
-                                <View
-                                  style={{
-                                    paddingHorizontal: 6,
-                                    paddingVertical: 1,
-                                    borderRadius: 5,
-                                    backgroundColor: desktopGlassActiveFill(),
-                                  }}
-                                >
-                                  <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
-                                    {t('desktopHostSwitcher.header.current')}
-                                  </Text>
-                                </View>
-                              </If>
-                            </View>
-                            <If when={Boolean(conn().url) && conn().transport !== 'relay'}>
-                              <Text
-                                style={{
-                                  fontSize: 11.5,
-                                  fontFamily: 'monospace',
-                                  color: p().mutedForeground,
-                                  numberOfLines: 1,
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {conn().url}
-                              </Text>
-                            </If>
-                            <DesktopHostProfileChips
-                              testID={`desktop-settings-agent-chips-${conn().id}`}
-                              node={node}
-                            />
-                          </View>
-
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            <If when={!isSelected()}>
-                              <Button
-                                disabled={isBusy()}
-                                style={{
-                                  ...desktopButtonStyle('solid', 'sm'),
-                                  opacity: isBusy() ? 0.45 : 1,
-                                }}
-                                hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('solid')}
-                                activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                                onPress={() => {
-                                  const target = conn();
-                                  const targetLabel = label();
-                                  const sid = resolveSshHostId(target);
-                                  setState('busyId', target.id);
-                                  void switchDesktopWindowConnection(target.id, owner)
-                                    .catch(err => {
-                                      desktopShowToast(
-                                        sid
-                                          ? formatSshErrorMessage(extractSshErrorCode(err))
-                                          : t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
-                                        'error',
-                                      );
-                                    })
-                                    .finally(() => { if (alive()) setState('busyId', null); });
-                                }}
-                              >
-                                <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                                  {t('mobile.connect.connectButton')}
-                                </Text>
-                              </Button>
-                            </If>
-
-                            <Button
-                              testID={`desktop-settings-remote-desktop-${conn().id}`}
-                              accessibilityLabel={t('remoteDesktop.title')}
-                              tooltip={t('remoteDesktop.title')}
-                              style={desktopIconButtonStyle('ghost', 'sm')}
-                              hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => {
-                                const target = conn();
-                                desktopState.settingsOpen.set(false);
-                                openDesktopRemoteDesktopWindow({ hostId: target.id, label: label() });
-                              }}
-                            >
-                              <Icon name="computer" size={14} color={p().mutedForeground} />
-                            </Button>
-
-                            {renderProfileButton()}
-                            <Button
-                              testID={`desktop-settings-sync-config-${conn().id}`}
-                              accessibilityLabel={t('settings.remoteInstances.sidebar.actions.syncConfig')}
-                              style={desktopButtonStyle('secondary', 'sm')}
-                              hoverStyle={desktopButtonHoverStyle('secondary')}
-                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => {
-                                const target = conn();
-                                props.onSyncConfig({
-                                  connectionId: target.id,
-                                  label: label(),
-                                  transport: target.transport,
-                                  sshHostId: resolveSshHostId(target) ?? undefined,
-                                });
-                              }}
-                            >
-                              <Icon name="arrow-left-right" size={12} color={p().mutedForeground} />
-                              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                                {t('settings.remoteInstances.sidebar.actions.syncConfig')}
-                              </Text>
-                            </Button>
-
-                            <NativeActionMenuButton
-                              testID={`desktop-settings-host-more-${conn().id}`}
-                              title={label()}
-                              accessibilityLabel={t('desktopHostSwitcher.actions.instanceActionsAria')}
-                              style={desktopIconButtonStyle('ghost', 'sm')}
-                              hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                              items={remoteOverflowItems()}
-                              onSelect={action => {
-                                const target = conn();
-                                if (action === 'open-window') {
-                                  desktopState.settingsOpen.set(false);
-                                  openNewDesktopWindow({ connectionId: target.id });
-                                } else if (action === 'edit') {
-                                  props.onEdit(target.id);
-                                } else if (action === 'delete') {
-                                  setState('busyId', target.id);
-                                  void native('connection.remove', { id: target.id })
-                                    .then(() => Promise.all([loadConnections(), syncHostPoolFromNative()]))
-                                    .catch(() => {})
-                                    .finally(() => { if (alive()) setState('busyId', null); });
-                                }
-                              }}
-                            >
-                              <Icon name="more" size={14} color={p().mutedForeground} />
-                            </NativeActionMenuButton>
-                          </View>
-                        </View>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </View>
-
-            </View>
-          </If>
-        </View>
-
-        {/* Structural separation between Outbound (I connect to others) and Inbound (Others connect to me) */}
-        <View
-          accessible={false}
-          style={{
-            height: 0.5,
-            backgroundColor: desktopGlassDividerColor(),
-            marginVertical: 2,
-          }}
-        />
-
-        {/* Domain 2: Inbound — Invite devices via Tandem Swarm login ticket */}
-        <View style={{ gap: 14 }}>
-          <SettingsActionRow testID="desktop-settings-invite-device" label={t('settings.swarm.login.invite')}
-            onPress={() => desktopState.settingsRoute.set({ page: 'swarm', target: 'swarm.invite' })} />
-          <DesktopRemoteDesktopSection active={props.active} />
-        </View>
-      </Scroll>
     </View>
   );
 }

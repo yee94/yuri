@@ -1,6 +1,5 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { parseTandemLogin, type TandemLogin } from '../ui/src/lib/tandemLogin';
-import { connectionEditorFailureKey } from './connection-editor-core';
 import type { Connection } from './model';
 import type { SwarmStatus } from './swarm-types';
 
@@ -8,17 +7,6 @@ export type HomeSurfacePhase =
   | { phase: 'splash'; connectingLabel: string | null; recovery: 'none' | 'network' }
   | { phase: 'welcome'; hasSaved: boolean; latest: Connection | null; pendingReason?: 'pairing' }
   | { phase: 'connected' };
-
-export function homeSurfacePhase(s: {
-  connectionsReady: boolean; connection: Connection | null; connections: readonly Connection[];
-  online: boolean; authExpired: boolean; relayAuthFailed?: boolean; everConnectedForHost?: boolean; recoveryElapsed?: boolean;
-}): HomeSurfacePhase {
-  if (!s.connectionsReady) return { phase: 'splash', connectingLabel: null, recovery: 'none' };
-  if (!s.connection) return { phase: 'welcome', hasSaved: s.connections.length > 0, latest: s.connections[0] ?? null };
-  if (s.authExpired) return { phase: 'welcome', hasSaved: s.connections.length > 0, latest: s.connection, pendingReason: 'pairing' };
-  if (!(s.everConnectedForHost ?? false) && (!s.online || s.relayAuthFailed)) return { phase: 'splash', connectingLabel: s.connection.label, recovery: s.recoveryElapsed ? 'network' : 'none' };
-  return { phase: 'connected' };
-}
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message
@@ -39,7 +27,7 @@ const CONNECT_ERROR_KEYS: Readonly<Record<string, I18nKey>> = {
 
 export function connectErrorKey(error: unknown): I18nKey {
   const msg = errorMessage(error).trim();
-  return CONNECT_ERROR_KEYS[msg] ?? (msg.startsWith('connection_editor_') ? connectionEditorFailureKey(error) : 'mobile.connect.error.unreachable');
+  return CONNECT_ERROR_KEYS[msg] ?? 'mobile.connect.error.unreachable';
 }
 
 const LOGIN_TICKET_ERROR_KEYS: Readonly<Record<string, I18nKey>> = {

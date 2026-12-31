@@ -690,6 +690,9 @@ export async function createMonitor(
 
   async function handleTraffic(request: Request): Promise<Response> {
     const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.searchParams.get('sample') === '1') {
+      return network.trafficSample ? noStoreJson(network.trafficSample()) : noStoreJson({ code: 'unavailable' }, 501);
+    }
     const rawLimit = url.searchParams.get('limit');
     let limit = 100;
     if (rawLimit !== null) {

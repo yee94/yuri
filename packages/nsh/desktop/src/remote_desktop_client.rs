@@ -457,28 +457,6 @@ impl RemoteDesktopClientManager {
         Ok(target)
     }
 
-    pub async fn available(&self, id: &str) -> Result<bool, String> {
-        if id.is_empty() || id == "local" { return Ok(false); }
-        if let Some((dev, inst)) = parse_swarm_desktop_host_id(id) {
-            let (conn, _) = self.resolve_target(Some(id))?;
-            let path = format!("{}/capability", swarm_target_base_path(dev, inst));
-            let (status, _, _, bytes) = perform_http_raw(
-                &conn, None, &path, "GET", None, HashMap::new(), 5,
-            ).await?;
-            if status != 200 { return Err(map_swarm_http_error(status, &bytes)); }
-            let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_message".to_owned())?;
-            return Ok(body["supported"] == true && body["enabled"] == true);
-        }
-        let (conn, tunnel) = self.resolve_target(Some(id))?;
-        if conn.id != id { return Ok(false); }
-        let (status, _, _, bytes) = perform_http_raw(
-            &conn, tunnel, "/api/remote-desktop", "GET", None, HashMap::new(), 5,
-        ).await?;
-        if status != 200 { return Err("host_unavailable".to_owned()); }
-        let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_message".to_owned())?;
-        Ok(body["supported"] == true && body["enabled"] == true)
-    }
-
     pub fn open(self: &Arc<Self>, args: &Value) -> Result<(), String> {
         let opts = OpenOptions::parse(args).map_err(str::to_owned)?;
         let (conn, tunnel) = self.resolve_target(opts.host_id.as_deref())?;

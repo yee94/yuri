@@ -77,48 +77,16 @@ test('behavior retries only the failed stage and confirms the Host readback befo
   ]);
 }, 45_000);
 
-test('instances keeps saved connections in bounded rows and cancelling deletion leaves the exact instance intact', () => {
+test('account & devices owns device navigation without a saved connections entry', () => {
   nativeTest([
-    'await app.setViewport(350, 650);',
-    'await app.press("id:settings-nav-instances");',
-    'const first = "id:connection-row-outer-settings-fixture";',
-    'const other = "id:connection-row-outer-settings-fixture-other";',
-    'const remove = "id:connection-delete-outer-settings-fixture-other";',
-    'await app.waitFor(other);',
-    'expect(app.layout(first).x).toBe(17);',
-    'expect(app.layout(first).width).toBe(317);',
-    'expect(app.layout(other).y).toBe(app.layout(first).y + app.layout(first).height);',
-    'expect(app.layout(remove).width).toBe(36);',
-    'expect(app.accessibility(remove).label).toContain("Synthetic B");',
-    'expect(app.enabled("id:connection-switch-outer-settings-fixture")).toBe(false);',
-    'expect(app.enabled("id:connection-switch-outer-settings-fixture-other")).toBe(true);',
-    'expect(app.texts().some(text => text.includes("https://settings-"))).toBe(false);',
-    'expect(app.shows("id:connection-rename-outer-settings-fixture")).toBe(false);',
-    'await app.press("id:connection-edit-outer-settings-fixture");',
-    'await app.waitFor("text:edit:outer-settings-fixture");',
-    'await app.press("id:connection-edit-outer-settings-fixture-other");',
-    'await app.waitFor("text:edit:outer-settings-fixture-other");',
-    'app.onDialog(() => "Cancel");',
-    'await app.press(remove);',
-    'expect(app.dialogs().length).toBe(1);',
-    'expect(JSON.stringify(app.dialogs()[0])).toContain("Synthetic B");',
-    'expect(app.shows(other)).toBe(true);',
-    'expect(app.shows(first)).toBe(true);',
-    'expect(app.shows("id:settings-instances-use-link")).toBe(false);',
-    'expect(app.shows("id:settings-instances-scan")).toBe(false);',
-    'await app.waitFor("id:settings-instances-swarm-invite");',
-    'expect(app.shows(other)).toBe(true);',
-    'const switchTarget = "id:connection-switch-outer-settings-fixture-other";',
-    'await app.press(switchTarget);',
-    'await app.waitFor("text:Could not reach that Yuri server.");',
-    'expect(app.enabled("id:connection-switch-outer-settings-fixture")).toBe(false);',
-    'await app.press(switchTarget);',
-    'await app.waitFor("id:settings-nav-instances");',
-    'await app.press("id:settings-nav-instances");',
-    'await app.waitFor(switchTarget);',
-    'expect(app.enabled(switchTarget)).toBe(false);',
+    'await app.setViewport(390, 844);',
+    'await app.waitFor("id:settings-nav-swarm");',
+    'expect(app.shows("id:settings-nav-instances")).toBe(false);',
+    'await app.press("id:settings-nav-swarm");',
+    'await app.waitFor("id:settings-swarm-scroll");',
+    'expect(app.shows("id:connection-row-outer-settings-fixture")).toBe(false);',
   ]);
-}, 45_000);
+});
 
 test('built-in skills and supporting files remain readable without exposing writable controls', () => {
   nativeTest([
@@ -389,7 +357,7 @@ test('Settings root search and navigation use mobile geometry and restore the li
     'expect(app.layout("id:settings-search-field").width).toBe(358);',
     'expect(app.layout("id:settings-nav-appearance").height).toBe(52);',
     'expect(app.layout("id:settings-nav-notifications").y - app.layout("id:settings-nav-chat").y).toBe(52);',
-    'expect(app.accessibility("id:settings-nav-instances").label).toBe("Switch instance");',
+    'expect(app.shows("id:settings-nav-instances")).toBe(false);',
     'expect(app.viewStyle("id:outer-header-fade").opacity).toBe(0);',
     'await app.scroll("id:settings-home-scroll", 80);',
     'await app.waitUntil(() => app.viewStyle("id:outer-header-fade").opacity === 1);',

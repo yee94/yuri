@@ -1,5 +1,7 @@
 # Yuri Gateway Documentation
 
+The owner-only `GET /api/yuri/swarm/traffic?sample=1` returns a network epoch, monotonic milliseconds (`at`), active stream count and cumulative `sent` / `received` service-frame bytes. These count successful Tandem service frame writes and reads on this network, including ongoing streams. The counters exclude OS traffic, transport overhead and local loopback calls. They reset on network replacement and are independent of the bounded `/traffic` history. `detail.transferMs` measures an individual framed transfer before SDK close notifications.
+
 `packages/gateway` owns the Yuri backend control plane and HTTP/SSE/WebSocket surface. Legacy Node.js Express code (`packages/web/server/`) has been removed; all server capabilities now live here and are bundled into `packages/web/dist-gateway/`.
 
 ## Memory bounds

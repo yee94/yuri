@@ -23,6 +23,8 @@ export type Handler = (request: Request, caller: Caller) => Promise<Response>;
 
 export interface Network {
   self: Identity;
+  /** Local service frames since this network opened, including unfinished streams. */
+  trafficSample?(): { epoch: string; at: number; sent: number; received: number; active: number };
   list(service: string): readonly Offer[];
   syncService?(service: string): Promise<readonly Offer[]>;
   publish(service: string, metadata: Record<string, unknown>, handler: Handler): () => void;

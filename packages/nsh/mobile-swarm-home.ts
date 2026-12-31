@@ -1,5 +1,4 @@
-import { homeSurfacePhase, type HomeSurfacePhase } from './mobile-init-model';
-import type { Connection } from './model';
+import type { HomeSurfacePhase } from './mobile-init-model';
 import type { SwarmIdentity, SwarmStatus } from './swarm-types';
 
 const REVOKED_OR_SIGNED_OUT_STATES = new Set([
@@ -121,54 +120,25 @@ export function isMobileSwarmSelected(status?: SwarmStatus | null): boolean {
   return resolveMobileSwarmIdentity(status) !== null;
 }
 
-/**
- * Resolves the mobile Home surface phase under the clean Swarm-first architecture:
- * - When Swarm mode is selected (online OR same-identity authorized offline): always enters
- *   `phase: 'connected'` directly into the unified ProjectsHome / SessionSwitcher / Chat UI,
- *   never falling back to legacy pairing or welcome preview.
- * - When Swarm was active and just revoked/signed out (`previousSwarmSelected: true`): returns
- *   explicit welcome/login instead of silently redirecting into an old legacy connection.
- * - When Swarm is not selected (standalone local / SSH mode): delegates untouched to `homeSurfacePhase`.
- */
-export function resolveMobileHomeSurfacePhase(
-  input: Parameters<typeof homeSurfacePhase>[0] & {
-    swarmStatus?: SwarmStatus | null;
-    previousSwarmSelected?: boolean;
-  },
-): HomeSurfacePhase {
-  if (!input.connectionsReady) {
-    return homeSurfacePhase(input);
-  }
+/** Wait for initialization before showing either the account or its projects. */
+export function resolveMobileHomeSurfacePhase(input: {
+  connectionsReady: boolean;
+  swarmStatus?: SwarmStatus | null;
+}): HomeSurfacePhase {
+  if (!input.connectionsReady) return { phase: 'splash', connectingLabel: null, recovery: 'none' };
   if (isMobileSwarmSelected(input.swarmStatus)) {
     return { phase: 'connected' };
   }
-  if (input.previousSwarmSelected && isMobileSwarmRevokedOrSignedOut(input.swarmStatus)) {
-    return { phase: 'welcome', hasSaved: false, latest: null };
-  }
-  return homeSurfacePhase(input);
+  return { phase: 'welcome', hasSaved: false, latest: null };
 }
 
-/**
- * Returns the keyed shell list for `Home` (`ConnectedHomeTabs` / `WideSidebarSurface`).
- * - When Swarm mode is selected (online OR same-identity authorized offline): exclusively mounts
- *   the full-identity-scoped Swarm shell (`swarm:<issuerId>:<accountId>:<networkId>:<appId>:<deviceId>:<instanceId>`),
- *   even if a legacy Host `connection` still exists in storage or another issuer shares the same accountId.
- * - When Swarm is NOT selected: preserves the exact standalone local/SSH `connectionKey`.
- */
+/** Only a live or authorized offline Tandem identity owns the mobile shell. */
 export function resolveMobileHomeShellKeys(
-  connection: Connection | null,
   status?: SwarmStatus | null,
-  options?: { previousSwarmSelected?: boolean },
 ): readonly string[] {
   const swarmIdentityKey = mobileSwarmAuthorizedAccountKey(status);
   if (swarmIdentityKey) {
     return [`swarm:${swarmIdentityKey}`];
-  }
-  if (options?.previousSwarmSelected && isMobileSwarmRevokedOrSignedOut(status)) {
-    return [];
-  }
-  if (connection) {
-    return [JSON.stringify([connection.id, connection.url, connection.authorizationID])];
   }
   return [];
 }
@@ -177,11 +147,7 @@ export function resolveMobileHomeShellKeys(
  * Whether global Home shortcuts (`mod+p`, `mod+b`) and connected chrome are interactive.
  */
 export function isMobileHomeInteractive(
-  connection: Connection | null,
   status?: SwarmStatus | null,
-  options?: { previousSwarmSelected?: boolean },
 ): boolean {
-  if (isMobileSwarmSelected(status)) return true;
-  if (options?.previousSwarmSelected && isMobileSwarmRevokedOrSignedOut(status)) return false;
-  return Boolean(connection);
+  return isMobileSwarmSelected(status);
 }

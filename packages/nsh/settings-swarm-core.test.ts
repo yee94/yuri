@@ -20,6 +20,9 @@ import {
   parseSwarmStatus,
   parseSwarmSyncStatus,
   parseSwarmTraffic,
+  readTrafficSample,
+  trafficRate,
+  transferSpeed,
   sanitizeSwarmLoginErrorMessage,
   shortSwarmIssuerFingerprint,
   SWARM_AUTHORIZABLE_SERVICES,
@@ -286,11 +289,48 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
     expect(parseSwarmServices({ services: [] })).toEqual([]);
     expect(parseSwarmSyncStatus({ state: 'idle', hosted: { enabled: false }, allowRelayTransit: true, scopes: [] }).state).toBe('idle');
     expect(formatSwarmBytes(2048)).toBe('2.0 KB');
+    expect(transferSpeed({ ...merged.entries[0]!, bytesSent: 1024, bytesReceived: 2048, durationMs: 320 })).toBe('9.4 KB/s');
+    expect(transferSpeed({ ...merged.entries[0]!, durationMs: 0 })).toBe('—');
+  });
+
+  it('measures both directions over actual sample time, skipping invalid counters, resets and suspension', () => {
+    const a = { at: 1000, epoch: 'a', sent: 1, received: 3, active: 1 };
+    const b = { ...a, at: 2500, sent: 3073, received: 1539 };
+    expect(readTrafficSample({ ...a, sent: -1 })).toBeNull();
+    expect(readTrafficSample({ summary: a })).toBeNull();
+    expect(trafficRate(readTrafficSample(a), b)).toEqual({ up: 2048, down: 1024 });
+    expect(trafficRate(null, b)).toBeNull();
+    for (const patch of [{ epoch: 'b' }, { sent: 0 }, { at: 1000 }, { at: 12000 }]) {
+      expect(trafficRate(a, { ...b, ...patch })).toBeNull();
+    }
     expect(swarmTabForTarget('swarm.config')).toBe('config');
   });
 });
 
 describe('createSwarmSettingsController real YN / YQ / permissions flows', () => {
+  it('retains failed traffic sources and ignores older responses after a newer refresh', async () => {
+    let round = 0;
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const controller = createSwarmSettingsController({ current: () => true, request: async path => {
+      const id = round;
+      if (id === 1) await delayed;
+      if (path.endsWith('/provider/traffic')) {
+        if (id === 2) throw new Error('offline');
+        return { records: [{ requestId: `p${id}`, providerId: 'model' }] };
+      }
+      return { entries: [{ callId: `m${id}`, operation: 'catalog' }] };
+    } });
+    await controller.refreshTraffic();
+    round++;
+    const older = controller.refreshTraffic(true);
+    round++;
+    await controller.refreshTraffic();
+    release();
+    await older;
+    expect(controller.state().trafficPhase).toBe('error');
+    expect(controller.state().traffic?.entries.map(e => e.callId).sort()).toEqual(['m2', 'p0']);
+  });
   it('captures one-time accountRecoveryKey on register and keeps pending joinRequestId until claimDecision activates', async () => {
     const calls: Array<{ path: string; method: string; body?: unknown }> = [];
     let accountState: 'signed_out' | 'pending' | 'active' = 'signed_out';

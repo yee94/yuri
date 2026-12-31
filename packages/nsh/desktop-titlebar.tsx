@@ -54,9 +54,7 @@ import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
 import { createHostUsageQuotaCache, usageHostCacheKey } from './usage-insights-cache';
 import {
-  desktopInstanceChoices,
   openNewDesktopWindow,
-  switchDesktopWindowConnection,
 } from './desktop-window-manager';
 import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
 import {
@@ -1229,7 +1227,7 @@ export function DesktopHeader(props: {
     action();
   };
 
-  const openServicesFromMenu = (tab: 'instance' | 'usage') => {
+  const openServicesFromMenu = (tab: 'mcp' | 'usage') => {
     setHeader('moreMenuOpen', false);
     desktopState.servicesTab.set(tab);
     desktopState.servicesMenuOpen.set(true);
@@ -1240,12 +1238,6 @@ export function DesktopHeader(props: {
     if (!conn) return true;
     return conn.transport !== 'relay' && (conn.id === 'local' || isLoopbackHostUrl(conn.url));
   });
-
-  const currentInstanceLabel = () => {
-    const conn = activeConnection();
-    if (!conn || conn.id === 'local') return t('desktopHostSwitcher.instance.local');
-    return conn.label || t('desktopHostSwitcher.title');
-  };
 
   const isBrowserTabActive = computed(() => {
     if (!desktopState.contextPanelOpen()) return false;
@@ -1282,20 +1274,6 @@ export function DesktopHeader(props: {
     justifyContent: 'center' as const,
     ...DESKTOP_BTN_TRANSITION,
   });
-
-  const showHostButton = computed(() => {
-    const conn = activeConnection();
-    const hasSavedHosts = app.connections().some(c => c.id !== 'local');
-    return !(isLocalHost() && (!conn || conn.id === 'local') && !hasSavedHosts);
-  });
-
-  const hostButtonIcon = computed(() =>
-    desktopHostConnectionIcon({
-      isLocal: isLocalHost(),
-      isSsh: activeConnection()?.transport === 'ssh',
-      isRelay: activeConnection()?.transport === 'relay',
-    }),
-  );
 
   const showContextUsage = computed(
     () => activeChat()?.kind === 'session' && !activeChat()?.remote && props.contextUsage != null,
@@ -1639,48 +1617,13 @@ export function DesktopHeader(props: {
           closeOnEscape
           closeOnPressOutside
           onOpenChange={e => {
-            if (e.open && showHostButton()) desktopState.servicesTab.set('instance');
             desktopState.servicesMenuOpen.set(e.open);
           }}
           popupStyle={{ ...desktopGlassPopoverStyle(16), width: 416, maxHeight: 540, padding: 10, ...glassPopoverTransition('top right') }}
           popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
           popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
           trigger={
-            <View
-              testID="desktop-header-host-button"
-              role={showHostButton() ? 'button' : undefined}
-              accessibilityLabel={
-                showHostButton()
-                  ? t('header.actions.sessionMenu.servicesWithInstance', { current: currentInstanceLabel() })
-                  : undefined
-              }
-              style={
-                showHostButton()
-                  ? {
-                      width: 44,
-                      height: 28,
-                      paddingHorizontal: 3,
-                      ...desktopGlassSelectionStyle(desktopState.servicesMenuOpen(), 14),
-                      borderWidth: 0,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      ...DESKTOP_BTN_TRANSITION,
-                    }
-                  : { width: 0, height: 28, overflow: 'hidden', pointerEvents: 'none' }
-              }
-              hoverStyle={showHostButton() && !desktopState.servicesMenuOpen() ? { backgroundColor: desktopGlassHoverFill() } : undefined}
-              activeStyle={showHostButton() ? desktopGlassToolbarCapsuleActiveStyle() : undefined}
-            >
-              <If when={showHostButton()}>
-                <View style={{ width: 28, height: 26, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name={hostButtonIcon()} size={20} color={toolbarInk()} />
-                </View>
-                <View style={{ width: 12, height: 26, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name="arrow-down-s" size={10} color={toolbarInk()} />
-                </View>
-              </If>
-            </View>
+            <View accessible={false} style={{ width: 0, height: 28, pointerEvents: 'none' }} />
           }
         >
           <View testID="desktop-services-popover">
@@ -1741,11 +1684,11 @@ export function DesktopHeader(props: {
               testID="desktop-header-menu-services"
               style={glassMenuRowStyle()}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => openServicesFromMenu('instance')}
+              onPress={() => openServicesFromMenu('mcp')}
             >
               <Icon name="stack" size={14} color={p().mutedForeground} />
               <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                {t('header.actions.sessionMenu.servicesWithInstance', { current: currentInstanceLabel() })}
+                {'MCP'}
               </Text>
               <DesktopShortcutKbd
                 shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('toggle_services_menu'))}
@@ -1898,7 +1841,6 @@ function DesktopServicesPopover(props: {
 }) {
   const {
     owner,
-    desktopOpenAddConnection,
     desktopOpenMainTab,
     desktopOpenSettings,
     desktopShowToast,
@@ -2092,7 +2034,6 @@ function DesktopServicesPopover(props: {
       >
         {(
           [
-            ['instance', t('layout.services.instance'), 'connection-local' as const],
             ['usage', t('layout.services.usage'), 'timer' as const],
             ['mcp', 'MCP', 'mcp' as const],
           ] as const
@@ -2126,175 +2067,6 @@ function DesktopServicesPopover(props: {
           </Button>
         ))}
       </View>
-
-      {/* Instance Tab */}
-      <If when={activeTab() === 'instance'}>
-        <View style={{ gap: 6 }}>
-          <Scroll style={{ maxHeight: 320 }}>
-            <View style={{ gap: 4 }}>
-              <Each of={desktopInstanceChoices()} key={c => c.id}>
-                {conn => {
-                  const selected = () => app.connection()?.id === conn().id;
-                  const label = () => conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label;
-                  const connectionDetail = () => conn().url;
-                  const connIcon = () =>
-                    desktopHostConnectionIcon({
-                      isLocal:
-                        conn().transport !== 'relay' &&
-                        conn().transport !== 'ssh' &&
-                        (conn().id === 'local' || isLoopbackHostUrl(conn().url)),
-                      isSsh: conn().transport === 'ssh',
-                      isRelay: conn().transport === 'relay',
-                    });
-                  return (
-                    <View
-                      testID={`desktop-services-row-${conn().id}`}
-                      style={{
-                        ...desktopGlassSelectionStyle(selected(), 10),
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        paddingRight: 4,
-                      }}
-                    >
-                      <Button
-                        testID={`desktop-services-switch-${conn().id}`}
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          paddingHorizontal: 10,
-                          paddingVertical: 8,
-                          borderRadius: 10,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 10,
-                          backgroundColor: 'transparent',
-                          borderWidth: 0,
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: selected() ? 'transparent' : desktopGlassHoverFill() }}
-                        onPress={() => {
-                          desktopState.servicesMenuOpen.set(false);
-                          // Re-selecting Local must also check and recover the owned Gateway.
-                          if (!selected() || conn().id === 'local') {
-                            const target = conn();
-                            const targetLabel = label();
-                            void switchDesktopWindowConnection(target.id, owner).catch(err => {
-                              desktopShowToast(
-                                t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
-                                'error',
-                              );
-                            });
-                          } else {
-                            props.onRefresh?.();
-                          }
-                        }}
-                      >
-                        <Icon
-                          name={connIcon()}
-                          size={18}
-                          color={selected() && app.online() ? p().foreground : detailInk()}
-                        />
-                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                          <Text
-                            style={{
-                              fontSize: 13,
-                              fontWeight: '500',
-                              color: p().foreground,
-                              numberOfLines: 1,
-                              textOverflow: 'ellipsis',
-                            }}
-                          >
-                            {label()}
-                          </Text>
-                          <If when={!!connectionDetail()}>
-                            <Text style={{ fontSize: 11, color: detailInk(), numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                              {connectionDetail()}
-                            </Text>
-                          </If>
-                        </View>
-                        <If when={selected()}>
-                          <Icon name="check" size={14} color={p().primary} />
-                        </If>
-                      </Button>
-                      <If when={conn().id !== 'local'}>
-                        <Button
-                          testID={`desktop-services-remote-desktop-${conn().id}`}
-                          accessibilityLabel={t('remoteDesktop.title')}
-                          tooltip={t('remoteDesktop.title')}
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 6,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                          onPress={() => {
-                            desktopState.servicesMenuOpen.set(false);
-                            openDesktopRemoteDesktopWindow({ hostId: conn().id, label: label() });
-                          }}
-                        >
-                          <Icon name="computer" size={13} color={detailInk()} />
-                        </Button>
-                      </If>
-                      <Button
-                        testID={`desktop-services-open-window-${conn().id}`}
-                        accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
-                        style={{
-                          width: 26,
-                          height: 26,
-                          borderRadius: 6,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                        onPress={() => {
-                          desktopState.servicesMenuOpen.set(false);
-                          openNewDesktopWindow({ connectionId: conn().id });
-                        }}
-                      >
-                        <Icon name="external-link" size={13} color={detailInk()} />
-                      </Button>
-                    </View>
-                  );
-                }}
-              </Each>
-            </View>
-          </Scroll>
-          <View style={footerRowContainerStyle()}>
-            <Button
-              style={{
-                ...desktopButtonStyle('ghost', 'sm'),
-                paddingHorizontal: 8,
-                gap: 6,
-              }}
-              hoverStyle={desktopButtonHoverStyle('ghost')}
-              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={() => desktopOpenAddConnection()}
-            >
-              <Icon name="add" size={14} color={detailInk()} />
-              <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
-                {t('desktopHostSwitcher.actions.addInstance')}
-              </Text>
-            </Button>
-            <Button
-              accessibilityLabel={t('sessions.sidebar.footer.actions.settings')}
-              style={desktopIconButtonStyle('ghost', 'md')}
-              hoverStyle={desktopIconButtonHoverStyle('ghost')}
-              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={() => {
-                desktopState.servicesMenuOpen.set(false);
-                desktopOpenSettings({ page: 'instances' });
-              }}
-            >
-              <Icon name="settings-3" size={14} color={detailInk()} />
-            </Button>
-          </View>
-        </View>
-      </If>
 
       {/* Usage / Rate Limits Tab — aligned with Electron DesktopServicesMenu */}
       <If when={activeTab() === 'usage'}>
