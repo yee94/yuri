@@ -685,6 +685,14 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     tree = render();
     expect(findByTestId(tree, 'swarm-pending-view')).toBeDefined();
     expect(collectText(findByTestId(tree, 'swarm-pending-view'))).toContain('settings.swarm.joinPending.section');
+    for (const scheme of ['light', 'dark'] as const) {
+      mocks.colorScheme = scheme;
+      const screen = render();
+      const pill = findByTestId(screen, 'welcome-cancel-pill')!;
+      expect(collectText(pill)).toBe('mobile.instances.cancelEdit');
+      expect(pill.props.style).toMatchObject({ borderRadius: 999, backgroundColor: findByTestId(screen, 'welcome-heading')!.props.style.color });
+      expect(pill.children[0].props.style.color).toBe(findByTestId(screen, 'welcome-screen')!.props.style.backgroundColor);
+    }
     expect(findByTestId(tree, 'welcome-history-scan')).toBeDefined();
     expect(findByTestId(tree, 'welcome-history-back')).toBeDefined();
     for (const id of ['swarm-claim-btn','swarm-pending-cancel','swarm-invite-input']) {

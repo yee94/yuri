@@ -476,8 +476,10 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       'await app.wait(150);',
       'expect(app.shows("id:swarm-pending-view")).toBe(true);',
       'expect(app.accessibility("id:welcome-remove-pending").label).toBe("Cancel");',
+      'expect(app.layout("id:welcome-cancel-pill").height).toBe(34);',
       'expect(app.layout("id:welcome-remove-pending").height >= 44).toBe(true);',
       'await app.press("id:welcome-remove-pending");',
+      'expect(app.shows("id:native-confirm-dialog")).toBe(false);',
       'await app.waitFor("id:swarm-pending-view", { state: "gone" });',
       'expect(app.shows("id:welcome-history-row-mini")).toBe(true);',
     ] });

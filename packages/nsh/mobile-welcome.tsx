@@ -651,9 +651,10 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & { active: () =
               <WelcomeDeviceMeta label={props.swarm?.status().accountId || t('settings.swarm.devices.unknown')} status={t('settings.swarm.joinPending.section')} />
             </View>
             <Button testID="welcome-remove-pending" accessibilityLabel={t('mobile.instances.cancelEdit')} accessibilityHint={t('mobile.connect.history.remove')}
-              disabled={disabled()} class="shrink-0 justify-center active:opacity-70 disabled:opacity-40" style={{ minHeight: 44 }} onPress={() => props.swarm?.onCancelPending()}>
-              <View class="items-center justify-center" style={{ minHeight: 34, paddingHorizontal: 16, borderRadius: 999, backgroundColor: p().muted }}>
-                <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground }}>{t('mobile.instances.cancelEdit')}</Text>
+              disabled={disabled()} class="shrink-0 justify-center active:opacity-70 disabled:opacity-40" style={{ minHeight: 44 }}
+              onPress={() => { if (pending() && !disabled()) props.swarm?.onCancelPending(); }}>
+              <View testID="welcome-cancel-pill" class="items-center justify-center" style={{ minHeight: 34, paddingHorizontal: 16, borderRadius: 999, backgroundColor: p().foreground }}>
+                <Text style={{ fontSize: 14, fontWeight: '500', color: p().background }}>{t('mobile.instances.cancelEdit')}</Text>
               </View>
             </Button>
           </View>
