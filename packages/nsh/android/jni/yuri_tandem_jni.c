@@ -8,6 +8,46 @@
 #include <string.h>
 #include "tandem.h"
 
+JNIEXPORT jint JNICALL Java_com_yee94_yuri_nsh_TandemCrypto_nativeRecordFeed(
+    JNIEnv *env, jclass cls, jint format, jbyteArray input, jint offset, jint count,
+    jobject scratch, jintArray state) {
+    (void)cls;
+    if (!input || !scratch || !state || offset < 0 || count <= 0 ||
+        offset > (*env)->GetArrayLength(env, input) - count || (*env)->GetArrayLength(env, state) != 6)
+        return TANDEM_ERR_INVALID_ARG;
+    jlong cap = (*env)->GetDirectBufferCapacity(env, scratch);
+    uint8_t *dst = (*env)->GetDirectBufferAddress(env, scratch);
+    if (!dst || cap < 9) return TANDEM_ERR_INVALID_ARG;
+    uint32_t words[6];
+    (*env)->GetIntArrayRegion(env, state, 0, 6, (jint *)words);
+    void *bytes = (*env)->GetPrimitiveArrayCritical(env, input, NULL);
+    if (!bytes) return TANDEM_ERR_INVALID_ARG;
+    int32_t rc = tandem_record_feed(format, (uint8_t *)bytes + offset, count, dst, cap, words, 6);
+    (*env)->ReleasePrimitiveArrayCritical(env, input, bytes, JNI_ABORT);
+    if (tandem_rt_last_trap_code() != 0) return TANDEM_ERR_INVALID_ARG;
+    (*env)->SetIntArrayRegion(env, state, 0, 6, (jint *)words);
+    return rc;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_yee94_yuri_nsh_TandemCrypto_nativeRecordEncode(
+    JNIEnv *env, jclass cls, jint format, jint kind, jint seq, jbyteArray input) {
+    (void)cls;
+    if (!input) return NULL;
+    jsize len = (*env)->GetArrayLength(env, input);
+    if (len > 4194304) return NULL;
+    jsize size = len + (format ? 9 : 4);
+    jbyteArray result = (*env)->NewByteArray(env, size);
+    if (!result) return NULL;
+    jbyte *dst = (*env)->GetByteArrayElements(env, result, NULL);
+    if (!dst) return NULL;
+    jbyte *src = (*env)->GetByteArrayElements(env, input, NULL);
+    if (!src) { (*env)->ReleaseByteArrayElements(env, result, dst, JNI_ABORT); return NULL; }
+    int32_t rc = tandem_record_encode(format, kind, seq, (uint8_t *)src, len, (uint8_t *)dst, size);
+    (*env)->ReleaseByteArrayElements(env, input, src, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, result, dst, 0);
+    return rc == TANDEM_OK && tandem_rt_last_trap_code() == 0 ? result : NULL;
+}
+
 JNIEXPORT jbyteArray JNICALL Java_com_yee94_yuri_nsh_TandemCrypto_nativeCryptoOp(
     JNIEnv *env,
     jclass cls,

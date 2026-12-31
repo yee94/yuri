@@ -117,7 +117,6 @@ export function parseSwarmStatus(raw: unknown): SwarmStatus {
   const rawState = text(obj.accountState) as SwarmAccountState;
   const accountState = KNOWN_ACCOUNT_STATES.has(rawState) ? rawState : undefined;
   const directoryUrl = text(obj.directoryUrl) || undefined;
-  const relayUrl = text(obj.relayUrl) || undefined;
   const issuerId = text(obj.issuerId) || undefined;
   const hasBuiltInProfile = typeof obj.hasBuiltInProfile === 'boolean' ? obj.hasBuiltInProfile : undefined;
   const usingBuiltInProfile = typeof obj.usingBuiltInProfile === 'boolean' ? obj.usingBuiltInProfile : undefined;
@@ -132,7 +131,6 @@ export function parseSwarmStatus(raw: unknown): SwarmStatus {
     connected,
     ...(accountState ? { accountState } : {}),
     ...(directoryUrl ? { directoryUrl } : {}),
-    ...(relayUrl ? { relayUrl } : {}),
     ...(issuerId ? { issuerId } : {}),
     ...(hasBuiltInProfile !== undefined ? { hasBuiltInProfile } : {}),
     ...(usingBuiltInProfile !== undefined ? { usingBuiltInProfile } : {}),

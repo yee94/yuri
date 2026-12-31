@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': 'Недійсні дані відновлення',
   'settings.swarm.account.directory': 'Власний каталог',
   'settings.swarm.account.issuer': 'Публічний ключ видавця',
-  'settings.swarm.account.relay': 'Адреса ретранслятора',
   'settings.swarm.account.builtin': 'Використовувати вбудований каталог',
   'settings.swarm.account.directoryUrl': 'Адреса каталогу',
   'settings.swarm.account.inviteHint': 'Скопіюйте код запрошення з підключеного пристрою',

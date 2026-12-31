@@ -6,9 +6,9 @@ import { guard, sleep } from 'radashi';
 import { Effect } from 'effect';
 import type { NativeEngineService } from '../../core/native-engine.ts';
 import { isAllowedWsPath, isSessionGenerateRequest } from '../../core/router.ts';
-import { hasCrlf } from '../auth/security.ts';
-import { createVideoFlow, isDependentVideoStream } from '../ops/remote-desktop-video.ts';
-import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
+import { hasCrlf } from '../../domains/auth/security.ts';
+import { createVideoFlow, isDependentVideoStream } from '../../domains/ops/remote-desktop-video.ts';
+import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../../domains/realtime/upstream-ws.ts';
 
 export const TunnelFrameType = {
   HttpRequest: 1,

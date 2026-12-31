@@ -10,8 +10,7 @@ import { isSafePublicHttpsUrl } from '../auth/security.ts';
 import { isClientActive } from '../auth/client-auth.ts';
 import { AuthSecurityService, type AuthSecurity } from '../auth/service.ts';
 import { isSyncReplica } from '../realtime/projection.ts';
-import { createPushRelaySignerLoader } from '../relay/identity.ts';
-import { DEFAULT_RELAY_URL } from '../relay/service.ts';
+import { createPushRelaySignerLoader } from './push-identity.ts';
 import { forkSourceID, isVisibleSession } from '../sessions/session-index.ts';
 import { createFamilyCompletionGate } from './family-gate.ts';
 import { createHostLiveActivity } from './live-activity.ts';
@@ -21,7 +20,6 @@ import {
   createPushRelayClient,
   isRelayApnsToken,
   parseApnsEnv,
-  pushRelayUrlFromRelayUrl,
   type PushRelayClient,
 } from './push-relay.ts';
 import { createPushStore } from './push-store.ts';
@@ -148,18 +146,8 @@ const makeNotifications = (
     /** Relay registrations confirmed in this process; the relay persists them, so a restart re-registers once. */
     const relayRegistered = new Set<string>();
     let cachedRelay: { url: string; client: PushRelayClient } | null = null;
-    const resolvePushRelayUrl = async (): Promise<string | null> => {
-      if (envPushRelayUrl) return envPushRelayUrl;
-      const stored = ((await auth.settings.read()).privateRelay ?? {}) as Record<string, unknown>;
-      if (stored.enabled !== true) return null;
-      return (
-        pushRelayUrlFromRelayUrl(stored.relayUrl)
-        ?? pushRelayUrlFromRelayUrl(process.env.YURI_RELAY_URL)
-        ?? pushRelayUrlFromRelayUrl(DEFAULT_RELAY_URL)
-      );
-    };
     const pushRelay = options.pushRelay ?? (async () => {
-      const url = await resolvePushRelayUrl();
+      const url = envPushRelayUrl;
       if (!url) return null;
       if (cachedRelay?.url !== url) {
         relayRegistered.clear();

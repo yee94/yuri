@@ -50,6 +50,9 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const dataDir = makeTempDir('yuri-gw-data-');
     const repoDir = makeTempDir('yuri-gw-repo-');
     tempDirs.push(dataDir, repoDir);
+    fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
+      privateRelay: { enabled: true, relayUrl: 'wss://retired.example.invalid/ws' },
+    }));
 
     // Initialize a real git repo for FS/Git integration checks
     execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
@@ -233,6 +236,11 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const settingsBody = (await settingsRes.json()) as Record<string, unknown>;
     expect(settingsBody.relaySigningKey).toBeUndefined();
     expect(settingsBody.relayEncryptionKey).toBeUndefined();
+    expect(fs.existsSync(path.join(dataDir, 'relay-host.lock'))).toBe(false);
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
+    expect(saved.privateRelay.enabled).toBe(true);
+    expect(saved.relayEncryptionKey).toBeUndefined();
+    expect(saved.relaySigningKey).toBeUndefined();
 
     // Round 2 P0-1: zero zombie tokens in remote-clients.json from realtime-proxy bootstrap
     const clientsBefore = await gw.auth.clients.list();
@@ -255,19 +263,13 @@ describe('Yuri Gateway full-stack composition integration', () => {
     });
     expect(evilPreviewRes.status).toBe(403);
 
-    // Round 2 P1-1: Paired remote (non-owner) client MUST be rejected (403) from enabling/disabling relay
-    const pairedMobile = await gw.auth.clients.createClient({ label: 'Paired Phone', clientKind: 'mobile' });
-    const mobileEnableRes = await fetch(`${base}/api/yuri/relay/enable`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${pairedMobile.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ relayUrl: 'wss://evil.example/ws' }),
-    });
-    expect(mobileEnableRes.status).toBe(403);
-    const mobileDisableRes = await fetch(`${base}/api/yuri/relay/disable`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${pairedMobile.token}` },
-    });
-    expect(mobileDisableRes.status).toBe(403);
+    // Retired endpoints cannot start a tunnel even with owner credentials.
+    for (const action of ['enable', 'disable', 'endpoints']) {
+      const retired = await fetch(`${base}/api/yuri/relay/${action}`, {
+        method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' }, body: '{}',
+      });
+      expect(retired.status).toBe(404);
+    }
 
     // Round 2 P1-2: Dot-segment normalization bypass on /api/instances/:id/ext/* MUST fail closed (403)
     const dotBypassRes = await fetch(`${base}/api/instances/opencode:builtin/ext/api/./plugin/gui`, {
@@ -349,7 +351,8 @@ describe('Yuri Gateway full-stack composition integration', () => {
     sseAbort.abort();
 
     const relayRes = await fetch(`${base}/api/yuri/relay/status`, { headers: authHeaders });
-    expect(relayRes.status).toBe(200);
+    expect(relayRes.status).toBe(404);
+    expect(gw).not.toHaveProperty('relay');
 
     const quotaRes = await fetch(`${base}/api/quota/providers`, { headers: authHeaders });
     expect(quotaRes.status).toBe(200);

@@ -44,16 +44,16 @@ public final class SwarmNetworkBridge {
         public final SwarmStreamTransport.Principal caller;
         public final byte[] deviceSeed;
         public final String callerGrant;
-        public final String relayUrl;
+        public final String directoryUrl;
         public final boolean allowLan;
         public final boolean allowRelay;
 
         public CredentialSnapshot(SwarmStreamTransport.Principal caller, byte[] deviceSeed, String callerGrant,
-                                  String relayUrl, boolean allowLan, boolean allowRelay) {
+                                  String directoryUrl, boolean allowLan, boolean allowRelay) {
             this.caller = caller;
             this.deviceSeed = deviceSeed;
             this.callerGrant = callerGrant;
-            this.relayUrl = relayUrl;
+            this.directoryUrl = directoryUrl;
             this.allowLan = allowLan;
             this.allowRelay = allowRelay;
         }
@@ -135,6 +135,7 @@ public final class SwarmNetworkBridge {
     private final Map<String, StreamTask> activeStreams = new ConcurrentHashMap<>();
     private final Set<String> watchedServices = new LinkedHashSet<>();
     private final Map<String, List<DiscoveredOffer>> cachedOffersByService = new ConcurrentHashMap<>();
+    private SwarmStreamTransport.Traffic traffic = new SwarmStreamTransport.Traffic();
     private final List<Map<String, Object>> observeSamples = new ArrayList<>();
     private final File storageDir;
     private final BuiltInProfile builtInProfile;
@@ -450,7 +451,7 @@ public final class SwarmNetworkBridge {
         target.handle("swarm.request", (data, reply) -> async(reply, () -> handleRequest(data)));
         target.handle("swarm.stream.open", (data, reply) -> async(reply, () -> handleStreamOpen(data)));
         target.handle("swarm.stream.close", (data, reply) -> async(reply, () -> handleStreamClose(data)));
-        target.handle("swarm.observe", (data, reply) -> async(reply, this::observeSnapshot));
+        target.handle("swarm.observe", (data, reply) -> async(reply, () -> observeSnapshot(data)));
 
         String[] actions = {"register", "signIn", "createLoginTicket", "redeemLoginTicket", "listPending", "approve", "reject", "revoke", "recover", "signOut", "claimDecision"};
         for (String action : actions) {
@@ -505,7 +506,7 @@ public final class SwarmNetworkBridge {
                 keypair.pkHex(), session.instanceId
             );
             return new CredentialSnapshot(
-                caller, keypair.seed.clone(), session.appGrant, session.relayUrl,
+                caller, keypair.seed.clone(), session.appGrant, session.directoryUrl,
                 session.allowLan, session.allowRelay
             );
         }
@@ -521,6 +522,8 @@ public final class SwarmNetworkBridge {
         }
         activeStreams.clear();
         synchronized (lock) {
+            traffic = new SwarmStreamTransport.Traffic();
+            observeSamples.clear();
             watchedServices.clear();
             cachedOffersByService.clear();
         }
@@ -711,7 +714,6 @@ public final class SwarmNetworkBridge {
 
     private Map<String, Object> fetchStatusSnapshot() {
         String dirUrl;
-        String relayUrl;
         String issuerId;
         String accountId;
         String networkId;
@@ -736,7 +738,6 @@ public final class SwarmNetworkBridge {
                 return out;
             }
             dirUrl = session.directoryUrl;
-            relayUrl = session.relayUrl;
             issuerId = session.issuerId;
             accountId = session.accountId;
             networkId = session.networkId;
@@ -756,7 +757,6 @@ public final class SwarmNetworkBridge {
             out.put("connected", false);
             out.put("accountState", state);
             out.put("directoryUrl", dirUrl);
-            out.put("relayUrl", relayUrl);
             out.put("issuerId", issuerId);
             out.put("hasBuiltInProfile", builtInProfile != null);
             out.put("usingBuiltInProfile", usingBuiltIn);
@@ -841,7 +841,6 @@ public final class SwarmNetworkBridge {
             out.put("connected", connected);
             out.put("accountState", lastAccountState);
             out.put("directoryUrl", dirUrl);
-            out.put("relayUrl", relayUrl);
             out.put("issuerId", issuerId);
             out.put("hasBuiltInProfile", builtInProfile != null);
             out.put("usingBuiltInProfile", session != null && session.usingBuiltInProfile);
@@ -1414,7 +1413,7 @@ public final class SwarmNetworkBridge {
     }
 
     private List<Map<String, Object>> refreshServiceSnapshot(String service, int major) throws SwarmStreamTransport.SwarmException {
-        String dirUrl, issuerId, relayUrl, networkId, appId, deviceId, instanceId, appGrant;
+        String dirUrl, issuerId, networkId, appId, deviceId, instanceId, appGrant;
         byte[] deviceSeed;
         boolean lanAllowed, relayAllowed;
         synchronized (lock) {
@@ -1423,7 +1422,6 @@ public final class SwarmNetworkBridge {
             }
             dirUrl = session.directoryUrl;
             issuerId = session.issuerId;
-            relayUrl = session.relayUrl;
             networkId = session.networkId;
             appId = session.appId;
             deviceId = keypair.pkHex();
@@ -1470,7 +1468,7 @@ public final class SwarmNetworkBridge {
         }
 
         cachedOffersByService.put(service, discovered);
-        List<Map<String, Object>> routes = buildRoutesJson(discovered, relayUrl, lanAllowed, relayAllowed);
+        List<Map<String, Object>> routes = buildRoutesJson(discovered, dirUrl, lanAllowed, relayAllowed);
         NshView target = view;
         if (target != null) {
             Map<String, Object> ev = new LinkedHashMap<>();
@@ -1532,7 +1530,7 @@ public final class SwarmNetworkBridge {
         return new DiscoveredOffer(key, generation, revision, major, expiresAt, features, metadata, endpoints);
     }
 
-    private List<Map<String, Object>> buildRoutesJson(List<DiscoveredOffer> offers, String relayUrl, boolean lanAllowed, boolean relayAllowed) {
+    private List<Map<String, Object>> buildRoutesJson(List<DiscoveredOffer> offers, String directoryUrl, boolean lanAllowed, boolean relayAllowed) {
         long now = System.currentTimeMillis();
         List<Map<String, Object>> out = new ArrayList<>();
         for (DiscoveredOffer off : offers) {
@@ -1556,16 +1554,16 @@ public final class SwarmNetworkBridge {
                 Map<String, Object> route = new LinkedHashMap<>();
                 route.put("offer", offerMap);
                 route.put("path", ep[0]);
-                route.put("endpoint", "relay".equals(ep[0]) ? relayUrl : ep[1]);
+                route.put("endpoint", "relay".equals(ep[0]) ? directoryUrl : ep[1]);
                 route.put("observedAt", now);
                 route.put("expiresAt", off.expiresAt);
                 out.add(route);
             }
-            if (!hasRelay && relayAllowed && relayUrl != null && !relayUrl.isEmpty()) {
+            if (!hasRelay && relayAllowed && directoryUrl != null && !directoryUrl.isEmpty()) {
                 Map<String, Object> route = new LinkedHashMap<>();
                 route.put("offer", offerMap);
                 route.put("path", "relay");
-                route.put("endpoint", relayUrl);
+                route.put("endpoint", directoryUrl);
                 route.put("observedAt", now);
                 route.put("expiresAt", off.expiresAt);
                 out.add(route);
@@ -1587,10 +1585,11 @@ public final class SwarmNetworkBridge {
     // ---- Encrypted Service Request & Stream Open ----
 
     private SwarmStreamTransport.ServiceRequestSpec buildServiceRequestSpec(Map<String, Object> body, String defaultMethod) throws SwarmStreamTransport.SwarmException {
+        SwarmStreamTransport.Traffic counters;
         SwarmStreamTransport.Principal caller;
         byte[] deviceSeed;
         String appGrant;
-        String relayUrl;
+        String directoryUrl;
         boolean lanAllowed, relayAllowed;
         synchronized (lock) {
             if (session == null || keypair == null || session.appGrant.isEmpty()) {
@@ -1599,11 +1598,12 @@ public final class SwarmNetworkBridge {
                 }
                 throw new SwarmStreamTransport.SwarmException("unavailable", "Swarm account not active");
             }
+            counters = traffic;
             caller = currentPrincipalLocked();
             if (caller == null) throw new SwarmStreamTransport.SwarmException("unavailable", "Swarm identity incomplete");
             deviceSeed = keypair.seed;
             appGrant = session.appGrant;
-            relayUrl = session.relayUrl;
+            directoryUrl = session.directoryUrl;
             lanAllowed = netLanAllowed;
             relayAllowed = netRelayAllowed;
         }
@@ -1642,7 +1642,7 @@ public final class SwarmNetworkBridge {
 
         String endpoint;
         if ("relay".equals(routePath)) {
-            endpoint = nonEmptyOr(trimmed(RuntimeBridgeJson.string(body.get("endpoint"))), relayUrl);
+            endpoint = directoryUrl;
         } else {
             String ep = null;
             if (matched != null) {
@@ -1679,19 +1679,22 @@ public final class SwarmNetworkBridge {
             }
         }
 
-        return new SwarmStreamTransport.ServiceRequestSpec(
+        var spec = new SwarmStreamTransport.ServiceRequestSpec(
             caller, deviceSeed, appGrant, offerKey, generation, revision,
             routePath, endpoint, method, requestPath, headers, bodyBytes
         );
+        spec.traffic = counters;
+        return spec;
     }
 
     private Map<String, Object> handleRequest(Object input) throws SwarmStreamTransport.SwarmException {
         Map<String, Object> body = RuntimeBridgeJson.object(input);
         if (body == null) throw new SwarmStreamTransport.SwarmException("denied", "Invalid swarm.request payload");
         SwarmStreamTransport.ServiceRequestSpec spec = buildServiceRequestSpec(body, "POST");
+        long started = System.nanoTime();
         SwarmStreamTransport.ResponseValue res = SwarmStreamTransport.performServiceRequest(spec);
-        recordObserve("ready", spec.offerKey.service, spec.routePath, res.handshakeMs,
-            res.appBytesTx, res.appBytesRx, res.wireBytesTx, res.wireBytesRx, "http_" + res.status);
+        recordObserve(spec.traffic, "ready", spec.offerKey.service, spec.routePath, res.handshakeMs,
+            res.appBytesTx, res.appBytesRx, res.wireBytesTx, res.wireBytesRx, "http_" + res.status, (System.nanoTime() - started) / 1_000_000.0);
 
         Object parsedBody;
         if (res.bodyData.length == 0) {
@@ -1724,7 +1727,7 @@ public final class SwarmNetworkBridge {
                 SwarmStreamTransport.openServiceStream(spec, task.cancelled, task.socket, new SwarmStreamTransport.SseListener() {
                     @Override
                     public void onReady() {
-                        recordObserve("ready", spec.offerKey.service, spec.routePath, 0, 0, 0, 0, 0, "stream_ready");
+                        recordObserve(spec.traffic, "ready", spec.offerKey.service, spec.routePath, 0, 0, 0, 0, 0, "stream_ready", 0);
                         NshView target = view;
                         if (target != null) target.send("swarm.stream.event", Map.of("streamId", streamId, "ready", true));
                     }
@@ -1767,14 +1770,18 @@ public final class SwarmNetworkBridge {
         return Boolean.TRUE;
     }
 
-    private Map<String, Object> observeSnapshot() {
+    private Map<String, Object> observeSnapshot(Object input) {
         synchronized (lock) {
+            if (input instanceof Map<?, ?> args && Boolean.TRUE.equals(args.get("sample"))) {
+                return Map.of("epoch", traffic.epoch, "at", System.nanoTime() / 1_000_000.0,
+                    "sent", traffic.sent.get(), "received", traffic.received.get(), "active", activeStreams.size());
+            }
             return Map.of("events", new ArrayList<>(observeSamples));
         }
     }
 
-    private void recordObserve(String kind, String service, String path, int handshakeMs,
-                               int appTx, int appRx, int wireTx, int wireRx, String reason) {
+    private void recordObserve(SwarmStreamTransport.Traffic counters, String kind, String service, String path, int handshakeMs,
+                               int appTx, int appRx, int wireTx, int wireRx, String reason, double durationMs) {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("kind", kind);
         entry.put("service", service);
@@ -1787,6 +1794,8 @@ public final class SwarmNetworkBridge {
         entry.put("reason", reason);
         entry.put("atMs", System.currentTimeMillis());
         synchronized (lock) {
+            if (traffic != counters) return;
+            entry.put("durationMs", durationMs);
             observeSamples.add(entry);
             if (observeSamples.size() > 128) observeSamples.remove(0);
         }

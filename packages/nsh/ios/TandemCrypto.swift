@@ -286,6 +286,80 @@ enum TandemCrypto {
         return Keypair(seed: seed, publicKey: pk, secretKey: sk)
     }
 
+    enum RecordFormat: UInt8 {
+        case tcp, service
+        var header: Int { self == .tcp ? 4 : 9 }
+    }
+
+    static func encodeRecord(_ format: RecordFormat, _ payload: Data, kind: UInt8 = 0, seq: UInt16 = 0) throws -> Data {
+        try RuntimeWorker.shared.exec {
+            var result = Data(count: format.header + payload.count)
+            let rc = payload.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                result.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                    tandem_record_encode(format.rawValue, kind, seq, src.bindMemory(to: UInt8.self).baseAddress,
+                                         src.count, dst.bindMemory(to: UInt8.self).baseAddress, dst.count)
+                }
+            }
+            try checkTrap("tandem_record_encode")
+            guard rc == TANDEM_OK else { throw CryptoError.nativeStatus(rc, "Invalid record") }
+            return result
+        }
+    }
+
+    final class RecordDecoder {
+        private let format: RecordFormat
+        private var scratch: Data
+        private var state = [UInt32](repeating: 0, count: 6)
+
+        init(_ format: RecordFormat) {
+            self.format = format
+            scratch = Data(count: format.header)
+        }
+
+        func finish() throws {
+            guard state[0] == 0 else { throw CryptoError.cryptoOpFailed("Truncated record") }
+        }
+
+        func next(_ buffer: inout Data) throws -> (kind: UInt8, payload: Data)? {
+            guard !buffer.isEmpty else { return nil }
+            let input = buffer
+            let result = try RuntimeWorker.shared.exec { [self] () -> (UInt8, Data)? in
+                while true {
+                    let rc = input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                        scratch.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                            tandem_record_feed(format.rawValue, src.bindMemory(to: UInt8.self).baseAddress, src.count,
+                                               dst.bindMemory(to: UInt8.self).baseAddress, dst.count, &state, 6)
+                        }
+                    }
+                    try checkTrap("tandem_record_feed")
+                    if rc == TANDEM_ERR_WOULD_BLOCK { return nil }
+                    let total = Int(state[4])
+                    if rc == TANDEM_ERR_BUFFER_TOO_SMALL && total > scratch.count {
+                        scratch.count = total
+                        continue
+                    }
+                    guard rc == TANDEM_OK, state[1] > 0 else { throw CryptoError.nativeStatus(rc, "Invalid record") }
+                    let source = state[5] == 1 ? input : scratch
+                    if state[5] == 0 { scratch = Data(count: format.header) }
+                    return (UInt8(state[2]), Data(source.prefix(total).dropFirst(format.header)))
+                }
+            }
+            buffer.removeFirst(Int(state[1]))
+            return result
+        }
+    }
+
+    static func serviceJoin(seed: Data, peer: String, challenge: Data, match: [String: Any]) throws -> Data {
+        let key = try keypair(fromSeed: seed)
+        let result = try cryptoOp(["op": "service_join", "client": true, "deviceId": key.pkHex,
+            "skHex": key.skHex, "peerPkHex": peer, "pkHex": match["pkHex"] as? String ?? "",
+            "challengeHex": toHex(challenge), "rendezvous": match["rendezvous"] as? String ?? ""])
+        guard let sealed = result["cipherHex"] as? String, let box = fromHex(sealed) else {
+            throw CryptoError.cryptoOpFailed("Link admission failed")
+        }
+        return box
+    }
+
     static func signHex(seed: Data, message: String) throws -> String {
         let kp = try keypair(fromSeed: seed)
         let res = try cryptoOp(["op": "sign", "skHex": kp.skHex, "message": message])

@@ -2,7 +2,6 @@
 
 This directory contains the non-entrypoint implementation for the Yuri CLI. `packages/web/bin/cli.js` should stay thin: it owns bootstrap, command wiring, top-level dispatch, signal/cancel handling, and compatibility exports. Domain logic belongs in these modules.
 
-The self-hosted Relay CLIs live in `packages/relay-native/` (Rust native, recommended) and `packages/relay-server/` (legacy Node.js reference).
 
 ## Entrypoint Boundary
 
@@ -23,12 +22,10 @@ Command modules implement user-facing commands and preserve output contracts acr
   - The Host process runs the compiled dual-runtime gateway bundle (`packages/web/dist-gateway/index.mjs`, built from `packages/gateway`), using built-in `bun:sqlite` on Bun or `node:sqlite` on Node.js >= 22.13 (no `better-sqlite3` native ABI).
   - The self-contained launcher passes `--title=yuri`; propagate that explicit title to its daemon so lifecycle identity checks continue to work after relocation to a directory not named Yuri.
   - Sets `YURI_RUNTIME=web` for ordinary CLI serve (foreground and daemon) so a leftover desktop env does not claim desktop-only features. Preserves `YURI_RUNTIME=ssh-remote` when SSH manager already set it.
-  - `--relay-host [url]` is valid for both `ssh-remote` and production `web` runtimes (blocked in dev mode). It enables the private relay host before startup, keeping the saved primary and extra endpoints. An explicit URL updates only the saved primary. `YURI_RELAY_URL` only seeds a missing primary. An unreadable settings file is never overwritten.
 
 - `commands-lifecycle.js`
   - Implements `yuri stop` and `yuri restart`.
   - Owns lifecycle stop/restart semantics, desktop-managed port rejection, unmanaged instance shutdown attempts, PID/instance cleanup, and restart reuse of stored instance options.
-  - `restart` and CLI `update` reuse the discovered runtime and read Relay configuration from the Host settings; they do not replay the SSH opt-in.
 
 - `commands-status.js`
   - Implements `yuri status`.

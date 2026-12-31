@@ -8,8 +8,8 @@ import path from 'node:path';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startGatewayServer, type GatewayServerController } from '../../server.ts';
-import { createOutboundFrameBatcher, decodeFrameBatch } from '../relay/batch.ts';
-import { createTunnelHost, TunnelFrameType } from '../relay/tunnel-host.ts';
+import { createOutboundFrameBatcher, decodeFrameBatch } from '../../test/legacy-relay/batch.ts';
+import { createTunnelHost, TunnelFrameType } from '../../test/legacy-relay/tunnel-host.ts';
 import {
   GUI_NETWORK_CHUNK_BYTES,
   GUI_NETWORK_MAX_CONNECTIONS,

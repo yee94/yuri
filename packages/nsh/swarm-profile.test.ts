@@ -89,7 +89,7 @@ describe('YURI_TANDEM_BUILD_PROFILE staging (shared swarm-sdks policy) & SwarmSt
     }
   });
 
-  it('parses hasBuiltInProfile, usingBuiltInProfile, and relayUrl truthfully in parseSwarmStatus', () => {
+  it('preserves profile flags and discards the obsolete relay address', () => {
     const st = parseSwarmStatus({
       available: true,
       connected: false,
@@ -105,7 +105,7 @@ describe('YURI_TANDEM_BUILD_PROFILE staging (shared swarm-sdks policy) & SwarmSt
     expect(st.connected).toBe(false);
     expect(st.hasBuiltInProfile).toBe(true);
     expect(st.usingBuiltInProfile).toBe(true);
-    expect(st.relayUrl).toBe('wss://tandem.example.test/v1/relay/service-v1');
+    expect(st).not.toHaveProperty('relayUrl');
   });
 
   it('maps native stale_membership rejection messages to error.code === stale_membership for recoverSwarmAccount retry', async () => {

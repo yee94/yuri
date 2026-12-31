@@ -170,8 +170,8 @@ export interface TandemStream {
   readonly streamId: string;
   readonly route: TandemRoute;
   readonly peer: TandemPrincipal;
-  read(maxBytes?: number): Promise<Uint8Array | null>;
-  write(data: Uint8Array, lane?: 'interactive' | 'bulk' | 'control'): Promise<void>;
+  readServiceFrame(): Promise<{ type: number; payload: Uint8Array; wireBytes: number } | null>;
+  writeServiceFrame(type: number, payload: Uint8Array, lane?: 'interactive' | 'bulk' | 'control'): Promise<number>;
   shutdownWrite(): Promise<void>;
   cancel(reason?: string): Promise<void>;
   close(): Promise<void>;

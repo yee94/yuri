@@ -121,12 +121,6 @@ import {
 } from './domains/realtime/service.ts';
 import { createGuiNetworkService } from './domains/realtime/gui-network.ts';
 import {
-  registerRelayRoutes,
-  RelayHostService,
-  RelayHostServiceLive,
-  type RelayHost,
-} from './domains/relay/service.ts';
-import {
   registerSessionRoutes,
   sessionDomainServices,
   SessionIndexService,
@@ -193,7 +187,6 @@ export interface GatewayServerController {
   readonly auth: AuthSecurity;
   readonly realtime: Realtime;
   readonly notifications: Notifications;
-  readonly relay: RelayHost;
   readonly sessions: SessionDomainServices;
   readonly assistants: AssistantsAndAutomationServices;
   readonly llm: LlmGatewayServiceShape;
@@ -1193,14 +1186,6 @@ export async function startGatewayServer(
     );
   }) as typeof globalThis.fetch;
 
-  const localGatewayFetch: typeof globalThis.fetch = (async (
-    input: string | URL | Request,
-    init?: RequestInit,
-  ) => {
-    const req = input instanceof Request ? input : new Request(String(input), init);
-    return Effect.runPromise(router.handle(req));
-  }) as typeof globalThis.fetch;
-
   const baseLayer = Layer.mergeAll(
     GatewayConfigLive(config),
     SqliteManagerLive,
@@ -1291,11 +1276,6 @@ export async function startGatewayServer(
       }
       return items;
     },
-  }).pipe(Layer.provide(Layer.mergeAll(coreLayer, authLayer)));
-
-  const relayLayer = RelayHostServiceLive({
-    fetch: localGatewayFetch,
-    getLocalPort: () => activeListener?.port ?? config.port,
   }).pipe(Layer.provide(Layer.mergeAll(coreLayer, authLayer)));
 
   const sessionUpstreamLayer = SessionUpstreamLive({
@@ -1920,7 +1900,6 @@ export async function startGatewayServer(
     authLayer,
     realtimeLayer,
     notificationsLayer,
-    relayLayer,
     sessionsLayer,
     assistantsLayer,
     nextPromptLayer,
@@ -1942,7 +1921,6 @@ export async function startGatewayServer(
       const auth = yield* AuthSecurityService;
       const realtime = yield* RealtimeService;
       const notifications = yield* NotificationsService;
-      const relay = yield* RelayHostService;
       const sessions = yield* sessionDomainServices;
       const assistants = yield* assistantsAndAutomationServices;
       const llm = yield* LlmGateway;
@@ -1956,7 +1934,6 @@ export async function startGatewayServer(
         auth,
         realtime,
         notifications,
-        relay,
         sessions,
         assistants,
         nextPrompt: yield* NextPrompt,
@@ -2083,7 +2060,6 @@ export async function startGatewayServer(
     }),
   });
   registerNotificationRoutes(router, services.notifications);
-  registerRelayRoutes(router, services.relay, services.auth);
   registerSessionRoutes(router, services.sessions);
   registerNextPromptRoutes(router, services.nextPrompt);
   registerAssistantsAndAutomationRoutes(router, services.assistants);
@@ -2904,7 +2880,7 @@ export async function startGatewayServer(
     );
   }
 
-  // Start HTTP/WS listener FIRST so activeListener.port is live before Relay connects or background index priming runs
+  // Start HTTP/WS listener FIRST so activeListener.port is live before background index priming runs
   if (options.listen !== false) {
     const isBun = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined';
     const listen = isBun ? startBunListener : startNodeListener;
@@ -2951,8 +2927,6 @@ export async function startGatewayServer(
     primeTimer.unref?.();
   }
 
-  // Start Relay host ONLY AFTER listener is bound
-  await services.relay.startIfEnabled().catch(() => {});
 
   const stop = async (stopOpts?: { exitProcess?: boolean; forceCloseConnections?: boolean }) => {
     if (stopped) return;
@@ -2978,7 +2952,6 @@ export async function startGatewayServer(
       // Ignore shutdown error
     }
     try {
-      services.relay.stop();
     } catch {
       // Ignore shutdown error
     }
@@ -3007,7 +2980,6 @@ export async function startGatewayServer(
     auth: services.auth,
     realtime: services.realtime,
     notifications: services.notifications,
-    relay: services.relay,
     sessions: services.sessions,
     assistants: services.assistants,
     llm: services.llm,

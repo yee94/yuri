@@ -1,23 +1,15 @@
 package com.yee94.yuri.nsh;
 
 import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
-import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -25,7 +17,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
-import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Standalone Android Swarm remote desktop transport over Tandem `service-v1` + `yrd-v1` binary framing.
@@ -40,15 +31,10 @@ public final class SwarmRemoteDesktopTransport {
     public static final int MAX_SIGNAL_BYTES = 96 * 1024;
     public static final int MAX_FRAME_BYTES = 1024 * 1024;
 
-    private static final int HTTP_FRAME_VERSION = 1;
-    private static final int HTTP_REQ_HEAD = 1;
-    private static final int HTTP_REQ_END = 3;
     private static final int HTTP_RES_HEAD = 4;
     private static final int HTTP_RES_BODY = 5;
     private static final int HTTP_RES_END = 6;
     private static final int HTTP_ERR = 7;
-    private static final int CONNECT_TIMEOUT_MS = 5000;
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final ExecutorService CLEANUP_IO = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "yuri-swarm-desktop-io");
         t.setDaemon(true);
@@ -61,7 +47,7 @@ public final class SwarmRemoteDesktopTransport {
         public final SwarmStreamTransport.Principal caller;
         public final byte[] deviceSeed;
         public final String callerGrant;
-        public final String relayUrl;
+        public final String directoryUrl;
         public final boolean allowLan;
         public final boolean allowRelay;
 
@@ -69,14 +55,14 @@ public final class SwarmRemoteDesktopTransport {
                 SwarmStreamTransport.Principal caller,
                 byte[] deviceSeed,
                 String callerGrant,
-                String relayUrl,
+                String directoryUrl,
                 boolean allowLan,
                 boolean allowRelay
         ) {
             this.caller = caller;
             this.deviceSeed = deviceSeed;
             this.callerGrant = callerGrant;
-            this.relayUrl = relayUrl == null ? "" : relayUrl;
+            this.directoryUrl = directoryUrl == null ? "" : directoryUrl;
             this.allowLan = allowLan;
             this.allowRelay = allowRelay;
         }
@@ -378,8 +364,8 @@ public final class SwarmRemoteDesktopTransport {
                 lan.add(ep);
             }
         }
-        if (relay.isEmpty() && cred.allowRelay && cred.relayUrl != null && !cred.relayUrl.isEmpty()) {
-            relay.add(new Endpoint("relay", cred.relayUrl));
+        if (relay.isEmpty() && cred.allowRelay && cred.directoryUrl != null && !cred.directoryUrl.isEmpty()) {
+            relay.add(new Endpoint("relay", cred.directoryUrl));
         }
         List<Endpoint> ordered = new ArrayList<>();
         if (preferred != null) {
@@ -429,7 +415,7 @@ public final class SwarmRemoteDesktopTransport {
                 Math.max(1, target.generation),
                 target.revision,
                 route.path,
-                route.address,
+                "relay".equals(route.path) ? cred.directoryUrl : route.address,
                 method,
                 requestPath,
                 headers,
@@ -618,85 +604,16 @@ public final class SwarmRemoteDesktopTransport {
 
     // ---- Real Tandem encrypted binary HTTP-over-Stream reader for `yrd-v1` ----
 
-    private interface FramedLeg {
-        void sendFrame(byte[] payload) throws IOException;
-
-        byte[] receiveFrame() throws IOException;
-
-        void close();
-    }
-
     private static void streamBinaryYrd(
             SwarmStreamTransport.ServiceRequestSpec spec,
             AtomicBoolean cancelled,
             Socket[] socketSlot,
             RemoteDesktopInbox inbox
     ) throws RemoteDesktopFailure {
-        FramedLeg leg = null;
+        SwarmStreamTransport.EncryptedHttpStreamReader reader = null;
         try {
-            SwarmStreamTransport.validateServiceRequest(spec);
-            String openId = "open-" + System.currentTimeMillis() + "-" + TandemCrypto.randomHex(4);
-            String streamId = "str-" + openId;
-            leg = dialLeg(spec, openId, socketSlot);
-
-            TandemCrypto.EphemeralPair eph = TandemCrypto.generateEphemeral();
-            String purpose = "yuri." + spec.offerKey.service;
-            String canonical = spec.offerKey.canonical();
-            String signBody = "Tandem/service-v1|" + openId + "|" + streamId + "|" + canonical + "|"
-                    + spec.generation + "|" + spec.revision + "|" + purpose + "|" + eph.pkHex();
-            String sigHex = TandemCrypto.signHex(spec.deviceSeed, signBody);
-
-            Map<String, Object> hello = new LinkedHashMap<>();
-            hello.put("v", 1);
-            hello.put("scope", "service-v1");
-            hello.put("mode", "open");
-            hello.put("openId", openId);
-            hello.put("streamId", streamId);
-            hello.put("offerKey", spec.offerKey.toMap());
-            hello.put("generation", spec.generation);
-            hello.put("revision", spec.revision);
-            hello.put("purpose", purpose);
-            hello.put("callerGrant", spec.callerGrant);
-            hello.put("caller", spec.caller.toMap());
-            hello.put("ephPkHex", eph.pkHex());
-            hello.put("sigHex", sigHex);
-            leg.sendFrame(RuntimeBridgeJson.stringify(hello).getBytes(StandardCharsets.UTF_8));
-
-            byte[] replyRaw = leg.receiveFrame();
-            if (replyRaw == null) throw RemoteDesktopFailure.of("connection_failed");
-            Map<String, Object> reply = parseJsonObject(replyRaw);
-            if (!Boolean.TRUE.equals(reply.get("ok"))) {
-                String code = reply.get("code") instanceof String ? (String) reply.get("code") : "denied";
-                throw RemoteDesktopFailure.of("denied".equals(code) || "revoked".equals(code) ? "permission_denied" : "connection_failed");
-            }
-            String peerEphPkHex = reply.get("ephPkHex") instanceof String ? (String) reply.get("ephPkHex") : "";
-            String peerSigHex = reply.get("sigHex") instanceof String ? (String) reply.get("sigHex") : "";
-            String replyBody = "Tandem/service-v1/ready|" + openId + "|" + streamId + "|" + canonical + "|"
-                    + spec.generation + "|" + spec.revision + "|" + eph.pkHex() + "|" + peerEphPkHex;
-            if (!TandemCrypto.verifyHex(spec.offerKey.deviceId, replyBody, peerSigHex)) {
-                throw RemoteDesktopFailure.of("permission_denied");
-            }
-            TandemCrypto.SessionKeys kx = TandemCrypto.deriveClientSessionKeys(eph, peerEphPkHex);
-
-            // Dispatch HTTP GET /sessions/:id/stream over Yuri HTTP-over-Stream framing
-            List<List<String>> headerTuples = new ArrayList<>();
-            for (Map.Entry<String, String> e : spec.headers.entrySet()) {
-                headerTuples.add(List.of(e.getKey(), e.getValue()));
-            }
-            Map<String, Object> reqHead = new LinkedHashMap<>();
-            reqHead.put("method", spec.method);
-            reqHead.put("path", spec.requestPath);
-            reqHead.put("headers", headerTuples);
-            byte[] headPayload = RuntimeBridgeJson.stringify(reqHead).getBytes(StandardCharsets.UTF_8);
-
-            long txSeq = 1;
-            leg.sendFrame(TandemCrypto.sealTdl1Frame(kx.txKey, TandemCrypto.TDP2_DATA, 1, txSeq++, encodeHttpFrame(HTTP_REQ_HEAD, 0, headPayload)));
-            leg.sendFrame(TandemCrypto.sealTdl1Frame(kx.txKey, TandemCrypto.TDP2_DATA, 1, txSeq++, encodeHttpFrame(HTTP_REQ_END, 1, new byte[0])));
-            leg.sendFrame(TandemCrypto.sealTdl1Frame(kx.txKey, TandemCrypto.TDP2_FIN, 1, txSeq, new byte[0]));
-
-            // Read HTTP_RES_HEAD + streaming HTTP_RES_BODY containing `yrd-v1` frames
-            HttpFrameReader reader = new HttpFrameReader(leg, kx.rxKey);
-            HttpFrame first = reader.nextFrame();
+            reader = SwarmStreamTransport.openResponseStream(spec, socketSlot);
+            SwarmStreamTransport.DecodedHttpFrame first = reader.nextFrame();
             if (first == null) throw RemoteDesktopFailure.of("connection_failed");
             if (first.type == HTTP_ERR) throw mapHttpErrFrame(first.payload);
             if (first.type != HTTP_RES_HEAD) throw RemoteDesktopFailure.of("connection_failed");
@@ -705,7 +622,7 @@ public final class SwarmRemoteDesktopTransport {
             int status = headObj.get("status") instanceof Number ? ((Number) headObj.get("status")).intValue() : 500;
             if (status != 200) {
                 ByteArrayOutputStream errBody = new ByteArrayOutputStream();
-                HttpFrame f;
+                SwarmStreamTransport.DecodedHttpFrame f;
                 while ((f = reader.nextFrame()) != null) {
                     if (f.type == HTTP_RES_BODY && errBody.size() < 4096) {
                         errBody.write(f.payload, 0, Math.min(f.payload.length, 4096 - errBody.size()));
@@ -717,7 +634,7 @@ public final class SwarmRemoteDesktopTransport {
             }
 
             YrdFrameDecoder yrd = new YrdFrameDecoder();
-            HttpFrame frame;
+            SwarmStreamTransport.DecodedHttpFrame frame;
             while (!cancelled.get() && (frame = reader.nextFrame()) != null) {
                 if (frame.type == HTTP_RES_BODY) {
                     List<Object> msgs = yrd.push(frame.payload, 0, frame.payload.length);
@@ -740,354 +657,12 @@ public final class SwarmRemoteDesktopTransport {
                 throw RemoteDesktopFailure.of("connection_failed");
             }
         } finally {
-            if (leg != null) leg.close();
+            if (reader != null) reader.close();
         }
     }
 
     private static RemoteDesktopFailure mapHttpErrFrame(byte[] payload) {
         Map<String, Object> obj = parseJsonObject(payload);
         return RemoteDesktopFailure.of(mapSwarmErrorCode(500, obj));
-    }
-
-    private static byte[] encodeHttpFrame(int type, int seq, byte[] payload) {
-        byte[] frame = new byte[9 + payload.length];
-        frame[0] = HTTP_FRAME_VERSION;
-        frame[1] = (byte) type;
-        frame[2] = 0;
-        frame[3] = (byte) ((payload.length >>> 24) & 0xff);
-        frame[4] = (byte) ((payload.length >>> 16) & 0xff);
-        frame[5] = (byte) ((payload.length >>> 8) & 0xff);
-        frame[6] = (byte) (payload.length & 0xff);
-        frame[7] = (byte) ((seq >>> 8) & 0xff);
-        frame[8] = (byte) (seq & 0xff);
-        System.arraycopy(payload, 0, frame, 9, payload.length);
-        return frame;
-    }
-
-    private static final class HttpFrame {
-        final int type;
-        final byte[] payload;
-
-        HttpFrame(int type, byte[] payload) {
-            this.type = type;
-            this.payload = payload;
-        }
-    }
-
-    private static final class HttpFrameReader {
-        private final FramedLeg leg;
-        private final byte[] rxKey;
-        private byte[] stash = new byte[0];
-        private int stashPos = 0;
-        private boolean remoteFin = false;
-        private int expectedSeq = 0;
-
-        HttpFrameReader(FramedLeg leg, byte[] rxKey) {
-            this.leg = leg;
-            this.rxKey = rxKey;
-        }
-
-        private boolean pullChunk() throws IOException, SwarmStreamTransport.SwarmException {
-            while (!remoteFin) {
-                byte[] wire = leg.receiveFrame();
-                if (wire == null) {
-                    remoteFin = true;
-                    return false;
-                }
-                TandemCrypto.DecryptedFrame df = TandemCrypto.openTdl1Frame(rxKey, wire);
-                if (df.kind == TandemCrypto.TDP2_DATA) {
-                    if (df.payload.length > 0) {
-                        int rem = stash.length - stashPos;
-                        byte[] next = new byte[rem + df.payload.length];
-                        System.arraycopy(stash, stashPos, next, 0, rem);
-                        System.arraycopy(df.payload, 0, next, rem, df.payload.length);
-                        stash = next;
-                        stashPos = 0;
-                        return true;
-                    }
-                } else if (df.kind == TandemCrypto.TDP2_FIN) {
-                    remoteFin = true;
-                    return false;
-                } else if (df.kind == TandemCrypto.TDP2_RESET) {
-                    remoteFin = true;
-                    String reason = new String(df.payload, StandardCharsets.UTF_8);
-                    throw new SwarmStreamTransport.SwarmException("revoked".equals(reason) ? "revoked" : "delivery_unknown", reason);
-                }
-            }
-            return false;
-        }
-
-        private byte[] readExact(int count) throws IOException, SwarmStreamTransport.SwarmException {
-            while (stash.length - stashPos < count) {
-                if (!pullChunk()) {
-                    if (stash.length - stashPos == 0) return null;
-                    throw new EOFException("Unexpected EOF inside HTTP frame");
-                }
-            }
-            byte[] out = Arrays.copyOfRange(stash, stashPos, stashPos + count);
-            stashPos += count;
-            return out;
-        }
-
-        HttpFrame nextFrame() throws IOException, SwarmStreamTransport.SwarmException {
-            byte[] hdr = readExact(9);
-            if (hdr == null) return null;
-            if ((hdr[0] & 0xff) != HTTP_FRAME_VERSION) {
-                throw new IOException("Unsupported HTTP frame version");
-            }
-            int type = hdr[1] & 0xff;
-            int length = ((hdr[3] & 0xff) << 24) | ((hdr[4] & 0xff) << 16)
-                    | ((hdr[5] & 0xff) << 8) | (hdr[6] & 0xff);
-            int seq = ((hdr[7] & 0xff) << 8) | (hdr[8] & 0xff);
-            if (length < 0 || length > SwarmStreamTransport.MAX_FRAME_PAYLOAD_BYTES || seq != (expectedSeq & 0xffff)) {
-                throw new IOException("Malformed HTTP frame");
-            }
-            expectedSeq = (expectedSeq + 1) & 0xffff;
-            byte[] payload = length > 0 ? readExact(length) : new byte[0];
-            if (payload == null) throw new EOFException("Unexpected EOF reading HTTP frame payload");
-            return new HttpFrame(type, payload);
-        }
-    }
-
-    private static FramedLeg dialLeg(
-            SwarmStreamTransport.ServiceRequestSpec spec,
-            String sessionId,
-            Socket[] socketSlot
-    ) throws IOException, SwarmStreamTransport.SwarmException {
-        if ("relay".equals(spec.routePath)) {
-            URI uri = URI.create(spec.endpoint);
-            String scheme = uri.getScheme() == null ? "wss" : uri.getScheme().toLowerCase(Locale.ROOT);
-            String host = uri.getHost();
-            int port = uri.getPort() > 0 ? uri.getPort() : ("wss".equals(scheme) || "https".equals(scheme) ? 443 : 80);
-            String path = (uri.getRawPath() == null || uri.getRawPath().isEmpty()) ? "/" : uri.getRawPath();
-            if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) path += "?" + uri.getRawQuery();
-            Socket sock = connectSocket(scheme, host, port);
-            if (socketSlot != null) socketSlot[0] = sock;
-            InputStream in = sock.getInputStream();
-            OutputStream out = sock.getOutputStream();
-
-            byte[] nonce = new byte[16];
-            RANDOM.nextBytes(nonce);
-            String wsKey = Base64.getEncoder().encodeToString(nonce);
-            String upgrade = "GET " + path + " HTTP/1.1\r\n"
-                    + "Host: " + host + ":" + port + "\r\n"
-                    + "Upgrade: websocket\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                    + "Sec-WebSocket-Version: 13\r\n\r\n";
-            out.write(upgrade.getBytes(StandardCharsets.US_ASCII));
-            out.flush();
-            String respHead = readHttpHeaders(in);
-            if (!respHead.startsWith("HTTP/1.1 101")) {
-                sock.close();
-                throw new IOException("Relay WS upgrade rejected");
-            }
-            byte[] authFrame = SwarmStreamTransport.buildWsAuthFrame(
-                    "dial", spec.caller, spec.deviceSeed, spec.callerGrant,
-                    sessionId, spec.offerKey.deviceId, spec.offerKey.instanceId);
-            writeWsFrame(out, 0x1, authFrame);
-            WsFramedLeg wsLeg = new WsFramedLeg(sock, in, out);
-            byte[] match = wsLeg.receiveFrame();
-            if (match == null || match.length != 1 || match[0] != 49) {
-                wsLeg.close();
-                throw new IOException("Relay did not match target host");
-            }
-            return wsLeg;
-        }
-
-        String[] hp = parseHostPort(spec.endpoint);
-        Socket sock = connectSocket("tcp", hp[0], Integer.parseInt(hp[1]));
-        if (socketSlot != null) socketSlot[0] = sock;
-        return new TcpFramedLeg(sock);
-    }
-
-    private static Socket connectSocket(String scheme, String host, int port) throws IOException {
-        Socket socket = new Socket();
-        socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
-        socket.setTcpNoDelay(true);
-        if ("https".equals(scheme) || "wss".equals(scheme)) {
-            return ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket, host, port, true);
-        }
-        return socket;
-    }
-
-    private static String[] parseHostPort(String endpoint) throws IOException {
-        String addr = endpoint == null ? "" : endpoint.trim();
-        if (addr.startsWith("http://") || addr.startsWith("https://") || addr.startsWith("tcp://")) {
-            URI u = URI.create(addr);
-            if (u.getHost() != null && u.getPort() > 0) {
-                return new String[]{u.getHost(), String.valueOf(u.getPort())};
-            }
-        }
-        if (addr.startsWith("[")) {
-            int close = addr.indexOf(']');
-            if (close > 1 && close + 2 < addr.length() && addr.charAt(close + 1) == ':') {
-                return new String[]{addr.substring(1, close), addr.substring(close + 2)};
-            }
-        }
-        int colon = addr.lastIndexOf(':');
-        if (colon > 0 && colon + 1 < addr.length()) {
-            return new String[]{addr.substring(0, colon), addr.substring(colon + 1)};
-        }
-        throw new IOException("Invalid direct endpoint");
-    }
-
-    private static String readHttpHeaders(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        int state = 0;
-        while (out.size() < 16384) {
-            int b = in.read();
-            if (b < 0) throw new EOFException("EOF reading WS headers");
-            out.write(b);
-            if (state == 0 && b == '\r') state = 1;
-            else if (state == 1 && b == '\n') state = 2;
-            else if (state == 2 && b == '\r') state = 3;
-            else if (state == 3 && b == '\n') break;
-            else state = (b == '\r') ? 1 : 0;
-        }
-        return out.toString(StandardCharsets.US_ASCII);
-    }
-
-    private static void readFully(InputStream in, byte[] buf, int off, int len) throws IOException {
-        int pos = 0;
-        while (pos < len) {
-            int n = in.read(buf, off + pos, len - pos);
-            if (n < 0) throw new EOFException("Unexpected EOF");
-            pos += n;
-        }
-    }
-
-    private static void writeWsFrame(OutputStream out, int opcode, byte[] payload) throws IOException {
-        byte[] mask = new byte[4];
-        RANDOM.nextBytes(mask);
-        ByteArrayOutputStream frame = new ByteArrayOutputStream(14 + payload.length);
-        frame.write(0x80 | (opcode & 0x0f));
-        int len = payload.length;
-        if (len < 126) {
-            frame.write(0x80 | len);
-        } else if (len <= 65535) {
-            frame.write(0x80 | 126);
-            frame.write((len >>> 8) & 0xff);
-            frame.write(len & 0xff);
-        } else {
-            frame.write(0x80 | 127);
-            for (int i = 7; i >= 0; i--) frame.write((int) ((len >>> (i * 8)) & 0xff));
-        }
-        frame.write(mask);
-        byte[] masked = new byte[len];
-        for (int i = 0; i < len; i++) masked[i] = (byte) (payload[i] ^ mask[i & 3]);
-        frame.write(masked);
-        out.write(frame.toByteArray());
-        out.flush();
-    }
-
-    private static final class TcpFramedLeg implements FramedLeg {
-        private final Socket socket;
-        private final InputStream in;
-        private final OutputStream out;
-
-        TcpFramedLeg(Socket socket) throws IOException {
-            this.socket = socket;
-            this.in = socket.getInputStream();
-            this.out = socket.getOutputStream();
-        }
-
-        @Override
-        public synchronized void sendFrame(byte[] payload) throws IOException {
-            byte[] len = new byte[4];
-            TandemCrypto.storeU32LE(len, 0, payload.length);
-            out.write(len);
-            out.write(payload);
-            out.flush();
-        }
-
-        @Override
-        public byte[] receiveFrame() throws IOException {
-            byte[] hdr = new byte[4];
-            int first = in.read();
-            if (first < 0) return null;
-            hdr[0] = (byte) first;
-            readFully(in, hdr, 1, 3);
-            int len = TandemCrypto.loadU32LE(hdr, 0);
-            if (len < 0 || len > SwarmStreamTransport.MAX_FRAME_PAYLOAD_BYTES) {
-                throw new IOException("TCP frame too large");
-            }
-            byte[] buf = new byte[len];
-            readFully(in, buf, 0, len);
-            return buf;
-        }
-
-        @Override
-        public void close() {
-            try { socket.close(); } catch (Exception ignored) {}
-        }
-    }
-
-    private static final class WsFramedLeg implements FramedLeg {
-        private final Socket socket;
-        private final InputStream in;
-        private final OutputStream out;
-
-        WsFramedLeg(Socket socket, InputStream in, OutputStream out) {
-            this.socket = socket;
-            this.in = in;
-            this.out = out;
-        }
-
-        @Override
-        public synchronized void sendFrame(byte[] payload) throws IOException {
-            writeWsFrame(out, 0x2, payload);
-        }
-
-        @Override
-        public byte[] receiveFrame() throws IOException {
-            ByteArrayOutputStream assembled = null;
-            while (true) {
-                int b0 = in.read();
-                if (b0 < 0) return null;
-                int b1 = in.read();
-                if (b1 < 0) return null;
-                boolean fin = (b0 & 0x80) != 0;
-                int opcode = b0 & 0x0f;
-                boolean masked = (b1 & 0x80) != 0;
-                long len = b1 & 0x7f;
-                if (len == 126) {
-                    byte[] ext = new byte[2];
-                    readFully(in, ext, 0, 2);
-                    len = ((ext[0] & 0xff) << 8) | (ext[1] & 0xff);
-                } else if (len == 127) {
-                    byte[] ext = new byte[8];
-                    readFully(in, ext, 0, 8);
-                    len = 0;
-                    for (int i = 0; i < 8; i++) len = (len << 8) | (ext[i] & 0xffL);
-                }
-                if (len > SwarmStreamTransport.MAX_FRAME_PAYLOAD_BYTES) throw new IOException("WS frame too large");
-                byte[] maskKey = null;
-                if (masked) {
-                    maskKey = new byte[4];
-                    readFully(in, maskKey, 0, 4);
-                }
-                byte[] payload = new byte[(int) len];
-                readFully(in, payload, 0, (int) len);
-                if (maskKey != null) {
-                    for (int i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
-                }
-                if (opcode == 0x8) return null;
-                if (opcode == 0x9) {
-                    synchronized (this) { writeWsFrame(out, 0xA, payload); }
-                    continue;
-                }
-                if (opcode == 0xA) continue;
-                if (fin && assembled == null) return payload;
-                if (assembled == null) assembled = new ByteArrayOutputStream();
-                assembled.write(payload);
-                if (fin) return assembled.toByteArray();
-            }
-        }
-
-        @Override
-        public void close() {
-            try { socket.close(); } catch (Exception ignored) {}
-        }
     }
 }

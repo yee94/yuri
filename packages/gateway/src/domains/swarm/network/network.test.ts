@@ -1,3 +1,4 @@
+import { createServicePipe } from './service-pipe.fixture.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -45,53 +46,6 @@ afterEach(async () => {
  * strictly inside tests to verify YN adapter, framing, failure semantics, account lifecycle,
  * permission control, and observability. Production code never ships a fake SDK.
  */
-function createBytePipe() {
-  const chunks: Uint8Array[] = [];
-  let ended = false;
-  let failure: Error | null = null;
-  let waiter: { resolve: (val: Uint8Array | null) => void; reject: (err: Error) => void } | null = null;
-
-  return {
-    push(chunk: Uint8Array) {
-      if (ended || failure) return;
-      const copy = new Uint8Array(chunk);
-      if (waiter) {
-        const w = waiter;
-        waiter = null;
-        w.resolve(copy);
-        return;
-      }
-      chunks.push(copy);
-    },
-    end() {
-      if (ended) return;
-      ended = true;
-      if (waiter) {
-        const w = waiter;
-        waiter = null;
-        w.resolve(null);
-      }
-    },
-    fail(err: Error) {
-      if (failure) return;
-      failure = err;
-      if (waiter) {
-        const w = waiter;
-        waiter = null;
-        w.reject(err);
-      }
-    },
-    read(): Promise<Uint8Array | null> {
-      if (chunks.length > 0) return Promise.resolve(chunks.shift()!);
-      if (failure) return Promise.reject(failure);
-      if (ended) return Promise.resolve(null);
-      return new Promise((resolve, reject) => {
-        waiter = { resolve, reject };
-      });
-    },
-  };
-}
-
 function createContractHarness(opts: {
   abiMajor?: number;
   abiMinor?: number;
@@ -561,16 +515,16 @@ function createContractHarness(opts: {
             throw makeTandemError('stale_offer', 'Service offer withdrawn or stale');
           }
 
-          const c2s = createBytePipe();
-          const s2c = createBytePipe();
+          const c2s = createServicePipe();
+          const s2c = createServicePipe();
           const streamId = `s_${nextStreamSeq++}`;
 
           const clientStream: TandemStream = {
             streamId,
             route,
             peer: targetNode.membership.principal,
-            read: () => s2c.read(),
-            write: async (data) => c2s.push(data),
+            readServiceFrame: s2c.read,
+            writeServiceFrame: c2s.write,
             shutdownWrite: async () => c2s.end(),
             cancel: async (reason) => {
               const err = makeTandemError('cancelled', reason ?? 'cancelled');
@@ -588,8 +542,8 @@ function createContractHarness(opts: {
             streamId,
             route,
             peer: node.membership.principal,
-            read: () => c2s.read(),
-            write: async (data) => s2c.push(data),
+            readServiceFrame: c2s.read,
+            writeServiceFrame: s2c.write,
             shutdownWrite: async () => s2c.end(),
             cancel: async (reason) => {
               const err = makeTandemError('cancelled', reason ?? 'cancelled');
@@ -846,8 +800,8 @@ describe('Swarm NetworkService (YN full contract)', () => {
     // 6) Revoke device B from A
     const statusBeforeRevoke = await svcA.status();
     expect(statusBeforeRevoke.directoryUrl).toBe('http://127.0.0.1:8780');
-    expect(statusBeforeRevoke.relayUrl).toBe('ws://127.0.0.1:8780/v1/relay/service-v1');
-    expect((await svcB.status()).relayUrl).toBe('wss://relay.example.test/stream');
+    expect(statusBeforeRevoke).not.toHaveProperty('relayUrl');
+    expect(await svcB.status()).not.toHaveProperty('relayUrl');
     expect(statusBeforeRevoke.devices.length).toBe(2);
     const devBId = svcB.getNetwork()!.self.deviceId;
     const revResult = await svcA.account.revoke({
@@ -1162,15 +1116,16 @@ describe('Swarm NetworkService (YN full contract)', () => {
     // 1) delivery_unknown after first business byte written MUST NOT failover to C!
     harness.setOpenInterceptor(netA.self.instanceId, (route) => {
       if (route.offerKey.instanceId === netB.self.instanceId) {
-        const pipe = createBytePipe();
+        const pipe = createServicePipe();
         return {
           streamId: 's_drop_after_write',
           route,
           peer: netB.self,
-          read: () => pipe.read(),
-          write: async () => {
+          readServiceFrame: pipe.read,
+          writeServiceFrame: async (_type, payload) => {
             // Accept first business write, then immediately break return channel!
             pipe.fail(new Error('tcp_reset_mid_flight'));
+            return 9 + payload.length;
           },
           shutdownWrite: async () => {},
           cancel: async () => {},
@@ -2212,14 +2167,15 @@ export const Tandem = {
     const dropRoutes: Array<'local' | 'direct' | 'relay'> = [];
     harness.setOpenInterceptor(netB.self.instanceId, (route) => {
       if (route.offerKey.instanceId === netA.self.instanceId && route.path === 'lan') {
-        const pipe = createBytePipe();
+        const pipe = createServicePipe();
         return {
           streamId: 's_f2_mid_drop',
           route,
           peer: netA.self,
-          read: () => pipe.read(),
-          write: async () => {
+          readServiceFrame: pipe.read,
+          writeServiceFrame: async (_type, payload) => {
             pipe.fail(new Error('mid_flight_reset_after_business_byte'));
+            return 9 + payload.length;
           },
           shutdownWrite: async () => {},
           cancel: async () => {},

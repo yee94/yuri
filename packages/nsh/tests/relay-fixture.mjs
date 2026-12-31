@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { createTsFallbackEngine } from '../../gateway/src/core/native-engine.ts';
-import { createHostHandshake } from '../../gateway/src/domains/relay/e2ee.ts';
+import { createHostHandshake } from '../../gateway/src/test/legacy-relay/e2ee.ts';
 
 // Exercise the same gateway codec for both Swift transport fixtures, without the FFI binary.
 const { Effect } = createRequire(new URL('../../gateway/package.json', import.meta.url))('effect');

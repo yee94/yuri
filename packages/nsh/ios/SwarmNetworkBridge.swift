@@ -87,6 +87,7 @@ import UIKit
     private var watchedServices: Set<String> = []
     private var cachedOffersByService: [String: [DiscoveredOffer]] = [:]
     private var eventsTask: Task<Void, Never>?
+    private var traffic = SwarmStreamTransport.Traffic()
     private var observeSamples: [[String: Any]] = []
     private var isShutdown = false
     private let persistToKeychain: Bool
@@ -370,6 +371,8 @@ import UIKit
     }
 
     private func retireActiveConnections(reason: String) {
+        traffic = SwarmStreamTransport.Traffic()
+        observeSamples.removeAll()
         for (streamId, task) in activeStreams {
             task.cancel()
             app?.send("swarm.stream.closed", ["streamId": streamId, "reason": reason])
@@ -401,7 +404,7 @@ import UIKit
             caller: principal,
             deviceSeed: kp.seed,
             callerGrant: s.appGrant,
-            relayUrl: s.relayUrl,
+            directoryUrl: s.directoryUrl,
             allowLan: s.allowLan,
             allowRelay: s.allowRelay
         )
@@ -463,8 +466,9 @@ import UIKit
             return true
         }
 
-        app.handle("swarm.observe") { [weak self] _ async throws -> Any? in
+        app.handle("swarm.observe") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
+            if (input as? [String: Any])?["sample"] as? Bool == true { return self.traffic.sample(active: self.activeStreams.count) }
             return ["events": self.observeSamples]
         }
 
@@ -633,7 +637,6 @@ import UIKit
                 "connected": false,
                 "accountState": state,
                 "directoryUrl": s.directoryUrl,
-                "relayUrl": s.relayUrl,
                 "issuerId": s.issuerId,
                 "hasBuiltInProfile": builtInProfile != nil,
                 "usingBuiltInProfile": s.usingBuiltInProfile ?? false,
@@ -721,7 +724,6 @@ import UIKit
             "connected": connected,
             "accountState": lastAccountState,
             "directoryUrl": s.directoryUrl,
-            "relayUrl": s.relayUrl,
             "issuerId": s.issuerId,
             "hasBuiltInProfile": builtInProfile != nil,
             "usingBuiltInProfile": s.usingBuiltInProfile ?? false,
@@ -1350,16 +1352,16 @@ import UIKit
                 out.append([
                     "offer": offerDict,
                     "path": ep.path,
-                    "endpoint": ep.path == "relay" ? session.relayUrl : ep.address,
+                    "endpoint": ep.path == "relay" ? session.directoryUrl : ep.address,
                     "observedAt": nowMs,
                     "expiresAt": off.expiresAt,
                 ])
             }
-            if !hasRelay && networkState.relayAllowed && !session.relayUrl.isEmpty {
+            if !hasRelay && networkState.relayAllowed && !session.directoryUrl.isEmpty {
                 out.append([
                     "offer": offerDict,
                     "path": "relay",
-                    "endpoint": session.relayUrl,
+                    "endpoint": session.directoryUrl,
                     "observedAt": nowMs,
                     "expiresAt": off.expiresAt,
                 ])
@@ -1470,7 +1472,7 @@ import UIKit
         let revision = matched?.revision ?? (body["revision"] as? String) ?? ""
         let endpoint: String
         if routePath == "relay" {
-            endpoint = (body["endpoint"] as? String)?.nilIfEmpty ?? s.relayUrl
+            endpoint = s.directoryUrl
         } else if let ep = matched?.endpoints.first(where: { $0.path == routePath })?.address {
             endpoint = ep
         } else if let ep = (body["endpoint"] as? String)?.nilIfEmpty {
@@ -1509,7 +1511,7 @@ import UIKit
             method: method,
             requestPath: requestPath,
             headers: headers,
-            body: bodyData
+            body: bodyData, traffic: traffic
         )
     }
 
@@ -1518,7 +1520,9 @@ import UIKit
             throw SwarmBridgeError(code: "denied", message: "Invalid swarm.request payload")
         }
         let spec = try buildServiceRequestSpec(from: body, defaultMethod: "POST")
+        let started = ProcessInfo.processInfo.systemUptime
         let response = try await SwarmStreamTransport.performServiceRequest(spec)
+        guard spec.traffic === traffic else { throw CancellationError() }
         recordObserve(
             kind: "ready",
             service: spec.offerKey.service,
@@ -1528,7 +1532,7 @@ import UIKit
             appBytesRx: response.appBytesRx,
             wireBytesTx: response.wireBytesTx,
             wireBytesRx: response.wireBytesRx,
-            reason: "http_\(response.status)"
+            reason: "http_\(response.status)", durationMs: (ProcessInfo.processInfo.systemUptime - started) * 1000
         )
         let parsedBody: Any
         if response.bodyData.isEmpty {
@@ -1561,6 +1565,7 @@ import UIKit
                     spec,
                     onReady: {
                         Task { @MainActor in
+                            guard spec.traffic === weakSelf?.traffic else { return }
                             weakSelf?.recordObserve(kind: "ready", service: spec.offerKey.service, path: spec.routePath, handshakeMs: 0, appBytesTx: 0, appBytesRx: 0, wireBytesTx: 0, wireBytesRx: 0, reason: "stream_ready")
                             weakSelf?.app?.send("swarm.stream.event", ["streamId": streamId, "ready": true])
                         }
@@ -1607,9 +1612,10 @@ import UIKit
         appBytesRx: Int,
         wireBytesTx: Int,
         wireBytesRx: Int,
-        reason: String
+        reason: String, durationMs: Double = 0
     ) {
         observeSamples.append([
+            "durationMs": durationMs,
             "kind": kind,
             "service": service,
             "path": path,

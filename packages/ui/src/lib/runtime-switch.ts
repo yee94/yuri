@@ -8,7 +8,6 @@ import {
 } from '@/lib/runtime-auth';
 import { configureRuntimeUrlResolver } from '@/lib/runtime-url';
 import {
-  activateRelayTunnel,
   deactivateRelayTunnel,
   getActiveRelayDescriptor,
   getActiveRelayTunnel,
@@ -59,13 +58,11 @@ const buildEndpointFingerprint = (options: {
   clientToken?: string | null;
   runtimeKey: string;
   requestHeaders?: Record<string, string> | null;
-  relay?: RelayRuntimeDescriptor | null;
 }): string => stableSerialize({
   apiBaseUrl: options.apiBaseUrl.replace(/\/+$/, ''),
   clientToken: options.clientToken || null,
   runtimeKey: options.runtimeKey,
   requestHeaders: normalizeHeaders(options.requestHeaders),
-  relay: options.relay ?? null,
 });
 
 const setWindowRuntimeValue = <K extends '__YURI_API_BASE_URL__' | '__YURI_CLIENT_TOKEN__' | '__YURI_RUNTIME_HEADERS__'>(
@@ -99,19 +96,7 @@ const normalizeRuntimeUrlKey = (value: string): string => {
   }
 };
 
-const transportIdentityFor = (
-  apiBaseUrl: string,
-  relay?: RelayRuntimeDescriptor | null,
-): string => {
-  if (!relay) {
-    return `direct:${normalizeRuntimeUrlKey(apiBaseUrl)}`;
-  }
-  return `relay:${stableSerialize({
-    relayUrl: relay.relayUrl,
-    serverId: relay.serverId,
-    hostEncPubJwk: relay.hostEncPubJwk,
-  })}`;
-};
+const transportIdentityFor = (apiBaseUrl: string): string => `direct:${normalizeRuntimeUrlKey(apiBaseUrl)}`;
 
 export const isRuntimeEndpointIdentityChange = (detail: RuntimeEndpointChangedDetail): boolean => (
   detail.transportIdentityChanged
@@ -145,11 +130,11 @@ const sameOrigin = (left: string, right: string): boolean => {
 };
 
 export const getRuntimeApiBaseUrl = (): string => activeApiBaseUrl || readInjectedApiBaseUrl();
-/** Stable transport fingerprint with endpoint and public relay descriptor data only. */
+/** Stable transport fingerprint without credentials. */
 export const getRuntimeTransportIdentity = (): string => (
   activeTransportFingerprint || transportIdentityFor(getRuntimeApiBaseUrl())
 );
-/** Monotonically increases whenever the active direct or relay transport changes. */
+/** Monotonically increases whenever the runtime endpoint changes. */
 export const getRuntimeGeneration = (): number => activeRuntimeGeneration;
 export const getRuntimeKey = (): string => {
   if (activeRuntimeKey) return activeRuntimeKey;
@@ -170,11 +155,12 @@ export const initializeRuntimeEndpoint = (options: { apiBaseUrl?: string | null;
 
   activeApiBaseUrl = apiBaseUrl;
   activeRuntimeKey = options.runtimeKey?.trim() || (sameOrigin(apiBaseUrl, readInjectedLocalOrigin()) ? 'local' : normalizeRuntimeUrlKey(apiBaseUrl));
-  activeTransportFingerprint = transportIdentityFor(apiBaseUrl, null);
+  activeTransportFingerprint = transportIdentityFor(apiBaseUrl);
   setRuntimeAuthApiBaseUrl(apiBaseUrl);
 };
 
 export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken?: string | null; runtimeKey?: string | null; requestHeaders?: Record<string, string> | null; relay?: RelayRuntimeDescriptor | null }): void => {
+  if (options.relay != null) throw new Error('private_relay_retired');
   const apiBaseUrl = options.apiBaseUrl.trim();
   const previousApiBaseUrl = getRuntimeApiBaseUrl();
   const previousRuntimeKey = getRuntimeKey();
@@ -186,7 +172,7 @@ export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken
     return;
   }
   const previousTransportFingerprint = getRuntimeTransportIdentity();
-  const transportFingerprint = transportIdentityFor(apiBaseUrl, options.relay);
+  const transportFingerprint = transportIdentityFor(apiBaseUrl);
   const transportIdentityChanged = transportFingerprint !== previousTransportFingerprint;
   activeEndpointFingerprint = endpointFingerprint;
   activeTransportFingerprint = transportFingerprint;
@@ -215,28 +201,7 @@ export const switchRuntimeEndpoint = (options: { apiBaseUrl: string; clientToken
   } finally {
     endRuntimeAuthEndpointSwitch();
   }
-  // Relay mode routes runtime HTTP/WS through an E2EE tunnel instead of the
-  // network. Activate the tunnel BEFORE minting the url token, since the mint
-  // itself rides the tunnel (runtimeFetch -> tunnel.fetch).
-  if (options.relay) {
-    activateRelayTunnel(options.relay);
-  } else if (getActiveRelayTunnel()) {
-    // Dropping a live relay transport is a significant event: every runtime
-    // request silently falls back to the network base URL (the local origin on
-    // desktop), which 401s against the local password gate. A switch that does
-    // this unintentionally is a bug — surface the caller for diagnosis.
-    console.warn(
-      '[runtime-switch] dropping active relay transport',
-      {
-        runtimeKey,
-        previousRuntimeKey,
-        apiBaseUrl,
-        relayServerId: getActiveRelayDescriptor()?.serverId ?? null,
-      },
-      new Error('relay dropped here').stack,
-    );
-    deactivateRelayTunnel();
-  }
+  if (getActiveRelayTunnel()) deactivateRelayTunnel();
   void refreshRuntimeUrlAuthToken(apiBaseUrl).catch(() => {});
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<RuntimeEndpointChangedDetail>(RUNTIME_ENDPOINT_CHANGED_EVENT, {

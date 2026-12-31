@@ -2,7 +2,7 @@
 // Real native Android Swarm bridge E2E verification (Y1/Y3/S15/S16/T1-T6/TN09/TN10)
 // Compiles TandemCrypto.java + SwarmStreamTransport.java + SwarmNetworkBridge.java with javac --release 17
 // and verifies real TandemDirectoryServer login, approval, sealedGrant unsealing, service discovery,
-// and encrypted service-v1 (TDL1/TDP2 XChaCha20-Poly1305) Direct TCP + Relay WS + SSE requests
+// and encrypted service-v1 (TDL1/TDP2 XChaCha20-Poly1305) Direct TCP + Tandem TCP relay + SSE requests
 // against a live Gateway-framed Tandem publisher backed by libtandem_sdk.dylib.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer as createTcpServer } from 'node:net';
@@ -114,6 +114,7 @@ const lease = await hostA.publish(
         const body = await req.json().catch(() => ({}));
         return Response.json({
           requestId: 'gw-req-android-1',
+          echo: body.probe,
           servingInstance: {
             deviceId: hostA.self.deviceId,
             gatewayId: 'gateway-host-a',

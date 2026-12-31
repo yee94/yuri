@@ -2706,7 +2706,6 @@
   'settings.swarm.account.invalidRecovery': '復原憑證無效',
   'settings.swarm.account.directory': '自建目錄',
   'settings.swarm.account.issuer': '簽發方公鑰',
-  'settings.swarm.account.relay': '中繼位址',
   'settings.swarm.account.builtin': '使用內建目錄',
   'settings.swarm.account.directoryUrl': '目錄位址',
   'settings.swarm.account.inviteHint': '從已登入的裝置複製邀請碼',

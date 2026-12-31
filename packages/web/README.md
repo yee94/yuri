@@ -135,34 +135,9 @@ yuri update                   # Update to latest version
 
 `startup enable` snapshots your current environment into the native service so startup behaves like you launched `yuri` from the same shell. This preserves provider tokens, PATH, SSH agent settings, and other CLI auth/config env vars. Use `--no-env-snapshot` for a minimal service env.
 
-## Self-hosted Private Relay
+## Tandem networking
 
-Run a private Relay when Yuri Hosts need outbound-only remote access:
-
-Install and run Yuri Hosts with `@yuriai/web`. Install the self-hosted Relay server separately:
-
-```sh
-npm install -g @yuriai/relay-server
-yuri-relay --public-url wss://relay.example.com/ws
-```
-
-Use TLS at a reverse proxy and keep the default loopback listener. From the repository root, Docker deployment uses:
-
-```sh
-YURI_RELAY_SERVER_PUBLIC_URL=wss://relay.example.com/ws \
-YURI_RELAY_PUBLISHED_PORT=8787 \
-docker compose --project-directory . -f deploy/relay/docker-compose.relay.yml up -d --build
-```
-
-Compose publishes `127.0.0.1:${YURI_RELAY_PUBLISHED_PORT:-8787}` by default. `YURI_RELAY_PUBLISHED_PORT` selects the host port, and a TLS reverse proxy provides the public `wss://` entry point.
-
-Point a Yuri Host at your self-hosted Relay:
-
-```sh
-YURI_RELAY_URL=wss://relay.example.com/ws yuri serve --relay-host
-```
-
-The Host defaults to `wss://relay.useyuri.top/ws`; `YURI_RELAY_URL` seeds an unset relay endpoint, and `--relay-host <url>` pins a specific endpoint in Host settings. The default Workers Relay does not provide APNs Push; configure `YURI_PUSH_RELAY_URL` separately when needed. See [Yuri Relay Server](https://github.com/yee94/yuri/tree/main/packages/relay-server#readme) for bundle builds, reverse-proxy configuration, security, operations, and systemd guidance.
+Sign in to the same Tandem account on each device and approve the new device. Grant services separately. Tandem selects direct connections or an encrypted relay through the account directory. A Yuri Host does not run a private relay or require a system VPN.
 
 ### Sign in another Yuri device (login invite)
 
@@ -308,7 +283,7 @@ systemctl --user enable --now opencode yuri
 
 ## What makes the web version special
 
-- **Remote access** - Account sign-in invites (`yuri login-invite`), SSH remotes, and self-hosted private relay
+- **Remote access** - Tandem account sign-in (`yuri login-invite`), device approval and service permissions
 - **Mobile-first PWA** - optimized chat controls, keyboard-safe layouts, drag-to-reorder projects
 - **Background notifications** - know when your agent finishes, even from another tab
 - **Self-update** - update and restart from the UI, server settings stay intact

@@ -106,7 +106,6 @@ export interface NetworkStatus {
   readonly available: boolean;
   readonly connected: boolean;
   readonly directoryUrl?: string;
-  readonly relayUrl?: string;
   readonly self?: Identity;
   readonly devices: readonly SwarmDeviceSummary[];
   readonly reason?: string;
@@ -335,8 +334,8 @@ export function createNetworkService(
 
   let sdkHandle: TandemNetworkHandle | null = null;
   let configuredIssuerId: string | null = null;
-  let deploymentProfile: { directoryUrl: string; relayUrl?: string; issuerId: string } | undefined;
-  let displayEndpoints: Pick<NetworkStatus, 'directoryUrl' | 'relayUrl'> = {};
+  let deploymentProfile: { directoryUrl: string; issuerId: string } | undefined;
+  let displayDirectoryUrl: string | undefined;
   let keyStore: TandemKeyStore | null = args.keyStore ?? null;
   let activeNetwork: InternalSwarmNetwork | null = null;
   let currentIdentity: Identity | null = null;
@@ -827,26 +826,18 @@ export function createNetworkService(
       return;
     }
 
-    const { directoryUrl, relayUrl, issuerId } = resolvedProfile.profile;
+    const { directoryUrl, issuerId } = resolvedProfile.profile;
     configuredIssuerId = issuerId;
-    // Match the Tandem SDK's default service relay. Never expose URL query credentials in status.
+    // The directory selects the native link. Never expose URL query credentials in status.
     const directory = new URL(directoryUrl);
-    const relay = relayUrl ? new URL(relayUrl) : new URL('/v1/relay/service-v1', directory);
-    if (!relayUrl) relay.protocol = directory.protocol === 'https:' ? 'wss:' : 'ws:';
-    displayEndpoints = {
-      directoryUrl: directory.origin + (directory.pathname === '/' ? '' : directory.pathname),
-      relayUrl: relay.origin + (relay.pathname === '/' ? '' : relay.pathname),
-    };
-    if (![directoryUrl,relayUrl].some(url => url && new URL(url).search)) {
-      deploymentProfile = { directoryUrl, relayUrl, issuerId };
-    }
+    displayDirectoryUrl = directory.origin + (directory.pathname === '/' ? '' : directory.pathname);
+    deploymentProfile = directory.search ? undefined : { directoryUrl, issuerId };
 
     try {
       sdkHandle = await loaded.driver.open(
         appId,
         {
           directoryUrl,
-          ...(relayUrl ? { relayUrl } : {}),
           issuerId,
           instanceId,
           displayName: deviceName,
@@ -1073,7 +1064,7 @@ export function createNetworkService(
       return {
         available: true,
         connected: isConnected,
-        ...(isConnected && currentIdentity ? { self: currentIdentity, ...displayEndpoints } : {}),
+        ...(isConnected && currentIdentity ? { self: currentIdentity, directoryUrl: displayDirectoryUrl } : {}),
         devices,
         ...(reason ? { reason } : {}),
         accountState,

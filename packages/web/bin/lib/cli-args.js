@@ -75,7 +75,6 @@ function parseArgs(argv = process.argv.slice(2)) {
     lan: false,
     apiOnly: false,
     // false = unset; true = enable with default/stored URL; string = pin URL
-    relayHost: false,
   };
 
   const removedFlagErrors = [];
@@ -185,18 +184,6 @@ function parseArgs(argv = process.argv.slice(2)) {
         }
         break;
       }
-      case 'relay-host': {
-        // Optional value: `--relay-host` enables with default/stored URL;
-        // `--relay-host wss://…` (or `=`) pins a custom endpoint.
-        const { value, nextIndex } = consumeValue(i, inlineValue);
-        i = nextIndex;
-        if (typeof value === 'string' && value.trim().length > 0) {
-          options.relayHost = value.trim();
-        } else {
-          options.relayHost = true;
-        }
-        break;
-      }
       case 'qr':
         options.qr = true;
         options.explicitQr = true;
@@ -232,6 +219,7 @@ function parseArgs(argv = process.argv.slice(2)) {
         // Legacy no-op: daemon mode is already the default, but older clients
         // may still pass this when starting a remote server.
         break;
+      case 'relay-host':
       case 'try-cf-tunnel':
       case 'tunnel-qr':
       case 'tunnel-password-url':
@@ -296,8 +284,6 @@ OPTIONS:
   --host                  Bind address (default: 127.0.0.1)
   --hostname              Alias for --host
   --lan                   Bind to 0.0.0.0 for LAN access
-  --relay-host [url]      serve: enable the private relay host on startup.
-                          Optional ws(s) URL pins the relay endpoint.
   --ui-password           Protect browser UI with single password
   --api-only              Start API routes only, without serving browser UI assets
   --foreground            Run server in foreground (use with systemd/process managers)
@@ -311,7 +297,6 @@ ENVIRONMENT:
   YURI_UI_PASSWORD      Alternative to --ui-password flag
   YURI_API_ONLY         Set to true/1 to start API routes only
   YURI_DATA_DIR         Override Yuri data directory
-  YURI_RELAY_URL        Initial private relay endpoint if none is saved (ws:// or wss://)
   OPENCODE_HOST               External OpenCode server base URL, e.g. http://hostname:4096
   OPENCODE_PORT               Port of external OpenCode server to connect to
   OPENCODE_SKIP_START          Skip starting OpenCode, use external server
@@ -322,8 +307,6 @@ EXAMPLES:
   yuri --port 8080        # Start on port 8080 (daemon)
   yuri --lan --port 3002  # Start on LAN at 0.0.0.0:3002
   yuri serve --foreground # Start in foreground (for systemd Type=simple)
-  yuri serve --relay-host # Enable private relay host on startup
-  yuri serve --relay-host wss://relay.example/ws
   yuri login-invite --qr  # Generate a short-lived login invite link & QR code
   yuri startup enable     # Start Yuri at user login
   yuri logs               # Follow logs for latest running instance

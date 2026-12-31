@@ -209,68 +209,19 @@ describe('cli args', () => {
     expect(helpParsed.helpRequested).toBe(true);
   });
 
-  it('parses serve --relay-host with optional URL', () => {
-    expect(parseArgs(['serve', '--relay-host']).options.relayHost).toBe(true);
-    expect(parseArgs(['serve', '--relay-host', 'wss://relay.example/ws']).options.relayHost)
-      .toBe('wss://relay.example/ws');
-    expect(parseArgs(['serve', '--relay-host=wss://relay.example/ws']).options.relayHost)
-      .toBe('wss://relay.example/ws');
-  });
-
-  it('preserves ssh-remote serve runtime and writes --relay-host opt-in', async () => {
-    const { applyRelayHostOptIn, resolveServeRuntime } = await import('./lib/commands-serve.js');
-    expect(resolveServeRuntime({ YURI_RUNTIME: 'ssh-remote' })).toBe('ssh-remote');
-    expect(resolveServeRuntime({ YURI_RUNTIME: 'desktop' })).toBe('web');
-    expect(resolveServeRuntime({})).toBe('web');
-
-    const { assertServeRelayHostAllowed } = await import('./lib/commands-serve.js');
-    expect(() => assertServeRelayHostAllowed('web', { relayHost: true }, {})).not.toThrow();
-    expect(() => assertServeRelayHostAllowed('web', { relayHost: true }, { YURI_DEV: '1' })).toThrow(/development/i);
-    expect(() => assertServeRelayHostAllowed('web', { relayHost: true }, { NODE_ENV: 'development' })).toThrow(/development/i);
-    expect(() => assertServeRelayHostAllowed('ssh-remote', { relayHost: true }, {})).not.toThrow();
-
-    await withTempYuriDataDir(async (dir) => {
-      applyRelayHostOptIn({ relayHost: true });
-      const settings = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
-      expect(settings.privateRelay).toMatchObject({ enabled: true });
-    });
-  });
-
-  it.each([true, 'wss://pinned.example/ws'])('keeps saved relay endpoints on managed startup with --relay-host=%s', async (relayHost) => {
-    const { applyRelayHostOptIn } = await import('./lib/commands-serve.js');
-    const previous = process.env.YURI_RELAY_URL;
-    try {
-      await withTempYuriDataDir(async (dir) => {
-        const settingsPath = path.join(dir, 'settings.json');
-        const saved = {
-          enabled: true,
-          relayUrl: 'wss://primary.example/ws',
-          extraRelayUrls: ['wss://paired.example/relay/ws', 'wss://backup.example/ws'],
-        };
-        fs.writeFileSync(settingsPath, JSON.stringify({ privateRelay: saved, theme: 'dark' }));
-
-        applyRelayHostOptIn({ relayHost });
-        const expected = { ...saved, relayUrl: relayHost === true ? saved.relayUrl : relayHost };
-        expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8'))).toEqual({ privateRelay: expected, theme: 'dark' });
-
-        delete process.env.YURI_RELAY_URL;
-        applyRelayHostOptIn({ relayHost: true });
-        expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).privateRelay).toEqual(expected);
-      });
-    } finally {
-      if (previous === undefined) delete process.env.YURI_RELAY_URL;
-      else process.env.YURI_RELAY_URL = previous;
+  it('rejects the retired relay host option in every output mode', () => {
+    for (const mode of [[], ['--json'], ['--quiet']]) {
+      for (const flag of ['--relay-host', '--relay-host=wss://relay.example/ws']) {
+        expect(parseArgs(['serve', ...mode, flag]).removedFlagErrors).toEqual(['`--relay-host` was removed.']);
+      }
     }
   });
 
-  it('does not replace unreadable settings with defaults on managed relay startup', async () => {
-    const { applyRelayHostOptIn } = await import('./lib/commands-serve.js');
-    await withTempYuriDataDir(async (dir) => {
-      const settingsPath = path.join(dir, 'settings.json');
-      fs.writeFileSync(settingsPath, '{incomplete');
-      expect(() => applyRelayHostOptIn({ relayHost: true })).toThrow(/settings/i);
-      expect(fs.readFileSync(settingsPath, 'utf8')).toBe('{incomplete');
-    });
+  it('preserves the standalone serve runtime selection', async () => {
+    const { resolveServeRuntime } = await import('./lib/commands-serve.js');
+    expect(resolveServeRuntime({ YURI_RUNTIME: 'ssh-remote' })).toBe('ssh-remote');
+    expect(resolveServeRuntime({ YURI_RUNTIME: 'desktop' })).toBe('web');
+    expect(resolveServeRuntime({})).toBe('web');
   });
 
   it('rejects removed connect-url CLI invocation with usage error and omits it from help', async () => {
@@ -291,7 +242,7 @@ describe('cli args', () => {
     expect(helpRes.status).toBe(0);
     expect(helpRes.stdout).not.toContain('connect-url');
     expect(helpRes.stdout).not.toContain('--server <url>');
-    expect(helpRes.stdout).toContain('--relay-host');
+    expect(helpRes.stdout).not.toContain('--relay-host');
     expect(helpRes.stdout).toContain('login-invite');
 
     const inviteHelpRes = spawnSync(process.execPath, [cliPath, 'login-invite', '--help'], {
@@ -416,16 +367,16 @@ describe('CLI HTTP helpers', () => {
       };
 
       try {
-        const { response, body } = await requestJson(port, '/api/yuri/relay/status', {
+        const { response, body } = await requestJson(port, '/api/yuri/swarm/status', {
           method: 'GET',
         });
 
         expect(response.ok).toBe(true);
         expect(body).toEqual({ ok: true });
         expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
-          '/api/yuri/relay/status',
+          '/api/yuri/swarm/status',
           '/auth/session',
-          '/api/yuri/relay/status',
+          '/api/yuri/swarm/status',
         ]);
       } finally {
         globalThis.fetch = originalFetch;

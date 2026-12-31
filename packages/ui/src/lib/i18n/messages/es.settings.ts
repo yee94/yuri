@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': 'Credenciales de recuperación no válidas',
   'settings.swarm.account.directory': 'Directorio propio',
   'settings.swarm.account.issuer': 'Clave pública del emisor',
-  'settings.swarm.account.relay': 'Dirección del relé',
   'settings.swarm.account.builtin': 'Usar directorio integrado',
   'settings.swarm.account.directoryUrl': 'Dirección del directorio',
   'settings.swarm.account.inviteHint': 'Copia el código de invitación desde un dispositivo con sesión iniciada',

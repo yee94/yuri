@@ -448,7 +448,7 @@ try {
   assert.equal(statusA1.body.connected, true);
   assert.equal(statusA1.body.workspaceReady, true);
   assert.equal(statusA1.body.directoryUrl, authority.directoryUrl);
-  assert.equal(statusA1.body.relayUrl, authority.relayUrl);
+  assert.equal(Object.hasOwn(statusA1.body, 'relayUrl'), false);
   const networkId: string = statusA1.body.self.networkId;
   const firstTicket = await gwA.http('account/createLoginTicket', 'POST', {});
   assert.equal(firstTicket.status,200);

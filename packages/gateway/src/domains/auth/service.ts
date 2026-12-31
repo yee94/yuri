@@ -28,12 +28,6 @@ const RELAY_HEADER = 'x-yuri-relay-connection';
 
 export type AuthInfo = NonNullable<RouteContext['auth']> & { readonly sessionToken?: string };
 
-export interface AuthRelayHooks {
-  readonly getStatus?: () => Promise<Record<string, unknown>>;
-  readonly reconcile?: () => Promise<void>;
-  readonly getServerId?: () => Promise<string | null>;
-}
-
 export interface AuthSecurityOptions {
   /** Require a paired/bearer client even when no UI password is configured. */
   readonly requireClientAuth?: boolean;
@@ -148,7 +142,6 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
   const loginLimiter = createRateLimiter(Number(process.env.YURI_RATE_LIMIT_MAX_ATTEMPTS) || 10);
   const noIpLimiter = createRateLimiter(Number(process.env.YURI_RATE_LIMIT_NO_IP_MAX_ATTEMPTS) || 3);
   const presence = new Map<string, number>();
-  let relayHooks: AuthRelayHooks = {};
 
   // Salted per boot: the plain password comes from the environment and is never persisted.
   const passwordHash = enabled ? hashPassword(password) : '';
@@ -334,8 +327,6 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
     noIpLimiter,
     trackPresence,
     connectedClientIds: () => new Set(presence.keys()),
-    setRelayHooks: (hooks: AuthRelayHooks) => void (relayHooks = hooks),
-    relayHooks: () => relayHooks,
     /** Global sign-out: drops passkeys, rotates the session secret and revokes outstanding URL tokens. */
     reset(): number {
       if (!enabled) throw httpError(400, 'UI password not configured');
@@ -440,8 +431,6 @@ export function registerAuthRoutes(
 ): void {
   const tier = RouteTier.YURI_STATUS_AND_AUTH;
   const { options } = service;
-  const serverId = async () => (await service.relayHooks().getServerId?.().catch(() => null)) ?? null;
-  const reconcileRelay = () => void service.relayHooks().reconcile?.().catch(() => {});
   const UNKNOWN_PEER = 'unknown-peer';
   // The last `X-Forwarded-For` hop is the one the trusted proxy wrote; earlier ones are caller-controlled.
   const clientIp = (request: Request) =>
@@ -450,13 +439,11 @@ export function registerAuthRoutes(
     || UNKNOWN_PEER;
 
   router.get('/health', route(async () => {
-    const id = await serverId();
     return Response.json({
       status: 'ok',
       timestamp: new Date().toISOString(),
       yuriVersion: hooks?.version ?? options.version,
       runtime: service.config.runtime,
-      ...(id ? { serverId: id } : {}),
       ...options.getHealthSnapshot?.(),
     });
   }), tier);
@@ -609,12 +596,10 @@ export function registerAuthRoutes(
     const result = await service.clients.revoke(params.id!);
     if (!result.revoked) throw httpError(404, 'Client not found');
     hooks?.onClientRevoked?.(params.id!);
-    reconcileRelay();
     return Response.json(result);
   }), tier);
   router.delete('/api/client-auth/clients', managed(async () => {
     const result = await service.clients.purgeRevoked();
-    reconcileRelay();
     return Response.json(result);
   }, { operatorOnly: true }), tier);
 
@@ -622,6 +607,8 @@ export function registerAuthRoutes(
   // above RUNTIME_FALLBACK so they are never forwarded to upstream OpenCode.
   const removedRoute = route(() => Response.json({ error: 'Not found', code: 'NOT_FOUND' }, { status: 404, headers: NO_STORE }));
   router.post('/api/client-auth/clients', removedRoute, tier);
+  router.all('/api/yuri/relay', removedRoute, tier);
+  router.all('/api/yuri/relay/*', removedRoute, tier);
   router.all('/api/client-auth/pairing', removedRoute, tier);
   router.all('/api/client-auth/pairing/*', removedRoute, tier);
   router.all('/api/client-auth/connection/candidates', removedRoute, tier);

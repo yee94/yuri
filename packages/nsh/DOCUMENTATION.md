@@ -83,7 +83,7 @@ Windows 的锚定弹层在所属窗口内布局和绘制，菜单、选择器、
 
 GUI 插件可在 `setup` 中调用 `ctx.add(Registry.define('yuri.provider-icon'), { providerID, icon, lightIcon })`。`icon` 接受静态 SVG 文本或内嵌 PNG、JPEG、WebP 的 base64 数据 URI，`lightIcon` 可选。完整插件目录按精确 ID 收集最多 64 项，插件 WebView 对相同图片只解码一次，输出 64×64 PNG，图片字符串合计上限 256 KiB。`provider-icon-catalog.ts` 按当前 Host 租约提供图标，标题栏、选择器和设置共用 `NativeProviderLogo`。无匹配、图片失败或插件移除后使用内置品牌图标。
 
-桌面 `local-server.mjs` 将已配对 Relay 纳入 Agent 的 `remote-hosts`。Gateway 校验目标实例和项目范围后，Rust 桥按保存的连接、授权和传输标识复核请求，通过现有加密隧道执行任务 HTTP 请求（`relayRequest`）及上游 `/api/event` 实时内容流（`relayStreamOpen`/`relayStreamClose`，复用 `RelayTunnel::open_sse` 并随租约或断开自动回收子流）。该桥不承载 WebSocket。凭据由原生宿主管理。移动端插件目录字段和桌面 Relay RPC 需要对应平台的新原生安装包。
+桌面本机 Gateway 通过 Tandem SDK 访问已授权的服务。Rust 宿主拒绝带有旧中继字段的连接，包括使用本机 ID 的记录。移动端的普通服务、SSE 和远控共用同一条连接与握手实现。直连和中继都通过 Tandem Blood 原生库编解码 TCP 记录、TDL1/TDP2 加密帧和服务消息。原生桥只接受受信目录下发的中继参数，业务请求中的地址不能替换目录。
 
 Windows 隐藏标题栏时，NSH Win32 宿主统一绘制并处理最小化、最大化和关闭按钮。`windows-caption.ts` 读取当前窗口的原生按钮区域，`desktop-titlebar.tsx` 的 `titleBarRightInset()` 按工作区缩放预留右侧空间，全屏媒体预览按窗口坐标将关闭按钮放在标题栏下方。会话标题栏横跨聊天区和工作台，工作台工具栏始终位于标题栏下方。交通灯偏移仅用于 macOS。
 

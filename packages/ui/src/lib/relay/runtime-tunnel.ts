@@ -1,9 +1,4 @@
-// Module-level singleton holding the active relay tunnel client, if the runtime
-// is in relay mode. Kept in its own module so runtime-switch, runtime-fetch,
-// runtime-url, and the event pipeline can all read it without an import cycle
-// (runtime-switch <-> runtime-url).
-
-import { createRelayTunnelClient, type RelayTunnelClient } from './tunnel-client';
+import type { RelayTunnelClient } from './tunnel-client';
 
 export interface RelayRuntimeDescriptor {
   relayUrl: string;
@@ -15,12 +10,6 @@ export interface RelayRuntimeDescriptor {
 let activeTunnel: RelayTunnelClient | null = null;
 let activeDescriptor: RelayRuntimeDescriptor | null = null;
 
-const descriptorsEqual = (a: RelayRuntimeDescriptor, b: RelayRuntimeDescriptor): boolean =>
-  a.relayUrl === b.relayUrl &&
-  a.serverId === b.serverId &&
-  a.grant === b.grant &&
-  JSON.stringify(a.hostEncPubJwk) === JSON.stringify(b.hostEncPubJwk);
-
 export const getActiveRelayTunnel = (): RelayTunnelClient | null => activeTunnel;
 
 /** Active relay descriptor, or null when not in relay mode. */
@@ -31,27 +20,7 @@ export const isRelayModeActive = (): boolean => activeTunnel !== null;
 /** True when the E2EE tunnel is up. Event-pipeline `isConnected` can still be false while the multiplexed event WS is reconnecting; HTTP send still works. */
 export const isRelayTransportReady = (): boolean => activeTunnel?.getStatus().state === 'connected';
 
-/**
- * Activates relay mode with the given descriptor, replacing any previous tunnel.
- * Reuses the existing client when the descriptor is unchanged so a redundant
- * runtime switch does not tear down a live tunnel.
- */
-export const activateRelayTunnel = (descriptor: RelayRuntimeDescriptor): RelayTunnelClient => {
-  if (activeTunnel && activeDescriptor && descriptorsEqual(activeDescriptor, descriptor)) {
-    return activeTunnel;
-  }
-  activeTunnel?.close();
-  activeDescriptor = descriptor;
-  activeTunnel = createRelayTunnelClient(descriptor);
-  return activeTunnel;
-};
-
-/**
- * Adopts an ALREADY-OPEN tunnel client (e.g. the connect flow's probe tunnel)
- * as the active runtime tunnel, so the immediately following
- * `activateRelayTunnel` with an equal descriptor reuses it instead of paying a
- * second WebSocket connect + E2EE handshake. Replaces any previous tunnel.
- */
+/** Injects an in-memory transport for runtime contract tests. No endpoint can create a tunnel. */
 export const adoptRelayTunnel = (descriptor: RelayRuntimeDescriptor, client: RelayTunnelClient): void => {
   if (activeTunnel === client) return;
   activeTunnel?.close();

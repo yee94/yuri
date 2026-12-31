@@ -2,7 +2,7 @@
 // Real native iOS Swarm bridge E2E verification (Y1/Y3/S15/S16/T1-T6/TN09/TN10)
 // Compiles TandemCrypto.swift + SwarmStreamTransport.swift + SwarmNetworkBridge.swift with xcrun swiftc
 // and verifies real TandemDirectoryServer login, approval, sealedGrant unsealing, service discovery,
-// and encrypted service-v1 (TDL1/TDP2 XChaCha20-Poly1305) Direct TCP + Relay WS + SSE requests
+// and encrypted service-v1 (TDL1/TDP2 XChaCha20-Poly1305) Direct TCP + Tandem TCP relay + SSE requests
 // against a live Gateway-framed Tandem publisher backed by libtandem_sdk.dylib.
 import { spawn } from 'node:child_process';
 import { createServer as createTcpServer } from 'node:net';
@@ -112,6 +112,7 @@ const lease = await hostA.publish(
         const body = await req.json().catch(() => ({}));
         return Response.json({
           requestId: 'gw-req-ios-1',
+          echo: body.probe,
           servingInstance: {
             deviceId: hostA.self.deviceId,
             gatewayId: 'gateway-host-a',
@@ -711,26 +712,28 @@ import NativeShell
             fail("Encrypted Direct TCP request failed: \\(String(describing: directRes))")
         }
 
-        // 7. Real encrypted service-v1 request over Relay WebSocket (with LAN disabled!)
+        // 7. Real encrypted service-v1 request over Tandem TCP relay (with LAN disabled!)
         bridge.updateNetworkPolicyForTesting(online: true, transportType: "cellular", lanAllowed: false, externalVpnActive: true)
+        let probe = String(repeating: "a跨帧", count: 75000)
         let relayRes = try await app.handlers["swarm.request"]?([
             "service": "catalog",
             "instanceId": targetInst,
             "deviceId": targetDev,
             "offerId": offerId,
             "path": "relay",
-            "endpoint": relayRoute["endpoint"] as? String ?? "",
+            "endpoint": "https://untrusted.invalid",
             "method": "POST",
             "requestPath": "/page",
-            "body": ["collection": "sessions"],
+            "body": ["collection": "sessions", "probe": probe],
         ]) as? [String: Any]
         guard (relayRes?["status"] as? Int) == 200,
               let relayBody = relayRes?["body"] as? [String: Any],
-              (relayBody["requestId"] as? String) == "gw-req-ios-1" else {
-            fail("Encrypted Relay WS request failed: \\(String(describing: relayRes))")
+              (relayBody["requestId"] as? String) == "gw-req-ios-1",
+              (relayBody["echo"] as? String) == probe else {
+            fail("Encrypted Tandem TCP relay fragmented response mismatch")
         }
 
-        // 8. Real encrypted SSE stream (/watch) over Relay WebSocket + background suspend cleanup
+        // 8. Real encrypted SSE stream (/watch) over Tandem TCP relay + background suspend cleanup
         _ = try await app.handlers["swarm.stream.open"]?([
             "streamId": "ios-sse-real-1",
             "service": "catalog",
@@ -795,6 +798,10 @@ import NativeShell
             guard error.localizedDescription.contains("denied") else { fail("Expected denied, got: \\(error)") }
         }
 
+        let sample = try await app.handlers["swarm.observe"]?(["sample": true]) as? [String: Any]
+        guard (sample?["sent"] as? Int ?? 0) > 0, (sample?["received"] as? Int ?? 0) > 0 else {
+            fail("Expected bidirectional service bytes after direct, relay and SSE")
+        }
         // 11. Real revocation: Host A revokes mobile device -> target rejects open with revoked!
         try await postControl("\\(controlBase)/revoke", ["targetDeviceId": mobileDeviceId])
         try await Task.sleep(nanoseconds: 150_000_000)
@@ -817,7 +824,7 @@ import NativeShell
         }
 
         bridge.shutdown()
-        print("OK: iOS real Tandem E2E verified (login, approval, sealedGrant unseal, discovery, encrypted TCP + Relay WS + SSE, revocation, zero-VPN)")
+        print("OK: iOS real Tandem E2E verified (login, approval, sealedGrant unseal, discovery, encrypted TCP + Tandem TCP relay + SSE, revocation, zero-VPN)")
     }
 }
 `);

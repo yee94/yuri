@@ -4,7 +4,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import { require as loadTS } from 'tsx/cjs/api';
 
-const { createTunnelHost } = loadTS('../../../gateway/src/domains/relay/tunnel-host.ts', import.meta.url);
+const { createTunnelHost } = loadTS('../../../gateway/src/test/legacy-relay/tunnel-host.ts', import.meta.url);
 const { engine, generateKeys, handshake, decodeTunnelFrame, encodeTunnelFrame } = await import('../relay-fixture.mjs');
 
 const { WebSocket, WebSocketServer } = createRequire(new URL('../../../web/package.json', import.meta.url))('ws');

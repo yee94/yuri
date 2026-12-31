@@ -130,8 +130,8 @@ test('does not export legacy device pairing or connect-url helpers while keeping
   expect(mod.createRemoteClientAuthRuntime).toBeUndefined();
   expect(mod.createRelayIdentityRuntime).toBeUndefined();
   expect(mod.bytesToBase64Url).toBeUndefined();
-  expect(typeof mod.resolveEffectiveRelayUrl).toBe('function');
-  expect(typeof mod.canonicalizeRelayUrl).toBe('function');
+  expect(mod.resolveEffectiveRelayUrl).toBeUndefined();
+  expect(mod.canonicalizeRelayUrl).toBeUndefined();
   expect(typeof mod.assertSafeBindHost).toBe('function');
   expect(typeof mod.isLoopbackBindHost).toBe('function');
   expect(typeof mod.isNetworkExposedBindHost).toBe('function');

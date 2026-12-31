@@ -59,24 +59,13 @@ const installWindow = (options: {
   };
 };
 
-const relayA = {
-  relayUrl: 'wss://relay.example',
-  serverId: 'server-a',
-  hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'a', y: 'b' },
-};
-
-const relayB = {
-  ...relayA,
-  serverId: 'server-b',
-};
-
 describe('instanceScopedStorage', () => {
   const cleanups: Array<() => void> = [];
   afterEach(() => {
     while (cleanups.length > 0) cleanups.pop()?.();
   });
 
-  test('isolates project cache across two relay instances that share the UI origin', () => {
+  test('isolates project cache across two historical instance keys that share the UI origin', () => {
     const storage = createMemoryStorage();
     cleanups.push(installWindow({
       apiBaseUrl: 'https://app.example',
@@ -86,7 +75,6 @@ describe('instanceScopedStorage', () => {
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-a@wss://relay.example',
-      relay: relayA,
     });
     writeInstanceScopedItem('projects', JSON.stringify([{ id: 'alpha' }]), { storage });
     writeInstanceScopedItem('projects:manualOrder', JSON.stringify(['alpha']), { storage });
@@ -94,7 +82,6 @@ describe('instanceScopedStorage', () => {
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-b@wss://relay.example',
-      relay: relayB,
     });
     expect(readInstanceScopedItem('projects', { storage })).toBeNull();
     expect(readInstanceScopedItem('projects:manualOrder', { storage })).toBeNull();
@@ -103,13 +90,12 @@ describe('instanceScopedStorage', () => {
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-a@wss://relay.example',
-      relay: relayA,
     });
     expect(JSON.parse(readInstanceScopedItem('projects', { storage }) ?? '[]')).toEqual([{ id: 'alpha' }]);
     expect(JSON.parse(readInstanceScopedItem('projects:manualOrder', { storage }) ?? '[]')).toEqual(['alpha']);
   });
 
-  test('relay instances do not inherit unscoped or origin-namespaced legacy project keys', () => {
+  test('historical instance keys do not inherit unscoped or origin-namespaced legacy project keys', () => {
     const storage = createMemoryStorage();
     storage.setItem('projects', JSON.stringify([{ id: 'shared' }]));
     storage.setItem(`projects:${encodeURIComponent('https://app.example')}`, JSON.stringify([{ id: 'origin' }]));
@@ -121,7 +107,6 @@ describe('instanceScopedStorage', () => {
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-a@wss://relay.example',
-      relay: relayA,
     });
 
     expect(mayReadLegacyUnscopedInstanceStorage()).toBe(false);
@@ -171,7 +156,6 @@ describe('instanceScopedStorage', () => {
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-a@wss://relay.example',
-      relay: relayA,
     });
     persist!.setItem('session-display-mode', {
       state: { projectSortOrder: 'a-z' },
@@ -181,14 +165,12 @@ describe('instanceScopedStorage', () => {
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-b@wss://relay.example',
-      relay: relayB,
     });
     expect(persist!.getItem('session-display-mode')).toBeNull();
 
     switchRuntimeEndpoint({
       apiBaseUrl: 'https://app.example',
       runtimeKey: 'relay:server-a@wss://relay.example',
-      relay: relayA,
     });
     expect(persist!.getItem('session-display-mode')).toEqual({
       state: { projectSortOrder: 'a-z' },

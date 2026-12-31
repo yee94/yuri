@@ -20,10 +20,9 @@ import {
 } from '../notifications/service.ts';
 import { createNativeNotificationStream } from '../notifications/native-stream.ts';
 import { RealtimeService, RealtimeServiceLive, registerRealtimeRoutes, resolveRealtimeProxyTarget } from '../realtime/service.ts';
-import { encodeFrameBatch } from '../relay/batch.ts';
-import { createFrameDecryptor, createFrameEncryptor, createHostHandshake } from '../relay/e2ee.ts';
-import { RelayHostService, RelayHostServiceLive, isRelayHostRuntime, registerRelayRoutes } from '../relay/service.ts';
-import { createTunnelHost, isTunnelHttpPathAllowed, isTunnelWsPathAllowed, TunnelFrameType } from '../relay/tunnel-host.ts';
+import { encodeFrameBatch } from '../../test/legacy-relay/batch.ts';
+import { createFrameDecryptor, createFrameEncryptor, createHostHandshake } from '../../test/legacy-relay/e2ee.ts';
+import { createTunnelHost, isTunnelHttpPathAllowed, isTunnelWsPathAllowed, TunnelFrameType } from '../../test/legacy-relay/tunnel-host.ts';
 import type { DialUpstreamSocket, UpstreamSocketEvents } from '../realtime/upstream-ws.ts';
 import {
   AuthSecurityService,
@@ -70,7 +69,6 @@ async function harness(options: HarnessOptions = {}) {
   const layer = Layer.mergeAll(
     RealtimeServiceLive,
     NotificationsServiceLive(options.notifications),
-    RelayHostServiceLive({ dial: options.dial }),
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(AuthSecurityServiceLive(options.auth), CanonicalEventBusLive, NativeEngineLive)),
     Layer.provideMerge(base),
@@ -85,7 +83,6 @@ async function harness(options: HarnessOptions = {}) {
         auth: yield* AuthSecurityService,
         realtime: yield* RealtimeService,
         notifications: yield* NotificationsService,
-        relay: yield* RelayHostService,
       };
     }),
   );
@@ -100,7 +97,6 @@ async function harness(options: HarnessOptions = {}) {
     fetch: options.fetch,
   });
   registerNotificationRoutes(router, services.notifications);
-  registerRelayRoutes(router, services.relay, services.auth);
 
   const call = (url: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
     Effect.runPromise(
@@ -954,7 +950,7 @@ describe('notifications', () => {
     }
   });
 
-  it('derives the Push Relay from paired privateRelay settings and refreshes card titles on session.updated', async () => {
+  it('uses the explicit APNs endpoint independently of retired privateRelay settings and refreshes card titles on session.updated', async () => {
     const requests: Array<{ path: string; body: Record<string, any> }> = [];
     const activityToken = 'd'.repeat(64);
     const relay = http.createServer(async (req, res) => {
@@ -969,13 +965,13 @@ describe('notifications', () => {
     cleanups.push(() => new Promise<void>((resolve) => relay.close(() => resolve())));
     const address = relay.address();
     if (typeof address !== 'object' || !address) throw new Error('Missing test relay listener');
-    vi.stubEnv('YURI_PUSH_RELAY_URL', '');
+    vi.stubEnv('YURI_PUSH_RELAY_URL', `http://127.0.0.1:${address.port}`);
     cleanups.push(() => vi.unstubAllEnvs());
 
     const h = await harness({ notifications: { loadSession } });
     await h.auth.settings.update((current) => ({
       ...current,
-      privateRelay: { enabled: true, relayUrl: `ws://127.0.0.1:${address.port}/ws` },
+      privateRelay: { enabled: true, relayUrl: 'wss://unused.example.invalid/ws' },
     }));
 
     const startedAt = Math.floor(Date.now() / 1000) - 10;
@@ -1386,173 +1382,5 @@ describe('relay tunnel', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
-
-  it('stops reciprocal control replacement across relay aliases and recovers when the active alias goes away', async () => {
-    const sockets: UpstreamSocketEvents[] = [];
-    const dial: DialUpstreamSocket = (_url, _options, events) => {
-      sockets.push(events);
-      return { send: () => {}, close: () => {}, isOpen: () => true };
-    };
-    const h = await harness({ config: { runtime: 'ssh-remote' }, dial });
-    const primary = 'ws://relay.example/relay/ws', extra = 'wss://relay.example/other/ws';
-    const accept = (i: number) => {
-      sockets[i]!.open('');
-      sockets[i]!.message(JSON.stringify({ type: 'sync', connectionIds: [] }));
-    };
-    await h.relay.enable(primary);
-    accept(0);
-    await h.relay.setExtraEndpoints([extra]);
-    vi.useFakeTimers();
-    try {
-      sockets[0]!.close(4001, 'control replaced');
-      accept(1);
-      vi.advanceTimersByTime(3000);
-      accept(2);
-      sockets[1]!.close(4001, 'control replaced');
-      vi.advanceTimersByTime(60_000);
-      expect(sockets).toHaveLength(3);
-      expect(await h.relay.getStatus()).toMatchObject({ endpoints: [
-        { relayUrl: primary, state: 'connected' }, { relayUrl: extra, state: 'standby' },
-      ] });
-      sockets[2]!.close(1011, 'offline');
-      vi.advanceTimersByTime(3000);
-      expect(sockets).toHaveLength(4);
-      accept(3);
-      vi.advanceTimersByTime(60_000);
-      expect(sockets).toHaveLength(4);
-      sockets[3]!.close(1011, 'unreachable');
-      vi.advanceTimersByTime(6000);
-      expect(sockets).toHaveLength(6);
-      accept(5);
-      sockets[4]!.close(1011, 'still unreachable');
-      vi.advanceTimersByTime(60_000);
-      expect(await h.relay.getStatus()).toMatchObject({ endpoints: [
-        { relayUrl: primary, state: 'standby' }, { relayUrl: extra, state: 'connected' },
-      ] });
-      await h.relay.setExtraEndpoints([]);
-      vi.advanceTimersByTime(3000);
-      expect(sockets).toHaveLength(7);
-      accept(6);
-      h.relay.stop();
-      vi.advanceTimersByTime(120_000);
-      expect(sockets).toHaveLength(7);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps independent routes on the same host active and backs off failed dials until a stable sync', async () => {
-    const sockets: UpstreamSocketEvents[] = [];
-    const h = await harness({ config: { runtime: 'ssh-remote' }, dial: (_url, _options, events) => {
-      sockets.push(events);
-      return { send: () => {}, close: () => {}, isOpen: () => true };
-    } });
-    await h.relay.enable('wss://relay.example/a');
-    await h.relay.setExtraEndpoints(['wss://relay.example/b']);
-    vi.useFakeTimers();
-    try {
-      for (const socket of sockets) {
-        socket.open('');
-        socket.message('{"type":"sync","connectionIds":[]}');
-      }
-      sockets[0]!.close(4001, 'control replaced');
-      vi.advanceTimersByTime(3000);
-      expect(sockets).toHaveLength(3);
-      sockets[2]!.open('');
-      sockets[2]!.close(4029, 'limited');
-      vi.advanceTimersByTime(5999);
-      expect(sockets).toHaveLength(3);
-      vi.advanceTimersByTime(1);
-      sockets[3]!.open('');
-      sockets[3]!.message('{"type":"sync","connectionIds":[]}');
-      vi.advanceTimersByTime(30_000);
-      sockets[3]!.close(1011, 'offline');
-      vi.advanceTimersByTime(3000);
-      expect(sockets).toHaveLength(5);
-    } finally {
-      h.relay.stop();
-      vi.useRealTimers();
-    }
-  });
-
-  it('runs control sync and E2EE handshake end to end, refusing an unpaired request', async () => {
-    const sockets: Array<{ url: URL; events: UpstreamSocketEvents; sent: Array<string | Uint8Array> }> = [];
-    const dial: DialUpstreamSocket = (url, _options, events) => {
-      const socket = { url: new URL(url), events, sent: [] as Array<string | Uint8Array> };
-      sockets.push(socket);
-      return { send: (data) => void socket.sent.push(data), close: () => {}, isOpen: () => true };
-    };
-    const h = await harness({ config: { runtime: 'ssh-remote' }, dial });
-    const status = (await (await h.call('/api/yuri/relay/enable', { method: 'POST', body: { relayUrl: 'wss://relay.example/ws' } })).json()) as any;
-    expect(status).toMatchObject({ enabled: true, hostAllowed: true, relayUrl: 'wss://relay.example/ws' });
-    expect(status.serverId).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(fs.existsSync(path.join(h.dataDir, 'relay-host.lock'))).toBe(true);
-
-    const control = sockets[0]!;
-    expect(control.url.searchParams.get('role')).toBe('host-control');
-    control.events.open('');
-    control.events.message(JSON.stringify({ type: 'sync', connectionIds: ['c1'] }));
-    const data = sockets[1]!;
-    expect(data.url.searchParams.get('connectionId')).toBe('c1');
-    data.events.open('');
-
-    const client = await referenceRelayClient(status.hostEncPubJwk);
-    data.events.message(client.hello);
-    await vi.waitFor(() => expect(data.sent).toHaveLength(1));
-    const request = new TextEncoder().encode(JSON.stringify({ method: 'GET', path: '/api/config', query: '', headers: {} }));
-    data.events.message(await client.encryptor.encrypt(Effect.runSync(h.engine.encodeTunnelFrame(1, 1, request))));
-    await vi.waitFor(() => expect(data.sent.length).toBeGreaterThanOrEqual(2));
-    const reply = Effect.runSync(
-      h.engine.decodeTunnelFrame(await client.decryptor.decrypt(data.sent[1] as Uint8Array)),
-    );
-    // No paired credential was presented, so the host refuses before any loopback request.
-    expect(JSON.parse(new TextDecoder().decode(reply.payload)).status).toBe(403);
-
-    const disabled = (await (await h.call('/api/yuri/relay/disable', { method: 'POST' })).json()) as any;
-    expect(disabled).toMatchObject({ enabled: false, state: 'disabled', serverId: status.serverId });
-    expect(fs.existsSync(path.join(h.dataDir, 'relay-host.lock'))).toBe(false);
-  });
-
-  it('hosts on desktop, web, and ssh-remote outside dev/test mode, and gates endpoint management to the owner', async () => {
-    expect(isRelayHostRuntime({ runtime: 'desktop', devMode: false })).toBe(true);
-    expect(isRelayHostRuntime({ runtime: 'web', devMode: false })).toBe(true);
-    expect(isRelayHostRuntime({ runtime: 'ssh-remote', devMode: false })).toBe(true);
-    expect(isRelayHostRuntime({ runtime: 'desktop', devMode: true })).toBe(false);
-    expect(isRelayHostRuntime({ runtime: 'web', devMode: true })).toBe(false);
-    expect(isRelayHostRuntime({ runtime: 'test', devMode: false })).toBe(false);
-
-    const webDev = await harness({ config: { runtime: 'web', devMode: true } });
-    expect((await webDev.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
-
-    const webProd = await harness({ config: { runtime: 'web', devMode: false } });
-    const webStatus = (await (await webProd.call('/api/yuri/relay/status')).json()) as any;
-    expect(webStatus.hostAllowed).toBe(true);
-    expect((await webProd.call('/api/client-auth/pairing/transports')).status).toBe(404);
-
-    const h = await harness({ config: { runtime: 'ssh-remote' } });
-    const paired = await h.auth.clients.createClient({ clientKind: 'mobile' });
-    const response = await h.call('/api/yuri/relay/endpoints', {
-      method: 'POST',
-      body: { relayUrls: [] },
-      headers: { authorization: `Bearer ${paired.token}` },
-    });
-    expect(response.status).toBe(403);
-
-    const pairedDesktop = await h.auth.clients.createClient({ clientKind: 'desktop', authMethod: 'pairing' });
-    const pairedDesktopRes = await h.call('/api/yuri/relay/endpoints', {
-      method: 'POST',
-      body: { relayUrls: [] },
-      headers: { authorization: `Bearer ${pairedDesktop.token}` },
-    });
-    expect(pairedDesktopRes.status).toBe(403);
-
-    const sshDesktopOwner = await h.auth.clients.createClient({ clientKind: 'desktop', authMethod: 'password' });
-    const sshDesktopRes = await h.call('/api/yuri/relay/endpoints', {
-      method: 'POST',
-      body: { relayUrls: [] },
-      headers: { authorization: `Bearer ${sshDesktopOwner.token}` },
-    });
-    expect(sshDesktopRes.status).toBe(200);
   });
 });

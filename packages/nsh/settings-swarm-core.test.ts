@@ -80,8 +80,8 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
 
     expect(parsed.available).toBe(true);
     expect(parsed.directoryUrl).toBe('https://directory.example.test');
-    expect(parsed.relayUrl).toBe('wss://relay.example.test/stream');
-    expect(parseSwarmStatus({ relayUrl: 'wss://user:password@relay.example.test' }).relayUrl).toBeUndefined();
+    expect(parsed).not.toHaveProperty('relayUrl');
+    expect(parseSwarmStatus({ relayUrl: 'wss://user:password@relay.example.test' })).not.toHaveProperty('relayUrl');
     expect(parsed.connected).toBe(true);
     expect(parsed.workspaceReady).toBe(true);
     expect(parsed.accountState).toBe('active');

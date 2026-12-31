@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': '復旧用資格情報が無効です',
   'settings.swarm.account.directory': 'カスタムディレクトリ',
   'settings.swarm.account.issuer': '発行元の公開鍵',
-  'settings.swarm.account.relay': 'リレーアドレス',
   'settings.swarm.account.builtin': '内蔵ディレクトリを使用',
   'settings.swarm.account.directoryUrl': 'ディレクトリアドレス',
   'settings.swarm.account.inviteHint': 'サインイン済みのデバイスから招待コードをコピーしてください',

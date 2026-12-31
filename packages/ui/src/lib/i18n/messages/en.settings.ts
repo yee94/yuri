@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': 'Invalid recovery credentials',
   'settings.swarm.account.directory': 'Custom directory',
   'settings.swarm.account.issuer': 'Issuer public key',
-  'settings.swarm.account.relay': 'Relay address',
   'settings.swarm.account.builtin': 'Use built-in directory',
   'settings.swarm.account.directoryUrl': 'Directory address',
   'settings.swarm.account.inviteHint': 'Copy the invite code from a signed-in device',

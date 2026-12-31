@@ -553,7 +553,7 @@ sequenceDiagram
 | 浏览器、WebView、扩展 | 原生容器复用宿主 SDK。纯浏览器由 Tandem 提供同账号、同服务目录和端到端加密的 WebSocket 接入，受浏览器限制时允许只用中继 |
 | SSH 与自建环境 | SSH 仅用于一次性部署。目标通过 Tandem 申请加入，桌面核对申请与实例后批准，完成后关闭 SSH。后续检查与批量更新按目标设备授权通过 Tandem 执行。自托管使用相同的账号与服务协议，不要求复制 SSH 凭据或登记旧中继地址 |
 
-Tandem 的 `host-v1` 可以按端口连接回环服务。SDK 另提供通用的命名服务通道，将应用、服务标识与双方身份一起校验。Yuri 只注册明确允许的服务，拒绝任意端口、端口枚举和跨租户转发。维持 [Gateway 隧道的逐请求鉴权](../../packages/gateway/src/domains/relay/tunnel-host.ts#L1)，不因请求来自本机回环就放行。保留 HTTP、SSE、WebSocket、Range、取消和背压语义，WebSocket 仍需路径白名单、短期凭证及来源检查。
+Tandem 的 `host-v1` 可以按端口连接回环服务。SDK 另提供通用的命名服务通道，将应用、服务标识与双方身份一起校验。Yuri 只注册明确允许的服务，拒绝任意端口、端口枚举和跨租户转发。维持 [Gateway 的逐请求鉴权](../../packages/gateway/src/domains/swarm/network/adapter.ts)，不因请求来自本机回环就放行。保留 HTTP、SSE、WebSocket、Range、取消和背压语义，WebSocket 仍需路径白名单、短期凭证及来源检查。
 
 **选路顺序**沿用 Tandem 的内网 TCP、IPv6、可选 UDP、加密中继。TDP2 同一会话的可靠流共享有序窗口，丢一个包可能阻塞其他流。因此把控制与交互流、批量快照与大文件分到独立的传输会话，限制总连接数和待发字节。空闲时释放，在移动网络与后台降低同步速率，用户可设总速率上限。控制和取消优先，批量传输适当让路并保留最低进度。
 

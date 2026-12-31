@@ -1,6 +1,6 @@
 /**
  * Shared CLI support helpers bundled into `@yuriai/web/dist-gateway/cli-support.mjs`
- * so `yuri serve`, `yuri serve --relay-host`, `yuri update`, and
+ * so `yuri serve`, `yuri update`, and
  * `yuri startup` run cleanly without any legacy Node.js Express server code.
  */
 import { errorMessage } from './core/values.ts';
@@ -16,12 +16,9 @@ import {
   isLoopbackBindHost,
   isNetworkExposedBindHost,
 } from './domains/auth/security.ts';
-import { canonicalizeRelayUrl, DEFAULT_RELAY_URL } from './domains/relay/service.ts';
 
 export {
   assertSafeBindHost,
-  canonicalizeRelayUrl,
-  DEFAULT_RELAY_URL,
   isLoopbackBindHost,
   isNetworkExposedBindHost,
 };
@@ -37,17 +34,6 @@ export function getUnauthenticatedLanErrorMessage(host: string): string {
 export function isUnsafeUnauthenticatedLanAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = String(env.YURI_ALLOW_UNAUTHENTICATED_LAN ?? '').trim().toLowerCase();
   return raw === '1' || raw === 'true' || raw === 'yes';
-}
-
-export function resolveEffectiveRelayUrl(input: {
-  settings?: { privateRelay?: { relayUrl?: unknown } } | null;
-  env?: NodeJS.ProcessEnv;
-} = {}): string {
-  const envUrl = canonicalizeRelayUrl((input.env ?? process.env).YURI_RELAY_URL);
-  if (envUrl) return envUrl;
-  const savedUrl = canonicalizeRelayUrl(input.settings?.privateRelay?.relayUrl);
-  if (savedUrl) return savedUrl;
-  return DEFAULT_RELAY_URL;
 }
 
 // OpenCode v2 CLI discovery & installation helpers (matches legacy opencode2-pin / update-discovery / ensure-cli)

@@ -11,10 +11,8 @@ import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -22,14 +20,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Real Tandem `tandem.network/1` in-app transport for Android (Y1 / Y3 / T1-T6 / TN09 / TN10).
  * Implements:
  * - Authoritative Tandem directory HTTP RPC (`/v1/issuer`, `/v1/directory/op`)
  * - Encrypted `service-v1` stream open handshake (Ed25519 caller/target signatures + X25519 ephemeral kx)
- * - TDL1/TDP2 XChaCha20-Poly1305 authenticated frame transport over Direct TCP (4-byte LE) or Relay WebSocket
+ * - TDL1/TDP2 XChaCha20-Poly1305 authenticated frame transport over Direct TCP (4-byte LE) or Tandem TCP relay
  * - Yuri HTTP-over-Stream binary framing (`packages/gateway/src/domains/swarm/network/framing.ts`)
  * Strictly zero VPN / zero TUN / zero system proxy configuration.
  */
@@ -51,7 +48,6 @@ public final class SwarmStreamTransport {
     public static final int MAX_FRAME_PAYLOAD_BYTES = 4 * 1024 * 1024;
     public static final int MAX_CHUNK_BYTES = 60_000;
     private static final int CONNECT_TIMEOUT_MS = 5000;
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final int HTTP_FRAME_VERSION = 1;
     private static final int HTTP_REQ_HEAD = 1;
@@ -143,7 +139,14 @@ public final class SwarmStreamTransport {
         }
     }
 
+    static final class Traffic {
+        final String epoch = java.util.UUID.randomUUID().toString();
+        final java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong received = new java.util.concurrent.atomic.AtomicLong();
+    }
+
     public static final class ServiceRequestSpec {
+        Traffic traffic;
         public final Principal caller;
         public final byte[] deviceSeed;
         public final String callerGrant;
@@ -385,7 +388,7 @@ public final class SwarmStreamTransport {
         }
     }
 
-    // ---- Framed Leg Abstraction (Direct TCP 4-byte LE or Relay WebSocket) ----
+    // ---- Framed Leg Abstraction (Tandem TCP) ----
 
     private interface FramedLeg extends AutoCloseable {
         void sendFrame(byte[] frame) throws IOException;
@@ -397,6 +400,9 @@ public final class SwarmStreamTransport {
         private final Socket socket;
         private final InputStream in;
         private final OutputStream out;
+        private final TandemCrypto.RecordDecoder decoder = new TandemCrypto.RecordDecoder(false);
+        private final byte[] incoming = new byte[65536];
+        private int offset, limit;
 
         TcpFramedLeg(Socket socket) throws IOException {
             this.socket = socket;
@@ -406,89 +412,22 @@ public final class SwarmStreamTransport {
 
         @Override
         public synchronized void sendFrame(byte[] frame) throws IOException {
-            byte[] hdr = new byte[4];
-            TandemCrypto.storeU32LE(hdr, 0, frame.length);
-            out.write(hdr);
-            out.write(frame);
+            out.write(TandemCrypto.encodeRecord(false, 0, 0, frame));
             out.flush();
         }
 
         @Override
         public byte[] receiveFrame() throws IOException {
-            byte[] hdr = readExactOrEof(in, 4);
-            if (hdr == null) return null;
-            int len = TandemCrypto.loadU32LE(hdr, 0);
-            if (len < 0 || len > 1024 * 1024) throw new IOException("TCP frame too large: " + len);
-            byte[] body = new byte[len];
-            readFully(in, body, 0, len);
-            return body;
-        }
-
-        @Override
-        public void close() {
-            try { socket.close(); } catch (Exception ignored) {}
-        }
-    }
-
-    private static final class WsFramedLeg implements FramedLeg {
-        private final Socket socket;
-        private final InputStream in;
-        private final OutputStream out;
-
-        WsFramedLeg(Socket socket, InputStream in, OutputStream out) {
-            this.socket = socket;
-            this.in = in;
-            this.out = out;
-        }
-
-        @Override
-        public synchronized void sendFrame(byte[] frame) throws IOException {
-            writeWsFrame(out, 0x2, frame);
-        }
-
-        @Override
-        public byte[] receiveFrame() throws IOException {
-            ByteArrayOutputStream assembled = null;
             while (true) {
-                int b0 = in.read();
-                if (b0 < 0) return null;
-                int b1 = in.read();
-                if (b1 < 0) return null;
-                boolean fin = (b0 & 0x80) != 0;
-                int opcode = b0 & 0x0f;
-                boolean masked = (b1 & 0x80) != 0;
-                long len = b1 & 0x7f;
-                if (len == 126) {
-                    byte[] ext = new byte[2];
-                    readFully(in, ext, 0, 2);
-                    len = ((ext[0] & 0xff) << 8) | (ext[1] & 0xff);
-                } else if (len == 127) {
-                    byte[] ext = new byte[8];
-                    readFully(in, ext, 0, 8);
-                    len = 0;
-                    for (int i = 0; i < 8; i++) len = (len << 8) | (ext[i] & 0xffL);
+                if (offset == limit) {
+                    limit = in.read(incoming);
+                    offset = 0;
+                    if (limit < 0) { decoder.finish(); return null; }
+                    if (limit == 0) continue;
                 }
-                if (len > 4 * 1024 * 1024) throw new IOException("WS frame too large");
-                byte[] maskKey = null;
-                if (masked) {
-                    maskKey = new byte[4];
-                    readFully(in, maskKey, 0, 4);
-                }
-                byte[] payload = new byte[(int) len];
-                readFully(in, payload, 0, (int) len);
-                if (maskKey != null) {
-                    for (int i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
-                }
-                if (opcode == 0x8) return null; // close
-                if (opcode == 0x9) { // ping -> pong
-                    synchronized (this) { writeWsFrame(out, 0xA, payload); }
-                    continue;
-                }
-                if (opcode == 0xA) continue; // pong
-                if (fin && assembled == null) return payload;
-                if (assembled == null) assembled = new ByteArrayOutputStream();
-                assembled.write(payload);
-                if (fin) return assembled.toByteArray();
+                byte[] record = decoder.next(incoming, offset, limit - offset);
+                offset += decoder.consumed();
+                if (record != null) return record;
             }
         }
 
@@ -498,38 +437,11 @@ public final class SwarmStreamTransport {
         }
     }
 
-    private static void writeWsFrame(OutputStream out, int opcode, byte[] payload) throws IOException {
-        byte[] mask = new byte[4];
-        RANDOM.nextBytes(mask);
-        ByteArrayOutputStream frame = new ByteArrayOutputStream(14 + payload.length);
-        frame.write(0x80 | (opcode & 0x0f));
-        int len = payload.length;
-        if (len < 126) {
-            frame.write(0x80 | len);
-        } else if (len <= 65535) {
-            frame.write(0x80 | 126);
-            frame.write((len >>> 8) & 0xff);
-            frame.write(len & 0xff);
-        } else {
-            frame.write(0x80 | 127);
-            for (int i = 7; i >= 0; i--) frame.write((int) ((len >>> (i * 8)) & 0xff));
-        }
-        frame.write(mask);
-        byte[] masked = new byte[len];
-        for (int i = 0; i < len; i++) masked[i] = (byte) (payload[i] ^ mask[i & 3]);
-        frame.write(masked);
-        out.write(frame.toByteArray());
-        out.flush();
-    }
-
-    private static Socket connectSocket(String scheme, String host, int port) throws SwarmException {
+    private static Socket connectSocket(String host, int port) throws SwarmException {
         try {
             Socket socket = new Socket();
             socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
             socket.setTcpNoDelay(true);
-            if ("https".equals(scheme) || "wss".equals(scheme)) {
-                return ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket, host, port, true);
-            }
             return socket;
         } catch (IOException e) {
             throw new SwarmException("transportFailedBeforeDispatch", e.getMessage() == null ? "connect failed" : e.getMessage());
@@ -557,63 +469,31 @@ public final class SwarmStreamTransport {
         throw new SwarmException("transportFailedBeforeDispatch", "Invalid direct endpoint: " + endpoint);
     }
 
-    private static FramedLeg dialLeg(ServiceRequestSpec spec, String sessionId, Socket[] socketSlot) throws SwarmException {
+    private static FramedLeg dialLeg(ServiceRequestSpec spec, Socket[] socketSlot) throws SwarmException {
         if ("relay".equals(spec.routePath)) {
-            URI base;
-            try {
-                base = URI.create(spec.endpoint);
-            } catch (Exception e) {
-                throw new SwarmException("transportFailedBeforeDispatch", "Invalid relay endpoint");
+            Map<String, Object> payload = spec.caller.toMap();
+            payload.put("op", "open_link");
+            payload.put("appGrant", spec.callerGrant);
+            payload.put("targetDeviceId", spec.offerKey.deviceId);
+            payload.put("targetInstanceId", spec.offerKey.instanceId);
+            Map<String, Object> match = postDirectoryOp(spec.endpoint, spec.caller.issuerId, spec.caller.deviceId, spec.deviceSeed, payload);
+            if (!Boolean.TRUE.equals(match.get("ok")) || !(match.get("port") instanceof Number port) || port.intValue() <= 0 || port.intValue() > 65535) {
+                throw new SwarmException("denied".equals(match.get("error")) ? "denied" : "unavailable", "Link unavailable");
             }
-            String scheme = base.getScheme() == null ? "ws" : base.getScheme().toLowerCase(Locale.ROOT);
-            String host = base.getHost();
-            int port = base.getPort() > 0 ? base.getPort() : ("wss".equals(scheme) ? 443 : 80);
-            if (host == null || host.isEmpty()) {
-                throw new SwarmException("transportFailedBeforeDispatch", "Missing relay host");
-            }
-            String path = (base.getRawPath() == null || base.getRawPath().isEmpty()) ? "/v1/relay/service-v1" : base.getRawPath();
-            Socket socket = connectSocket(scheme, host, port);
+            Socket socket = connectSocket(URI.create(spec.endpoint).getHost(), port.intValue());
             if (socketSlot != null) socketSlot[0] = socket;
             try {
                 socket.setSoTimeout(CONNECT_TIMEOUT_MS);
-                OutputStream out = socket.getOutputStream();
-                InputStream in = socket.getInputStream();
-                byte[] nonce = new byte[16];
-                RANDOM.nextBytes(nonce);
-                String wsKey = Base64.getEncoder().encodeToString(nonce);
-                String hostHeader = base.getPort() > 0 ? (host + ":" + port) : host;
-                String upgrade = "GET " + path + " HTTP/1.1\r\n"
-                    + "Host: " + hostHeader + "\r\n"
-                    + "Upgrade: websocket\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                    + "Sec-WebSocket-Version: 13\r\n\r\n";
-                out.write(upgrade.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                String respHead = readHeaderBlock(in);
-                if (!respHead.startsWith("HTTP/1.1 101")) {
-                    socket.close();
-                    throw new SwarmException("transportFailedBeforeDispatch", "Relay WebSocket upgrade rejected");
-                }
-                WsFramedLeg leg = new WsFramedLeg(socket, in, out);
-                byte[] authFrame = buildWsAuthFrame(
-                    "dial", spec.caller, spec.deviceSeed, spec.callerGrant,
-                    sessionId, spec.offerKey.deviceId, spec.offerKey.instanceId
-                );
-                writeWsFrame(out, 0x1, authFrame);
-                byte[] match = leg.receiveFrame();
-                if (match == null || match.length != 1 || match[0] != 49) {
-                    leg.close();
-                    throw new SwarmException("transportFailedBeforeDispatch", "Relay did not match target host");
-                }
+                TcpFramedLeg leg = new TcpFramedLeg(socket);
+                byte[] challenge = new byte[32];
+                readFully(leg.in, challenge, 0, challenge.length);
+                leg.sendFrame(TandemCrypto.serviceJoin(spec.deviceSeed, spec.offerKey.deviceId, challenge, match));
+                if (leg.in.read() != '2') throw new IOException("Link match rejected");
                 socket.setSoTimeout(0);
                 return leg;
-            } catch (SwarmException e) {
-                try { socket.close(); } catch (Exception ignored) {}
-                throw e;
-            } catch (Exception e) {
-                try { socket.close(); } catch (Exception ignored) {}
-                throw new SwarmException("transportFailedBeforeDispatch", "Relay dial failed: " + e.getMessage());
+            } catch (Exception error) {
+                try { socket.close(); } catch (IOException ignored) {}
+                throw new SwarmException("transportFailedBeforeDispatch", "Link admission failed");
             }
         }
 
@@ -625,7 +505,7 @@ public final class SwarmStreamTransport {
         } catch (NumberFormatException e) {
             throw new SwarmException("transportFailedBeforeDispatch", "Invalid direct port");
         }
-        Socket socket = connectSocket("tcp", hp[0], port);
+        Socket socket = connectSocket(hp[0], port);
         if (socketSlot != null) socketSlot[0] = socket;
         try {
             return new TcpFramedLeg(socket);
@@ -657,7 +537,7 @@ public final class SwarmStreamTransport {
         long start = System.currentTimeMillis();
         String openId = "open-" + start + "-" + TandemCrypto.randomHex(4);
         String streamId = "str-" + openId;
-        FramedLeg leg = dialLeg(spec, openId, socketSlot);
+        FramedLeg leg = dialLeg(spec, socketSlot);
         try {
             TandemCrypto.EphemeralPair eph = TandemCrypto.generateEphemeral();
             String purpose = "yuri." + spec.offerKey.service;
@@ -734,43 +614,33 @@ public final class SwarmStreamTransport {
 
     private static byte[] encodeHttpFrame(int type, int seq, byte[] payload) {
         byte[] body = payload == null ? new byte[0] : payload;
-        byte[] frame = new byte[9 + body.length];
-        frame[0] = (byte) HTTP_FRAME_VERSION;
-        frame[1] = (byte) type;
-        frame[2] = 0;
-        frame[3] = (byte) ((body.length >>> 24) & 0xff);
-        frame[4] = (byte) ((body.length >>> 16) & 0xff);
-        frame[5] = (byte) ((body.length >>> 8) & 0xff);
-        frame[6] = (byte) (body.length & 0xff);
-        frame[7] = (byte) ((seq >>> 8) & 0xff);
-        frame[8] = (byte) (seq & 0xff);
-        System.arraycopy(body, 0, frame, 9, body.length);
-        return frame;
+        return TandemCrypto.encodeRecord(true, type, seq, payload);
     }
 
-    private static final class DecodedHttpFrame {
+    static final class DecodedHttpFrame {
         final int type;
-        final int seq;
         final byte[] payload;
 
-        DecodedHttpFrame(int type, int seq, byte[] payload) {
+        DecodedHttpFrame(int type, byte[] payload) {
             this.type = type;
-            this.seq = seq;
             this.payload = payload;
         }
     }
 
-    private static final class EncryptedHttpStreamReader {
+    static final class EncryptedHttpStreamReader {
         private final FramedLeg leg;
         private final byte[] rxKey;
         private byte[] stash = new byte[0];
         private int stashPos = 0;
         private boolean remoteFin = false;
-        private int expectedSeq = 0;
+        private final TandemCrypto.RecordDecoder decoder = new TandemCrypto.RecordDecoder(true);
+        private long expectedWireSeq = 1;
         int wireBytesRx = 0;
         int appBytesRx = 0;
 
-        EncryptedHttpStreamReader(FramedLeg leg, byte[] rxKey) {
+        private final Traffic traffic;
+        EncryptedHttpStreamReader(FramedLeg leg, byte[] rxKey, Traffic traffic) {
+            this.traffic = traffic;
             this.leg = leg;
             this.rxKey = rxKey;
         }
@@ -791,14 +661,14 @@ public final class SwarmStreamTransport {
                 }
                 wireBytesRx += wire.length;
                 TandemCrypto.DecryptedFrame fr = TandemCrypto.openTdl1Frame(rxKey, wire);
+                if (fr.streamId != 1 || fr.seq != expectedWireSeq++) {
+                    throw new SwarmException("delivery_unknown", "Invalid stream sequence");
+                }
                 if (fr.kind == TandemCrypto.TDP2_DATA) {
                     if (fr.payload.length > 0) {
                         appBytesRx += fr.payload.length;
-                        int rem = available();
-                        byte[] next = new byte[rem + fr.payload.length];
-                        System.arraycopy(stash, stashPos, next, 0, rem);
-                        System.arraycopy(fr.payload, 0, next, rem, fr.payload.length);
-                        stash = next;
+                        if (traffic != null) traffic.received.addAndGet(fr.payload.length);
+                        stash = fr.payload;
                         stashPos = 0;
                         return true;
                     }
@@ -817,38 +687,29 @@ public final class SwarmStreamTransport {
             return false;
         }
 
-        private byte[] readExact(int count) throws SwarmException {
-            while (available() < count) {
-                if (!pullChunk()) {
-                    if (available() == 0) return null;
-                    throw new SwarmException("delivery_unknown", "Unexpected EOF inside HTTP frame");
-                }
-            }
-            byte[] out = Arrays.copyOfRange(stash, stashPos, stashPos + count);
-            stashPos += count;
-            return out;
-        }
+        void close() { leg.close(); }
 
         DecodedHttpFrame nextFrame() throws SwarmException {
-            byte[] hdr = readExact(9);
-            if (hdr == null) return null;
-            if ((hdr[0] & 0xff) != HTTP_FRAME_VERSION) {
-                throw new SwarmException("delivery_unknown", "Unsupported HTTP frame version");
+            try {
+                while (true) {
+                    if (available() == 0 && !pullChunk()) { decoder.finish(); return null; }
+                    byte[] payload = decoder.next(stash, stashPos, available());
+                    stashPos += decoder.consumed();
+                    if (payload != null) return new DecodedHttpFrame(decoder.kind(), payload);
+                }
+            } catch (IOException error) {
+                throw new SwarmException("delivery_unknown", error.getMessage());
             }
-            int type = hdr[1] & 0xff;
-            int length = ((hdr[3] & 0xff) << 24) | ((hdr[4] & 0xff) << 16) | ((hdr[5] & 0xff) << 8) | (hdr[6] & 0xff);
-            int seq = ((hdr[7] & 0xff) << 8) | (hdr[8] & 0xff);
-            if (length < 0 || length > MAX_FRAME_PAYLOAD_BYTES) {
-                throw new SwarmException("delivery_unknown", "HTTP frame exceeds max size");
-            }
-            if (seq != (expectedSeq & 0xffff)) {
-                throw new SwarmException("delivery_unknown", "Out-of-order HTTP frame seq");
-            }
-            expectedSeq = (expectedSeq + 1) & 0xffff;
-            byte[] payload = length > 0 ? readExact(length) : new byte[0];
-            if (payload == null) throw new SwarmException("delivery_unknown", "Unexpected EOF reading frame payload");
-            return new DecodedHttpFrame(type, seq, payload);
         }
+    }
+
+    static EncryptedHttpStreamReader openResponseStream(ServiceRequestSpec spec, Socket[] socketSlot) throws SwarmException {
+        validateServiceRequest(spec);
+        EstablishedStream stream = establishEncryptedStream(spec, socketSlot);
+        try {
+            dispatchHttpRequest(stream, spec);
+            return new EncryptedHttpStreamReader(stream.leg, stream.rxKey, spec.traffic);
+        } catch (SwarmException | RuntimeException error) { stream.leg.close(); throw error; }
     }
 
     private static int[] dispatchHttpRequest(EstablishedStream stream, ServiceRequestSpec spec) throws SwarmException {
@@ -877,17 +738,17 @@ public final class SwarmStreamTransport {
         int httpSeq = 0;
 
         try {
-            sendEncryptedBytes(stream.leg, stream.txKey, txSeq, encodeHttpFrame(HTTP_REQ_HEAD, httpSeq++, headPayload), stats);
+            sendEncryptedBytes(stream.leg, stream.txKey, txSeq, encodeHttpFrame(HTTP_REQ_HEAD, httpSeq++, headPayload), stats, spec.traffic);
             if (spec.body != null && spec.body.length > 0) {
                 int off = 0;
                 while (off < spec.body.length) {
                     int end = Math.min(off + MAX_CHUNK_BYTES, spec.body.length);
                     byte[] chunk = Arrays.copyOfRange(spec.body, off, end);
-                    sendEncryptedBytes(stream.leg, stream.txKey, txSeq, encodeHttpFrame(HTTP_REQ_BODY, httpSeq++, chunk), stats);
+                    sendEncryptedBytes(stream.leg, stream.txKey, txSeq, encodeHttpFrame(HTTP_REQ_BODY, httpSeq++, chunk), stats, spec.traffic);
                     off = end;
                 }
             }
-            sendEncryptedBytes(stream.leg, stream.txKey, txSeq, encodeHttpFrame(HTTP_REQ_END, httpSeq, new byte[0]), stats);
+            sendEncryptedBytes(stream.leg, stream.txKey, txSeq, encodeHttpFrame(HTTP_REQ_END, httpSeq, new byte[0]), stats, spec.traffic);
             byte[] finWire = TandemCrypto.sealTdl1Frame(stream.txKey, TandemCrypto.TDP2_FIN, 1, txSeq[0]++, new byte[0]);
             stats[1] += finWire.length;
             stream.leg.sendFrame(finWire);
@@ -897,7 +758,7 @@ public final class SwarmStreamTransport {
         }
     }
 
-    private static void sendEncryptedBytes(FramedLeg leg, byte[] txKey, long[] txSeq, byte[] data, int[] stats) throws SwarmException, IOException {
+    private static void sendEncryptedBytes(FramedLeg leg, byte[] txKey, long[] txSeq, byte[] data, int[] stats, Traffic traffic) throws SwarmException, IOException {
         int off = 0;
         while (off < data.length) {
             int end = Math.min(off + MAX_CHUNK_BYTES, data.length);
@@ -906,6 +767,7 @@ public final class SwarmStreamTransport {
             stats[0] += slice.length;
             stats[1] += wire.length;
             leg.sendFrame(wire);
+            if (traffic != null) traffic.sent.addAndGet(slice.length);
             off = end;
         }
     }
@@ -946,7 +808,7 @@ public final class SwarmStreamTransport {
         EstablishedStream stream = establishEncryptedStream(spec, null);
         try {
             int[] txStats = dispatchHttpRequest(stream, spec);
-            EncryptedHttpStreamReader reader = new EncryptedHttpStreamReader(stream.leg, stream.rxKey);
+            EncryptedHttpStreamReader reader = new EncryptedHttpStreamReader(stream.leg, stream.rxKey, spec.traffic);
             DecodedHttpFrame first = reader.nextFrame();
             if (first == null) {
                 throw new SwarmException("delivery_unknown", "Stream closed before response headers");
@@ -995,7 +857,7 @@ public final class SwarmStreamTransport {
         EstablishedStream stream = establishEncryptedStream(spec, socketSlot);
         try {
             dispatchHttpRequest(stream, spec);
-            EncryptedHttpStreamReader reader = new EncryptedHttpStreamReader(stream.leg, stream.rxKey);
+            EncryptedHttpStreamReader reader = new EncryptedHttpStreamReader(stream.leg, stream.rxKey, spec.traffic);
             DecodedHttpFrame first = reader.nextFrame();
             if (first == null) throw new SwarmException("delivery_unknown", "Stream closed before SSE headers");
             if (first.type == HTTP_ERR) throw parseErrorFrame(first.payload);
@@ -1086,19 +948,6 @@ public final class SwarmStreamTransport {
         return out.toByteArray();
     }
 
-    private static byte[] readExactOrEof(InputStream in, int count) throws IOException {
-        byte[] out = new byte[count];
-        int off = 0;
-        while (off < count) {
-            int n = in.read(out, off, count - off);
-            if (n < 0) return off == 0 ? null : throwEof();
-            off += n;
-        }
-        return out;
-    }
-
-    private static byte[] throwEof() throws EOFException { throw new EOFException("Unexpected EOF"); }
-
     private static void readFully(InputStream in, byte[] dst, int off, int len) throws IOException {
         int pos = 0;
         while (pos < len) {
@@ -1106,23 +955,5 @@ public final class SwarmStreamTransport {
             if (n < 0) throw new EOFException("Unexpected EOF");
             pos += n;
         }
-    }
-
-    private static String readHeaderBlock(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(256);
-        int state = 0;
-        int b;
-        while ((b = in.read()) >= 0) {
-            out.write(b);
-            if (out.size() > 65536) throw new IOException("Header too large");
-            if (b == '\r' && (state == 0 || state == 2)) state++;
-            else if (b == '\n' && (state == 1 || state == 3)) {
-                state++;
-                if (state == 4) break;
-            } else {
-                state = 0;
-            }
-        }
-        return out.toString(StandardCharsets.UTF_8);
     }
 }

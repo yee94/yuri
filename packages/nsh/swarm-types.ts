@@ -63,7 +63,6 @@ export type SwarmStatus = Readonly<{
   connected: boolean;
   accountState?: SwarmAccountState;
   directoryUrl?: string;
-  relayUrl?: string;
   issuerId?: string;
   hasBuiltInProfile?: boolean;
   usingBuiltInProfile?: boolean;

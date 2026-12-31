@@ -62,7 +62,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
   ...collectionSearchItems,
   ...toItems([
     // Swarm (Account, Login Invitation, Device Approvals & Permissions, Services & Traffic, Folio Sync, Shared Config)
-    ['swarm', 'swarm.account', 'settings.swarm.account.section', 'swarm tandem connection service address relay 连接信息 服务地址 中继地址 账号ID account sign in sign out login link paste scan 账号 登录 退出 蜂群 扫码 粘贴 登录链接'],
+    ['swarm', 'swarm.account', 'settings.swarm.account.section', 'swarm tandem connection service address 连接信息 服务地址 账号ID account sign in sign out login link paste scan 账号 登录 退出 蜂群 扫码 粘贴 登录链接'],
     ['swarm', 'swarm.invite', 'settings.swarm.login.invite', 'swarm tandem add device invite login qr code link scan ssh deploy 添加 设备 邀请 登录 二维码 扫码 链接 部署'],
     ['swarm', 'swarm.devices', 'settings.swarm.devices.section', 'swarm devices approve reject revoke permission fleet access nodes update 设备 审批 批准 拒绝 撤销 权限 授权 节点更新 批量更新'],
     ['swarm', 'swarm.services', 'settings.swarm.services.section', 'swarm services traffic routing direct relay latency 服务 流量 选路 直连 中继 延迟'],

@@ -87,7 +87,7 @@ public final class NativeHandlers {
                 SwarmNetworkBridge.CredentialSnapshot snap = swarmBridge.currentCredentialSnapshot();
                 if (snap == null) return null;
                 return new SwarmRemoteDesktopTransport.Credential(
-                    snap.caller, snap.deviceSeed, snap.callerGrant, snap.relayUrl,
+                    snap.caller, snap.deviceSeed, snap.callerGrant, snap.directoryUrl,
                     snap.allowLan, snap.allowRelay
                 );
             });

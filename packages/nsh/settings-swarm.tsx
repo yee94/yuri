@@ -1046,11 +1046,6 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     <SettingsValue numberOfLines={0}>{st().status?.directoryUrl}</SettingsValue>
                   </SettingsRow>
                 </If>
-                <If when={!!st().status?.relayUrl}>
-                  <SettingsRow centered separated label={t('settings.swarm.account.relay')}>
-                    <SettingsValue numberOfLines={0}>{st().status?.relayUrl}</SettingsValue>
-                  </SettingsRow>
-                </If>
               </SettingsGroup>
             </If>
           </SettingsTarget>

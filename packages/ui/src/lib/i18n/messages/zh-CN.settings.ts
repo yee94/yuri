@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': '恢复凭据无效',
   'settings.swarm.account.directory': '自建目录',
   'settings.swarm.account.issuer': '签发方公钥',
-  'settings.swarm.account.relay': '中继地址',
   'settings.swarm.account.builtin': '使用内置目录',
   'settings.swarm.account.directoryUrl': '目录地址',
   'settings.swarm.account.inviteHint': '从已登录的设备复制邀请码',

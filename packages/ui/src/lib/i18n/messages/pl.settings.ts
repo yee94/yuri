@@ -2707,7 +2707,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': 'Nieprawidłowe dane odzyskiwania',
   'settings.swarm.account.directory': 'Własny katalog',
   'settings.swarm.account.issuer': 'Klucz publiczny wystawcy',
-  'settings.swarm.account.relay': 'Adres przekaźnika',
   'settings.swarm.account.builtin': 'Użyj wbudowanego katalogu',
   'settings.swarm.account.directoryUrl': 'Adres katalogu',
   'settings.swarm.account.inviteHint': 'Skopiuj kod zaproszenia z zalogowanego urządzenia',

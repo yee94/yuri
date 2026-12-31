@@ -3,7 +3,6 @@ import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { spawn } from 'child_process';
-import { randomUUID } from 'node:crypto';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import { buildLocalUrl, resolveServeHost, assertSafeBrowserPort, hasUiPasswordConfigured, assertAuthenticatedNetworkExposure } from './cli-network.js';
 import { fetchSystemInfoFromPort } from './cli-http.js';
@@ -15,8 +14,6 @@ import { discoverYuriInstanceOnPort, isDesktopRuntimeForPort } from './cli-lifec
 import { getPidFilePath, getInstanceFilePath, writePidFile, writeInstanceOptions, removePidFile, removeInstanceFile, isProcessRunning, terminateProcessTree } from './cli-process.js';
 import {
   isNetworkExposedBindHost,
-  canonicalizeRelayUrl,
-  resolveEffectiveRelayUrl,
 } from '../../dist-gateway/cli-support.mjs';
 import {
   intro as clackIntro,
@@ -30,72 +27,11 @@ import {
 } from '../cli-output.js';
 
 const DAEMON_READY_TIMEOUT_MS = 30000;
-const SETTINGS_FILE_NAME = 'settings.json';
 
 // Ordinary CLI serve must not inherit a leftover desktop env.
 // SSH-manager remotes set YURI_RUNTIME=ssh-remote; ordinary CLI runs as `web`.
 function resolveServeRuntime(env = process.env) {
   return env?.YURI_RUNTIME === 'ssh-remote' ? 'ssh-remote' : 'web';
-}
-
-function isDevModeEnv(env = process.env) {
-  return env?.NODE_ENV === 'development' || env?.YURI_DEV === '1' || env?.YURI_DEV === 'true';
-}
-
-function assertServeRelayHostAllowed(serveRuntime, options, env = process.env) {
-  if (!options?.relayHost) return;
-  if (serveRuntime === 'ssh-remote') return;
-  if (serveRuntime === 'web' && !isDevModeEnv(env)) return;
-  throw new TunnelCliError(
-    '--relay-host is unavailable in development or unsupported runtimes.',
-    EXIT_CODE.USAGE_ERROR,
-  );
-}
-
-// Persist privateRelay.enabled before the server starts so reconcile /
-// startIfEnabled sees the opt-in. An explicit URL updates the saved primary.
-function applyRelayHostOptIn(options) {
-  if (!options?.relayHost) return;
-
-  let pinnedUrl = null;
-  if (typeof options.relayHost === 'string') {
-    pinnedUrl = canonicalizeRelayUrl(options.relayHost);
-    if (!pinnedUrl) {
-      throw new TunnelCliError(
-        'Invalid --relay-host URL. Use a ws:// or wss:// URL without credentials.',
-        EXIT_CODE.USAGE_ERROR,
-      );
-    }
-  }
-
-  const settingsPath = path.join(getDataDir(), SETTINGS_FILE_NAME);
-  let settings = {};
-  try {
-    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-      throw new Error('Expected a settings object');
-    }
-  } catch (error) {
-    if (error.code !== 'ENOENT') {
-      throw new Error('Cannot read Yuri settings; existing Relay configuration was not changed.', { cause: error });
-    }
-  }
-
-  const stored = settings.privateRelay;
-  const relayUrl = pinnedUrl ?? resolveEffectiveRelayUrl({ settings });
-  if (stored?.enabled !== true || stored.relayUrl !== relayUrl) {
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    const tempPath = `${settingsPath}.tmp-${randomUUID()}`;
-    try {
-      fs.writeFileSync(tempPath, `${JSON.stringify({
-        ...settings,
-        privateRelay: { ...stored, enabled: true, relayUrl },
-      }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      fs.renameSync(tempPath, settingsPath);
-    } finally {
-      fs.rmSync(tempPath, { force: true });
-    }
-  }
 }
 
 // Prefer Bun so the Effect v4 gateway runs with Bun.serve, bun:sqlite, bun:ffi
@@ -205,8 +141,6 @@ async function serveCommand(options) {
     const serveRuntime = options.restartRuntime === undefined
       ? resolveServeRuntime()
       : resolveServeRuntime({ YURI_RUNTIME: options.restartRuntime });
-    assertServeRelayHostAllowed(serveRuntime, options);
-    applyRelayHostOptIn(options);
 
     ensureLogsDir();
     const initialLogPort = targetPort === 0 ? 'auto' : String(targetPort);
@@ -504,4 +438,4 @@ async function serveCommand(options) {
   return serveCommand;
 }
 
-export { createServeCommand, resolveServeRuntime, resolvePreferredServerRuntime, applyRelayHostOptIn, assertServeRelayHostAllowed };
+export { createServeCommand, resolveServeRuntime, resolvePreferredServerRuntime };

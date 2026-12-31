@@ -747,7 +747,6 @@ export async function retireSwarmAccount(identity: SwarmIdentity): Promise<void>
     connected: false,
     accountState: 'signed_out',
     ...(latest.directoryUrl ? { directoryUrl: latest.directoryUrl } : {}),
-    ...(latest.relayUrl ? { relayUrl: latest.relayUrl } : {}),
     ...(latest.issuerId ? { issuerId: latest.issuerId } : {}),
     ...(latest.hasBuiltInProfile !== undefined ? { hasBuiltInProfile: latest.hasBuiltInProfile } : {}),
     ...(latest.usingBuiltInProfile !== undefined ? { usingBuiltInProfile: latest.usingBuiltInProfile } : {}),

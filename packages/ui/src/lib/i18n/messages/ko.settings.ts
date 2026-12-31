@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': '유효하지 않은 복구 자격 증명',
   'settings.swarm.account.directory': '사용자 지정 디렉터리',
   'settings.swarm.account.issuer': '발급자 공개 키',
-  'settings.swarm.account.relay': '릴레이 주소',
   'settings.swarm.account.builtin': '기본 디렉터리 사용',
   'settings.swarm.account.directoryUrl': '디렉터리 주소',
   'settings.swarm.account.inviteHint': '로그인된 기기에서 초대 코드를 복사하세요',

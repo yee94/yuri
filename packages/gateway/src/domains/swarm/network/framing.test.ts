@@ -1,3 +1,4 @@
+import { createServicePipe } from './service-pipe.fixture.ts';
 import { describe, expect, it } from 'vitest';
 import { isSwarmNetworkError } from './errors.ts';
 import { executeClientHttpOverStream, handleServerHttpOverStream, type StreamByteMetrics } from './framing.ts';
@@ -39,84 +40,6 @@ const ROUTE_AB: TandemRoute = {
   expiresAt: 9999999999999,
 };
 
-interface BytePipe {
-  push(chunk: Uint8Array): void;
-  end(): void;
-  fail(error: Error): void;
-  read(maxBytes?: number): Promise<Uint8Array | null>;
-}
-
-function createBytePipe(): BytePipe {
-  const chunks: Uint8Array[] = [];
-  let ended = false;
-  let failure: Error | null = null;
-  let waiter: { resolve: (val: Uint8Array | null) => void; reject: (err: Error) => void; maxBytes?: number } | null = null;
-
-  function drain(maxBytes?: number): Uint8Array | null | undefined {
-    if (chunks.length > 0) {
-      const head = chunks[0]!;
-      if (maxBytes && head.byteLength > maxBytes) {
-        const part = head.subarray(0, maxBytes);
-        chunks[0] = head.subarray(maxBytes);
-        return part;
-      }
-      chunks.shift();
-      return head;
-    }
-    if (failure) throw failure;
-    if (ended) return null;
-    return undefined;
-  }
-
-  return {
-    push(chunk: Uint8Array) {
-      if (ended || failure) return;
-      const copy = new Uint8Array(chunk);
-      if (waiter) {
-        const current = waiter;
-        waiter = null;
-        if (current.maxBytes && copy.byteLength > current.maxBytes) {
-          chunks.unshift(copy.subarray(current.maxBytes));
-          current.resolve(copy.subarray(0, current.maxBytes));
-        } else {
-          current.resolve(copy);
-        }
-        return;
-      }
-      chunks.push(copy);
-    },
-    end() {
-      if (ended) return;
-      ended = true;
-      if (waiter) {
-        const current = waiter;
-        waiter = null;
-        current.resolve(null);
-      }
-    },
-    fail(error: Error) {
-      if (failure) return;
-      failure = error;
-      if (waiter) {
-        const current = waiter;
-        waiter = null;
-        current.reject(error);
-      }
-    },
-    read(maxBytes?: number): Promise<Uint8Array | null> {
-      try {
-        const immediate = drain(maxBytes);
-        if (immediate !== undefined) return Promise.resolve(immediate);
-      } catch (err) {
-        return Promise.reject(err);
-      }
-      return new Promise<Uint8Array | null>((resolve, reject) => {
-        waiter = { resolve, reject, maxBytes };
-      });
-    },
-  };
-}
-
 function createConnectedStreamPair(streamId = 'stream-test'): {
   client: TandemStream;
   server: TandemStream;
@@ -124,18 +47,16 @@ function createConnectedStreamPair(streamId = 'stream-test'): {
   dropClientToServer: (err: Error) => void;
   clientCancelled: () => boolean;
 } {
-  const c2s = createBytePipe();
-  const s2c = createBytePipe();
+  const c2s = createServicePipe();
+  const s2c = createServicePipe();
   let cancelled = false;
 
   const client: TandemStream = {
     streamId,
     route: ROUTE_AB,
     peer: PEER_B,
-    read: (max) => s2c.read(max),
-    write: async (data) => {
-      c2s.push(data);
-    },
+    readServiceFrame: s2c.read,
+    writeServiceFrame: c2s.write,
     shutdownWrite: async () => {
       c2s.end();
     },
@@ -155,10 +76,8 @@ function createConnectedStreamPair(streamId = 'stream-test'): {
     streamId,
     route: ROUTE_AB,
     peer: PEER_A,
-    read: (max) => c2s.read(max),
-    write: async (data) => {
-      s2c.push(data);
-    },
+    readServiceFrame: c2s.read,
+    writeServiceFrame: s2c.write,
     shutdownWrite: async () => {
       s2c.end();
     },
@@ -198,7 +117,9 @@ describe('HTTP-over-TandemStream framing', () => {
       return Response.json({ echoed: payload, verifiedDevice: caller.principal.deviceId }, { status: 201, headers: { 'x-served': 'ok' } });
     });
 
+    const totals = { sent: 7, received: 11 };
     const metrics: StreamByteMetrics = {
+      totals,
       businessBytesSent: 0,
       businessBytesReceived: 0,
       wireBytesSent: 0,
@@ -217,8 +138,11 @@ describe('HTTP-over-TandemStream framing', () => {
     });
 
     const res = await executeClientHttpOverStream(client, req, { metrics });
+    expect(totals.sent).toBeGreaterThan(7);
+    expect(totals.received).toBeGreaterThan(11);
     const body = await res.json();
     await serverTask;
+    expect(totals).toEqual({ sent: 7 + metrics.wireBytesSent, received: 11 + metrics.wireBytesReceived });
 
     expect(res.status).toBe(201);
     expect(res.headers.get('x-served')).toBe('ok');
@@ -285,8 +209,8 @@ describe('HTTP-over-TandemStream framing', () => {
       streamId: 'stream-pre',
       route: ROUTE_AB,
       peer: PEER_B,
-      read: async () => null,
-      write: async () => {
+      readServiceFrame: async () => null,
+      writeServiceFrame: async () => {
         const err = new Error('connection reset before first write') as Error & { code?: string };
         err.code = 'transportFailedBeforeDispatch';
         throw err;

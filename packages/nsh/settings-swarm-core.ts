@@ -177,7 +177,6 @@ export type SwarmStatus = {
   readonly available: boolean;
   readonly connected: boolean;
   readonly directoryUrl?: string;
-  readonly relayUrl?: string;
   readonly workspaceReady: boolean;
   readonly accountState: SwarmAccountState;
   readonly membershipEpoch: number;
@@ -722,7 +721,6 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
     connected,
     workspaceReady,
     directoryUrl: displayEndpoint(raw.directoryUrl),
-    relayUrl: displayEndpoint(raw.relayUrl),
     accountState,
     membershipEpoch,
     pendingCount,

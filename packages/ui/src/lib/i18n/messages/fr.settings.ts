@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': 'Identifiants de récupération invalides',
   'settings.swarm.account.directory': 'Annuaire personnalisé',
   'settings.swarm.account.issuer': 'Clé publique de l\'émetteur',
-  'settings.swarm.account.relay': 'Adresse du relais',
   'settings.swarm.account.builtin': 'Utiliser l\'annuaire intégré',
   'settings.swarm.account.directoryUrl': 'Adresse de l\'annuaire',
   'settings.swarm.account.inviteHint': 'Copiez le code d\'invitation depuis un appareil connecté',

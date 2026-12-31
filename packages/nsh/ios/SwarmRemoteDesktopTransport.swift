@@ -6,7 +6,7 @@ struct SwarmRemoteDesktopCredential {
     let caller: SwarmStreamTransport.Principal
     let deviceSeed: Data
     let callerGrant: String
-    let relayUrl: String
+    let directoryUrl: String
     let allowLan: Bool
     let allowRelay: Bool
 }
@@ -37,14 +37,10 @@ enum SwarmRemoteDesktopTransport {
     static let maxSignalBytes = 96 * 1024
     static let maxFrameBytes = 1024 * 1024
 
-    private static let httpFrameVersion: UInt8 = 1
-    private static let httpReqHead: UInt8 = 1
-    private static let httpReqEnd: UInt8 = 3
     private static let httpResHead: UInt8 = 4
     private static let httpResBody: UInt8 = 5
     private static let httpResEnd: UInt8 = 6
     private static let httpErr: UInt8 = 7
-    private static let connectTimeoutSeconds: Double = 5.0
 
     static func isValidIdPart(_ value: String) -> Bool {
         guard !value.isEmpty, value.count <= 512,
@@ -141,8 +137,8 @@ enum SwarmRemoteDesktopTransport {
                 lan.append(ep)
             }
         }
-        if relay.isEmpty && cred.allowRelay && !cred.relayUrl.isEmpty {
-            relay.append(SwarmRemoteDesktopEndpoint(path: "relay", address: cred.relayUrl))
+        if relay.isEmpty && cred.allowRelay && !cred.directoryUrl.isEmpty {
+            relay.append(SwarmRemoteDesktopEndpoint(path: "relay", address: cred.directoryUrl))
         }
         var out: [SwarmRemoteDesktopEndpoint] = []
         if let preferred {
@@ -520,7 +516,7 @@ enum SwarmRemoteDesktopTransport {
             generation: max(1, target.generation),
             revision: target.revision,
             routePath: route.path,
-            endpoint: route.address,
+            endpoint: route.path == "relay" ? cred.directoryUrl : route.address,
             method: method,
             requestPath: requestPath,
             headers: headers,
@@ -544,76 +540,13 @@ enum SwarmRemoteDesktopTransport {
 
     // MARK: - Encrypted Binary HTTP-over-Stream (`yrd-v1`)
 
-    private protocol FramedLeg: AnyObject {
-        func sendFrame(_ payload: Data) async throws
-        func receiveFrame() async throws -> Data?
-        func close()
-    }
 
     private static func streamBinaryYrd(
         spec: SwarmStreamTransport.ServiceRequestSpec,
         inbox: MessageInbox
     ) async throws {
-        try SwarmStreamTransport.validateServiceRequest(spec)
-        let openId = "open-\(Int(Date().timeIntervalSince1970 * 1000))-\(TandemCrypto.randomHex(4))"
-        let streamId = "str-\(openId)"
-        let leg = try await dialLeg(spec: spec, sessionId: openId)
-        defer { leg.close() }
-
-        let eph = TandemCrypto.generateEphemeral()
-        let purpose = "yuri.\(spec.offerKey.service)"
-        let canonical = spec.offerKey.canonical
-        let signBody = "Tandem/service-v1|\(openId)|\(streamId)|\(canonical)|\(spec.generation)|\(spec.revision)|\(purpose)|\(eph.pkHex)"
-        let sigHex = try TandemCrypto.signHex(seed: spec.deviceSeed, message: signBody)
-
-        let helloObj: [String: Any] = [
-            "v": 1,
-            "scope": "service-v1",
-            "mode": "open",
-            "openId": openId,
-            "streamId": streamId,
-            "offerKey": spec.offerKey.dictionary,
-            "generation": spec.generation,
-            "revision": spec.revision,
-            "purpose": purpose,
-            "callerGrant": spec.callerGrant,
-            "caller": spec.caller.dictionary,
-            "ephPkHex": eph.pkHex,
-            "sigHex": sigHex,
-        ]
-        try await leg.sendFrame(try JSONSerialization.data(withJSONObject: helloObj))
-
-        guard let replyData = try await leg.receiveFrame(),
-              let reply = (try? JSONSerialization.jsonObject(with: replyData)) as? [String: Any] else {
-            throw RemoteDesktopBridgeFailure(code: "connection_failed")
-        }
-        if (reply["ok"] as? Bool) != true {
-            let code = (reply["code"] as? String) ?? "denied"
-            throw RemoteDesktopBridgeFailure(code: (code == "denied" || code == "revoked") ? "permission_denied" : "connection_failed")
-        }
-        let peerEphPkHex = (reply["ephPkHex"] as? String) ?? ""
-        let peerSigHex = (reply["sigHex"] as? String) ?? ""
-        let replyBody = "Tandem/service-v1/ready|\(openId)|\(streamId)|\(canonical)|\(spec.generation)|\(spec.revision)|\(eph.pkHex)|\(peerEphPkHex)"
-        guard TandemCrypto.verifyHex(pkHex: spec.offerKey.deviceId, message: replyBody, sigHex: peerSigHex) else {
-            throw RemoteDesktopBridgeFailure(code: "permission_denied")
-        }
-        let kx = try TandemCrypto.deriveClientSessionKeys(local: eph, peerPkHex: peerEphPkHex)
-
-        // Dispatch HTTP GET /sessions/:id/stream
-        let headerTuples = spec.headers.map { [$0.key, $0.value] }
-        let reqHeadPayload = try JSONSerialization.data(withJSONObject: [
-            "method": spec.method,
-            "path": spec.requestPath,
-            "headers": headerTuples,
-        ])
-        var txSeq: UInt64 = 1
-        try await leg.sendFrame(try TandemCrypto.sealTdl1Frame(txKey: kx.txKey, kind: TandemCrypto.tdp2Data, streamId: 1, seq: txSeq, payload: encodeHttpFrame(type: httpReqHead, seq: 0, payload: reqHeadPayload)))
-        txSeq &+= 1
-        try await leg.sendFrame(try TandemCrypto.sealTdl1Frame(txKey: kx.txKey, kind: TandemCrypto.tdp2Data, streamId: 1, seq: txSeq, payload: encodeHttpFrame(type: httpReqEnd, seq: 1, payload: Data())))
-        txSeq &+= 1
-        try await leg.sendFrame(try TandemCrypto.sealTdl1Frame(txKey: kx.txKey, kind: TandemCrypto.tdp2Fin, streamId: 1, seq: txSeq, payload: Data()))
-
-        let reader = EncryptedHttpReader(leg: leg, rxKey: kx.rxKey)
+        let reader = try await SwarmStreamTransport.openResponseStream(spec)
+        defer { reader.close() }
         guard let first = try await reader.nextFrame() else {
             throw RemoteDesktopBridgeFailure(code: "connection_failed")
         }
@@ -649,283 +582,6 @@ enum SwarmRemoteDesktopTransport {
             } else if frame.type == httpErr {
                 throw RemoteDesktopBridgeFailure(code: mapSwarmErrorCode(status: 500, body: parseJsonObject(frame.payload)))
             }
-        }
-    }
-
-    private static func encodeHttpFrame(type: UInt8, seq: UInt16, payload: Data) -> Data {
-        var frame = Data(capacity: 9 + payload.count)
-        frame.append(httpFrameVersion)
-        frame.append(type)
-        frame.append(0)
-        var lenBE = UInt32(payload.count).bigEndian
-        withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
-        var seqBE = seq.bigEndian
-        withUnsafeBytes(of: &seqBE) { frame.append(contentsOf: $0) }
-        frame.append(payload)
-        return frame
-    }
-
-    private struct HttpFrame {
-        let type: UInt8
-        let payload: Data
-    }
-
-    private final class EncryptedHttpReader {
-        private let leg: FramedLeg
-        private let rxKey: Data
-        private var stash = Data()
-        private var remoteFin = false
-        private var expectedSeq: UInt16 = 0
-
-        init(leg: FramedLeg, rxKey: Data) {
-            self.leg = leg
-            self.rxKey = rxKey
-        }
-
-        private func pullChunk() async throws -> Bool {
-            while !remoteFin {
-                guard let wire = try await leg.receiveFrame() else {
-                    remoteFin = true
-                    return false
-                }
-                let frame = try TandemCrypto.openTdl1Frame(rxKey: rxKey, wire: wire)
-                if frame.kind == TandemCrypto.tdp2Data {
-                    if !frame.payload.isEmpty {
-                        stash.append(frame.payload)
-                        return true
-                    }
-                } else if frame.kind == TandemCrypto.tdp2Fin {
-                    remoteFin = true
-                    return false
-                } else if frame.kind == TandemCrypto.tdp2Reset {
-                    remoteFin = true
-                    let reason = String(data: frame.payload, encoding: .utf8) ?? "reset"
-                    if reason == "revoked" {
-                        throw RemoteDesktopBridgeFailure(code: "permission_denied")
-                    }
-                    throw RemoteDesktopBridgeFailure(code: "connection_failed")
-                }
-            }
-            return false
-        }
-
-        private func readExact(_ count: Int) async throws -> Data? {
-            while stash.count < count {
-                let got = try await pullChunk()
-                if !got {
-                    if stash.isEmpty { return nil }
-                    throw RemoteDesktopBridgeFailure(code: "connection_failed")
-                }
-            }
-            let out = Data(stash.prefix(count))
-            stash.removeFirst(count)
-            return out
-        }
-
-        func nextFrame() async throws -> HttpFrame? {
-            guard let hdr = try await readExact(9) else { return nil }
-            guard hdr[0] == httpFrameVersion else {
-                throw RemoteDesktopBridgeFailure(code: "invalid_message")
-            }
-            let type = hdr[1]
-            let length = Int(
-                (UInt32(hdr[3]) << 24)
-                | (UInt32(hdr[4]) << 16)
-                | (UInt32(hdr[5]) << 8)
-                | UInt32(hdr[6])
-            )
-            let seq = (UInt16(hdr[7]) << 8) | UInt16(hdr[8])
-            guard length <= SwarmStreamTransport.maxFramePayloadBytes, seq == expectedSeq else {
-                throw RemoteDesktopBridgeFailure(code: "invalid_message")
-            }
-            expectedSeq &+= 1
-            let payload: Data
-            if length > 0 {
-                guard let body = try await readExact(length) else {
-                    throw RemoteDesktopBridgeFailure(code: "connection_failed")
-                }
-                payload = body
-            } else {
-                payload = Data()
-            }
-            return HttpFrame(type: type, payload: payload)
-        }
-    }
-
-    private static func parseHostPort(_ endpoint: String) -> (String, UInt16)? {
-        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("tcp://"),
-           let u = URL(string: trimmed), let host = u.host, let port = u.port, port > 0, port <= 65535 {
-            return (host, UInt16(port))
-        }
-        if trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") {
-            let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
-            let rest = trimmed[trimmed.index(after: close)...]
-            if rest.hasPrefix(":"), let port = UInt16(rest.dropFirst()) {
-                return (host, port)
-            }
-            return nil
-        }
-        guard let colon = trimmed.lastIndex(of: ":") else { return nil }
-        let host = String(trimmed[..<colon])
-        guard !host.isEmpty, let port = UInt16(trimmed[trimmed.index(after: colon)...]) else { return nil }
-        return (host, port)
-    }
-
-    private static func dialLeg(
-        spec: SwarmStreamTransport.ServiceRequestSpec,
-        sessionId: String
-    ) async throws -> FramedLeg {
-        if spec.routePath == "relay" {
-            guard let wsUrl = URL(string: spec.endpoint) else {
-                throw RemoteDesktopBridgeFailure(code: "connection_failed")
-            }
-            let authFrame = try SwarmStreamTransport.buildWsAuthFrame(
-                role: "dial",
-                principal: spec.caller,
-                deviceSeed: spec.deviceSeed,
-                appGrant: spec.callerGrant,
-                sessionId: sessionId,
-                targetDeviceId: spec.offerKey.deviceId,
-                targetInstanceId: spec.offerKey.instanceId
-            )
-            let task = URLSession.shared.webSocketTask(with: wsUrl)
-            task.resume()
-            do {
-                try await task.send(.string(String(decoding: authFrame, as: UTF8.self)))
-                let firstMsg = try await withThrowingTaskGroup(of: URLSessionWebSocketTask.Message.self) { group in
-                    group.addTask { try await task.receive() }
-                    group.addTask {
-                        try await Task.sleep(nanoseconds: UInt64(connectTimeoutSeconds * 1_000_000_000))
-                        throw RemoteDesktopBridgeFailure(code: "connection_failed")
-                    }
-                    let result = try await group.next()!
-                    group.cancelAll()
-                    return result
-                }
-                let bytes: Data
-                switch firstMsg {
-                case .data(let d): bytes = d
-                case .string(let s): bytes = Data(s.utf8)
-                @unknown default: bytes = Data()
-                }
-                guard bytes.count == 1 && bytes[0] == 49 else {
-                    task.cancel(with: .normalClosure, reason: nil)
-                    throw RemoteDesktopBridgeFailure(code: "connection_failed")
-                }
-                return WsFramedLeg(task: task)
-            } catch {
-                task.cancel(with: .normalClosure, reason: nil)
-                throw error
-            }
-        }
-
-        guard let (host, portNum) = parseHostPort(spec.endpoint),
-              let nwPort = NWEndpoint.Port(rawValue: portNum) else {
-            throw RemoteDesktopBridgeFailure(code: "connection_failed")
-        }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-        let queue = DispatchQueue(label: "yuri.nsh.swarm.desktop.tcp.\(UUID().uuidString)")
-        try await withTaskCancellationHandler(operation: {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                var settled = false
-                let finish: (Result<Void, Error>) -> Void = { result in
-                    guard !settled else { return }
-                    settled = true
-                    cont.resume(with: result)
-                }
-                connection.stateUpdateHandler = { state in
-                    switch state {
-                    case .ready: finish(.success(()))
-                    case .waiting, .failed, .cancelled:
-                        connection.cancel()
-                        finish(.failure(RemoteDesktopBridgeFailure(code: "connection_failed")))
-                    default: break
-                    }
-                }
-                connection.start(queue: queue)
-                queue.asyncAfter(deadline: .now() + connectTimeoutSeconds) {
-                    if !settled {
-                        connection.cancel()
-                        finish(.failure(RemoteDesktopBridgeFailure(code: "connection_failed")))
-                    }
-                }
-            }
-        }, onCancel: {
-            connection.cancel()
-        })
-        return TcpFramedLeg(connection: connection)
-    }
-
-    private final class WsFramedLeg: FramedLeg {
-        private let task: URLSessionWebSocketTask
-        init(task: URLSessionWebSocketTask) { self.task = task }
-        func sendFrame(_ payload: Data) async throws {
-            try await task.send(.data(payload))
-        }
-        func receiveFrame() async throws -> Data? {
-            do {
-                let msg = try await task.receive()
-                switch msg {
-                case .data(let d): return d
-                case .string(let s): return Data(s.utf8)
-                @unknown default: return nil
-                }
-            } catch {
-                return nil
-            }
-        }
-        func close() {
-            task.cancel(with: .normalClosure, reason: nil)
-        }
-    }
-
-    private final class TcpFramedLeg: FramedLeg {
-        private let connection: NWConnection
-        private var readBuffer = Data()
-        init(connection: NWConnection) { self.connection = connection }
-        func sendFrame(_ payload: Data) async throws {
-            var framed = Data(capacity: 4 + payload.count)
-            var lenLE = UInt32(payload.count).littleEndian
-            withUnsafeBytes(of: &lenLE) { framed.append(contentsOf: $0) }
-            framed.append(payload)
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                connection.send(content: framed, completion: .contentProcessed { error in
-                    if let error { cont.resume(throwing: error) } else { cont.resume() }
-                })
-            }
-        }
-        private func readExact(_ count: Int) async throws -> Data? {
-            while readBuffer.count < count {
-                let chunk: Data? = try await withCheckedThrowingContinuation { cont in
-                    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                        if let error { cont.resume(throwing: error); return }
-                        if let data, !data.isEmpty { cont.resume(returning: data); return }
-                        if isComplete { cont.resume(returning: nil); return }
-                        cont.resume(returning: nil)
-                    }
-                }
-                guard let chunk, !chunk.isEmpty else {
-                    if readBuffer.isEmpty { return nil }
-                    throw RemoteDesktopBridgeFailure(code: "connection_failed")
-                }
-                readBuffer.append(chunk)
-            }
-            let out = Data(readBuffer.prefix(count))
-            readBuffer.removeFirst(count)
-            return out
-        }
-        func receiveFrame() async throws -> Data? {
-            guard let hdr = try await readExact(4) else { return nil }
-            let len = Int(TandemCrypto.loadU32LE([UInt8](hdr), 0))
-            guard len <= SwarmStreamTransport.maxFramePayloadBytes else {
-                throw RemoteDesktopBridgeFailure(code: "invalid_message")
-            }
-            if len == 0 { return Data() }
-            return try await readExact(len)
-        }
-        func close() {
-            connection.cancel()
         }
     }
 }

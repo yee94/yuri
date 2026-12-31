@@ -2,6 +2,7 @@ package com.yee94.yuri.nsh;
 
 import dev.yee94.tandem.TandemNative;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -61,6 +62,53 @@ public final class TandemCrypto {
     });
 
     private static native byte[] nativeCryptoOp(byte[] reqUtf8);
+    private static native int nativeRecordFeed(int format, byte[] input, int offset, int count, ByteBuffer scratch, int[] state);
+    private static native byte[] nativeRecordEncode(int format, int kind, int seq, byte[] input);
+
+    static byte[] encodeRecord(boolean service, int kind, int seq, byte[] input) {
+        byte[] encoded = execNative(() -> nativeRecordEncode(service ? 1 : 0, kind, seq, input));
+        if (encoded == null) throw new IllegalArgumentException("Invalid Tandem record");
+        return encoded;
+    }
+
+    static final class RecordDecoder {
+        private final int format;
+        private final int header;
+        private final int[] state = new int[6];
+        private ByteBuffer scratch = ByteBuffer.allocateDirect(9);
+
+        RecordDecoder(boolean service) {
+            format = service ? 1 : 0;
+            header = service ? 9 : 4;
+        }
+
+        int kind() { return state[2]; }
+        int consumed() { return state[1]; }
+        void finish() throws java.io.IOException {
+            if (state[0] != 0) throw new java.io.IOException("Truncated Tandem record");
+        }
+
+        byte[] next(byte[] input, int offset, int count) throws java.io.IOException {
+            int rc = execNative(() -> {
+                int status = nativeRecordFeed(format, input, offset, count, scratch, state);
+                if (status == -2 && state[4] > scratch.capacity()) {
+                    ByteBuffer grown = ByteBuffer.allocateDirect(state[4]);
+                    scratch.clear().limit(state[0]);
+                    grown.put(scratch);
+                    scratch = grown;
+                    status = nativeRecordFeed(format, input, offset, count, scratch, state);
+                }
+                return status;
+            });
+            if (rc == -12) return null;
+            if (rc != 0 || consumed() <= 0) throw new java.io.IOException("Invalid Tandem record");
+            if (state[5] != 0) return Arrays.copyOfRange(input, offset + header, offset + state[4]);
+            byte[] result = new byte[state[4] - header];
+            scratch.clear().position(header);
+            scratch.get(result);
+            return result;
+        }
+    }
     private static native byte[] nativeFrameSeal(byte[] txKey, int kind, int streamId, long seq, byte[] payload);
     private static native byte[] nativeFrameOpen(byte[] rxKey, byte[] wire);
 
@@ -260,6 +308,20 @@ public final class TandemCrypto {
             throw new IllegalStateException("Invalid keypair_from_seed output from libtandem_sdk");
         }
         return new Keypair(seed.clone(), pk, sk);
+    }
+
+    static byte[] serviceJoin(byte[] seed, String peer, byte[] challenge, Map<String, Object> match) {
+        Keypair key = keypairFromSeed(seed);
+        Map<String, Object> request = new java.util.LinkedHashMap<>();
+        request.put("op", "service_join");
+        request.put("client", true);
+        request.put("skHex", key.skHex());
+        request.put("deviceId", key.pkHex());
+        request.put("peerPkHex", peer);
+        request.put("pkHex", match.get("pkHex"));
+        request.put("challengeHex", toHex(challenge));
+        request.put("rendezvous", match.get("rendezvous"));
+        return fromHex(RuntimeBridgeJson.string(cryptoOp(request).get("cipherHex")));
     }
 
     public static String signHex(byte[] seed, String message) {

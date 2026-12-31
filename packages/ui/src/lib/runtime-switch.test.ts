@@ -215,23 +215,22 @@ describe('runtime endpoint switching', () => {
     expect(getRuntimeGeneration()).toBe(generation);
   });
 
-  test('increments generation for direct endpoint and relay descriptor changes', () => {
+  test('rejects retired relay descriptors before changing runtime or credentials', () => {
     switchRuntimeEndpoint({ apiBaseUrl: 'https://generation-a.example' });
     const directGeneration = getRuntimeGeneration();
     switchRuntimeEndpoint({ apiBaseUrl: 'https://generation-b.example' });
     expect(getRuntimeGeneration()).toBe(directGeneration + 1);
-
-    switchRuntimeEndpoint({
+    const key = getRuntimeKey();
+    const transport = getRuntimeTransportIdentity();
+    expect(() => switchRuntimeEndpoint({
       apiBaseUrl: 'yuri-ui://app',
-      relay: { relayUrl: 'wss://relay.example', serverId: 'server-a', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'axfR8uEsQv8FJfV6gYwVgyNMLawKaV7Rbm6V7RkF7yA', y: 'T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU' } },
-    });
-    const relayGeneration = getRuntimeGeneration();
-    switchRuntimeEndpoint({
-      apiBaseUrl: 'yuri-ui://app',
-      relay: { relayUrl: 'wss://relay.example', serverId: 'server-b', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'axfR8uEsQv8FJfV6gYwVgyNMLawKaV7Rbm6V7ZAaDe_UfU' } },
-    });
-    expect(getRuntimeGeneration()).toBe(relayGeneration + 1);
+      runtimeKey: 'historical-host',
+      relay: { relayUrl: 'wss://relay.example', serverId: 'server-a', hostEncPubJwk: {} },
+    })).toThrow('private_relay_retired');
+    expect(getRuntimeGeneration()).toBe(directGeneration + 1);
+    expect(getRuntimeKey()).toBe(key);
+    expect(getRuntimeTransportIdentity()).toBe(transport);
+    expect(getRuntimeApiBaseUrl()).toBe('https://generation-b.example');
     switchRuntimeEndpoint({ apiBaseUrl: 'https://generation-reset.example' });
   });
-
 });

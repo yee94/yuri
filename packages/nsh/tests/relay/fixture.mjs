@@ -4,8 +4,8 @@ import { gzipSync } from 'node:zlib';
 import { generateEcdhKeyPair, exportPublicKeyJwk } from '../../../ui/src/lib/relay/crypto.ts';
 import { decodeTunnelFrame, encodeJsonPayload, encodeTunnelFrame } from '../../../ui/src/lib/relay/tunnel-codec.ts';
 import { MAX_PLAINTEXT_FRAME_BYTES, RELAY_PROTOCOL_VERSION, MAX_TUNNEL_PAYLOAD_BYTES, TunnelFrameType as Type } from '../../../ui/src/lib/relay/protocol.ts';
-import { createHostHandshake } from '../../../gateway/src/domains/relay/e2ee.ts';
-import { createTunnelHost } from '../../../gateway/src/domains/relay/tunnel-host.ts';
+import { createHostHandshake } from '../../../gateway/src/test/legacy-relay/e2ee.ts';
+import { createTunnelHost } from '../../../gateway/src/test/legacy-relay/tunnel-host.ts';
 import { startGatewayServer } from '../../../gateway/src/server.ts';
 
 const keyPair = await generateEcdhKeyPair();

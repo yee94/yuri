@@ -2,7 +2,7 @@
  * Host-side client for the APNs Push Relay (`/v1/push/*`, see packages/relay-native push.rs).
  * Every request is signed with the relay signing key; sign strings must match the relay byte for byte.
  */
-import type { PushRelaySigner } from '../relay/identity.ts';
+import type { PushRelaySigner } from './push-identity.ts';
 
 export type ApnsEnv = 'production' | 'sandbox';
 
@@ -73,19 +73,6 @@ export function canonicalizePushRelayUrl(value: unknown): string | null {
 }
 
 export const parseApnsEnv = (value: unknown): ApnsEnv => (value === 'sandbox' ? 'sandbox' : 'production');
-
-/** Derives the HTTP(S) push origin from a paired `ws(s)://` Private Relay URL. */
-export function pushRelayUrlFromRelayUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  try {
-    const url = new URL(value.trim());
-    if ((url.protocol !== 'ws:' && url.protocol !== 'wss:') || url.username || url.password) return null;
-    const protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
-    return canonicalizePushRelayUrl(`${protocol}//${url.host}`);
-  } catch {
-    return null;
-  }
-}
 
 const sortedTokens = (tokens: readonly string[]) => [...tokens].sort().join(',');
 

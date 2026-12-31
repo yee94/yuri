@@ -11,7 +11,7 @@ struct SwarmBridgeError: LocalizedError {
 /// Implements:
 /// - Authoritative Tandem directory HTTP RPC (`/v1/issuer`, `/v1/directory/op`)
 /// - Encrypted `service-v1` stream open handshake (Ed25519 caller/target signatures + X25519 ephemeral kx)
-/// - TDL1/TDP2 XChaCha20-Poly1305 authenticated frame transport over Direct TCP (4-byte LE) or Relay WebSocket
+/// - TDL1/TDP2 XChaCha20-Poly1305 authenticated frame transport over direct and relayed TCP (4-byte LE)
 /// - Yuri HTTP-over-Stream binary framing (`packages/gateway/src/domains/swarm/network/framing.ts`)
 /// Strictly zero VPN / zero TUN / zero PacketTunnel / zero system proxy configuration.
 enum SwarmStreamTransport {
@@ -35,7 +35,6 @@ enum SwarmStreamTransport {
     ]
 
     // Yuri HTTP-over-Stream framing constants (framing.ts)
-    private static let httpFrameVersion: UInt8 = 1
     private static let httpReqHead: UInt8 = 1
     private static let httpReqBody: UInt8 = 2
     private static let httpReqEnd: UInt8 = 3
@@ -92,6 +91,19 @@ enum SwarmStreamTransport {
         }
     }
 
+    final class Traffic: @unchecked Sendable {
+        private let lock = NSLock()
+        private let epoch = UUID().uuidString
+        private var sent = 0, received = 0
+        func add(sent: Int = 0, received: Int = 0) {
+            lock.withLock { self.sent += sent; self.received += received }
+        }
+        func sample(active: Int) -> [String: Any] {
+            lock.withLock { ["epoch": epoch, "at": ProcessInfo.processInfo.systemUptime * 1000,
+                             "sent": sent, "received": received, "active": active] }
+        }
+    }
+
     struct ServiceRequestSpec {
         let caller: Principal
         let deviceSeed: Data
@@ -105,6 +117,7 @@ enum SwarmStreamTransport {
         let requestPath: String
         let headers: [String: String]
         let body: Data?
+        var traffic: Traffic? = nil
     }
 
     struct ResponseValue {
@@ -286,9 +299,9 @@ enum SwarmStreamTransport {
         return obj
     }
 
-    // MARK: - Framed Leg Abstraction (Direct TCP 4-byte LE or Relay WebSocket)
+    // MARK: - Framed Leg Abstraction (Tandem TCP)
 
-    private protocol FramedLeg {
+    fileprivate protocol FramedLeg: AnyObject {
         func sendFrame(_ frame: Data) async throws
         func receiveFrame() async throws -> Data?
         func close()
@@ -297,6 +310,7 @@ enum SwarmStreamTransport {
     private final class TcpFramedLeg: FramedLeg, @unchecked Sendable {
         private let connection: NWConnection
         private var buffer = Data()
+        private let decoder = TandemCrypto.RecordDecoder(.tcp)
         private var closed = false
 
         init(connection: NWConnection) {
@@ -307,10 +321,7 @@ enum SwarmStreamTransport {
             guard !closed else {
                 throw SwarmBridgeError(code: "delivery_unknown", message: "TCP leg closed")
             }
-            var packet = Data(capacity: 4 + frame.count)
-            var lenLE = UInt32(frame.count).littleEndian
-            withUnsafeBytes(of: &lenLE) { packet.append(contentsOf: $0) }
-            packet.append(frame)
+            let packet = try TandemCrypto.encodeRecord(.tcp, frame)
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 connection.send(content: packet, completion: .contentProcessed { error in
                     if let error {
@@ -339,70 +350,26 @@ enum SwarmStreamTransport {
             }
         }
 
+        func receivePrefix(_ count: Int) async throws -> Data {
+            while buffer.count < count {
+                guard try await readMore() else { throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Link closed") }
+            }
+            let result = Data(buffer.prefix(count))
+            buffer.removeFirst(count)
+            return result
+        }
+
         func receiveFrame() async throws -> Data? {
-            while buffer.count < 4 {
-                let got = try await readMore()
-                if !got { return buffer.isEmpty ? nil : nil }
+            while true {
+                if let record = try decoder.next(&buffer) { return record.payload }
+                guard try await readMore() else { try decoder.finish(); return nil }
             }
-            let headerBytes = [UInt8](buffer.prefix(4))
-            let len = Int(TandemCrypto.loadU32LE(headerBytes, 0))
-            guard len <= 1024 * 1024 else {
-                throw SwarmBridgeError(code: "denied", message: "TCP frame too large")
-            }
-            while buffer.count < 4 + len {
-                let got = try await readMore()
-                if !got { return nil }
-            }
-            let frame = Data(buffer[4..<(4 + len)])
-            buffer.removeSubrange(0..<(4 + len))
-            return frame
         }
 
         func close() {
             guard !closed else { return }
             closed = true
             connection.cancel()
-        }
-    }
-
-    private final class WsFramedLeg: FramedLeg {
-        private let task: URLSessionWebSocketTask
-        private var closed = false
-
-        init(task: URLSessionWebSocketTask) {
-            self.task = task
-        }
-
-        func sendFrame(_ frame: Data) async throws {
-            guard !closed else {
-                throw SwarmBridgeError(code: "delivery_unknown", message: "WebSocket leg closed")
-            }
-            do {
-                try await task.send(.data(frame))
-            } catch {
-                throw SwarmBridgeError(code: "delivery_unknown", message: error.localizedDescription)
-            }
-        }
-
-        func receiveFrame() async throws -> Data? {
-            guard !closed else { return nil }
-            do {
-                let msg = try await task.receive()
-                switch msg {
-                case .data(let d): return d
-                case .string(let s): return Data(s.utf8)
-                @unknown default: return nil
-                }
-            } catch {
-                if closed { return nil }
-                return nil
-            }
-        }
-
-        func close() {
-            guard !closed else { return }
-            closed = true
-            task.cancel(with: .normalClosure, reason: nil)
         }
     }
 
@@ -426,58 +393,32 @@ enum SwarmStreamTransport {
         return (host, port)
     }
 
-    private static func dialLeg(spec: ServiceRequestSpec, sessionId: String) async throws -> FramedLeg {
+    private static func dialLeg(spec: ServiceRequestSpec) async throws -> FramedLeg {
+        let host: String
+        let nwPort: NWEndpoint.Port
+        var link: [String: Any]?
         if spec.routePath == "relay" {
-            guard let wsUrl = URL(string: spec.endpoint) else {
-                throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Invalid relay endpoint")
+            var payload = spec.caller.dictionary
+            payload["op"] = "open_link"
+            payload["appGrant"] = spec.callerGrant
+            payload["targetDeviceId"] = spec.offerKey.deviceId
+            payload["targetInstanceId"] = spec.offerKey.instanceId
+            let match = try await postDirectoryOp(directoryUrl: spec.endpoint, issuerId: spec.caller.issuerId,
+                deviceId: spec.caller.deviceId, deviceSeed: spec.deviceSeed, payload: payload)
+            guard match["ok"] as? Bool == true, let name = URL(string: spec.endpoint)?.host,
+                  let port = match["port"] as? Int, let valid = UInt16(exactly: port), valid > 0,
+                  let endpoint = NWEndpoint.Port(rawValue: valid) else {
+                throw SwarmBridgeError(code: match["error"] as? String ?? "unavailable", message: "Link unavailable")
             }
-            let authFrame = try buildWsAuthFrame(
-                role: "dial",
-                principal: spec.caller,
-                deviceSeed: spec.deviceSeed,
-                appGrant: spec.callerGrant,
-                sessionId: sessionId,
-                targetDeviceId: spec.offerKey.deviceId,
-                targetInstanceId: spec.offerKey.instanceId
-            )
-            let task = URLSession.shared.webSocketTask(with: wsUrl)
-            task.resume()
-            do {
-                try await task.send(.string(String(decoding: authFrame, as: UTF8.self)))
-                let firstMsg = try await withThrowingTaskGroup(of: URLSessionWebSocketTask.Message.self) { group in
-                    group.addTask { try await task.receive() }
-                    group.addTask {
-                        try await Task.sleep(nanoseconds: UInt64(connectTimeoutSeconds * 1_000_000_000))
-                        throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Relay match timeout")
-                    }
-                    let result = try await group.next()!
-                    group.cancelAll()
-                    return result
-                }
-                let bytes: Data
-                switch firstMsg {
-                case .data(let d): bytes = d
-                case .string(let s): bytes = Data(s.utf8)
-                @unknown default: bytes = Data()
-                }
-                guard bytes.count == 1 && bytes[0] == 49 else {
-                    task.cancel(with: .normalClosure, reason: nil)
-                    throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Relay did not match target host")
-                }
-                return WsFramedLeg(task: task)
-            } catch let err as SwarmBridgeError {
-                task.cancel(with: .normalClosure, reason: nil)
-                throw err
-            } catch {
-                task.cancel(with: .normalClosure, reason: nil)
-                throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Relay dial failed: \(error.localizedDescription)")
+            link = match
+            host = name
+            nwPort = endpoint
+        } else {
+            guard let (name, port) = parseHostPort(spec.endpoint), let endpoint = NWEndpoint.Port(rawValue: port) else {
+                throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Invalid direct endpoint")
             }
-        }
-
-        // Direct TCP (local / lan / ipv6): ordinary app socket, ZERO VPN / ZERO TUN
-        guard let (host, portNum) = parseHostPort(spec.endpoint),
-              let nwPort = NWEndpoint.Port(rawValue: portNum) else {
-            throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Invalid direct endpoint: \(spec.endpoint)")
+            host = name
+            nwPort = endpoint
         }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         let queue = DispatchQueue(label: "yuri.nsh.tandem.tcp.\(UUID().uuidString)")
@@ -515,7 +456,22 @@ enum SwarmStreamTransport {
         }, onCancel: {
             connection.cancel()
         })
-        return TcpFramedLeg(connection: connection)
+        let leg = TcpFramedLeg(connection: connection)
+        if let link {
+            let deadline = DispatchWorkItem { connection.cancel() }
+            queue.asyncAfter(deadline: .now() + connectTimeoutSeconds, execute: deadline)
+            defer { deadline.cancel() }
+            do {
+                try await withTaskCancellationHandler(operation: {
+                    let challenge = try await leg.receivePrefix(32)
+                    try await leg.sendFrame(TandemCrypto.serviceJoin(seed: spec.deviceSeed, peer: spec.offerKey.deviceId, challenge: challenge, match: link))
+                    guard try await leg.receivePrefix(1) == Data([50]) else {
+                        throw SwarmBridgeError(code: "denied", message: "Link match rejected")
+                    }
+                }, onCancel: { connection.cancel() })
+            } catch { leg.close(); throw error }
+        }
+        return leg
     }
 
     private struct EstablishedStream {
@@ -530,7 +486,7 @@ enum SwarmStreamTransport {
         let start = Date()
         let openId = "open-\(Int(Date().timeIntervalSince1970 * 1000))-\(TandemCrypto.randomHex(4))"
         let streamId = "str-\(openId)"
-        let leg = try await dialLeg(spec: spec, sessionId: openId)
+        let leg = try await dialLeg(spec: spec)
 
         do {
             let eph = TandemCrypto.generateEphemeral()
@@ -590,38 +546,33 @@ enum SwarmStreamTransport {
 
     // MARK: - Yuri HTTP-over-Stream Framing (framing.ts)
 
-    private static func encodeHttpFrame(type: UInt8, seq: UInt16, payload: Data) -> Data {
-        var frame = Data(capacity: 9 + payload.count)
-        frame.append(httpFrameVersion)
-        frame.append(type)
-        frame.append(0)
-        var lenBE = UInt32(payload.count).bigEndian
-        withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
-        var seqBE = seq.bigEndian
-        withUnsafeBytes(of: &seqBE) { frame.append(contentsOf: $0) }
-        frame.append(payload)
-        return frame
+    private static func encodeHttpFrame(type: UInt8, seq: UInt16, payload: Data) throws -> Data {
+        try TandemCrypto.encodeRecord(.service, payload, kind: type, seq: seq)
     }
 
-    private struct DecodedHttpFrame {
+    struct DecodedHttpFrame {
         let type: UInt8
-        let seq: UInt16
         let payload: Data
     }
 
-    private final class EncryptedHttpStreamReader {
+    final class EncryptedHttpStreamReader {
         private let leg: FramedLeg
         private let rxKey: Data
         private var stash = Data()
         private var remoteFin = false
-        private var expectedSeq: UInt16 = 0
+        private let decoder = TandemCrypto.RecordDecoder(.service)
+        private var expectedWireSeq: UInt64 = 1
         var wireBytesRx = 0
         var appBytesRx = 0
 
-        init(leg: FramedLeg, rxKey: Data) {
+        private let traffic: Traffic?
+        fileprivate init(leg: FramedLeg, rxKey: Data, traffic: Traffic?) {
+            self.traffic = traffic
             self.leg = leg
             self.rxKey = rxKey
         }
+
+        func close() { leg.close() }
 
         private func pullChunk() async throws -> Bool {
             while !remoteFin {
@@ -631,10 +582,15 @@ enum SwarmStreamTransport {
                 }
                 wireBytesRx += wire.count
                 let frame = try TandemCrypto.openTdl1Frame(rxKey: rxKey, wire: wire)
+                guard frame.streamId == 1, frame.seq == expectedWireSeq else {
+                    throw SwarmBridgeError(code: "delivery_unknown", message: "Invalid stream sequence")
+                }
+                expectedWireSeq &+= 1
                 if frame.kind == TandemCrypto.tdp2Data {
                     if !frame.payload.isEmpty {
+                        traffic?.add(received: frame.payload.count)
                         appBytesRx += frame.payload.count
-                        stash.append(frame.payload)
+                        stash = frame.payload
                         return true
                     }
                 } else if frame.kind == TandemCrypto.tdp2Fin {
@@ -652,46 +608,23 @@ enum SwarmStreamTransport {
             return false
         }
 
-        private func readExact(_ count: Int) async throws -> Data? {
-            while stash.count < count {
-                let got = try await pullChunk()
-                if !got {
-                    if stash.isEmpty { return nil }
-                    throw SwarmBridgeError(code: "delivery_unknown", message: "Unexpected EOF inside HTTP frame")
-                }
-            }
-            let out = Data(stash.prefix(count))
-            stash.removeSubrange(0..<count)
-            return out
-        }
-
         func nextFrame() async throws -> DecodedHttpFrame? {
-            guard let hdr = try await readExact(9) else { return nil }
-            let h = [UInt8](hdr)
-            guard h[0] == httpFrameVersion else {
-                throw SwarmBridgeError(code: "delivery_unknown", message: "Unsupported HTTP frame version \(h[0])")
-            }
-            let type = h[1]
-            let length = (Int(h[3]) << 24) | (Int(h[4]) << 16) | (Int(h[5]) << 8) | Int(h[6])
-            let seq = (UInt16(h[7]) << 8) | UInt16(h[8])
-            guard length >= 0 && length <= maxFramePayloadBytes else {
-                throw SwarmBridgeError(code: "delivery_unknown", message: "HTTP frame exceeds max size")
-            }
-            guard seq == expectedSeq else {
-                throw SwarmBridgeError(code: "delivery_unknown", message: "Out-of-order HTTP frame seq")
-            }
-            expectedSeq = expectedSeq &+ 1
-            let payload: Data
-            if length > 0 {
-                guard let p = try await readExact(length) else {
-                    throw SwarmBridgeError(code: "delivery_unknown", message: "Unexpected EOF reading HTTP frame payload")
+            while true {
+                if let record = try decoder.next(&stash) {
+                    return DecodedHttpFrame(type: record.kind, payload: record.payload)
                 }
-                payload = p
-            } else {
-                payload = Data()
+                guard try await pullChunk() else { try decoder.finish(); return nil }
             }
-            return DecodedHttpFrame(type: type, seq: seq, payload: payload)
         }
+    }
+
+    static func openResponseStream(_ spec: ServiceRequestSpec) async throws -> EncryptedHttpStreamReader {
+        try validateServiceRequest(spec)
+        let stream = try await establishEncryptedStream(spec)
+        do {
+            _ = try await dispatchHttpRequest(stream: stream, spec: spec)
+            return EncryptedHttpStreamReader(leg: stream.leg, rxKey: stream.rxKey, traffic: spec.traffic)
+        } catch { stream.leg.close(); throw error }
     }
 
     private static func sendEncryptedBytes(
@@ -700,7 +633,7 @@ enum SwarmStreamTransport {
         txSeq: inout UInt64,
         data: Data,
         wireBytesTx: inout Int,
-        appBytesTx: inout Int
+        appBytesTx: inout Int, traffic: Traffic?
     ) async throws {
         var offset = 0
         while offset < data.count {
@@ -711,6 +644,7 @@ enum SwarmStreamTransport {
             wireBytesTx += wire.count
             appBytesTx += slice.count
             try await leg.sendFrame(wire)
+            traffic?.add(sent: slice.count)
             offset = end
         }
     }
@@ -740,23 +674,23 @@ enum SwarmStreamTransport {
         var wireBytesTx = 0
         var appBytesTx = 0
 
-        let headFrame = encodeHttpFrame(type: httpReqHead, seq: httpSeq, payload: reqHeadPayload)
+        let headFrame = try encodeHttpFrame(type: httpReqHead, seq: httpSeq, payload: reqHeadPayload)
         httpSeq &+= 1
-        try await sendEncryptedBytes(leg: stream.leg, txKey: stream.txKey, txSeq: &txSeq, data: headFrame, wireBytesTx: &wireBytesTx, appBytesTx: &appBytesTx)
+        try await sendEncryptedBytes(leg: stream.leg, txKey: stream.txKey, txSeq: &txSeq, data: headFrame, wireBytesTx: &wireBytesTx, appBytesTx: &appBytesTx, traffic: spec.traffic)
 
         if let body = spec.body, !body.isEmpty {
             var off = 0
             while off < body.count {
                 let end = min(off + maxChunkBytes, body.count)
-                let bodyFrame = encodeHttpFrame(type: httpReqBody, seq: httpSeq, payload: Data(body[off..<end]))
+                let bodyFrame = try encodeHttpFrame(type: httpReqBody, seq: httpSeq, payload: Data(body[off..<end]))
                 httpSeq &+= 1
-                try await sendEncryptedBytes(leg: stream.leg, txKey: stream.txKey, txSeq: &txSeq, data: bodyFrame, wireBytesTx: &wireBytesTx, appBytesTx: &appBytesTx)
+                try await sendEncryptedBytes(leg: stream.leg, txKey: stream.txKey, txSeq: &txSeq, data: bodyFrame, wireBytesTx: &wireBytesTx, appBytesTx: &appBytesTx, traffic: spec.traffic)
                 off = end
             }
         }
 
-        let endFrame = encodeHttpFrame(type: httpReqEnd, seq: httpSeq, payload: Data())
-        try await sendEncryptedBytes(leg: stream.leg, txKey: stream.txKey, txSeq: &txSeq, data: endFrame, wireBytesTx: &wireBytesTx, appBytesTx: &appBytesTx)
+        let endFrame = try encodeHttpFrame(type: httpReqEnd, seq: httpSeq, payload: Data())
+        try await sendEncryptedBytes(leg: stream.leg, txKey: stream.txKey, txSeq: &txSeq, data: endFrame, wireBytesTx: &wireBytesTx, appBytesTx: &appBytesTx, traffic: spec.traffic)
 
         let finWire = try TandemCrypto.sealTdl1Frame(txKey: stream.txKey, kind: TandemCrypto.tdp2Fin, streamId: 1, seq: txSeq, payload: Data())
         wireBytesTx += finWire.count
@@ -793,7 +727,7 @@ enum SwarmStreamTransport {
         defer { stream.leg.close() }
 
         let (appTx, wireTx) = try await dispatchHttpRequest(stream: stream, spec: spec)
-        let reader = EncryptedHttpStreamReader(leg: stream.leg, rxKey: stream.rxKey)
+        let reader = EncryptedHttpStreamReader(leg: stream.leg, rxKey: stream.rxKey, traffic: spec.traffic)
 
         guard let first = try await reader.nextFrame() else {
             throw SwarmBridgeError(code: "delivery_unknown", message: "Stream closed before response headers")
@@ -845,7 +779,7 @@ enum SwarmStreamTransport {
         defer { stream.leg.close() }
 
         _ = try await dispatchHttpRequest(stream: stream, spec: spec)
-        let reader = EncryptedHttpStreamReader(leg: stream.leg, rxKey: stream.rxKey)
+        let reader = EncryptedHttpStreamReader(leg: stream.leg, rxKey: stream.rxKey, traffic: spec.traffic)
 
         guard let first = try await reader.nextFrame() else {
             throw SwarmBridgeError(code: "delivery_unknown", message: "Stream closed before SSE headers")

@@ -2,9 +2,6 @@ import type { Handler } from '../contracts.ts';
 import { extractErrorCode, isSwarmNetworkError, normalizeSdkError, SwarmNetworkError } from './errors.ts';
 import type { TandemPrincipal, TandemStream } from './sdk-types.ts';
 
-const FRAME_VERSION = 1;
-const FRAME_HEADER_BYTES = 9;
-const MAX_FRAME_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 64 * 1024;
 
 const FRAME_TYPE = {
@@ -39,6 +36,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 export interface StreamByteMetrics {
+  readonly totals?: { sent: number; received: number };
   businessBytesSent: number;
   businessBytesReceived: number;
   wireBytesSent: number;
@@ -48,13 +46,6 @@ export interface StreamByteMetrics {
 export interface ClientHttpOverStreamOptions {
   readonly metrics?: StreamByteMetrics;
   readonly onComplete?: (metrics: StreamByteMetrics, error?: SwarmNetworkError) => void;
-}
-
-interface DecodedFrame {
-  readonly type: FrameType;
-  readonly seq: number;
-  readonly payload: Uint8Array;
-  readonly wireBytes: number;
 }
 
 interface RequestHeadPayload {
@@ -92,131 +83,18 @@ function sanitizeHeaderTuples(tuples: Array<[string, string]>): Headers {
   return out;
 }
 
-function encodeFrame(type: FrameType, seq: number, payload: Uint8Array): Uint8Array {
-  if (payload.byteLength > MAX_FRAME_PAYLOAD_BYTES) {
-    throw new SwarmNetworkError({
-      code: 'protocol_error',
-      message: `Frame payload exceeds maximum limit (${payload.byteLength} bytes)`,
-    });
+async function readServiceFrame(stream: TandemStream, metrics?: StreamByteMetrics) {
+  const frame = await stream.readServiceFrame();
+  if (frame && metrics) {
+    metrics.wireBytesReceived += frame.wireBytes;
+    if (metrics.totals) metrics.totals.received += frame.wireBytes;
   }
-  const frame = new Uint8Array(FRAME_HEADER_BYTES + payload.byteLength);
-  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-  frame[0] = FRAME_VERSION;
-  frame[1] = type;
-  frame[2] = 0;
-  view.setUint32(3, payload.byteLength, false);
-  view.setUint16(7, seq & 0xffff, false);
-  frame.set(payload, FRAME_HEADER_BYTES);
   return frame;
-}
-
-class FrameReader {
-  private readonly stream: TandemStream;
-  private readonly metrics?: StreamByteMetrics;
-  private stash: Uint8Array = new Uint8Array(0);
-  private eof = false;
-  private expectedSeq = 0;
-
-  constructor(stream: TandemStream, metrics?: StreamByteMetrics) {
-    this.stream = stream;
-    this.metrics = metrics;
-  }
-
-  private async readExact(count: number): Promise<Uint8Array | null> {
-    while (this.stash.byteLength < count) {
-      if (this.eof) {
-        if (this.stash.byteLength === 0) return null;
-        throw new SwarmNetworkError({
-          code: 'protocol_error',
-          message: 'Unexpected EOF inside frame',
-          streamId: this.stream.streamId,
-        });
-      }
-      const chunk = await this.stream.read(Math.max(count - this.stash.byteLength, 16 * 1024));
-      if (chunk === null) {
-        this.eof = true;
-        if (this.stash.byteLength === 0) return null;
-        throw new SwarmNetworkError({
-          code: 'protocol_error',
-          message: 'Unexpected EOF inside frame',
-          streamId: this.stream.streamId,
-        });
-      }
-      if (chunk.byteLength === 0) continue;
-      if (this.metrics) {
-        this.metrics.wireBytesReceived += chunk.byteLength;
-      }
-      if (this.stash.byteLength === 0) {
-        this.stash = chunk;
-      } else {
-        const merged = new Uint8Array(this.stash.byteLength + chunk.byteLength);
-        merged.set(this.stash, 0);
-        merged.set(chunk, this.stash.byteLength);
-        this.stash = merged;
-      }
-    }
-
-    const out = this.stash.subarray(0, count);
-    this.stash = this.stash.subarray(count);
-    return out;
-  }
-
-  async nextFrame(): Promise<DecodedFrame | null> {
-    const header = await this.readExact(FRAME_HEADER_BYTES);
-    if (!header) return null;
-
-    const version = header[0]!;
-    if (version !== FRAME_VERSION) {
-      throw new SwarmNetworkError({
-        code: 'protocol_error',
-        message: `Unsupported framing version: ${version}`,
-        streamId: this.stream.streamId,
-      });
-    }
-    const type = header[1]! as FrameType;
-    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-    const length = view.getUint32(3, false);
-    const seq = view.getUint16(7, false);
-
-    if (length > MAX_FRAME_PAYLOAD_BYTES) {
-      throw new SwarmNetworkError({
-        code: 'protocol_error',
-        message: `Incoming frame exceeds maximum size (${length})`,
-        streamId: this.stream.streamId,
-      });
-    }
-
-    const expected = this.expectedSeq & 0xffff;
-    if (seq !== expected) {
-      throw new SwarmNetworkError({
-        code: 'protocol_error',
-        message: `Out-of-order frame sequence (expected ${expected}, got ${seq})`,
-        streamId: this.stream.streamId,
-      });
-    }
-    this.expectedSeq = (this.expectedSeq + 1) & 0xffff;
-
-    const payload = length > 0 ? await this.readExact(length) : new Uint8Array(0);
-    if (!payload) {
-      throw new SwarmNetworkError({
-        code: 'protocol_error',
-        message: 'Unexpected EOF reading frame payload',
-        streamId: this.stream.streamId,
-      });
-    }
-    return {
-      type,
-      seq,
-      payload,
-      wireBytes: FRAME_HEADER_BYTES + length,
-    };
-  }
 }
 
 class SerializedFrameWriter {
   private readonly stream: TandemStream;
   private readonly metrics?: StreamByteMetrics;
-  private seq = 0;
   private chain: Promise<void> = Promise.resolve();
 
   constructor(stream: TandemStream, metrics?: StreamByteMetrics) {
@@ -225,14 +103,11 @@ class SerializedFrameWriter {
   }
 
   writeFrame(type: FrameType, payload: Uint8Array, lane: 'interactive' | 'bulk' | 'control' = 'interactive', countAsBusiness = true): Promise<void> {
-    const seq = this.seq;
-    this.seq = (this.seq + 1) & 0xffff;
-    const encoded = encodeFrame(type, seq, payload);
-
     const run = async () => {
-      await this.stream.write(encoded, lane);
+      const wireBytes = await this.stream.writeServiceFrame(type, payload, lane);
       if (this.metrics) {
-        this.metrics.wireBytesSent += encoded.byteLength;
+        this.metrics.wireBytesSent += wireBytes;
+        if (this.metrics.totals) this.metrics.totals.sent += wireBytes;
         if (countAsBusiness && payload.byteLength > 0) {
           this.metrics.businessBytesSent += payload.byteLength;
         }
@@ -291,7 +166,6 @@ export async function executeClientHttpOverStream(
     wireBytesReceived: 0,
   };
   const writer = new SerializedFrameWriter(stream, metrics);
-  const reader = new FrameReader(stream, metrics);
   const signal = request.signal;
 
   let firstBusinessByteCommitted: boolean;
@@ -396,7 +270,7 @@ export async function executeClientHttpOverStream(
   // Wait for RES_HEAD without any fixed global timeout (respects AbortSignal and stream close/errors)
   let resHead: ResponseHeadPayload;
   try {
-    const firstFrame = await reader.nextFrame();
+    const firstFrame = await readServiceFrame(stream, metrics);
     if (aborted || signal?.aborted) {
       throw new SwarmNetworkError({
         code: 'cancelled',
@@ -487,7 +361,7 @@ export async function executeClientHttpOverStream(
     void (async () => {
       try {
         await trackedSendBody;
-        await reader.nextFrame().catch(() => null);
+        await readServiceFrame(stream, metrics).catch(() => null);
       } finally {
         await stream.close().catch(() => {});
         finish();
@@ -500,7 +374,7 @@ export async function executeClientHttpOverStream(
   const responseBody = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        const frame = await reader.nextFrame();
+        const frame = await readServiceFrame(stream, metrics);
         if (!frame) {
           const eofErr = new SwarmNetworkError({
             code: 'delivery_unknown',
@@ -626,7 +500,6 @@ export async function handleServerHttpOverStream(
     wireBytesSent: 0,
     wireBytesReceived: 0,
   };
-  const reader = new FrameReader(stream, metrics);
   const writer = new SerializedFrameWriter(stream, metrics);
   const abortController = new AbortController();
 
@@ -643,7 +516,7 @@ export async function handleServerHttpOverStream(
   let finishedError: SwarmNetworkError | undefined;
   let resHeadSent = false;
   try {
-    const headFrame = await reader.nextFrame();
+    const headFrame = await readServiceFrame(stream, metrics);
     if (!headFrame) return;
     if (headFrame.type !== FRAME_TYPE.REQ_HEAD) {
       throw new SwarmNetworkError({
@@ -664,7 +537,7 @@ export async function handleServerHttpOverStream(
       reqBody = new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
-            const frame = await reader.nextFrame();
+            const frame = await readServiceFrame(stream, metrics);
             if (!frame || frame.type === FRAME_TYPE.REQ_END) {
               controller.close();
               return;
@@ -685,7 +558,7 @@ export async function handleServerHttpOverStream(
       });
     } else {
       // Drain REQ_END asynchronously so reader doesn't block handler
-      void reader.nextFrame().catch(() => {
+      void readServiceFrame(stream, metrics).catch(() => {
         abortController.abort();
       });
     }

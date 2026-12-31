@@ -4,8 +4,8 @@ Rust engine behind the Yuri backend gateway (`docs/adr/0002-effect-v4-rust-gatew
 
 | Module | Owns | TS reference (`packages/gateway`) |
 |---|---|---|
-| `relay_crypto` | P-256 ECDH, HKDF, AES-256-GCM frames | `packages/gateway/src/domains/relay/e2ee.ts` (`packages/ui/src/lib/relay/crypto.ts`) |
-| `tunnel_codec` | Tunnel mux frames, batch envelope, gzip | `packages/gateway/src/domains/relay/batch.ts` (`packages/ui/src/lib/relay/tunnel-codec.ts`) |
+| `relay_crypto` | P-256 ECDH, HKDF, AES-256-GCM frames | `packages/gateway/src/test/legacy-relay/e2ee.ts` (`packages/ui/src/lib/relay/crypto.ts`) |
+| `tunnel_codec` | Tunnel mux frames, batch envelope, gzip | `packages/gateway/src/test/legacy-relay/batch.ts` (`packages/ui/src/lib/relay/tunnel-codec.ts`) |
 | `fs_scanner` | Listing, filename and content search, binary detection, fingerprint | `packages/gateway/src/domains/workspace/fs-service.ts` |
 | `git_fast` | Read-only status, diff summary, branches, worktrees | `packages/gateway/src/domains/workspace/git-service.ts` (`git` CLI) |
 | `rpc` | JSON method dispatch for FFI and sidecar | `packages/gateway/src/core/native-engine.ts` |

@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { require as loadTS } from 'tsx/cjs/api';
 import { engine, generateKeys, handshake } from './tests/relay-fixture.mjs';
 
-const { createTunnelHost } = loadTS('../gateway/src/domains/relay/tunnel-host.ts', import.meta.url);
+const { createTunnelHost } = loadTS('../gateway/src/test/legacy-relay/tunnel-host.ts', import.meta.url);
 
 const { WebSocketServer } = createRequire(new URL('../web/package.json', import.meta.url))('ws');
 

@@ -25,9 +25,9 @@ import {
 } from './tunnel-codec';
 import {
   createRelayTunnelClient,
-  type RelayTunnelClient,
   type TunnelWireSocket,
-} from './tunnel-client';
+} from './legacy-tunnel.fixture';
+import type { RelayTunnelClient } from './tunnel-client';
 import { adoptRelayTunnel, deactivateRelayTunnel } from './runtime-tunnel';
 import {
   getLatestYuriEventRevision,

@@ -2706,7 +2706,6 @@ export const settingsDict = {
   'settings.swarm.account.invalidRecovery': 'Credenciais de recuperação inválidas',
   'settings.swarm.account.directory': 'Diretório próprio',
   'settings.swarm.account.issuer': 'Chave pública do emissor',
-  'settings.swarm.account.relay': 'Endereço do relay',
   'settings.swarm.account.builtin': 'Usar diretório integrado',
   'settings.swarm.account.directoryUrl': 'Endereço do diretório',
   'settings.swarm.account.inviteHint': 'Copie o código de convite de um dispositivo conectado',

@@ -403,7 +403,7 @@ public final class SwarmNativeBridgeTest {
         Map<String, Object> directBody = (Map<String, Object>) directRes.get("body");
         check("gw-req-android-1".equals(directBody.get("requestId")), "Unexpected TCP response body: " + directBody);
 
-        // 7. Real encrypted service-v1 request over Relay WebSocket (with LAN disabled!)
+        // 7. Real encrypted service-v1 request over Tandem TCP relay (with LAN disabled!)
         bridge.updateNetworkState(true, "cellular", false, true, false, true);
         Map<String, Object> relayReq = new LinkedHashMap<>();
         relayReq.put("service", "catalog");
@@ -411,16 +411,18 @@ public final class SwarmNativeBridgeTest {
         relayReq.put("deviceId", targetDev);
         relayReq.put("offerId", offerId);
         relayReq.put("path", "relay");
-        relayReq.put("endpoint", String.valueOf(relayRoute.get("endpoint")));
+        relayReq.put("endpoint", "https://untrusted.invalid");
         relayReq.put("method", "POST");
         relayReq.put("requestPath", "/page");
-        relayReq.put("body", Map.of("collection", "sessions"));
+        String probe = "a跨帧".repeat(75000);
+        relayReq.put("body", Map.of("collection", "sessions", "probe", probe));
         Map<String, Object> relayRes = (Map<String, Object>) invoke(view, "swarm.request", relayReq);
         check(((Number) relayRes.get("status")).intValue() == 200, "Encrypted Relay status != 200: " + relayRes);
         Map<String, Object> relayBody = (Map<String, Object>) relayRes.get("body");
-        check("gw-req-android-1".equals(relayBody.get("requestId")), "Unexpected Relay response body: " + relayBody);
+        check("gw-req-android-1".equals(relayBody.get("requestId")) && probe.equals(relayBody.get("echo")),
+            "Encrypted Tandem TCP relay fragmented response mismatch");
 
-        // 8. Real encrypted SSE stream (/watch) over Relay WS + background suspend cleanup
+        // 8. Real encrypted SSE stream (/watch) over Tandem TCP relay + background suspend cleanup
         Map<String, Object> sseReq = new LinkedHashMap<>();
         sseReq.put("streamId", "android-sse-real-1");
         sseReq.put("service", "catalog");
@@ -479,6 +481,9 @@ public final class SwarmNativeBridgeTest {
             check(e.getMessage().contains("denied"), "Expected denied: " + e.getMessage());
         }
 
+        Map<?, ?> observed = (Map<?, ?>) invoke(view, "swarm.observe", Map.of("sample", true));
+        check(((Number) observed.get("sent")).longValue() > 0 && ((Number) observed.get("received")).longValue() > 0,
+            "Expected bidirectional service bytes after direct, relay and SSE");
         // 11. Real revocation: Host A revokes Android device -> rejected with revoked
         postControl(controlBase + "/revoke", Map.of("targetDeviceId", mobileDeviceId));
         Thread.sleep(150);
@@ -490,6 +495,6 @@ public final class SwarmNativeBridgeTest {
         }
 
         bridge.shutdown();
-        System.out.println("OK: Android real Tandem E2E verified (login, approval, sealedGrant unseal, discovery, encrypted TCP + Relay WS + SSE, revocation, zero-VPN)");
+        System.out.println("OK: Android real Tandem E2E verified (login, approval, sealedGrant unseal, discovery, encrypted TCP + Tandem TCP relay + SSE, revocation, zero-VPN)");
     }
 }

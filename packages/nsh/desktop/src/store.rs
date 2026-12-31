@@ -39,12 +39,15 @@ pub struct SavedConnection {
 
 impl SavedConnection {
     pub fn is_legacy_peer(&self) -> bool {
-        self.id != LOCAL_CONNECTION_ID || self.ssh_host_id.is_some()
+        self.id != LOCAL_CONNECTION_ID || self.ssh_host_id.is_some() || self.relay.is_some()
     }
 
     pub fn validate_security(&self) -> Result<(), String> {
         if self.ssh_host_id.is_some() && self.relay.is_some() {
             return Err("ssh_relay_forbidden".to_owned());
+        }
+        if self.relay.is_some() {
+            return Err("private_relay_retired".to_owned());
         }
         Ok(())
     }
@@ -1169,30 +1172,31 @@ mod tests {
     }
 
     #[test]
-    fn removing_non_selected_host_preserves_selected_and_tracks_active_relays() {
+    fn retired_relay_cannot_be_saved_or_disguise_itself_as_local() {
         let (mut store, dir) = temp_store();
-        let r1 = RelayConfiguration {
-            relay_url: "wss://relay1.example.com".to_owned(),
-            server_id: "srv-1".to_owned(),
-            host_enc_pub_jwk: HashMap::new(),
-        };
-        let r2 = RelayConfiguration {
-            relay_url: "wss://relay2.example.com".to_owned(),
-            server_id: "srv-2".to_owned(),
-            host_enc_pub_jwk: HashMap::new(),
-        };
-        let c1 = store
-            .save("https://relay.invalid".to_owned(), "t1".to_owned(), "R1".to_owned(), Some(r1))
-            .expect("save R1");
-        let c2 = store
-            .save("https://relay.invalid".to_owned(), "t2".to_owned(), "R2".to_owned(), Some(r2))
-            .expect("save R2");
+        assert!(matches!(store.save(String::new(), String::new(), String::new(), Some(dummy_relay())),
+            Err(reason) if reason == "private_relay_retired"));
+        assert!(store.state.connections.is_empty());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("connections.json");
+        let raw = json!({"selected": LOCAL_CONNECTION_ID, "connections": [{
+            "id": LOCAL_CONNECTION_ID, "label": "legacy", "url": "http://127.0.0.1:1234",
+            "token": "", "lastUsedAt": 0, "relay": dummy_relay()
+        }]}).to_string();
+        std::fs::write(&path, &raw).unwrap();
+        let loaded = ConnectionStore::load_from_path(path.clone());
+        assert!(loaded.state.connections.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removing_non_selected_host_preserves_selected() {
+        let (mut store, dir) = temp_store();
+        let c1 = store.save("https://one.example".into(), "t1".into(), "First".into(), None).unwrap();
+        let c2 = store.save("https://two.example".into(), "t2".into(), "Second".into(), None).unwrap();
         let (_, scope1) = store.activate(&c1.id).expect("activate R1");
         let scope2 = store.runtime_scope_for(&c2.id).expect("scope R2");
-
-        let still_active = store.active_relay_keys(Some(&c1.id));
-        assert!(still_active.contains("wss://relay2.example.com|srv-2"));
-        assert!(!still_active.contains("wss://relay1.example.com|srv-1"));
 
         // Removing c1 does not affect c2's selection or lease.
         let was_selected = store.remove(&c1.id).expect("remove c1");
