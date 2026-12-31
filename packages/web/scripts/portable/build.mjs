@@ -9,6 +9,10 @@ import {
   createOpenCodeUpdateDiscovery,
   isOpenCode2VersionAtLeast,
 } from '../../dist-gateway/cli-support.mjs';
+import {
+  SWARM_SDKS_MANIFEST_REL_PATH,
+  verifyStagedSwarmSdks,
+} from '../swarm-sdks.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '../..');
@@ -134,6 +138,107 @@ export async function assertContainedSymlinks(root) {
   await visit(root);
 }
 
+/**
+ * Stages `@yuriai/web` package `files` into a single-platform portable `lib/` directory.
+ * - Preserves all Swarm SDK bundles (`vendor/tandem/network.mjs`, `vendor/folio/replication.mjs`,
+ *   optional `vendor/tandem/profile.json`) and target-platform native libraries (`native/<platform>-<arch>/`).
+ * - When the source `dist-gateway` was built with `--all-targets` (e.g. universal npm prepack),
+ *   prunes other platforms' native directories and rewrites `vendor/swarm-sdks.manifest.json`
+ *   for the single portable target to keep portable archive size lean.
+ * - Runs `verifyStagedSwarmSdks` when a Swarm SDK manifest is present so portable staging never silently drops SDKs.
+ */
+export async function stageWebFilesForPortable({
+  webRoot: srcWebRoot = webRoot,
+  destLibDir,
+  targetPlatform = process.platform,
+  targetArch = process.arch,
+}) {
+  const targetKey = `${targetPlatform}-${targetArch}`;
+  const pkg = JSON.parse(await fs.readFile(path.join(srcWebRoot, 'package.json'), 'utf8'));
+
+  for (const file of pkg.files) {
+    const srcRoot = path.join(srcWebRoot, file);
+    const dstRoot = path.join(destLibDir, file);
+    await fs.cp(srcRoot, dstRoot, {
+      recursive: true,
+      filter: (source) => {
+        const relFromWeb = path.relative(srcWebRoot, source).split(path.sep).join('/');
+        if (!runtimeFile(relFromWeb)) return false;
+        if (/\.(?:test|spec)\./.test(relFromWeb)) return false;
+        // Keep only the single target platform under dist-gateway/native/<platform>-<arch>
+        if (relFromWeb.startsWith('dist-gateway/native/')) {
+          const rest = relFromWeb.slice('dist-gateway/native/'.length);
+          const platformDir = rest.split('/')[0];
+          if (platformDir && platformDir !== targetKey) {
+            return false;
+          }
+        }
+        return true;
+      },
+    });
+  }
+
+  const stagedDistDir = path.join(destLibDir, 'dist-gateway');
+  const manifestPath = path.join(stagedDistDir, SWARM_SDKS_MANIFEST_REL_PATH);
+  let hasManifest = false;
+  try {
+    const st = await fs.stat(manifestPath);
+    hasManifest = st.isFile();
+  } catch {
+    hasManifest = false;
+  }
+
+  if (hasManifest) {
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    if (manifest?.target === 'multi') {
+      if (!Array.isArray(manifest.targets) || !manifest.targets.includes(targetKey)) {
+        throw new Error(
+          `[portable] Multi-target dist-gateway is missing required Swarm SDK native libraries for ${targetKey}`,
+        );
+      }
+      const singleSdks = {};
+      for (const sdkId of ['tandem', 'folio']) {
+        const entry = manifest.sdks?.[sdkId];
+        const targetNative = entry?.natives?.[targetKey];
+        if (!entry || !targetNative) {
+          throw new Error(
+            `[portable] Multi-target manifest is missing sdks.${sdkId}.natives.${targetKey}`,
+          );
+        }
+        const { natives: _prunedNatives, releaseHashes, ...rest } = entry;
+        const singleReleaseHashes = releaseHashes
+          ? {
+              ...(releaseHashes.bundleArchiveSha256 ? { bundleArchiveSha256: releaseHashes.bundleArchiveSha256 } : {}),
+              ...(releaseHashes.nativeArchiveSha256ByTarget?.[targetKey]
+                ? { nativeArchiveSha256: releaseHashes.nativeArchiveSha256ByTarget[targetKey] }
+                : {}),
+            }
+          : undefined;
+        singleSdks[sdkId] = {
+          ...rest,
+          native: targetNative,
+          ...(singleReleaseHashes && Object.keys(singleReleaseHashes).length > 0
+            ? { releaseHashes: singleReleaseHashes }
+            : {}),
+        };
+      }
+      const singleManifest = {
+        schemaVersion: 1,
+        target: targetKey,
+        sdks: singleSdks,
+      };
+      await fs.writeFile(manifestPath, `${JSON.stringify(singleManifest, null, 2)}\n`, 'utf8');
+    }
+
+    await verifyStagedSwarmSdks(stagedDistDir, {
+      target: { platform: targetPlatform, arch: targetArch, key: targetKey },
+      required: true,
+    });
+  }
+
+  return { pkg, stagedDistDir, targetKey, hasSwarmSdks: hasManifest };
+}
+
 async function main() {
   const bunVersion = process.versions.bun;
   const glibcCheck = spawnSync('getconf', ['GNU_LIBC_VERSION'], { encoding: 'utf8' });
@@ -154,13 +259,12 @@ async function main() {
     const license = await fetch(`https://raw.githubusercontent.com/oven-sh/bun/bun-v${bunVersion}/LICENSE.md`, { signal: AbortSignal.timeout(30000) });
     if (!license.ok) throw new Error('Cannot fetch the bundled Bun license');
     await fs.writeFile(path.join(root, 'runtime/BUN-LICENSE'), await license.text());
-    const pkg = JSON.parse(await fs.readFile(path.join(webRoot, 'package.json'), 'utf8'));
-    for (const file of pkg.files) {
-      await fs.cp(path.join(webRoot, file), path.join(lib, file), {
-        recursive: true,
-        filter: (source) => runtimeFile(source) && !/\.(?:test|spec)\./.test(source),
-      });
-    }
+    const { pkg } = await stageWebFilesForPortable({
+      webRoot,
+      destLibDir: lib,
+      targetPlatform: process.platform,
+      targetArch: process.arch,
+    });
     await copyProductionDependencies(webRoot, lib, { runtimeOnly: true });
     const version = process.env.YURI_OPENCODE2_VERSION || await createOpenCodeUpdateDiscovery()();
     if (!isOpenCode2VersionAtLeast(version)) throw new Error('Bundled OpenCode is below the supported version floor');

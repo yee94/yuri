@@ -101,7 +101,7 @@
     },
     "packages/ui": {
       "name": "@yuriai/ui",
-      "version": "0.4.9-beta.10",
+      "version": "0.4.9-beta.13",
       "dependencies": {
         "@aparajita/capacitor-secure-storage": "^8.0.0",
         "@base-ui/react": "^1.4.0",
@@ -216,7 +216,7 @@
     },
     "packages/web": {
       "name": "@yuriai/web",
-      "version": "0.4.9-beta.10",
+      "version": "0.4.9-beta.13",
       "bin": {
         "yuri": "./bin/cli.js",
       },
@@ -301,11 +301,11 @@
         "zustand": "^5.0.8",
       },
       "optionalDependencies": {
-        "@yuriai/gateway-native-darwin-arm64": "0.4.9-beta.10",
-        "@yuriai/gateway-native-darwin-x64": "0.4.9-beta.10",
-        "@yuriai/gateway-native-linux-arm64-gnu": "0.4.9-beta.10",
-        "@yuriai/gateway-native-linux-x64-gnu": "0.4.9-beta.10",
-        "@yuriai/gateway-native-win32-x64": "0.4.9-beta.10",
+        "@yuriai/gateway-native-darwin-arm64": "0.4.9-beta.13",
+        "@yuriai/gateway-native-darwin-x64": "0.4.9-beta.13",
+        "@yuriai/gateway-native-linux-arm64-gnu": "0.4.9-beta.13",
+        "@yuriai/gateway-native-linux-x64-gnu": "0.4.9-beta.13",
+        "@yuriai/gateway-native-win32-x64": "0.4.9-beta.13",
       },
     },
   },
@@ -1510,6 +1510,16 @@
     "@yuku-toolchain/win32-x64": ["@yuku-toolchain/win32-x64@0.25.0", "", { "os": "win32", "cpu": "x64" }, "sha512-drLnLlLtqLni1UPZJ1pKl6PPsdGJoaFGaQsJa1khtjJT+OK5Z71rb+md9fO6KP9eJXjIOJKtW7OgnVlLf91WIw=="],
 
     "@yuriai/gateway": ["@yuriai/gateway@workspace:packages/gateway"],
+
+    "@yuriai/gateway-native-darwin-arm64": ["@yuriai/gateway-native-darwin-arm64@0.4.9-beta.13", "", { "os": "darwin", "cpu": "arm64" }, "sha512-WVas8sU3JMxa3cl0FlIj0rjvxAx7mPtlcqZtARhNcTCIE4tNSEN3pVVZVBRZHxkruXjKbm0lk4qcfPecLhuX2A=="],
+
+    "@yuriai/gateway-native-darwin-x64": ["@yuriai/gateway-native-darwin-x64@0.4.9-beta.13", "", { "os": "darwin", "cpu": "x64" }, "sha512-jsNC4v3/dfefg1bCjzKhWFS0jGpJcmnMJ3zHhPP06l9BFsh9HLgedC3163TVqmOURODClJoZ+urv7qKFXltzPw=="],
+
+    "@yuriai/gateway-native-linux-arm64-gnu": ["@yuriai/gateway-native-linux-arm64-gnu@0.4.9-beta.13", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-D7hM2N+HXzEFufOjT2sGEcRIfJ2R/mj9JtYgySveHz9nC9RHTNzRcB6qxuyTvqAbLADWvAqIcscMc9e3hyBUrA=="],
+
+    "@yuriai/gateway-native-linux-x64-gnu": ["@yuriai/gateway-native-linux-x64-gnu@0.4.9-beta.13", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-LXNz/Y1M95eAgWfN8kPne5xJ51g5QNQGMg+/zMdHpv53DBkDhjZwUp4uu2tgF68qp+9t2T2LReqt6EIAkB2m3Q=="],
+
+    "@yuriai/gateway-native-win32-x64": ["@yuriai/gateway-native-win32-x64@0.4.9-beta.13", "", { "os": "win32", "cpu": "x64" }, "sha512-oCTyRSauRI2F4Xx0KuyFc7fwTgFrGnbOEzC6s+IfUlzuFO4TE/5mr7nBXXYC0bQvjv6d1G7eHePa94jxj1yS0Q=="],
 
     "@yuriai/nsh": ["@yuriai/nsh@workspace:packages/nsh"],
 

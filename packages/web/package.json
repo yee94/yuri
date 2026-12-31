@@ -26,7 +26,7 @@
     "build": "bun run build:gateway",
     "build:gateway": "bun scripts/build-gateway.mjs",
     "pack:portable": "bun scripts/portable/build.mjs",
-    "prepack": "bun run build:gateway",
+    "prepack": "bun run build:gateway -- --all-targets",
     "type-check": "node --check bin/cli.js && node --check scripts/build-gateway.mjs",
     "lint": "node --check bin/cli.js && node --check scripts/build-gateway.mjs",
     "test": "vitest run",

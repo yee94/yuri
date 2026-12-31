@@ -9,12 +9,28 @@ import { stageWindowsTerminal, verifyWindowsTerminal } from './windows-terminal.
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopDir = path.join(packageRoot, 'desktop');
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const readArgValue = flag => {
+  const idx = argv.indexOf(flag);
+  if (idx >= 0) {
+    const val = argv[idx + 1];
+    if (!val || val.startsWith('--')) throw new Error(`${flag} requires a value`);
+    return val;
+  }
+  const prefixed = argv.find(item => item.startsWith(`${flag}=`));
+  return prefixed ? prefixed.slice(flag.length + 1) : '';
+};
+const args = new Set(argv);
+const stageGatewayOnlyDir = readArgValue('--stage-gateway-only');
+const gatewayDistOverride = readArgValue('--gateway-dist');
+const requireSwarmSdks =
+  args.has('--require-swarm-sdks') ||
+  ['1', 'true', 'yes'].includes((process.env.YURI_SWARM_SDKS_REQUIRED || '').trim().toLowerCase());
 const debug = args.has('--debug');
 const hostOnly = args.has('--host-only');
 const withDev = args.has('--dev') || debug;
 const release = args.has('--release') || (!debug && !hostOnly);
-const skipBundle = args.has('--no-bundle');
+const skipBundle = args.has('--no-bundle') || Boolean(stageGatewayOnlyDir);
 const skipGateway = args.has('--no-gateway');
 const bundleBun = args.has('--bundle-bun') || process.env.YURI_BUNDLE_BUN === '1';
 const repoRoot = path.resolve(packageRoot, '../..');
@@ -89,7 +105,7 @@ const prebuilt = process.env.YURI_DESKTOP_PREBUILT_HOST;
 if (prebuilt && (withDev || hostOnly || !release || args.has('--test-input') || args.has('--test-popover'))) {
   throw new Error('Only release packaging accepts a prebuilt desktop host');
 }
-if (!prebuilt && process.platform === 'win32') {
+if (!stageGatewayOnlyDir && !prebuilt && process.platform === 'win32') {
   const { stageWindowsInput } = await import('../desktop/windows-input/stage.mjs');
   sdkArgs.push(...stageWindowsInput(env, sdkArgs));
   if (args.has('--test-input') || args.has('--test-popover')) {
@@ -98,7 +114,7 @@ if (!prebuilt && process.platform === 'win32') {
     process.exit(0);
   }
 }
-if (!prebuilt) {
+if (!stageGatewayOnlyDir && !prebuilt) {
   const { stageWindowAppearance } = await import('../desktop/window-appearance/stage.mjs');
   sdkArgs.push(...stageWindowAppearance(env, sdkArgs));
   execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
@@ -107,7 +123,7 @@ if (!prebuilt) {
 const profile = release ? 'release' : 'debug';
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';
 const builtBin = prebuilt ? path.resolve(repoRoot, prebuilt) : path.join(desktopDir, 'target', profile, exeName);
-if (!existsSync(builtBin)) {
+if (!stageGatewayOnlyDir && !existsSync(builtBin)) {
   throw new Error(`Expected built desktop host binary at ${builtBin}`);
 }
 
@@ -180,13 +196,19 @@ const resolveBunExecutable = () => {
   throw new Error(`Unable to locate ${exe}; set YURI_BUN_BIN`);
 };
 
-const gatewayDistDir = path.join(webDir, 'dist-gateway');
+const gatewayDistDir = gatewayDistOverride ? path.resolve(gatewayDistOverride) : path.join(webDir, 'dist-gateway');
 const gatewayNativeStageDir = path.join(webDir, 'native');
-if (!skipGateway) {
+if (!skipGateway && !gatewayDistOverride) {
   const bunBin = resolveBunExecutable();
-  execFileSync(bunBin, ['run', '--cwd', webDir, 'build:gateway'], {
+  const gatewayArgs = ['run', '--cwd', webDir, 'build:gateway'];
+  if (requireSwarmSdks) gatewayArgs.push('--', '--require-swarm-sdks');
+  execFileSync(bunBin, gatewayArgs, {
     cwd: repoRoot,
-    env: { ...env, YURI_STAGE_LOCAL_NATIVE: '1' },
+    env: {
+      ...env,
+      YURI_STAGE_LOCAL_NATIVE: '1',
+      ...(requireSwarmSdks ? { YURI_SWARM_SDKS_REQUIRED: '1' } : {}),
+    },
     stdio: 'inherit',
   });
 }
@@ -205,6 +227,9 @@ const stageGatewayServer = async dst => {
   if (existsSync(gatewayNativeStageDir)) {
     cpSync(gatewayNativeStageDir, path.join(dst, 'native'), { recursive: true });
   }
+  const swarmSdksUrl = pathToFileURL(path.join(webDir, 'scripts', 'swarm-sdks.mjs')).href;
+  const { verifyStagedSwarmSdks } = await import(swarmSdksUrl);
+  await verifyStagedSwarmSdks(path.join(dst, 'dist-gateway'), { required: requireSwarmSdks });
   const portableBuildUrl = pathToFileURL(path.join(webDir, 'scripts', 'portable', 'build.mjs')).href;
   const { copyProductionDependencies, assertContainedSymlinks } = await import(portableBuildUrl);
   await copyProductionDependencies(webDir, dst, { runtimeOnly: !withDev });
@@ -214,6 +239,12 @@ const stageGatewayServer = async dst => {
     await assertContainedSymlinks(dst);
   }
 };
+
+if (stageGatewayOnlyDir) {
+  await stageGatewayServer(path.resolve(stageGatewayOnlyDir));
+  console.log(path.resolve(stageGatewayOnlyDir));
+  process.exit(0);
+}
 
 const writeStartupChunksManifest = dir => {
   const visited = [];

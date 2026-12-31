@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -63,5 +64,43 @@ try {
 }
 for (const file of ['lib/dist-gateway/index.mjs', 'lib/dist-gateway/bridge-plugin.bundle.js']) {
   if (!fs.existsSync(path.join(root, file))) throw new Error(`Missing portable asset: ${file}`);
+}
+const swarmManifestPath = path.join(root, 'lib/dist-gateway/vendor/swarm-sdks.manifest.json');
+if (fs.existsSync(swarmManifestPath)) {
+  const swarmManifest = JSON.parse(fs.readFileSync(swarmManifestPath, 'utf8'));
+  const expectedTarget = `${process.platform}-${process.arch}`;
+  const isMultiTarget =
+    swarmManifest.target === 'multi' &&
+    Array.isArray(swarmManifest.targets) &&
+    swarmManifest.targets.includes(expectedTarget);
+  if (swarmManifest.schemaVersion !== 1 || (!isMultiTarget && swarmManifest.target !== expectedTarget)) {
+    throw new Error(`Swarm SDK manifest target mismatch: expected ${expectedTarget}, got ${swarmManifest.target}`);
+  }
+  const distRoot = path.join(root, 'lib/dist-gateway');
+  for (const sdkId of ['tandem', 'folio']) {
+    const entry = swarmManifest.sdks?.[sdkId];
+    const nativeEntry = isMultiTarget ? entry?.natives?.[expectedTarget] : entry?.native;
+    if (!entry?.bundle?.path || !nativeEntry?.path) {
+      throw new Error(`Incomplete Swarm SDK manifest entry for ${sdkId}`);
+    }
+    const itemsToVerify = [entry.bundle, nativeEntry];
+    if (sdkId === 'tandem' && entry.profile) {
+      itemsToVerify.push(entry.profile);
+    }
+    for (const item of itemsToVerify) {
+      const targetFile = path.resolve(distRoot, item.path);
+      const rel = path.relative(distRoot, targetFile);
+      if (rel.startsWith(`..${path.sep}`) || rel === '..' || path.isAbsolute(rel)) {
+        throw new Error(`Swarm SDK asset escapes dist-gateway: ${item.path}`);
+      }
+      if (!fs.existsSync(targetFile) || fs.lstatSync(targetFile).isSymbolicLink()) {
+        throw new Error(`Missing or symlinked Swarm SDK asset: ${item.path}`);
+      }
+      const digest = createHash('sha256').update(fs.readFileSync(targetFile)).digest('hex');
+      if (digest !== item.sha256) {
+        throw new Error(`Swarm SDK asset SHA-256 mismatch: ${item.path}`);
+      }
+    }
+  }
 }
 console.log(`Verified Yuri ${manifest.version}, Bun ${manifest.bunVersion}, ${manifest.platform}-${manifest.arch}`);

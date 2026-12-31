@@ -12,14 +12,57 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  isTruthyEnv,
+  prepareSafeGatewayOutDir,
+  readTandemBuildProfile,
+  stageSwarmSdks,
+  stageTandemBuildProfile,
+  TANDEM_BUILD_PROFILE_REL_PATH,
+  verifyStagedSwarmSdks,
+} from './swarm-sdks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(webDir, '../..');
 const gatewayDir = path.resolve(webDir, '../gateway');
-const outDir = path.join(webDir, 'dist-gateway');
+const defaultOutDir = path.join(webDir, 'dist-gateway');
 
-fs.rmSync(outDir, { recursive: true, force: true });
-fs.mkdirSync(outDir, { recursive: true });
+function parseCliArgs(argv) {
+  let outDir = String(process.env.YURI_GATEWAY_OUT_DIR ?? '').trim();
+  let requireSwarmSdks = isTruthyEnv(process.env.YURI_SWARM_SDKS_REQUIRED);
+  let allTargets = isTruthyEnv(process.env.YURI_SWARM_ALL_TARGETS);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--out') {
+      const next = argv[i + 1];
+      if (!next) throw new Error('[build-gateway] --out requires a directory path');
+      outDir = next;
+      i += 1;
+    } else if (arg.startsWith('--out=')) {
+      outDir = arg.slice('--out='.length);
+    } else if (arg === '--require-swarm-sdks') {
+      requireSwarmSdks = true;
+    } else if (arg === '--all-targets') {
+      allTargets = true;
+    }
+  }
+  return {
+    outDir: outDir ? path.resolve(outDir) : defaultOutDir,
+    requireSwarmSdks,
+    allTargets,
+  };
+}
+
+const { outDir, requireSwarmSdks, allTargets } = parseCliArgs(process.argv.slice(2));
+
+// Validate optional build-time Tandem profile BEFORE touching outDir (fail-closed fast path).
+const prevalidatedTandemProfile = await readTandemBuildProfile(process.env);
+
+await prepareSafeGatewayOutDir(outDir, {
+  defaultOutDir,
+  protectedDirs: [repoRoot, webDir, gatewayDir],
+});
 
 const buildResult = await Bun.build({
   entrypoints: [
@@ -106,6 +149,48 @@ if (process.env.YURI_STAGE_LOCAL_NATIVE === '1') {
     }
     console.log(`[build-gateway] staged local Rust native artifacts -> ${path.relative(webDir, stageDir)}`);
   }
+}
+
+const tandemProfileMeta = prevalidatedTandemProfile.configured
+  ? {
+      mode: 'staged',
+      relPath: TANDEM_BUILD_PROFILE_REL_PATH,
+      sha256: prevalidatedTandemProfile.sha256,
+    }
+  : null;
+
+const swarmStage = await stageSwarmSdks({
+  outDir,
+  env: process.env,
+  required: requireSwarmSdks,
+  allTargets,
+  tandemProfile: tandemProfileMeta,
+});
+
+const tandemProfile = await stageTandemBuildProfile({
+  outDir,
+  prevalidated: prevalidatedTandemProfile,
+});
+if (tandemProfile.mode === 'staged') {
+  console.log(`[build-gateway] staged Tandem build profile -> ${tandemProfile.relPath}`);
+}
+
+if (swarmStage.mode === 'staged') {
+  await verifyStagedSwarmSdks(outDir, {
+    target: swarmStage.target,
+    allTargets: swarmStage.allTargets,
+    required: true,
+  });
+  const tandemInfo = swarmStage.manifest.sdks.tandem;
+  const folioInfo = swarmStage.manifest.sdks.folio;
+  const targetLabel = swarmStage.allTargets
+    ? `multi: ${swarmStage.targets.map((t) => t.key).join(', ')}`
+    : swarmStage.target.key;
+  console.log(
+    `[build-gateway] staged Swarm SDKs (${targetLabel}): tandem=${tandemInfo.source}@${tandemInfo.version}, folio=${folioInfo.source}@${folioInfo.version}`,
+  );
+} else {
+  console.log(`[build-gateway] Swarm SDK staging skipped (${swarmStage.reason})`);
 }
 
 const files = buildResult.outputs.map((o) => path.relative(webDir, o.path));
