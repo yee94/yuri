@@ -1,49 +1,59 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.9-beta.13",
+  "version": "0.4.9-beta.14",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-mac-arm64.tar.gz",
-      "sha256": "5f7c3104e1d978cab1c19b1036ed234a9c9cf3f4eee78ea8948841708887be6a",
-      "size": 120766665,
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.14/Yuri-0.4.9-beta.14-mac-arm64.tar.gz",
+      "sha256": "a926bb0d32bfea8c2be4eaf494dc1a76793a72e1a004120063f77ac5eeee8a2d",
+      "size": 120770797,
       "deltas": [
         {
-          "from": "0.4.9-beta.12",
-          "base": "7c89704675e71b846b0207ec7c49acbe2a5a1a33dfc0b65d01482a371f1f0e00",
-          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-macos-aarch64.from-0.4.9-beta.12.patch",
-          "sha256": "81e4cf066fd2c034b18e79ca0454befd739d31a9f19ab6c666e34532bed12dc3",
-          "size": 4334739,
-          "result": "620b21e04b52d02199c4cdcf8e6018e7ecfec5c1166fafc2061aa34659eebda1"
+          "from": "0.4.9-beta.13",
+          "base": "76637a5df65fbad3d1a27e6dd5ce9e9f41c4a670ca5787845c09796c4a0a45d2",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.14/Yuri-0.4.9-beta.14-macos-aarch64.from-0.4.9-beta.13.patch",
+          "sha256": "81b420bbf0c82f712ebffb76c5350a721814be90e4978116d036415b222a69b0",
+          "size": 933745,
+          "result": "099b4819a3b311b9c9b47a371b0bee6a634ebe3ac8edfa5ad33a2165ddc2b2a0"
         }
       ]
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-win-x64.zip",
-      "sha256": "993aec5cebbc1a887b380354855ff6b453a3f3c9d99c22b27160fc5ad6fa83e3",
-      "size": 144534299,
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.14/Yuri-0.4.9-beta.14-win-x64.zip",
+      "sha256": "3715b90db8b84a6d678c2a33054c6f9ddf2975a6a2f5e36c5cc8f44003311138",
+      "size": 144535768,
       "deltas": [
         {
-          "from": "0.4.9-beta.12",
-          "base": "748bf7e0e70e5a7606a535fe2dead8a8162f13c529bf5d27c2e803da245d2b68",
-          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-windows-x86_64.from-0.4.9-beta.12.patch",
-          "sha256": "48e5c3a260cce9501a9e8033694fa330a2766b02ed2fda767bdd57b149afc595",
-          "size": 3853810,
-          "result": "48b925028a468bf3ca0cff242349fad76ed992f8b3895114375e76322dc01ec8"
+          "from": "0.4.9-beta.13",
+          "base": "aa2bf97961a5d65b48e99218e3c7c9b9ac8bc7c1d95804fcff81a84a5f3cacfd",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.14/Yuri-0.4.9-beta.14-windows-x86_64.from-0.4.9-beta.13.patch",
+          "sha256": "d60d4bd3d213f1e8146b86a271ad326730b6853b7a9955165b3c040cc73d002d",
+          "size": 625014,
+          "result": "8eb0ef93c8150eb8e2d6c43fdb2851e972a5d831ca1ced1794df00a70e772d13"
         }
       ]
     }
   },
   "package": {
-    "version": "0.4.9-beta.13",
-    "build": 1346,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/102/bundles/yuri-nsh-desktop-beta-1346.nshpkg",
-    "sha256": "dfa30b99af4ab977352646bd7d96cb2fa5d01fde0dc68685946ba3f22747dffa",
-    "size": 6235858,
+    "version": "0.4.9-beta.14",
+    "build": 1347,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/102/bundles/yuri-nsh-desktop-beta-1347.nshpkg",
+    "sha256": "b4fb5fc71301cd8a46c7898f90d9a7d619297aa61dbfb18d51eede67d686236e",
+    "size": 6237092,
     "minRuntime": "0.12.0",
     "parts": [
       "diff",
       "editor",
       "term"
+    ],
+    "deltas": [
+      {
+        "from": "0.4.9-beta.13",
+        "base": "d9ac9e06a98a0b2b79ceb381c0f43db8b8492edcb051b64f85befc339dc92ad1",
+        "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/102/bundles/yuri-nsh-desktop-beta-1347.nshpkg.from-1346-d9ac9e06a98a.nshpatch",
+        "sha256": "5db1f2ea0671edf47942e3d9ee55ca0d180f093075a234c65048dfe9e6f5c91a",
+        "size": 720637,
+        "result": "981de75f0bc9b227e008510166b5a9266128b100b30304b465a0ee4a8c11e677"
+      }
     ]
   }
 }

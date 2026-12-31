@@ -1,16 +1,16 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.9-beta.13",
+  "version": "0.4.9-beta.14",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.9-beta.13"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.9-beta.14"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     },
     "android-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/YuriNative-0.4.9-beta.13-android-arm64.apk",
-      "sha256": "b719b2a62c8e099c398520557973297ad28e276b8c6af0e55fa7543bdd4d3490",
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.14/YuriNative-0.4.9-beta.14-android-arm64.apk",
+      "sha256": "5812f6d95d2e6bd89fc61404084e04a9b22f48b4327875a95b15958c98fa2978",
       "size": 59344394
     }
   }
