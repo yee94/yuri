@@ -31,6 +31,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
+import type { DesktopSwarmCatalogController } from './desktop-swarm-controller';
 import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
@@ -148,7 +149,7 @@ const desktopSettingsConnectionKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
-export function DesktopSettingsWindow() {
+export function DesktopSettingsWindow(props?: { catalog?: DesktopSwarmCatalogController }) {
   const { desktopState } = useDesktopWindowActions();
   const [shell, setShell] = createStore({
     navWidth: 216,
@@ -158,7 +159,7 @@ export function DesktopSettingsWindow() {
       onClose={() => desktopState.settingsOpen.set(false)} zIndex={80} padding={28}>
       {() => (
         <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
-          {() => <DesktopSettingsWindowBody navWidth={shell.navWidth} setNavWidth={next => setShell('navWidth', next)} />}
+          {() => <DesktopSettingsWindowBody navWidth={shell.navWidth} setNavWidth={next => setShell('navWidth', next)} catalog={props?.catalog} />}
         </Each>
       )}
     </DesktopModalOverlay>
@@ -168,8 +169,9 @@ export function DesktopSettingsWindow() {
 function DesktopSettingsWindowBody(props: {
   navWidth: () => number;
   setNavWidth: (next: number) => void;
+  catalog?: DesktopSwarmCatalogController;
 }) {
-  const { desktopState } = useDesktopWindowActions();
+  const { desktopState, desktopOpenSession } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const navSelection = () => p().dark ? desktopGlassActiveFill() : desktopColorWithAlpha(p().foreground, 0.10);
   const [ui, setUi] = createStore({
@@ -283,6 +285,7 @@ function DesktopSettingsWindowBody(props: {
           }}
         >
           <DesktopNavPageProvider
+            embedded
             suppressBack
             showTitle
             headerHeight={44}
@@ -528,6 +531,7 @@ function DesktopSettingsWindowBody(props: {
                   >
                     {targetAccessor => (
                       <DesktopNavPageProvider
+                        embedded
                         showTitle
                         headerHeight={44}
                         trailingAction={renderSettingsClose}
@@ -564,6 +568,7 @@ function DesktopSettingsWindowBody(props: {
                 <If when={!isSubOverlayOpen() && !isCustomDesktopPane() && !isMasterDetailPage()}>
                   <View style={{ flex: 1, minHeight: 0 }}>
                     <DesktopNavPageProvider
+                      embedded
                       suppressBack={!isSubEntity()}
                       showTitle
                       headerHeight={44}
@@ -590,6 +595,11 @@ function DesktopSettingsWindowBody(props: {
                             onCollectionNavigation={next => setUi('collectionNav', next)}
                             onConnect={() => desktopState.settingsRoute.set({ page: 'swarm', target: 'swarm.invite' })}
                             onManageQuotaCredentials={handleManageQuotaCredentials}
+                            swarmCatalog={props.catalog}
+                            onOpenSession={target => {
+                              desktopState.settingsOpen.set(false);
+                              desktopOpenSession(target);
+                            }}
                           />
                         )}
                       </Each>

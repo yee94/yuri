@@ -1,5 +1,5 @@
 import { UsageDashboard, UsageProjectIcon } from './usage-dashboard';
-import { MobileMemory } from './usage-memory-host';
+import { MobileMemory, mobileMemoryAccountKey } from './usage-memory-host';
 import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
@@ -292,7 +292,7 @@ function UsageFilterSheet(props: { open: boolean; onClose: () => void; owner: Re
   </NativeSheet>;
 }
 
-const SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'], LIMIT_MODES = ['remaining', 'usage'] as const, RANGES = ['today', '7d', '30d', '90d'] as const, BREAKDOWN_KEYS = ['provider', 'model', 'project'] as const;
+const SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'], SEGMENTS_WITH_MEMORY: readonly UsageInsightsSegment[] = ['overview', 'limits', 'memory'], LIMIT_MODES = ['remaining', 'usage'] as const, RANGES = ['today', '7d', '30d', '90d'] as const, BREAKDOWN_KEYS = ['provider', 'model', 'project'] as const;
 const RANGE_KEYS = { today: 'usageInsights.range.today', '7d': 'usageInsights.range.7d', '30d': 'usageInsights.range.30d', '90d': 'usageInsights.range.90d' } as const;
 const GROUP_KEYS = { total: 'usageInsights.groupBy.total', provider: 'usageInsights.groupBy.provider', model: 'usageInsights.groupBy.model', project: 'usageInsights.groupBy.project' } as const;
 const rangeLabel = (r: UsageAnalyticsRange) => t(RANGE_KEYS[r as keyof typeof RANGE_KEYS] ?? 'usageInsights.range.90d');
@@ -312,22 +312,29 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   void loadUsageInsightsCache(hostKey).then(() => owner.seedFromCache());
   effect(() => { const next = usageDisplayCurrency(); untracked(() => owner.setCurrency(next)); });
 
+  const hasMemory = computed(() => Boolean(typeof mobileMemoryAccountKey === 'function' ? mobileMemoryAccountKey() : null));
+  const activeSegments = computed<readonly UsageInsightsSegment[]>(() => (hasMemory() ? SEGMENTS_WITH_MEMORY : SEGMENTS));
+  const memoryRefreshTick = signal(0);
   const initialWindowWidth = typeof windowSize === 'function' ? paneSize().width : 0, initialSeg = owner.state().segment;
   const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, pagerSettleSeq: 0, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, breakdownOpen: false, tokenDetailsOpen: false, filtersOpen: false });
-  const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth)), revealTimer = createTimeout();
-  let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth), programmaticTarget: UsageInsightsSegment | null = null;
+  const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth, untracked(activeSegments))), revealTimer = createTimeout();
+  let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, memoryScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth, untracked(activeSegments)), programmaticTarget: UsageInsightsSegment | null = null;
 
   const triggerEntrance = () => { revealTimer.clear(); if (reduceMotion()) { setUi('entranceProgress', 1); return; } setUi('entranceProgress', 0.2); revealTimer.schedule(() => setUi('entranceProgress', 1), 36); };
-  const syncHeaderCollapse = (offsetX = lastPagerX) => headerCollapse.onScroll({ offset: { x: 0, y: interpolateUsageHeaderScrollY(overviewScrollY, limitsScrollY, offsetX, ui.pagerWidth()) } } as ScrollEvent);
+  const syncHeaderCollapse = (offsetX = lastPagerX) => headerCollapse.onScroll({ offset: { x: 0, y: interpolateUsageHeaderScrollY(overviewScrollY, limitsScrollY, offsetX, ui.pagerWidth(), hasMemory() ? memoryScrollY : undefined) } } as ScrollEvent);
   const snapPager = (x: number) => { programmaticTarget = null; lastPagerX = x; pagerScrollX.set(x); syncHeaderCollapse(x); };
   const selectSegment = (next: UsageInsightsSegment) => {
-    const width = ui.pagerWidth(), targetX = usageSegmentOffsetX(next, width);
-    setUi('visualSegment', next); if (next !== s.segment()) owner.setSegment(next);
+    const segs = activeSegments(), safeNext = segs.includes(next) ? next : 'overview';
+    const width = ui.pagerWidth(), targetX = usageSegmentOffsetX(safeNext, width, segs);
+    setUi('visualSegment', safeNext); if (safeNext !== s.segment()) owner.setSegment(safeNext);
     if (width <= 0 || !pagerScroll) { snapPager(targetX); return; }
     const shouldAnimate = !reduceMotion() && Math.abs(targetX - lastPagerX) >= 1;
-    if (shouldAnimate) programmaticTarget = next; else snapPager(targetX);
+    if (shouldAnimate) programmaticTarget = safeNext; else snapPager(targetX);
     pagerScroll.scrollTo({ x: targetX, animated: shouldAnimate });
   };
+  effect(() => {
+    if (!hasMemory() && s.segment() === 'memory') untracked(() => selectSegment('overview'));
+  });
 
   const unsubLane = lane.onLane((next) => owner.replaceLane(next));
   effect(() => { const visible = pageActive() && lane.current(); untracked(() => owner.setActive(visible)); if (visible) triggerEntrance(); });
@@ -335,8 +342,17 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   // A tapped bar belongs to one analytics snapshot; a new range or filter result clears it.
   effect(() => { s.analytics(); untracked(() => setUi('selectedBucketTs', null)); });
 
-  const pullRefresh = createPullToRefresh(() => { triggerEntrance(); return owner.refreshAll(); }), wide = computed(() => Math.max(0, ui.pagerWidth() - 28) >= 840);
-  const segThumbWidth = computed(() => Math.max(0, (ui.segTrackWidth() - 6) / 2)), thumbTranslateX = computed(() => { const w = ui.pagerWidth(), t = segThumbWidth(); return w <= 0 || t <= 0 ? (ui.visualSegment() === 'limits' ? t : 0) : pagerScrollX.interpolate({ inputRange: [0, w], outputRange: [0, t], extrapolate: 'clamp' }); });
+  const pullRefresh = createPullToRefresh(async () => {
+    if (s.segment() === 'memory') { memoryRefreshTick.set(memoryRefreshTick() + 1); return; }
+    triggerEntrance();
+    await owner.refreshAll();
+  }), wide = computed(() => Math.max(0, ui.pagerWidth() - 28) >= 840);
+  const segThumbWidth = computed(() => Math.max(0, (ui.segTrackWidth() - 6) / activeSegments().length)), thumbTranslateX = computed(() => {
+    const segs = activeSegments(), count = segs.length, w = ui.pagerWidth(), tw = segThumbWidth();
+    if (w <= 0 || tw <= 0) return Math.max(0, segs.indexOf(ui.visualSegment())) * tw;
+    const maxPageX = Math.max(w, w * (count - 1));
+    return pagerScrollX.interpolate({ inputRange: [0, maxPageX], outputRange: [0, tw * (count - 1)], extrapolate: 'clamp' });
+  });
   const headerMotion = computed(() => mobileTabHeaderMotion(headerCollapse.progress(), reduceMotion())), quotaRefreshing = computed(() => s.usage().refreshing), refreshDisabled = () => !lane.current() || quotaRefreshing();
   const lowQuotaCount = computed(() => s.quotaCards().filter((c) => c.hasLowQuota).length), magpieCount = computed(() => s.quotaCards().filter((c) => c.isMagpie).length);
   const visibleQuotaCards = computed(() => (s.limitsFilter() === 'low' ? s.quotaCards().filter((c) => c.hasLowQuota) : s.limitsFilter() === 'magpie' ? s.quotaCards().filter((c) => c.isMagpie) : s.quotaCards()));
@@ -398,25 +414,28 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     await owner.refreshMagpieItem(target);
   }
 
-  const openUsageSettings = () => props.onOpen({ page: 'usage', directory: props.directory }), navActionClass = () => isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent' : navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet');
+  const openUsageSettings = () => props.onOpen({ page: s.segment() === 'memory' ? 'memory' : 'usage', directory: props.directory }), navActionClass = () => isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent' : navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet');
   const headerAction = (root: boolean, opts: { testID: string; label: string; disabled?: boolean; onPress: () => void; icon: JSX.Element }) =>
     root ? <OuterHeaderAction testID={opts.testID} accessibilityLabel={opts.label} disabled={opts.disabled} onPress={opts.onPress}>{opts.icon}</OuterHeaderAction>
       : <Button testID={opts.testID} accessibilityLabel={opts.label} class={opts.disabled !== undefined ? `${navActionClass()} disabled:opacity-40` : navActionClass()} disabled={opts.disabled} onPress={opts.onPress}>{opts.icon}</Button>;
   const renderActions = (root: boolean) => <>
     <If when={s.segment() === 'limits'}>{headerAction(root, { testID: 'usage-insights-refresh', label: t('usageInsights.actions.refresh'), disabled: refreshDisabled(), onPress: refreshQuota, icon: <View class={quotaRefreshing() && pageActive() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name={quotaRefreshing() ? 'loader-4' : 'refresh'} size={18} /></View> })}</If>
+    <If when={s.segment() === 'memory'}>{headerAction(root, { testID: 'usage-insights-memory-refresh', label: t('usageInsights.actions.refresh'), onPress: () => memoryRefreshTick.set(memoryRefreshTick() + 1), icon: <Icon name="refresh" size={18} /> })}</If>
     <If when={s.segment() === 'overview'}>{headerAction(root, { testID: 'usage-insights-filters', label: t('usageInsights.filters.title'), onPress: () => setUi('filtersOpen', true), icon: <View><Icon name="equalizer-2" size={18} /><If when={Boolean(s.provider() || s.model() || s.project())}><View accessible={false} style={{ position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().accent }} /></If></View> })}</If>
-    {headerAction(root, { testID: 'usage-insights-settings', label: t('usageInsights.actions.settings'), onPress: openUsageSettings, icon: <Icon name="settings-3" size={18} /> })}
+    {headerAction(root, { testID: 'usage-insights-settings', label: t(s.segment() === 'memory' ? 'settings.memory.onboarding.openSettings' : 'usageInsights.actions.settings'), onPress: openUsageSettings, icon: <Icon name="settings-3" size={18} /> })}
   </>;
   const segmentBar = (pane?: UsageInsightsSegment) => {
     const visible = () => !pane || s.segment() === pane;
     return <View accessibilityElementsHidden={!visible()} style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', transform: androidUsage ? undefined : [{ translateY: isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0 }] }}>
         <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : androidUsage && androidGlass() ? androidGlassSelectionFill(u().bg, u().l1, colorScheme() === 'dark' ? 5 : 6) : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : androidGlassFinish()) }}>
           <If when={segThumbWidth() > 0}><View testID={visible() ? 'usage-insights-tab-thumb' : undefined} accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>
-          <Each of={SEGMENTS} key={seg => seg}>{(seg) => {
+          <Each of={activeSegments()} key={seg => seg}>{(seg) => {
             const active = computed(() => s.segment() === seg()), highlighted = computed(() => ui.visualSegment() === seg()), fallback = computed(() => segThumbWidth() <= 0 && active());
+            const iconName = () => (seg() === 'overview' ? 'bar-chart-2' : seg() === 'limits' ? 'dashboard-3' : 'brain');
+            const labelText = () => (seg() === 'overview' ? t('usageInsights.tabs.overview') : seg() === 'limits' ? t('usageInsights.tabs.limits') : t('insights.memory.title'));
             return <Button testID={visible() ? `usage-insights-tab-${seg()}` : undefined} class="flex-1 flex-row items-center justify-center" style={{ height: 32, borderRadius: 16, gap: 5, backgroundColor: fallback() ? u().segThumb : 'transparent', borderWidth: fallback() ? 0.5 : 0, borderColor: fallback() ? u().segThumbBd : 'transparent', ...iosShadow(fallback() ? u().segThumbShadow : undefined) }} accessibilityState={{ selected: active() }} onPress={() => selectSegment(seg())}>
-              <Icon name={seg()==='overview'?'bar-chart-2':'dashboard-3'} size={16} color={highlighted()?u().l1:u().l2}/>
-              <Text style={txt(14, highlighted() ? u().l1 : u().l2, { fontWeight: highlighted() ? '600' : '500' })}>{t(seg() === 'overview' ? 'usageInsights.tabs.overview' : 'usageInsights.tabs.limits')}</Text>
+              <Icon name={iconName()} size={16} color={highlighted() ? u().l1 : u().l2} />
+              <Text style={txt(14, highlighted() ? u().l1 : u().l2, { fontWeight: highlighted() ? '600' : '500', ...ONE_LINE })}>{labelText()}</Text>
               <If when={seg() === 'limits' && s.hasUnreadLowQuota()}><View testID={visible() ? 'usage-insights-unread-quota' : undefined} accessible={false} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: u().warn }} /></If>
             </Button>;
           }}</Each>
@@ -427,16 +446,16 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const { dragging } = orderScroll;
   const tabPane = (tab: UsageInsightsSegment, testID: string, gap: () => number, onScrollY: (y: number) => void, children: JSX.Element) => (
     <View style={{ width: ui.pagerWidth() > 0 ? ui.pagerWidth() : undefined, flex: ui.pagerWidth() > 0 ? undefined : 1, height: '100%' }}>
-      <Scroll scrollable={!dragging()} testID={testID} ref={node => { if (tab === 'limits') orderScroll.ref(node); }} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { if (tab === 'limits') orderScroll.onScroll(e); onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
+      <Scroll scrollable={!dragging()} testID={testID} ref={node => { if (tab === 'limits') orderScroll.ref(node); }} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { if (tab === 'limits') orderScroll.onScroll(e); onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentClass={tab === 'memory' ? 'grow' : ''} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
         {androidUsage ? segmentBar(tab) : null}
-        <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', gap: gap(), ...entranceStyle() }}>{children}</View>
+        <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', gap: gap(), ...(tab === 'memory' ? { flexGrow: 1 } : {}), ...entranceStyle() }}>{children}</View>
       </Scroll>
     </View>
   );
 
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
     <If when={isRootTab()} else={<SettingsPageActions register={props.registerHeader}><View class="flex-row items-center gap-2">{renderActions(false)}</View></SettingsPageActions>}>
-      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage && !androidHeaderBlur()} scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : 'usage-insights-limits-scroll'} scrollRevision={`${s.segment()}:${Math.round(ui.pagerWidth())}:${ui.pagerSettleSeq()}`} edgeExtraHeight={segTopPadding() + 38}>{renderActions(true)}</OuterHeader>
+      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage && !androidHeaderBlur()} scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : s.segment() === 'limits' ? 'usage-insights-limits-scroll' : 'usage-insights-memory-scroll'} scrollRevision={`${s.segment()}:${Math.round(ui.pagerWidth())}:${ui.pagerSettleSeq()}`} edgeExtraHeight={segTopPadding() + 38}>{renderActions(true)}</OuterHeader>
     </If>
 
     <UsageFilterSheet open={ui.filtersOpen() && s.segment() === 'overview'} owner={owner} onClose={() => setUi('filtersOpen', false)} />
@@ -446,11 +465,11 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       {segmentBar()}
     </View></If>
 
-    <Scroll scrollable={!dragging()} testID="usage-insights-pager" ref={(node) => { pagerScroll = node; }} horizontal pagingEnabled bounces={isRootTab()} scrollbar={false} scrollsToTop={false} contentOffset={{ x: usageSegmentOffsetX(initialSeg, initialWindowWidth), y: 0 }} scrollValue={pagerScrollX} scrollEventThrottle={16} class="flex-1" style={{ marginTop: -topChromeHeight() }}
-      onLayout={(e) => { if (e.bounds.size.height > 0) setUi('pagerHeight', e.bounds.size.height); const w = e.bounds.size.width; if (w <= 0 || w === ui.pagerWidth()) return; setUi('pagerWidth', w); const x = usageSegmentOffsetX(s.segment(), w); pagerScroll?.scrollTo({ x, animated: false }); snapPager(x); }}
+    <Scroll scrollable={!dragging()} testID="usage-insights-pager" ref={(node) => { pagerScroll = node; }} horizontal pagingEnabled bounces={isRootTab()} scrollbar={false} scrollsToTop={false} contentOffset={{ x: usageSegmentOffsetX(initialSeg, initialWindowWidth, untracked(activeSegments)), y: 0 }} scrollValue={pagerScrollX} scrollEventThrottle={16} class="flex-1" style={{ marginTop: -topChromeHeight() }}
+      onLayout={(e) => { if (e.bounds.size.height > 0) setUi('pagerHeight', e.bounds.size.height); const w = e.bounds.size.width; if (w <= 0 || w === ui.pagerWidth()) return; setUi('pagerWidth', w); const x = usageSegmentOffsetX(s.segment(), w, activeSegments()); pagerScroll?.scrollTo({ x, animated: false }); snapPager(x); }}
       onScrollDragStart={() => { programmaticTarget = null; }}
-      onScroll={(e) => { lastPagerX = e.offset.x; syncHeaderCollapse(lastPagerX); if (programmaticTarget === null && ui.pagerWidth() > 0) setUi('visualSegment', resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth())); }}
-      onScrollEnd={(e) => { lastPagerX = e.offset.x; programmaticTarget = null; syncHeaderCollapse(lastPagerX); setUi('pagerSettleSeq', ui.pagerSettleSeq() + 1); if (ui.pagerWidth() <= 0) return; const settled = resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth()); setUi('visualSegment', settled); if (settled !== s.segment()) { chatPressFeedback(); owner.setSegment(settled); } }}>
+      onScroll={(e) => { lastPagerX = e.offset.x; syncHeaderCollapse(lastPagerX); if (programmaticTarget === null && ui.pagerWidth() > 0) setUi('visualSegment', resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth(), activeSegments())); }}
+      onScrollEnd={(e) => { lastPagerX = e.offset.x; programmaticTarget = null; syncHeaderCollapse(lastPagerX); setUi('pagerSettleSeq', ui.pagerSettleSeq() + 1); if (ui.pagerWidth() <= 0) return; const settled = resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth(), activeSegments()); setUi('visualSegment', settled); if (settled !== s.segment()) { chatPressFeedback(); owner.setSegment(settled); } }}>
       <View class="flex-row" style={{ height: ui.pagerHeight() > 0 ? ui.pagerHeight() : '100%' }}>
         {tabPane('overview', 'usage-insights-scroll', () => (wide() ? 16 : 12), (y) => { overviewScrollY = y; }, <>
           <If when={activeFilters().length > 0}>
@@ -545,7 +564,6 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               <YearHeatmap cells={() => s.analytics()?.heatmap ?? []} activeDays={() => s.analytics()?.summary.activeDays ?? 0} streak={() => s.analytics()?.summary.currentStreakDays ?? 0} formatCost={formatCost} />
             </View>
           </If>
-          <MobileMemory active={pageActive() && s.segment() === 'overview'} />
         </>)}
 
         {tabPane('limits', 'usage-insights-limits-scroll', () => (wide() ? 14 : 10), (y) => { limitsScrollY = y; }, <>
@@ -567,6 +585,12 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           {/* Quota cards follow the saved header usage order. */}
           <UsageQuotaGrid orderScroll={orderScroll} owner={owner} cards={visibleQuotaCards} width={ui.pagerWidth()-28} active={pageActive() && s.segment()==='limits' && lane.current()} refresh={target=>{void refreshMagpieItem(target);}}/>
         </>)}
+
+        <If when={hasMemory()}>
+          {tabPane('memory', 'usage-insights-memory-scroll', () => (wide() ? 14 : 12), (y) => { memoryScrollY = y; },
+            <MobileMemory active={pageActive() && s.segment() === 'memory'} refreshTrigger={memoryRefreshTick} onOpenSettings={() => props.onOpen({ page: 'memory', directory: props.directory })} />,
+          )}
+        </If>
       </View>
     </Scroll>
   </View>;

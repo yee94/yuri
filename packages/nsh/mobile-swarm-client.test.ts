@@ -4,6 +4,7 @@ import { SwarmError, type SwarmIdentity, type SwarmNetworkEnvironment, type Swar
 import {
   connectMobileCatalogDevice,
   fetchMobileSwarmCatalogSnapshot,
+  lookupMobileSession,
   mutateMobileSwarmCatalog,
   openMobileSwarmSessionPage,
   reconcileMobileSwarmSessionReceipt,
@@ -75,6 +76,22 @@ function makeStatus(): SwarmStatus {
 }
 
 describe('mobile-swarm-client (Y3 single-hop named services)', () => {
+  it('looks up an uncached linked session by ID and drops a late response after an account switch', async () => {
+    let current = true;
+    const transport: SwarmRouterTransport = {
+      identity: () => mobileIdentity, networkEnvironment: () => onlineEnv,
+      listRoutes: () => [makeRoute('catalog', 'dev-mac', 'gw-mac')],
+      openStream: () => ({ close() {} }), verifyAuthority: async () => ({ valid: true }),
+      async request<T>(_route: SwarmRoute, req: SwarmServiceRequest) {
+        expect(req).toEqual({ service: 'catalog', method: 'POST', path: '/lookup', body: { sid: 'linked' } });
+        current = false;
+        return { status: 200, headers: {}, body: { data: { session: { sid: 'linked' } } } as T };
+      },
+    };
+    const deps = { router: null, transport, status: makeStatus() };
+    expect(await lookupMobileSession(deps, 'linked', () => current)).toBeUndefined();
+    expect(await lookupMobileSession(deps, 'linked', () => true)).toMatchObject({ data: { session: { sid: 'linked' } } });
+  });
   it('contacts only the selected computer and rejects stale or misdirected responses', async () => {
     const calls: string[] = [];
     let serving = 'dev-mac';

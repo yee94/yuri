@@ -107,12 +107,13 @@ export function SettingsSpinner(props: { active?: boolean; size?: number; color?
   </View>;
 }
 
-export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; desktopPrimary?: boolean; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
+export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; desktopPrimary?: boolean | 'contrast'; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
   if (isDesktop()) {
     const p = () => desktopPalette();
     const variant = (): DesktopButtonVariant => props.destructive ? 'destructive' : props.desktopPrimary ? 'solid' : 'secondary';
     const size = (): DesktopButtonSize => (props.compact ? 'sm' : 'md');
-    const fg = () => (props.destructive ? p().error : p().foreground);
+    const contrast = () => !props.destructive && props.desktopPrimary === 'contrast';
+    const fg = () => (props.destructive ? p().error : contrast() ? p().background : p().foreground);
     return (
       <Button
         testID={props.testID}
@@ -121,10 +122,11 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
         onPress={props.onPress}
         style={{
           ...desktopButtonStyle(variant(), size()),
+          ...(contrast() ? { backgroundColor: p().foreground, borderRadius: 15, paddingHorizontal: 16 } : {}),
           flexShrink: 0,
-          opacity: props.disabled ? 0.4 : 1,
+          opacity: props.disabled ? (contrast() ? 0.55 : 0.4) : 1,
         }}
-        hoverStyle={props.disabled ? undefined : desktopButtonHoverStyle(variant())}
+        hoverStyle={props.disabled ? undefined : contrast() ? { opacity: 0.88 } : desktopButtonHoverStyle(variant())}
         activeStyle={props.disabled ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
       >
         <If when={props.spinning}><SettingsSpinner active={props.active} size={13} color={fg()} /></If>
@@ -440,7 +442,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
 export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, string]>> = {
   swarm: ['#0EA5E9', '#2563EB'], general: ['#6366F1', '#4F46E5'], opencode: ['#0EA5E9', '#0284C7'],
   'usage-insights': ['#34C759', '#1FA849'], appearance: ['#6366F1', '#4F46E5'], chat: ['#38BDF8', '#0284C7'],
-  notifications: ['#FF5E57', '#FF3B30'], sessions: ['#2DD4BF', '#0D9488'], 'archived-sessions': ['#94A3B8', '#64748B'], 'summary-ai': ['#A855F7', '#7E22CE'],
+  notifications: ['#FF5E57', '#FF3B30'], sessions: ['#2DD4BF', '#0D9488'], 'archived-sessions': ['#94A3B8', '#64748B'], 'summary-ai': ['#A855F7', '#7E22CE'], memory: ['#14B8A6', '#0D9488'],
   projects: ['#3B82F6', '#1D4ED8'], git: ['#FB923C', '#EA580C'], providers: ['#06B6D4', '#0284C7'], agents: ['#8B5CF6', '#6D28D9'],
   assistants: ['#60A5FA', '#2563EB'], behavior: ['#F43F5E', '#E11D48'], commands: ['#475569', '#1E293B'], mcp: ['#10B981', '#059669'],
   plugins: ['#F59E0B', '#D97706'], 'magic-prompts': ['#EC4899', '#BE185D'], 'skills.installed': ['#EAB308', '#CA8A04'], usage: ['#22C55E', '#15803D'],
@@ -978,13 +980,14 @@ type SettingsSwitchProps = { checked: boolean; onChange: (checked: boolean) => v
 const settingsSwitchOptions = [false, true] as const;
 
 /** Accessible two-choice Boolean control, with native roving focus outside UIKit. */
-export function SettingsSwitch(props: SettingsSwitchProps) {
+export function SettingsSwitch(props: SettingsSwitchProps & { size?: 'default' | 'large' }) {
+  const large = () => props.size === 'large';
   const selected = (v: boolean) => v === props.checked, select = (v: boolean) => { if (!props.disabled && !selected(v)) props.onChange(v); };
   const label = (v: boolean) => t(v ? 'settings.switch.on' : 'settings.switch.off');
-  return <View testID={props.testID} role="group" accessibilityLabel={props.accessibilityLabel} class="flex-row items-center shrink-0" style={settingsSegmentedTrack({ disabled: props.disabled })}>
+  return <View testID={props.testID} role="group" accessibilityLabel={props.accessibilityLabel} class="flex-row items-center shrink-0" style={{ ...settingsSegmentedTrack({ disabled: props.disabled }), ...(large() ? { padding: 3, borderRadius: 17 } : {}) }}>
     <Each of={settingsSwitchOptions} key={v => String(v)}>{v => <View testID={props.testID ? `${props.testID}-${v() ? 'on' : 'off'}` : undefined} role="radio" accessible accessibilityLabel={label(v())} accessibilityState={{ checked: selected(v()), selected: selected(v()), disabled: props.disabled }}
-      disabled={props.disabled} onPress={() => select(v())} focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('ring') }} class="items-center justify-center shrink-0" style={{ ...settingsSegmentedOption(selected(v())), pointerEvents: 'box-only' }}>
-      <Text accessibilityElementsHidden style={{ ...settingsSegmentedText(selected(v())), numberOfLines: 1 }}>{label(v())}</Text>
+      disabled={props.disabled} onPress={() => select(v())} focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('ring') }} class="items-center justify-center shrink-0" style={{ ...settingsSegmentedOption(selected(v())), ...(large() ? { minWidth: 80, minHeight: 44, paddingHorizontal: 16, borderRadius: 14 } : {}), pointerEvents: 'box-only' }}>
+      <Text accessibilityElementsHidden style={{ ...settingsSegmentedText(selected(v())), ...(large() ? { fontSize: 16, lineHeight: 22 } : {}), numberOfLines: 1 }}>{label(v())}</Text>
     </View>}</Each>
   </View>;
 }

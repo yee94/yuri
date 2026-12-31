@@ -1,5 +1,6 @@
 import type {
   AutomationFeature,
+  AutomationOptions,
   BackfillInput,
   Caller,
   ConsumerKind,
@@ -13,7 +14,8 @@ import type {
   SwarmContext,
 } from './contracts.ts';
 import { asString, isRecord } from './engine.ts';
-import { memoryKey, memoryPolicy, memoryScope } from './memory-policy.ts';
+import { memoryKey, memoryModel, memoryPolicy, memoryScope, modelKey, selectedModel } from './memory-policy.ts';
+import { memoryGraph } from './memory-graph.ts';
 
 const PREFIX = '/api/yuri/swarm/automation';
 
@@ -31,6 +33,7 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
 export function createAutomationHttpHandler(
   context: SwarmContext,
   feature: AutomationFeature,
+  memoryModels?: AutomationOptions['memoryModels'],
 ): (request: Request, caller: Caller) => Promise<Response> {
   return async (request: Request, caller: Caller): Promise<Response> => {
     if (caller.principal.accountId !== context.network.self.accountId) {
@@ -138,19 +141,43 @@ export function createAutomationHttpHandler(
         return Response.json(receipt);
       }
 
+      if (sub === '/knowledge/model' && (method === 'GET' || method === 'POST')) {
+        const headers = { 'cache-control': 'private, no-store' };
+        const body = method === 'POST' ? await readJsonBody(request) : null;
+        const models = method === 'POST' && body?.selected === null ? [] : await memoryModels?.(caller.signal) ?? [];
+        if (method === 'POST') {
+          const selected = memoryModel(body?.selected);
+          if (body?.selected !== null && (!selected || !models.some(m => m.providerID === selected.providerID && m.modelID === selected.modelID))) {
+            return Response.json({ error: 'invalid_model' }, { status: 400 });
+          }
+          caller.signal.throwIfAborted();
+          await context.replica.write(memoryScope, [{ key: modelKey, value: selected ? JSON.stringify(selected) : null }]);
+          return Response.json({ selected: selectedModel(context) }, { headers });
+        }
+        try { return Response.json({ selected: selectedModel(context), models }, { headers }); }
+        catch { return Response.json({ selected: null, models, conflict: true }, { headers }); }
+      }
+      if (method === 'GET' && sub === '/knowledge/runs') {
+        const limit = Math.min(100, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 50)));
+        const offset = Math.min(2147483647, Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0)));
+        return Response.json(await feature.memoryRuns(caller, limit, offset), { headers: { 'cache-control': 'private, no-store' } });
+      }
       if (sub === '/knowledge/policy' && (method === 'GET' || method === 'POST')) {
         if (method === 'POST') {
           const body = await readJsonBody(request);
           if (typeof body?.enabled !== 'boolean') return Response.json({ error: 'invalid_policy' }, { status: 400 });
-          if (memoryPolicy(context).enabled !== body.enabled) {
+          const previous = memoryPolicy(context);
+          if (!previous.configured || previous.enabled !== body.enabled) {
             await context.replica.write(memoryScope, [{ key: memoryKey, value: body.enabled ? `on:${Date.now()}` : 'off' }]);
           }
         }
-        return Response.json({ enabled: memoryPolicy(context).enabled }, { headers: { 'cache-control': 'private, no-store' } });
+        const { enabled, configured } = memoryPolicy(context);
+        return Response.json({ enabled, configured }, { headers: { 'cache-control': 'private, no-store' } });
       }
-      if (method === 'GET' && sub === '/knowledge/timeline') {
+      const graph = sub === '/knowledge/graph';
+      if (method === 'GET' && (graph || sub === '/knowledge/timeline')) {
         const p = url.searchParams;
-        const type = p.get('type');
+        const type = p.get('type') ?? (graph ? 'memory' : 'all');
         if (type !== 'all' && type !== 'memory' && type !== 'matter' && type !== 'summary') return Response.json({ error: 'invalid_type' }, { status: 400 });
         const result = await feature.knowledge.list(caller, {
           entityTypes: type === 'all' ? undefined : [type], projectId: p.get('projectId') || undefined, sid: p.get('sid') || undefined,
@@ -159,10 +186,11 @@ export function createAutomationHttpHandler(
             query: (p.get('q') ?? '').trim().toLowerCase(), status: p.get('status') ?? '',
             start: Number(p.get('start')) || 0, end: Number(p.get('end')) || Infinity,
             offset: Math.max(0, Math.floor(Number(p.get('offset')) || 0)),
-            limit: Math.min(50, Math.max(1, Math.floor(Number(p.get('limit')) || 30))),
+            limit: Math.min(graph ? 600 : 50, Math.max(1, Math.floor(Number(p.get('limit')) || (graph ? 600 : 30)))),
+            graph,
           },
         });
-        return Response.json(result, { headers: { 'cache-control': 'private, no-store' } });
+        return Response.json(graph ? memoryGraph(result) : result, { headers: { 'cache-control': 'private, no-store' } });
       }
 
       // GET /knowledge (list short index)

@@ -922,7 +922,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
 
       if (types.has('memory')) {
         for (const mem of store.listMemories()) {
-          if (mem.status === 'forgotten' && view?.status !== 'forgotten') continue;
+          if (mem.status === 'forgotten' && (view?.graph || view?.status !== 'forgotten')) continue;
           if (!filter.includeInvalidated && mem.status === 'invalidated') continue;
           if (filter.scope && mem.scope !== filter.scope) continue;
           if (filter.sid && !mem.sources.some((s) => s.sid === filter.sid || s.catalogSid === filter.sid)) continue;
@@ -947,7 +947,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
         }
       }
 
-      if (types.has('matter')) {
+      if (types.has('matter') && !(view && filter.agentKey)) {
         for (const mat of store.listMatters()) {
           if (filter.sid && !mat.links.some((l) => (l.sid === filter.sid || l.catalogSid === filter.sid) && (!view || !l.invalidated))) continue;
           if (!canAccessProject(caller, mat.projectId, 'list')) continue;
@@ -969,7 +969,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
         }
       }
 
-      if (types.has('summary')) {
+      if (types.has('summary') && !(view && filter.agentKey)) {
         for (const sum of store.listSummaries()) {
           if (!filter.includeInvalidated && sum.status !== 'active') continue;
           if (filter.sid && sum.sid !== filter.sid && !sum.evidenceRefs.some(s => s.catalogSid === filter.sid)) continue;

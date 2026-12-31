@@ -7,7 +7,7 @@ import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { assistantQRMatrix } from './assistants-qr';
 import { NetworkRates } from './settings-swarm-traffic';
-import { MobileDownloadHint, SelfHostHint, SyncCopyField, SyncDialog, SyncIntro, SyncSecurity } from './settings-swarm-intro';
+import { MobileDownloadHint, SyncCopyField, SyncDialog, SyncIntro, SyncLoginHelp, SyncSecurity } from './settings-swarm-intro';
 import { nativeAccountLane } from './settings-swarm-native';
 import { createSwarmUpdates, DeployNode } from './settings-swarm-nodes';
 import { createLazyComponent } from './lazy-component';
@@ -1067,6 +1067,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
     return w > 0 ? w < 560 : !isDesktop() && !settingsWideSurface();
   };
   const compact = () => !narrow() && (isDesktop() || settingsWideSurface());
+  const desktopLogin = () => isDesktop() && (!narrow() || ui.scanner() !== true);
   const authInputLayout = () => (narrow() ? ('stacked' as const) : ('inline' as const));
 
   const authFeedback = () => {
@@ -1101,23 +1102,25 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
             <SettingsGroup description={authFeedback()}>
               <If when={ui.scanner() === true}>
                 <SettingsActionRow testID="settings-swarm-scan" label={t('settings.swarm.login.scan')} disabled={busy() || ui.scanning()} onPress={() => { void scanLogin(); }} />
-                <If when={!isDesktop() || narrow()}>
+                <If when={!desktopLogin()}>
                   <SettingsActionRow separated testID="settings-swarm-show-link" label={t('settings.swarm.login.paste')} disabled={busy() || ui.scanning()} onPress={() => setUi('showLink', !ui.showLink())} />
                 </If>
               </If>
-              <If when={(isDesktop() && !narrow()) || needsDirectory() || ui.scanner() === false || ui.showLink()}>
+              <If when={desktopLogin() || needsDirectory() || ui.scanner() === false || ui.showLink()}>
                 <SettingsRow separated={ui.scanner() === true} layout="flush">
                   <View class="flex-row items-center gap-2" style={{ paddingLeft: 16, paddingRight: 8, paddingVertical: 5 }}>
                     <Input testID="settings-swarm-auth-invite" class="flex-1 min-w-0 bg-transparent text-foreground" masked autoCapitalize="none" autoCorrect={false}
                       style={{ ...settingsType('label'), color: p().label, height: 40, padding: 0, borderWidth: 0, textAlign: 'left' }}
-                      accessibilityLabel={t('settings.swarm.login.input')} placeholder={t('settings.swarm.login.input')}
+                      accessibilityLabel={t('settings.swarm.login.input')} placeholder={t(desktopLogin() && narrow() ? 'settings.swarm.login.shortInput' : 'settings.swarm.login.input')}
                       value={ui.loginLinkDraft()} disabled={busy()} onChange={event => setUi({ loginLinkDraft: event.value, loginLinkError: '' })} />
-                    <View class="flex-row items-center gap-2">
-                      <If when={canStart()}>
-                        <SettingsActionButton testID="swarm-sync-trial" desktopPrimary={!ui.loginLinkDraft().trim()} label={t('settings.swarm.login.trial')}
-                          disabled={busy() || ui.scanning() || !!ui.loginLinkDraft().trim()} onPress={() => { void startTrial(); }} />
-                      </If>
-                      <SettingsActionButton testID="settings-swarm-auth-submit" desktopPrimary={!!ui.loginLinkDraft().trim()} label={t(directoryDraft() ? 'settings.swarm.account.register' : 'settings.swarm.account.signIn')}
+                    <If when={desktopLogin() && canStart()}>
+                      <Button testID="swarm-sync-trial" class="shrink-0 px-2 py-2 active:opacity-70 disabled:opacity-40"
+                        disabled={busy() || ui.scanning() || !!ui.loginLinkDraft().trim()} onPress={() => { void startTrial(); }}>
+                        <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>{t('settings.swarm.login.trial')}</Text>
+                      </Button>
+                    </If>
+                    <View class="justify-center">
+                      <SettingsActionButton testID="settings-swarm-auth-submit" desktopPrimary={desktopLogin() ? 'contrast' : true} label={t(directoryDraft() ? 'settings.swarm.account.register' : 'settings.swarm.account.signIn')}
                         disabled={busy() || !ui.loginLinkDraft().trim()} onPress={() => { const url = directoryDraft(); if (url) void startTrial(url); else void submitLoginLink(ui.loginLinkDraft().trim()); }} />
                     </View>
                   </View>
@@ -1127,7 +1130,8 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
           </If>
         </If>
         <If when={!st().pendingJoinRequest}>
-          <SelfHostHint active={pageActive()} onError={showError} />
+          <SyncLoginHelp desktop={desktopLogin()} active={pageActive()} unavailable={st().statusPhase === 'unavailable' && !needsDirectory()} onError={showError}
+            trial={canStart() && !ui.loginLinkDraft().trim() ? () => { void startTrial(); } : undefined} busy={busy()} />
         </If>
       </View>
       <SyncSecurity />
@@ -1202,6 +1206,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
         ref={n => { scroll = n; }}
         onScroll={navigation.onScroll}
         class="flex-1"
+        contentClass={!desktopLogin() && ui.tab() === 'account' && !signedIn() ? 'grow justify-center' : ''}
         contentStyle={settingsPageContent()}
         onScrollDragEnd={settingsPullToRefresh(() => { void refreshCurrent(); })}
       >

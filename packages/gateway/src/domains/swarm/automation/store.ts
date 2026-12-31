@@ -19,6 +19,7 @@ import type {
   MatterRecord,
   MatterStatus,
   MemoryRecord,
+  MemoryRun,
   MemorySourceRef,
   MutationOrigin,
   ScheduleDefinitionRecord,
@@ -255,6 +256,8 @@ export class AutomationStore {
       );
       CREATE INDEX IF NOT EXISTS idx_auto_job_state ON automation_job(state, next_retry_at);
       CREATE INDEX IF NOT EXISTS idx_auto_job_sid_consumer ON automation_job(sid, consumer, state);
+      CREATE INDEX IF NOT EXISTS idx_auto_memory_runs ON automation_job(updated_at DESC, job_id)
+        WHERE consumer IN ('memory','matter','summary');
 
       CREATE TABLE IF NOT EXISTS automation_attempt (
         job_id TEXT NOT NULL,
@@ -557,6 +560,27 @@ export class AutomationStore {
   getJobByKey(key: string): JobRecord | null {
     const row = this.db.prepare('SELECT * FROM automation_job WHERE job_key = ?').get<JobDbRow>(key);
     return row ? this.mapJob(row) : null;
+  }
+
+  memoryRuns(limit: number, offset: number, allowed?: (projectId: string) => boolean) {
+    const where = `j.consumer IN ('memory','matter','summary')`;
+    const total = this.db.prepare(`SELECT count(*) AS n FROM automation_job j WHERE ${where}`).get<{ n: number }>()?.n ?? 0;
+    const query = this.db.prepare(`SELECT j.job_id AS jobId, j.consumer, j.state, j.created_at AS createdAt,
+      j.updated_at AS updatedAt, j.attempt, j.retry_count AS retryCount, j.project_id AS projectId, j.sid,
+      a.delivery_stage AS stage, json_extract(j.receipt_json, '$.model.providerID') AS providerID,
+      json_extract(j.receipt_json, '$.model.modelID') AS modelID
+      FROM automation_job j LEFT JOIN automation_attempt a ON a.job_id = j.job_id AND a.attempt = j.attempt
+      WHERE ${where} ORDER BY j.updated_at DESC, j.job_id LIMIT ? OFFSET ?`);
+    if (!allowed) return { items: query.all<MemoryRun>(limit, offset), total };
+    const items: MemoryRun[] = [];
+    let count = 0;
+    for (let at = 0; at < total; at += 256) {
+      for (const row of query.all<MemoryRun>(256, at)) {
+        if (!allowed(row.projectId)) continue;
+        if (count++ >= offset && items.length < limit) items.push(row);
+      }
+    }
+    return { items, total: count };
   }
 
   listJobs(filter?: { state?: JobState; sid?: string; consumer?: ConsumerKind }): JobRecord[] {

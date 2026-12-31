@@ -285,6 +285,20 @@ function selectRankedCatalogRoutes(deps: MobileSwarmRuntimeDeps) {
   );
 }
 
+export async function lookupMobileSession(deps: MobileSwarmRuntimeDeps, sid: string | string[], current: () => boolean) {
+  const transport = deps.transport;
+  if (!transport || !isMobileSwarmConnected(deps.status) || !current()) return;
+  if (!selectRankedCatalogRoutes(deps).length) await ensureMobileSwarmServiceWatch(deps, 'catalog', true);
+  for (const route of selectRankedCatalogRoutes(deps)) {
+    if (!current()) return;
+    try {
+      const response = await transport.request(route, { service: 'catalog', method: 'POST', path: '/lookup', body: Array.isArray(sid) ? { sids: sid } : { sid } });
+      if (response.status === 401 || response.status === 403) return;
+      if (response.status === 200 && current()) return response.body;
+    } catch { /* A read-only lookup can retry another eligible catalog replica. */ }
+  }
+}
+
 /** A user-picked computer may fail over between paths, never to a different device. */
 export async function connectMobileCatalogDevice(deps: MobileSwarmRuntimeDeps, deviceId: string, current: () => boolean) {
   const transport = deps.transport;

@@ -23,6 +23,7 @@ import { SettingsPreferences } from './settings-preferences';
 import { SettingsGeneral } from './settings-general';
 import { SettingsOpenCode } from './settings-opencode';
 import { SettingsSwarm } from './settings-swarm';
+import { SettingsMemory } from './settings-memory';
 import { SettingsAbout } from './settings-about';
 import { groupSettingsSearchResults, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -40,6 +41,8 @@ export type SettingsCallbacks = SettingsCollectionCallbacks & {
   registerHeader?: SettingsHeaderRegistration; onProjects?: () => void; onAssistants?: () => void;
   onManageQuotaCredentials?: (provider: QuotaCredentialProvider, providerName: string, directory?: string) => void;
   onAppearanceChange?: (value: 'system' | 'light' | 'dark') => void;
+  swarmCatalog?: import('./desktop-swarm-controller').DesktopSwarmCatalogController;
+  onOpenSession?: (target: import('./model').ChatTarget) => void;
 };
 
 const settingsGroups = (['general', 'ai', 'engine'] as const).map(group => ({
@@ -176,10 +179,11 @@ export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { direct
   const collectionNav = signal<SettingsCollectionNavigation>({ blocked: false, back: () => undefined }), header = createSettingsHeader();
   const onCollectionNav = (next: SettingsCollectionNavigation) => { collectionNav.set(next); props.onCollectionNavigation?.(next); };
   const collectionPages: readonly SettingsPageID[] = ['providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed'];
-  const dedicatedPages: readonly SettingsPageID[] = ['swarm', 'general', 'opencode', 'appearance', 'chat', 'git', 'usage-insights', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects', ...collectionPages];
+  const dedicatedPages: readonly SettingsPageID[] = ['swarm', 'memory', 'general', 'opencode', 'appearance', 'chat', 'git', 'usage-insights', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects', ...collectionPages];
   return <NavPage title={pageTitle(props.page)} headerBackTitle="" overlayContent class="flex-1" style={header.canvasStyle?.()} fadeColor={header.fadeColor?.()} headerRight={header.render()}
     popOnBack={!collectionNav().blocked} popOnSwipe={!collectionNav().blocked} onBackPress={() => { if (collectionNav().blocked) collectionNav().back(); }}>
     <If when={props.page === 'swarm'}><SettingsSwarm {...props} registerHeader={header.register} /></If>
+    <If when={props.page === 'memory'}><SettingsMemory {...props} registerHeader={header.register} active={props.active} /></If>
     <If when={props.page === 'general'}><SettingsGeneral {...props} registerHeader={header.register} /></If>
     <If when={props.page === 'opencode'}><SettingsOpenCode {...props} registerHeader={header.register} /></If>
     <If when={props.page === 'appearance' || props.page === 'chat'}><SettingsPreferences {...props} registerHeader={header.register} onCollectionNavigation={onCollectionNav} /></If>

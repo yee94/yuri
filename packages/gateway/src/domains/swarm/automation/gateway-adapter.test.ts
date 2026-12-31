@@ -11,6 +11,8 @@ import type { SessionUpstreamService } from '../../sessions/shared.ts';
 import { openDevicePolicies } from '../permissions.ts';
 import type { Caller, Handler, Identity, Mutation, Network, Offer, Replica } from './contracts.ts';
 import { createGatewayAutomation } from './index.ts';
+import { memoryKey, memoryScope } from './memory-policy.ts';
+import { createSmallModelService } from '../../ops/small-model.ts';
 
 class MeshHarness {
   private readonly offers = new Map<string, { offer: Offer; handler: Handler }>();
@@ -206,11 +208,16 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
       catalog: async () => ({
         connected: ['openai'],
         providers: [{ id: 'openai', name: 'OpenAI' }],
-        models: [{ providerID: 'openai', modelID: 'gpt-4.1-mini', name: 'GPT-4.1 Mini' }],
+        models: [{ providerID: 'openai', modelID: 'gpt-4.1-mini', name: 'GPT-4.1 Mini' },
+          { providerID: 'openai', modelID: 'chosen', name: 'Selected model' },
+          { providerID: 'offline', modelID: 'unavailable', name: 'Disconnected' }],
       }),
       complete: async (body) => {
         llmCalls += 1;
-        const purpose = typeof body.purpose === 'string' ? body.purpose : 'summary';
+        expect(body.model).toBe('openai/chosen');
+        const system = (body.messages as { role: string; content: string }[])[0]!;
+        expect(system.role).toBe('system');
+        const purpose = system.content.includes('"memories"') ? 'memory' : system.content;
         const jsonPayload =
           purpose.includes('summary')
             ? {
@@ -245,8 +252,8 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
         return {
           id: `llm-req-${llmCalls}`,
           providerID: 'openai',
-          modelID: 'gpt-4.1-mini',
-          text: JSON.stringify(jsonPayload),
+          modelID: 'chosen',
+          choices: [{ message: { content: JSON.stringify(jsonPayload) } }],
           usage: {
             inputTokens: 120,
             outputTokens: 45,
@@ -281,6 +288,7 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
           const mesh = new MeshHarness();
           const self = makeIdentity('inst-gw-a', 'dev-a');
           const replica = mesh.createReplica('inst-gw-a');
+          yield* Effect.promise(() => replica.write(memoryScope, [{ key: memoryKey, value: 'on:0' }]));
           const caller: Caller = { principal: self, signal: new AbortController().signal };
 
           const automation = createGatewayAutomation(
@@ -289,6 +297,10 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
               eventBus,
               upstream,
               llm,
+              smallModel: createSmallModelService({
+                settings: { read: async () => ({ summaryModelMode: 'custom' }), persist: async () => ({}) },
+                llm: llmDelegate,
+              }),
               defaultInstanceId: () => 'opencode:builtin',
               usage: {
                 beginCall: async (input) => {
@@ -335,6 +347,16 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
             },
           );
           yield* Effect.promise(() => automation.ready);
+          const knowledge = (path: string, body?: unknown) => automation.handle(new Request(`http://local/api/yuri/swarm/automation/knowledge/${path}`,
+            body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }), caller);
+          const chosen = { providerID: 'openai', modelID: 'chosen' };
+          yield* Effect.promise(async () => {
+            const catalog = await (await knowledge('model')).json();
+            expect(catalog).toMatchObject({ selected: null, models: [{ modelID: 'gpt-4.1-mini' }, { ...chosen, label: 'Selected model' }] });
+            expect((await knowledge('model', { selected: { providerID: 'offline', modelID: 'unavailable' } })).status).toBe(400);
+            expect((await knowledge('model', { selected: chosen })).status).toBe(200);
+            expect(await (await knowledge('model')).json()).toMatchObject({ selected: chosen });
+          });
 
           // 1. Unsettled turn event MUST NOT enqueue jobs or call LLM
           yield* eventBus.publish({
@@ -381,6 +403,14 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
 
           // Usage ledger recorded all 3 calls (begin + settle with nested tokens) and real turn provider/model
           expect(usageBegins).toHaveLength(3);
+          expect(usageBegins.every(call => call.model === 'chosen')).toBe(true);
+          yield* Effect.promise(async () => {
+            expect((await knowledge('model', { selected: null })).status).toBe(200);
+            const runs = await (await knowledge('runs?limit=2')).json();
+            expect(runs).toMatchObject({ total: 3, items: [{ ...chosen, state: 'committed', stage: 'accepted' }, { ...chosen }] });
+            expect(await (await knowledge('runs?offset=2')).json()).toMatchObject({ total: 3, items: [{ ...chosen }] });
+            expect(JSON.stringify(runs)).not.toMatch(/inputRef|grant|Stripe|resultDigest|excerpt|proposedChanges/);
+          });
           expect(usageSettles).toHaveLength(3);
           expect(usageTurns.length).toBeGreaterThanOrEqual(1);
           expect(usageTurns[0]!.provider).toBe('anthropic');
@@ -461,6 +491,7 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
     const nowRef = { value: 1_700_000_000_000 };
     const clock = () => nowRef.value;
 
+    await mesh.createReplica('src').write(memoryScope, [{ key: memoryKey, value: 'on:0' }]);
     const source = createGatewayAutomation(
       { network: srcPolicies.network, replica: mesh.createReplica('src'), dataDir: srcDir },
       {

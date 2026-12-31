@@ -22,6 +22,13 @@ const SUMMARY_PROMPT_KEYS: Record<string, string> = {
   commit: 'summaryCommitPrompt',
   'session-title': 'summarySessionTitlePrompt',
 };
+const extractionPurposes = new Set(['automation:memory', 'automation:matter', 'automation:summary']);
+
+/** In-process metering only. Never serialize provider responses into the public result. */
+interface GenerationObserver {
+  begin(model: LlmModelRef): Promise<void>;
+  receipt(meta: { id?: unknown; usage?: unknown }): void;
+}
 
 export type SmallModelSource =
   | 'request' | 'settings' | 'family-scan' | 'keyword-scan' | 'session-model'
@@ -307,6 +314,7 @@ export function createSmallModelService(deps: SmallModelDeps) {
     maxTokens: number | undefined,
     signal?: AbortSignal,
     purpose?: string,
+    observer?: GenerationObserver,
   ) {
     const baseURL = parseBaseURL(target.baseURL);
     const swarmProviderId = await resolveSwarmProviderId(target, baseURL);
@@ -325,7 +333,9 @@ export function createSmallModelService(deps: SmallModelDeps) {
     if (!response.ok) {
       throw failure(response.status, `Custom summary API request failed with ${response.status}: ${responseDetail(bodyText, response.statusText)}`);
     }
-    const choice = parseJson(bodyText)?.choices?.[0];
+    const payload = parseJson(bodyText);
+    observer?.receipt({ id: payload?.id, usage: payload?.usage });
+    const choice = payload?.choices?.[0];
     const content = choice?.message?.content;
     const answer = typeof content === 'string'
       ? content
@@ -383,10 +393,12 @@ export function createSmallModelService(deps: SmallModelDeps) {
     system: string,
     maxOutputTokens: number | undefined,
     signal: AbortSignal,
+    observer?: GenerationObserver,
   ): Promise<SmallModelResult> {
     const clamped = clampPromptToModelLimit(prompt);
     const model = `${resolved.providerID}/${resolved.modelID}`;
     const inference = llm();
+    await observer?.begin(resolved);
     const completion = await inference.complete(
       { model, messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: clamped.prompt }] },
       signal,
@@ -395,10 +407,11 @@ export function createSmallModelService(deps: SmallModelDeps) {
       const status = typeof error?.status === 'number' ? error.status : 502;
       throw fail(status, typeof error?.code === 'string' ? error.code : 'upstream_error', summaryErrorMessage(error));
     });
+    observer?.receipt({ id: completion.id ?? completion.requestId, usage: completion.usage });
     return { text: messageContent(completion), ...resolved, model, ...(clamped.truncated ? { inputTruncated: true } : {}) };
   }
 
-  async function generate(input: SmallModelGenerateInput, signal: AbortSignal = new AbortController().signal): Promise<SmallModelResult> {
+  async function generate(input: SmallModelGenerateInput, signal: AbortSignal = new AbortController().signal, observer?: GenerationObserver): Promise<SmallModelResult> {
     const prompt = text(input.prompt);
     if (!prompt) throw fail(400, 'validation_error', 'prompt is required');
     const requested = Number(input.maxOutputTokens);
@@ -408,12 +421,13 @@ export function createSmallModelService(deps: SmallModelDeps) {
     const saved = await settings.read();
 
     const promptKey = SUMMARY_PROMPT_KEYS[purpose];
-    if (promptKey) {
-      const system = text(saved[promptKey]) || text(input.system);
+    if (promptKey || (extractionPurposes.has(purpose) && input.model == null)) {
+      const system = (promptKey && text(saved[promptKey])) || text(input.system);
       let resolved: ResolvedSmallModel | null = null;
       try {
         if (saved.summaryModelMode === 'custom') {
           const target = await completeCustomTarget(saved);
+          await observer?.begin({ providerID: 'custom', modelID: target.modelID });
           const clamped = clampPromptToModelLimit(prompt);
           const answer = await completeCustom(
             target,
@@ -421,6 +435,7 @@ export function createSmallModelService(deps: SmallModelDeps) {
             maxOutputTokens,
             signal,
             purpose,
+            observer,
           );
           return {
             text: answer, providerID: 'custom', modelID: target.modelID, model: `custom/${target.modelID}`, source: 'summary-custom',
@@ -428,7 +443,7 @@ export function createSmallModelService(deps: SmallModelDeps) {
           };
         }
         resolved = await summaryModel(saved, directory, signal);
-        return await throughGateway(resolved, prompt, system, maxOutputTokens, signal);
+        return await throughGateway(resolved, prompt, system, maxOutputTokens, signal, observer);
       } catch (error) {
         const isCustom = saved.summaryModelMode === 'custom';
         console.error('[small-model] summary generation failed:', {
@@ -445,6 +460,7 @@ export function createSmallModelService(deps: SmallModelDeps) {
 
     const preferredProviderID = text(input.preferredProviderID) || undefined;
     const explicit = modelRef(input.model);
+    if (extractionPurposes.has(purpose) && !explicit) throw fail(400, 'validation_error', 'Invalid extraction model');
     const resolved: ResolvedSmallModel | null = explicit
       ? { ...explicit, source: 'request' }
       : await genericModel(saved, { preferredProviderID, preferredModelID: text(input.preferredModelID) || undefined }, signal);
@@ -457,13 +473,13 @@ export function createSmallModelService(deps: SmallModelDeps) {
       && resolved.providerID !== preferredProviderID) {
       throw fail(404, 'no_provider', 'No small model available within the session provider');
     }
-    return throughGateway(resolved, prompt, text(input.system), maxOutputTokens, signal);
+    return throughGateway(resolved, prompt, text(input.system), maxOutputTokens, signal, observer);
   }
 
   /** Reports which model would be used, without calling it. */
   async function describe(input: SmallModelDescribeInput = {}, signal: AbortSignal = new AbortController().signal) {
     const saved = await settings.read();
-    if (!SUMMARY_PROMPT_KEYS[input.purpose ?? '']) return genericModel(saved, input, signal);
+    if (!SUMMARY_PROMPT_KEYS[input.purpose ?? ''] && !extractionPurposes.has(input.purpose ?? '')) return genericModel(saved, input, signal);
     if (saved.summaryModelMode === 'custom') {
       const { baseURL, apiToken, modelID } = savedCustom(saved);
       return baseURL && apiToken && modelID ? { providerID: 'custom', modelID, source: 'summary-custom' as const } : null;

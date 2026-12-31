@@ -9,6 +9,7 @@ export type SettingsPageID =
   | 'plugins'
   | 'providers'
   | 'summary-ai'
+  | 'memory'
   | 'behavior'
   | 'agents'
   | 'opencode'
@@ -48,6 +49,7 @@ const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID,
   ['plugins', 'settings.page.plugins.title', 'general', 'code-box'],
   ['providers', 'settings.page.providers.title', 'ai', 'cloud'],
   ['summary-ai', 'settings.nsh.page.defaultsSummary.title', 'ai', 'ai-generate-2'],
+  ['memory', 'insights.memory.title', 'ai', 'sparkling'],
   ['behavior', 'settings.behavior.page.title', 'ai', 'brain'],
   ['agents', 'settings.page.agents.title', 'ai', 'node-tree'],
   ['assistants', 'settings.page.assistants.title', 'ai', 'robot-2'],

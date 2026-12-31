@@ -223,7 +223,7 @@ const LazyDesktopUsageView = createLazyComponent<{ catalog: DesktopSwarmCatalogC
 const LazyDesktopSchedulesView = createLazyComponent(() =>
   import('./desktop-schedules').then(m => m.DesktopSchedulesView),
 );
-const LazyDesktopSettingsWindow = createLazyComponent(() =>
+const LazyDesktopSettingsWindow = createLazyComponent<{ catalog?: DesktopSwarmCatalogController }>(() =>
   import('./desktop-settings-window').then(m => m.DesktopSettingsWindow),
 );
 const LazyDesktopCommandPalette = createLazyComponent<{ onOpenDraftMiniChat?: () => void }>(() =>
@@ -2559,7 +2559,7 @@ function YuriDesktopShell(props: {
 
           {/* Desktop Modals & Overlays (lazy-loaded on first open; kept mounted afterwards for exit motion) */}
           <If when={shell.settingsMounted()}>
-            <LazyDesktopSettingsWindow />
+            <LazyDesktopSettingsWindow catalog={swarmCatalog} />
           </If>
           <If when={shell.paletteMounted()}>
             <LazyDesktopCommandPalette onOpenDraftMiniChat={openDraftMiniChatWindow} />

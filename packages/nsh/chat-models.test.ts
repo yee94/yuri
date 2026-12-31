@@ -256,7 +256,8 @@ test('unavailable catalog renders centered SVG banner and retry action without s
       if (name !== 'runtime.request') throw new Error('Unexpected bridge call');
       const pathname = input.path.split('?')[0];
       if (pathname === '/api/config/catalog/providers') {
-        if (++providerCalls === 1) return { status: 400, body: { error: 'Directory not found' } };
+        // Exhaust both cold catalog reads before the user retries.
+        if (++providerCalls <= 2) return { status: 400, body: { error: 'Directory not found' } };
         return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: { current: { id: 'current', name: 'Recovered model' } } }] } };
       }
       if (pathname === '/api/config/settings') return { status: 200, body: { favoriteModels: [], recentModels: [] } };

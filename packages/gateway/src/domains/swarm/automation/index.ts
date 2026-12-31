@@ -48,7 +48,7 @@ export function createAutomation(
     onReplicaUpdated: (scope, keys) => {
       knowledgeModule.onReplicaUpdated(scope, keys);
     },
-    createHttpHandler: (feature) => createAutomationHttpHandler(context, feature),
+    createHttpHandler: (feature) => createAutomationHttpHandler(context, feature, options?.memoryModels),
   });
 }
 

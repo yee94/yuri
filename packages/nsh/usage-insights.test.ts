@@ -873,6 +873,15 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(interpolateUsageHeaderScrollY(120, 0, -50, 400)).toBe(120);
     expect(interpolateUsageHeaderScrollY(120, 0, 500, 400)).toBe(0);
     expect(interpolateUsageHeaderScrollY(-20, 80, 200, 400)).toBe(40);
+
+    const three = ['overview', 'limits', 'memory'] as const;
+    expect(resolveUsageSegmentFromOffset(0, 390, three)).toBe('overview');
+    expect(resolveUsageSegmentFromOffset(390, 390, three)).toBe('limits');
+    expect(resolveUsageSegmentFromOffset(585, 390, three)).toBe('memory');
+    expect(resolveUsageSegmentFromOffset(780, 390, three)).toBe('memory');
+    expect(usageSegmentOffsetX('memory', 390, three)).toBe(780);
+    expect(interpolateUsageHeaderScrollY(120, 40, 600, 400, 200)).toBe(120);
+    expect(interpolateUsageHeaderScrollY(120, 40, 800, 400, 200)).toBe(200);
   });
 
   it('fits one, two or three account cards according to available pane width', () => {

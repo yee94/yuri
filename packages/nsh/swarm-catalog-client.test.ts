@@ -5,6 +5,7 @@ import {
   buildSwarmDraftHostKey,
   buildSwarmProjectDraftTarget,
   buildSwarmSessionChatTarget,
+  linkedSessionTarget,
   createSwarmSession,
   encodeSwarmScopeGeneration,
   fetchSwarmCatalogSnapshot,
@@ -209,6 +210,13 @@ describe('swarm-catalog-client', () => {
     expect(snap.sessions).toHaveLength(2);
     expect(snap.sessions[0]?.sourceDeviceName).toBe('Mac Studio');
     expect(snap.sessions[1]?.sourceDeviceName).toBeUndefined();
+    const session = { ...snap.sessions[0]!, archivedAt: 50, parentSid: 'parent' };
+    const data = { session, project: snap.projects[0], local: { id: 'wrong', directory: '/wrong' } };
+    const linked = linkedSessionTarget({ data }, session.sid, status);
+    expect(linked).toMatchObject({ kind: 'session', id: session.sid, remote: { hostId: session.writer.deviceId, instanceId: session.writer.gatewayId } });
+    expect(linkedSessionTarget({ data }, 'another', status)).toBeUndefined();
+    const local = { ...data, session: { ...session, writer: { ...session.writer, deviceId: 'dev-local', gatewayId: 'gw-local' } }, local: { id: 'native', directory: '/repo' } };
+    expect(linkedSessionTarget({ data: local }, session.sid, status)).toMatchObject({ id: 'native', directory: '/repo' });
     expect(calls.some(c => c.path === '/api/yuri/swarm/catalog/page' && (c.body as { afterAnchor?: string }).afterAnchor === 'a-1')).toBe(true);
   });
 

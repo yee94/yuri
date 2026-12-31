@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAutomation } from './index.ts';
+import { memoryKey, memoryScope } from './memory-policy.ts';
 import type {
   AutomationEventBus,
   AutomationEventInput,
@@ -24,6 +25,12 @@ class TestMesh {
   private readonly replicaVectors = new Map<string, Record<string, number>>();
   private readonly replicaListeners = new Set<(scope: string, keys: readonly string[]) => void>();
   public readonly requestLog: Array<{ service: string; targetInstanceId: string; pathname: string }> = [];
+
+  static withMemoryEnabled() {
+    const mesh = new TestMesh();
+    mesh.replicaData.set(memoryScope, new Map([[memoryKey, ['on:0']]]));
+    return mesh;
+  }
 
   createNetwork(self: Identity): Network {
     return {
@@ -169,6 +176,42 @@ afterEach(() => {
   }
 });
 
+it('builds the graph from permitted active memories and distinguishes evidence from topic overlap', async () => {
+  const mesh = new TestMesh(), principal = makeIdentity('graph');
+  const caller = { principal, signal: new AbortController().signal };
+  const host = createAutomation({ network: mesh.createNetwork(principal), replica: mesh.createReplica('graph'), dataDir: makeTempDir() }, {
+    authPolicy: { canAccessProject: (_, project, op) => project !== 'hidden' || op === 'mutate' },
+  });
+  await host.ready;
+  try {
+    for (const [id, scope, sid, body] of [
+      ['a', 'project', 's1', 'Yuri 液态玻璃'], ['b', 'account', 's1', '小程序部署'],
+      ['c', 'project', 's2', '液态玻璃，液态玻璃'], ['d', 'hidden', 's1', 'ConfidentialTopic'],
+      ['e', 'project', 's1', 'RemovedTopic'],
+    ] as const) {
+      await host.knowledge.mutate(caller, { entityType: 'memory', id, expectedRevision: 0, operationId: id, origin: 'human',
+        patch: { scope, body, sources: [{ sid, messageId: id, inputRevision: 'r' }] } });
+    }
+    await host.knowledge.forget(caller, { id: 'e', operationId: 'forget-e' });
+    const graph = async (query = '') => {
+      const response = await host.handle(new Request(`http://localhost/api/yuri/swarm/automation/knowledge/graph?${query}`), caller);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const result = await graph();
+    expect(result.total).toBe(3);
+    expect(result.edges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: 'a', to: 'b', kind: 'session' }),
+      expect.objectContaining({ from: 'a', to: 'c', kind: 'keyword', terms: expect.arrayContaining(['液态玻璃']) }),
+    ]));
+    expect(result.terms).toContainEqual({ text: '液态玻璃', count: 2, ids: ['a', 'c'] });
+    expect(JSON.stringify(result)).not.toMatch(/ConfidentialTopic|RemovedTopic|hidden/);
+    expect(await graph('projectId=project&q=Yuri')).toMatchObject({ total: 1, edges: [] });
+    expect(await graph('limit=1')).toMatchObject({ total: 3, edges: [] });
+    expect(await graph('status=forgotten')).toMatchObject({ items: [], terms: [], edges: [] });
+  } finally { await host.close(); }
+});
+
 describe('Y7 Slice 1: recoverable event consumption, dedup, range merge, and filtering', () => {
   it('shares one memory switch, leaves other consumers alone and never replays disabled turns', async () => {
     const mesh = new TestMesh();
@@ -177,6 +220,7 @@ describe('Y7 Slice 1: recoverable event consumption, dedup, range merge, and fil
     const turns: SettledTurnSnapshot[] = [];
     const make = (id: string) => createAutomation({ network: mesh.createNetwork(makeIdentity(id)), replica: mesh.createReplica(id), dataDir: makeTempDir() }, {
       autoRecover: false, autoDispatch: false,
+      memoryModels: async () => [{ providerID: 'provider', modelID: 'group/small', label: 'Small' }],
       sourceData: {
         getSettledTurnState: async (_, turnId) => turns.find(t => t.turnId === turnId) ?? null,
         listSettledTurns: async () => turns,
@@ -188,21 +232,47 @@ describe('Y7 Slice 1: recoverable event consumption, dedup, range merge, and fil
     const url = 'http://localhost/api/yuri/swarm/automation/knowledge/policy';
     const toggle = (enabled: boolean) => a.handle(new Request(url, { method: 'POST', body: JSON.stringify({ enabled }) }), caller);
     try {
+      const policy = async () => (await b.handle(new Request(url), caller)).json();
+      expect(await policy()).toEqual({ enabled: false, configured: false });
+      turns.push({ sid: 'initial', projectId: 'p', persisted: true, turnId: 'initial', turnOrder: 1, observedAt: 1, inputRevision: 'r0', messageIds: [] });
+      await b.reconcileAndRecover();
+      expect((await b.listJobs({ sid: 'initial' })).map(j => j.consumer).sort()).toEqual(['notification', 'suggestion']);
+      const modelUrl = url.replace('/policy', '/model');
+      const selected = { providerID: 'provider', modelID: 'group/small' };
+      const pick = (model: unknown) => a.handle(new Request(modelUrl, { method: 'POST', body: JSON.stringify({ selected: model }) }), caller);
+      expect((await pick({ ...selected, other: 'not persisted' })).status).toBe(200);
+      expect((await (await b.handle(new Request(modelUrl), caller)).json()).selected).toEqual(selected);
+      expect(await policy()).toEqual({ enabled: false, configured: false });
       expect((await toggle(false)).status).toBe(200);
-      expect(await (await b.handle(new Request(url), caller)).json()).toMatchObject({ enabled: false });
+      expect(await policy()).toEqual({ enabled: false, configured: true });
       const jobs = await b.backfill({ sid: 's', projectId: 'p', consumers: ['matter','summary','memory','suggestion','notification'], turnRange: { from: 't', to: 't', fromOrder: 1, toOrder: 1 }, inputRevision: 'r', purpose: 'test' });
       expect(jobs.map(j => j.consumer)).toEqual(['suggestion','notification']);
       turns.push({ sid: 'paused', projectId: 'p', persisted: true, turnId: 'before', turnOrder: 1, observedAt: 1, inputRevision: 'r1', messageIds: [] });
       await toggle(true);
-      expect(await (await b.handle(new Request(url), caller)).json()).toMatchObject({ enabled: true });
+      expect(await policy()).toEqual({ enabled: true, configured: true });
+      const replica = mesh.createReplica('memory-2');
+      const enabledVersion = replica.vector(memoryScope);
+      await toggle(true);
+      expect(replica.vector(memoryScope)).toEqual(enabledVersion);
       turns.push({ ...turns[0]!, sid: 'resumed', turnId: 'after', observedAt: Date.now()+1 });
       await b.reconcileAndRecover();
       expect((await b.listJobs({ sid: 'paused' })).map(j => j.consumer).sort()).toEqual(['notification','suggestion']);
       expect((await b.listJobs({ sid: 'resumed' })).map(j => j.consumer).sort()).toEqual(['matter','memory','notification','suggestion','summary']);
+      const runs = await (await b.handle(new Request(url.replace('/policy', '/runs')), caller)).json();
+      expect(runs.total).toBe(3);
+      expect(runs.items.map((run: { consumer: string }) => run.consumer).sort()).toEqual(['matter', 'memory', 'summary']);
+      expect((await (await b.handle(new Request(modelUrl), caller)).json()).selected).toEqual(selected);
+      expect((await pick(null)).status).toBe(200);
+      expect((await (await b.handle(new Request(modelUrl), caller)).json()).selected).toBeNull();
+      await toggle(false);
+      expect(await policy()).toEqual({ enabled: false, configured: true });
+      await b.dispatchPending();
+      const stopped = await (await b.handle(new Request(url.replace('/policy', '/runs')), caller)).json();
+      expect(stopped.items.map((run: { state: string }) => run.state)).toEqual(['cancelled', 'cancelled', 'cancelled']);
     } finally { await a.close(); await b.close(); }
   });
   it('verifies persisted turn state before enqueuing jobs and advances per-consumer cursors independently', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const bus = new TestEventBus();
     const dataDir = makeTempDir();
     const self = makeIdentity('inst-a', 'dev-a');
@@ -376,7 +446,7 @@ describe('Y7 Slice 1: recoverable event consumption, dedup, range merge, and fil
 
 describe('Y7 Slice 2: distributed job protocol, mobile offer guard, S12 fault recovery & scheduled dedup', () => {
   it('runs full source->worker protocol (offer/assign/input/renew/submit/receipt), blocks mobile worker offer, and enforces idempotent vs conflicting resubmits', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const nowRef = { value: 1_700_000_000_000 };
     const clock = () => nowRef.value;
 
@@ -529,7 +599,7 @@ describe('Y7 Slice 2: distributed job protocol, mobile offer guard, S12 fault re
   });
 
   it('handles S12 faults: rejects late stale attempt after reassign, enters needs_review on unknown external call, prevents skipping failed ranges, and never recomputes committed job after restart', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const nowRef = { value: 1_700_000_000_000 };
     const clock = () => nowRef.value;
 
@@ -807,7 +877,7 @@ describe('Y7 Slice 2: distributed job protocol, mobile offer guard, S12 fault re
 
 describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/restore & session invalidation', () => {
   it('enforces permission isolation on list/read/search without leaking titles, snippets, or counts, and keeps private facts out of shared memory', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const idHost = makeIdentity('inst-k-host', 'dev-host', 'acc-1');
     const idRestricted = makeIdentity('inst-k-guest', 'dev-guest', 'acc-1');
     const callerHost: Caller = { principal: idHost, signal: new AbortController().signal };
@@ -894,7 +964,12 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
     expect(hostList.items.some((i) => i.id === 'mem-private-only')).toBe(false);
     const page = () => new Request('http://local/api/yuri/swarm/automation/knowledge/timeline?type=all&sid=catalog-sec&projectId=catalog-project');
     expect(await (await host.handle(page(), callerHost)).json()).toMatchObject({ total: 2 });
+    const agentPage = new Request(`${page().url}&agentKey=opencode%2Farchitect`);
+    expect(await (await host.handle(agentPage, callerHost)).json()).toMatchObject({ total: 1, items: [{ entityType: 'memory' }] });
     expect(await (await host.handle(page(), callerRestricted)).json()).toMatchObject({ total: 0, projects: [], agents: [] });
+    const consolePage = () => new Request('http://localhost/api/yuri/swarm/automation/knowledge/runs');
+    expect(await (await host.handle(consolePage(), callerRestricted)).json()).toEqual({ items: [], total: 0 });
+    expect(await (await host.handle(consolePage(), callerHost)).json()).toMatchObject({ items: [{ catalogSid: 'catalog-sec' }], total: 1 });
     const getOne = (offset: number) => host.handle(new Request(`${page().url}&limit=1&offset=${offset}`), callerHost).then(r => r.json());
     const first = await getOne(0), second = await getOne(1);
     expect(first.items).toHaveLength(1);
@@ -931,7 +1006,7 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
   });
 
   it('satisfies S13: enforces locked matter fields, merges concurrent non-conflicting fields, branches conflicting body edits, prioritizes forgetting with anti-resurrection barrier, and requires explicit revision-matched restore', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const idA = makeIdentity('inst-s13-a', 'dev-a', 'acc-1');
     const idB = makeIdentity('inst-s13-b', 'dev-b', 'acc-1');
     const callerA: Caller = { principal: idA, signal: new AbortController().signal };
@@ -1181,7 +1256,7 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
 
 describe('Y7+Y8 Slice 4: HTTP API surface, worker offline staging & real CanonicalEventBus integration', () => {
   it('serves all local UI HTTP endpoints under /api/yuri/swarm/automation/* with auth checks and exposes no legacy Runmark import routes or tables', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const idHost = makeIdentity('inst-http', 'dev-http', 'acc-1');
     const idForeign = makeIdentity('inst-foreign', 'dev-x', 'acc-other');
     const caller: Caller = { principal: idHost, signal: new AbortController().signal };
@@ -1340,7 +1415,7 @@ describe('Y7+Y8 Slice 4: HTTP API surface, worker offline staging & real Canonic
   });
 
   it('stages computed result on worker when source disconnects mid-flight and commits cleanly once source reconnects', async () => {
-    const mesh = new TestMesh();
+    const mesh = TestMesh.withMemoryEnabled();
     const nowRef = { value: 1_700_000_000_000 };
     const clock = () => nowRef.value;
 
@@ -1452,7 +1527,7 @@ describe('Y7+Y8 Slice 4: HTTP API surface, worker offline staging & real Canonic
       Effect.scoped(
         Effect.gen(function* () {
           const realBus = yield* CanonicalEventBus;
-          const mesh = new TestMesh();
+          const mesh = TestMesh.withMemoryEnabled();
           const self = makeIdentity('inst-realbus', 'dev-realbus', 'acc-1');
           const caller: Caller = { principal: self, signal: new AbortController().signal };
 

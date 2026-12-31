@@ -102,7 +102,8 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       <SettingsGroup label={t('settings.page.summaryAI.title')}><SettingsTarget id="summary-ai.configuration" target={props.target} onReveal={props.onReveal}><SettingsRow label={t('settings.yuri.defaults.summary.providerModel')} layout={isDesktop() || settingsWideSurface() ? 'inline' : 'stacked'}><View class="flex-row flex-wrap items-center justify-end gap-2">
         {renderModelPicker(true)}
         <SettingsTarget id="summary-ai.test-connection" target={props.target} onReveal={props.onReveal}><SettingsActionButton compact disabled={busy()} label={t(state.busy() ? 'settings.yuri.defaults.summary.testingConnection' : 'settings.yuri.defaults.summary.testConnection')} onPress={testConnection} /></SettingsTarget>
-      </View></SettingsRow></SettingsTarget></SettingsGroup>
+      </View></SettingsRow></SettingsTarget>
+      </SettingsGroup>
       <SettingsGroup label={t('settings.yuri.defaults.summary.promptTitle')} actions={<SettingsConfirmButton testID="settings-summary-save-prompts" label={t('settings.yuri.defaults.summary.save')} disabled={busy() || !promptsDirty()} onPress={() => { void state.perform(async op => { const patch = { ...s.prompts() }; await op.transaction('/api/config/settings', 'PUT', patch); if (op.current()) { setS('savedPrompts', patch); state.notice.set(t('filesView.editor.saved')); } }); }} />}>
         <Each of={PROMPT_FIELDS}>{(f, i) => <SettingsTarget id={f().id} target={props.target} onReveal={props.onReveal}><SettingsRow separated={i() > 0} layout="stacked">
           <View class="flex-col w-full" style={{ gap: 10, paddingVertical: 4 }}>

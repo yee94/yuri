@@ -716,6 +716,31 @@ function isLocalSwarmWriter(session: SwarmCatalogSessionRow, status: SwarmStatus
   return session.writer.deviceId === self.deviceId && session.writer.gatewayId === self.instanceId;
 }
 
+/** Resolve one authorized catalog link independently of sidebar search, paging and archive filters. */
+export function linkedSessionTarget(raw: unknown, sid: string, status: SwarmStatus): Extract<ChatTarget, { kind: 'session' }> | undefined {
+  const data = record(record(raw).data);
+  const session = parseSessionRow(data.session);
+  if (!status.connected || !status.self || !session || session.sid !== sid) return;
+  if (isLocalSwarmWriter(session, status)) {
+    const local = record(data.local), id = text(local.id), directory = text(local.directory);
+    return id && directory ? { kind: 'session', id, directory, title: session.title } : undefined;
+  }
+  const project = parseProjectRow(data.project);
+  if (project && project.projectId !== session.projectId) return;
+  const { writer, locationId, projectId } = session;
+  const directory = project?.locations.find(loc => loc.locationId === locationId)?.workspaceRef ?? `swarm://${projectId}`;
+  const remote: RemoteRuntimeTarget = {
+    hubId: SWARM_REMOTE_HUB_ID, hostId: writer.deviceId, instanceId: writer.gatewayId,
+    scopeGeneration: encodeSwarmScopeGeneration(writer.runtimeId, writer.epoch, locationId, swarmAccountScopeKey(status.self)),
+  };
+  const draft = remoteProjectDraft({
+    id: `swarm:${writer.deviceId}:${projectId}`, hostId: writer.deviceId, remoteProjectId: projectId,
+    path: directory, paths: [directory], label: project?.name ?? nameOf(directory),
+    remoteState: session.hasReplica || status.devices.some(d => d.deviceId === writer.deviceId && d.online) ? 'ok' : 'host-unavailable',
+  }, remote, session.sourceDeviceName || status.devices.find(d => d.deviceId === writer.deviceId)?.name || '');
+  return { kind: 'session', id: sid, directory, title: session.title, remote, remoteProject: { ...draft, hubProjectId: projectId } };
+}
+
 export function projectSwarmCatalogForDesktop(input: {
   status: SwarmStatus;
   verifiedDeviceNames: ReadonlyMap<string, string>;

@@ -11,6 +11,7 @@ type SearchPage =
   | 'plugins'
   | 'providers'
   | 'summary-ai'
+  | 'memory'
   | 'behavior'
   | 'agents'
   | 'assistants'
@@ -110,6 +111,9 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['summary-ai', 'summary-ai.test-connection', 'settings.yuri.defaults.summary.testConnection', 'test connection 连接 测试'],
     ['summary-ai', 'summary-ai.commit-prompt', 'settings.yuri.defaults.summary.commitPrompt', 'git commit prompt 提交 提示词'],
     ['summary-ai', 'summary-ai.title-prompt', 'settings.yuri.defaults.summary.sessionTitlePrompt', 'session title prompt 标题 提示词'],
+    ['memory', 'memory.enabled', 'settings.memory.field.autoCapture', 'memory automatic capture switch enable disable 记忆 自动记忆 开关 开启 关闭 事项', 'settings.memory.field.autoCaptureDescription'],
+    ['memory', 'memory.model', 'settings.yuri.defaults.memoryModel', 'memory extraction model 记忆提取模型 事项 跟随摘要模型'],
+    ['memory', 'memory.console', 'insights.memory.console.title', 'memory run console logs jobs runs 记忆 运行控制台 后台任务 日志'],
     ['behavior', 'behavior.system-prompt', 'settings.behavior.page.section.systemPrompt', 'AGENTS.md global instructions system prompt 全局 提示词 行为'],
     ['behavior', 'behavior.responseStylePreset', 'settings.behavior.page.section.responseStyle', 'response style tone concise 回复 风格 行为'],
     ['assistants', 'assistants.manage', 'settings.page.assistants.title', 'assistants bots 助理 助手 机器人'],

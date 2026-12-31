@@ -47,6 +47,24 @@ const fetchOf = (reply: (url: string, init: RequestInit) => Response) => {
 };
 
 describe('summary AI', () => {
+  it.each(['memory', 'matter', 'summary'])('uses summary routing with the %s extraction prompt', async consumer => {
+    const purpose = `automation:${consumer}`;
+    const { service, calls } = setup({ summaryProviderID: 'p', summaryModelID: 'm', summaryCommitPrompt: 'commit only' });
+    expect(await service.describe({ purpose })).toMatchObject({ providerID: 'p', modelID: 'm' });
+    await service.generate({ purpose, prompt: 'hi', system: 'extract' });
+    expect(calls[0]!.input).toMatchObject({ model: 'p/m', messages: [{ role: 'system', content: 'extract' }, { role: 'user', content: 'hi' }] });
+  });
+
+  it('honors a memory override without changing custom summary routing', async () => {
+    const { seen, fetchImpl } = fetchOf(() => Response.json({ choices: [{ message: { content: 'ok' } }] }));
+    const { service, calls } = setup(custom, { fetchImpl });
+    const input = { purpose: 'automation:memory', prompt: 'hi', system: 'extract' };
+    await service.generate({ ...input, model: 'p/family/model' });
+    expect(calls[0]!.input.model).toBe('p/family/model');
+    expect(await service.generate(input)).toMatchObject({ source: 'summary-custom', modelID: 'tiny' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.body?.messages[0].content).toBe('extract');
+  });
   it.each([
     ['commit', 'summaryCommitPrompt'],
     ['session-title', 'summarySessionTitlePrompt'],

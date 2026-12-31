@@ -133,6 +133,7 @@ export interface InputRef {
 export type ReceiptStatus = 'not_started' | 'running' | 'accepted' | 'rejected' | 'unknown';
 
 export interface JobReceipt {
+  readonly model?: MemoryModel;
   readonly jobId: string;
   readonly status: ReceiptStatus;
   readonly attempt: number;
@@ -233,6 +234,7 @@ export interface ProposedChanges {
 }
 
 export interface JobResultPayload {
+  readonly model?: MemoryModel;
   readonly jobId: string;
   readonly writerEpoch: number;
   readonly attempt: number;
@@ -430,7 +432,7 @@ export interface KnowledgeIndexItem {
 }
 
 export interface KnowledgeListFilter {
-  readonly timeline?: { query: string; status: string; start: number; end: number; offset: number; limit: number };
+  readonly timeline?: { query: string; status: string; start: number; end: number; offset: number; limit: number; graph?: boolean };
   readonly entityTypes?: ReadonlyArray<KnowledgeEntityType>;
   readonly scope?: string;
   readonly projectId?: string;
@@ -601,7 +603,13 @@ export interface NativeSourceDataPort {
   verifyProjectExists?(projectId: string): Promise<boolean>;
 }
 
+export type MemoryModel = { providerID: string; modelID: string };
+export type MemoryRun = Pick<JobRecord, 'jobId' | 'consumer' | 'state' | 'createdAt' | 'updatedAt' | 'attempt' | 'retryCount' | 'projectId' | 'sid'> & {
+  stage?: DeliveryStage; catalogSid?: string; providerID?: string; modelID?: string;
+};
+
 export interface ModelInvokeRequest {
+  readonly model?: MemoryModel;
   readonly jobId: string;
   readonly attempt: number;
   readonly consumer: ConsumerKind;
@@ -612,6 +620,7 @@ export interface ModelInvokeRequest {
 }
 
 export interface ModelInvokeResponse {
+  readonly model?: MemoryModel;
   readonly modelRequestId?: string;
   readonly proposedChanges: ProposedChanges;
   readonly resultDigest?: string;
@@ -664,6 +673,7 @@ export interface ExistingTaskDedupPort {
 }
 
 export interface AutomationOptions {
+  readonly memoryModels?: (signal: AbortSignal) => Promise<Array<MemoryModel & { label: string }>>;
   readonly resolveKnowledgeSource?: (nativeId: string) => CatalogSourceRef | undefined;
   readonly eventBus?: AutomationEventBus;
   readonly invokeModel?: ModelInvoker;
@@ -731,6 +741,7 @@ export interface KnowledgeServiceApi {
 }
 
 export interface AutomationFeature extends Feature {
+  memoryRuns(caller: Caller, limit: number, offset: number): Promise<{ items: MemoryRun[]; total: number }>;
   readonly ready: Promise<void>;
   readonly spaceId: string;
   readonly writerEpoch: number;

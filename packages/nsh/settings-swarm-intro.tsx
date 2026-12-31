@@ -88,7 +88,8 @@ export function SyncDialog(props: { title: string; testID: string; close?: () =>
 
 const tandemGuide = 'https://github.com/yee94/tandem/blob/main/directory-host/README.md';
 
-export function SelfHostHint(props: { active: boolean; onError: (message: string) => void }) {
+export function SyncLoginHelp(props: { desktop: boolean; unavailable: boolean; active: boolean; onError: (message: string) => void; trial?: () => void; busy: boolean }) {
+  const expanded = signal(props.unavailable);
   const p = () => settingsPalette();
   let mounted = true;
   cleanup(() => { mounted = false; });
@@ -97,12 +98,38 @@ export function SelfHostHint(props: { active: boolean; onError: (message: string
     const opened = await openUrl(tandemGuide).then(result => result.opened).catch(() => false);
     if (!opened && mounted && props.active) props.onError(t('settings.view.unavailable.description'));
   }
-  return <Button testID="swarm-sync-self-host" accessibilityLabel={t('settings.swarm.login.selfHost')}
-    class="self-start flex-row items-center gap-1 active:opacity-70" style={{ paddingHorizontal: 14, paddingTop: 9, paddingBottom: 3 }}
+  return <If when={props.desktop} else={() => <View style={{ paddingHorizontal: 14 }}>
+    <View class="flex-row flex-wrap items-center justify-between">
+      <If when={!!props.trial}>
+        <Button testID="swarm-sync-trial" disabled={props.busy} class="py-2 active:opacity-70 disabled:opacity-40" onPress={() => props.trial?.()}>
+          <Text style={{ ...settingsType('label'), fontWeight: '600', color: p().accent }}>{t(props.busy ? 'common.loading' : 'settings.swarm.login.trial')}</Text>
+        </Button>
+      </If>
+      <Button testID="swarm-sync-help" class="self-start flex-row items-center gap-1 py-2 active:opacity-70"
+        accessibilityState={{ expanded: expanded() }} onPress={() => expanded.set(!expanded())}>
+        <Text style={{ ...settingsType('helper'), color: p().accent }}>{t('settings.swarm.login.help')}</Text>
+        <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} color={p().accent} size={14} />
+      </Button>
+    </View>
+    <If when={expanded()}>
+      <View style={{ gap: 6 }}>
+        <Text style={{ ...settingsType('helper'), lineHeight: 19, color: p().label }}>{t('settings.swarm.login.format')}</Text>
+        <Text style={{ ...settingsType('helper'), lineHeight: 19, color: p().label }}>{t('settings.swarm.login.source')}</Text>
+        <Text style={{ ...settingsType('helper'), lineHeight: 19, color: p().secondaryLabel }}>{t('settings.swarm.login.first')}</Text>
+        <Button testID="swarm-sync-self-host" class="self-start flex-row items-center gap-1 py-2 active:opacity-70" onPress={() => { void openGuide(); }}>
+          <Icon name="github-fill" size={14} color={p().accent} />
+          <Text style={{ ...settingsType('helper'), color: p().accent }}>{t('settings.swarm.login.selfHost')}</Text>
+        </Button>
+      </View>
+    </If>
+  </View>}>
+  <Button testID="swarm-sync-self-host" accessibilityLabel={t('settings.swarm.login.selfHost')}
+    class="self-start flex-row items-center gap-1 active:opacity-70" style={{ maxWidth: '100%', paddingHorizontal: 14, paddingTop: 9, paddingBottom: 3 }}
     onPress={() => { void openGuide(); }}>
     <Text style={{ ...settingsType('helper'), lineHeight: 19, flexShrink: 1, color: p().secondaryLabel }}>{t('settings.swarm.login.recommendation')}</Text>
     <Icon name="arrow-right-up" size={13} color={p().secondaryLabel} />
-  </Button>;
+  </Button>
+  </If>;
 }
 
 export function SyncSecurity() {

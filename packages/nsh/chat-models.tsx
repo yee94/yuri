@@ -488,7 +488,9 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const readingSelection = signal(false), pending = signal(false), error = signal(''), variantTarget = signal<PickerModel | null>(null), desktopVariantMenu = signal<DesktopVariantMenuTarget | null>(null), memory = signal<Row>({}), activeProvider = signal<string | null>(null);
   const selection = draft?.selection ?? sessionSelection?.value ?? localSelection, selectionReady = controlled ? () => true : draft ? () => draft.status() === 'ready' : sessionSelection?.ready ?? localSelectionReady;
   const loading = () => controlled ? Boolean(controlled.loading?.()) || (!hasExternalProviders && catalog.busy()) : (catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection()));
-  const loadError = () => error() || controlled?.error?.() || catalog.error() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
+  // External providers own catalog errors. A missing preferences grant only disables favorites.
+  const catalogError = () => hasExternalProviders ? '' : catalog.error();
+  const loadError = () => error() || controlled?.error?.() || catalogError() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
   const hostID = app.connection?.()?.id ?? app.runtimeScope()?.hostID, variantMemory = openModelVariantMemory(target?.kind === 'session' && hostID ? { hostID: variantHostID(hostID, remote), directory, sessionID: target.id } : null);
   const selectedModel = (): ModelRef => { if (controlled) return controlled.selected(); const v = record(selection()), m = target?.kind === 'assistant' ? { providerID: v.providerID, id: v.modelID, variant: v.variant } : record(v.model); return { providerID: text(m.providerID), modelID: text(m.id), ...(text(m.variant) ? { variant: text(m.variant) } : {}) }; };
 
@@ -515,7 +517,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       memory.set(next);
     }) : Promise.resolve()]);
     if (!current() || serial !== attempt) { if (alive && serial === attempt) readingSelection.set(false); return; }
-    const failures = [...results.flatMap(r => r.status === 'rejected' ? [String(r.reason instanceof Error ? r.reason.message : r.reason)] : []), ...(catalog.error() ? [catalog.error()] : [])];
+    const failures = [...results.flatMap((r, index) => r.status === 'rejected' && !(index === 0 && hasExternalProviders) ? [String(r.reason instanceof Error ? r.reason.message : r.reason)] : []), ...(catalogError() ? [catalogError()] : [])];
     if (failures.length) error.set([preserveError ? error() : '', ...failures].filter(Boolean).join('\n'));
     readingSelection.set(false);
   }
@@ -1051,7 +1053,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       <Scroll testID="model-results" ref={n => { modelScroll = n; }} class={autoHeight ? 'w-full' : 'flex-1'} style={autoHeight ? { maxHeight: 220 } : undefined} contentClass={blockingEmpty() || searchEmpty() || initialLoading() ? 'grow justify-center' : desktop ? 'p-1 gap-0.5' : 'gap-2'} contentStyle={{ paddingBottom: autoHeight ? 4 : bottomPad() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined} onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
         <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={busyOrLocked()} id="model-variant-option" full onSelect={v => selectModel(variantTarget()!, v)} /></If>
         <If when={!!emptySpec()}><NativeModelPickerEmpty {...emptySpec()!} /></If>
-        <If when={!!controlled?.allowClear && showingModels() && !hasQuery() && !blockingEmpty()}>
+        <If when={!!controlled?.allowClear && showingModels() && !hasQuery() && (!blockingEmpty() || (blockingCatalogEmpty() && !!selectedModel().modelID))}>
           <View class={desktop ? '' : 'bg-card rounded-2xl overflow-hidden'}>
             <Button
               testID="model-picker-clear"

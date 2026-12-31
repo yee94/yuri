@@ -284,7 +284,7 @@ interface SegmentOption<T extends string> {
   testID?: string;
 }
 
-/** Floating Apple macOS 26 Liquid Glass top-level segmented pill (228×36). */
+/** Floating Apple macOS 26 Liquid Glass top-level segmented pill. */
 function AppleMacSegmentedControl<T extends string>(props: {
   options: () => readonly SegmentOption<T>[];
   value: () => T;
@@ -297,7 +297,7 @@ function AppleMacSegmentedControl<T extends string>(props: {
       accessibilityLabel={props.ariaLabel}
       style={{
         ...desktopGlassToolbarCapsuleStyle(999),
-        width: 228,
+        width: props.options().length > 2 ? 316 : 228,
         height: 36,
         padding: 3,
         flexDirection: 'row',
@@ -311,6 +311,7 @@ function AppleMacSegmentedControl<T extends string>(props: {
       <Each of={props.options()} key={opt => opt.value}>
         {opt => {
           const active = computed(() => props.value() === opt().value);
+          const iconName = () => (opt().value === 'overview' ? 'bar-chart-2' : opt().value === 'limits' ? 'dashboard-3' : 'brain');
           return (
             <Tab
               testID={opt().testID}
@@ -326,10 +327,11 @@ function AppleMacSegmentedControl<T extends string>(props: {
               }}
               onPress={() => props.onChange(opt().value)}
             >
-              <Icon name={opt().value === 'overview' ? 'bar-chart-2' : 'dashboard-3'} size={16} color={active()?u().l1:u().l2}/>
+              <Icon name={iconName()} size={16} color={active() ? u().l1 : u().l2} />
               <Text
                 style={txt(12.5, active() ? u().l1 : u().l2, {
                   fontWeight: active() ? '600' : '500',
+                  ...ELLIPSIS,
                 })}
               >
                 {opt().label}
@@ -1397,8 +1399,21 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
   });
 
   const refreshSpin = signal(0);
+  const memoryRefreshTick = signal(0);
+  const hasMemory = computed(() => Boolean(props.catalog?.authenticated() && lane.lane()));
+
+  effect(() => {
+    if (!hasMemory() && s.segment() === 'memory') {
+      untracked(() => switchSegment('overview'));
+    }
+  });
+
   async function handleRefresh() {
     refreshSpin.set(refreshSpin() + 1);
+    if (s.segment() === 'memory') {
+      memoryRefreshTick.set(memoryRefreshTick() + 1);
+      return;
+    }
     if (ui.manualRefreshing()) return;
     setUi('manualRefreshing', true);
     setUi('toastVisible', false);
@@ -1448,6 +1463,7 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
       '4': () => setRangeAndReveal('90d'),
       u: () => switchSegment('overview'),
       l: () => switchSegment('limits'),
+      m: () => { if (hasMemory()) switchSegment('memory'); },
       r: () => { void handleRefresh(); },
     }, { when: 'notEditing' }));
   });
@@ -1477,6 +1493,9 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
   const tabOptions = computed((): readonly SegmentOption<UsageInsightsSegment>[] => [
     { value: 'overview', label: t('usageInsights.tabs.overview'), testID: 'desktop-usage-tab-overview' },
     { value: 'limits', label: t('usageInsights.tabs.limits'), dot: s.hasUnreadLowQuota(), testID: 'desktop-usage-tab-limits' },
+    ...(hasMemory()
+      ? [{ value: 'memory' as const, label: t('insights.memory.title'), testID: 'desktop-usage-tab-memory' }]
+      : []),
   ]);
   const rangeOptions = computed((): readonly SegmentOption<UsageAnalyticsRange>[] => [
     { value: '24h', label: t('usageInsights.range.24h'), testID: 'desktop-usage-range-24h' },
@@ -1644,12 +1663,12 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
 
             <Button
               testID="desktop-usage-settings"
-              tooltip={t('usageInsights.actions.settings')}
-              accessibilityLabel={t('usageInsights.actions.settings')}
+              tooltip={t(s.segment() === 'memory' ? 'settings.memory.onboarding.openSettings' : 'usageInsights.actions.settings')}
+              accessibilityLabel={t(s.segment() === 'memory' ? 'settings.memory.onboarding.openSettings' : 'usageInsights.actions.settings')}
               style={{ width: 30, height: 30, borderRadius: 999, backgroundColor: 'transparent', ...CENTER, ...DESKTOP_BTN_TRANSITION }}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-              onPress={() => desktopOpenSettings({ page: 'usage' })}
+              onPress={() => desktopOpenSettings({ page: s.segment() === 'memory' ? 'memory' : 'usage' })}
             >
               <Icon name="settings-3" size={15} color={u().l2} />
             </Button>
@@ -1693,7 +1712,32 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
         </View>
       </If>
 
-      {/* Main Scroll Body */}
+      {/* Main Body: dedicated Master-Detail stage for Memory, scrollable canvas for Overview & Limits */}
+      <If when={s.segment() === 'memory' && hasMemory()}>
+        <View
+          testID="desktop-usage-memory-panel"
+          style={{ flex: 1, minHeight: 0, paddingHorizontal: 26, paddingTop: 4, alignItems: 'center' }}
+        >
+          <View style={{ flex: 1, minHeight: 0, width: '100%', maxWidth: 1180 }}>
+            <Each of={props.catalog?.authenticated() && lane.lane() ? [props.catalog.accountScopeKey()] : []} key={id => id}>
+              {id => (
+                <DesktopMemory
+                  catalog={props.catalog}
+                  account={id()}
+                  send={lane.lane()!.request}
+                  active={pageActive() && lane.current() && s.segment() === 'memory'}
+                  width={Math.min(1180, Math.max(420, contentWidth() - 52))}
+                  refreshTrigger={memoryRefreshTick}
+                  onOpen={desktopOpenSession}
+                  onOpenSettings={() => desktopOpenSettings({ page: 'memory' })}
+                />
+              )}
+            </Each>
+          </View>
+        </View>
+      </If>
+
+      <If when={s.segment() !== 'memory'}>
       <Scroll
         scrollable={!dragging()}
         ref={r => { scroll = r; orderScroll.ref(r); }}
@@ -1923,9 +1967,6 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
                   />
                 </View>
               </If>
-              <Each of={props.catalog?.authenticated() && lane.lane() ? [props.catalog.accountScopeKey()] : []} key={id => id}>
-                {id => <DesktopMemory catalog={props.catalog} account={id()} send={lane.lane()!.request} active={pageActive() && lane.current()} onOpen={desktopOpenSession} />}
-              </Each>
             </View>
           </If>
 
@@ -2017,6 +2058,7 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
           </If>
         </View>
       </Scroll>
+      </If>
     </View>
   );
 }

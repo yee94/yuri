@@ -29,6 +29,8 @@ import type {
   WorkerOptions,
 } from './contracts.ts';
 import { createAutomation } from './index.ts';
+import type { SmallModelService } from '../../ops/small-model.ts';
+import { memoryModel, recordsMemory } from './memory-policy.ts';
 
 export type MaybeLazy<T> = T | (() => T | null | undefined);
 
@@ -130,21 +132,7 @@ export interface GatewayRemoteDelegationLike {
 }
 
 /** Structural subset of `workspace.ops.smallModel`. */
-export interface GatewaySmallModelLike {
-  readonly generate: (
-    input: {
-      readonly prompt?: unknown;
-      readonly system?: unknown;
-      readonly maxOutputTokens?: unknown;
-      readonly purpose?: unknown;
-    },
-    signal?: AbortSignal,
-  ) => Promise<{
-    readonly text: string;
-    readonly providerID: string;
-    readonly modelID: string;
-  }>;
-}
+export type GatewaySmallModelLike = Pick<SmallModelService, 'generate'>;
 
 /** Structural subset of `workspace.settings`. */
 export interface GatewaySettingsReaderLike {
@@ -163,7 +151,7 @@ export interface GatewayAutomationDeps {
   readonly localInstanceIds?: () => readonly string[];
   /** Existing Gateway Clean LLM Gateway (`services.llm`). */
   readonly llm?: MaybeLazy<LlmGatewayServiceShape>;
-  /** Fallback Small Model service (`workspaceReg.ops.smallModel` or getter). */
+  /** Shared summary and small model service (`workspaceReg.ops.smallModel` or getter). */
   readonly smallModel?: MaybeLazy<GatewaySmallModelLike>;
   /** Workspace settings store (`workspaceReg.settings` or getter) for project verification. */
   readonly settings?: MaybeLazy<GatewaySettingsReaderLike>;
@@ -719,6 +707,18 @@ function normalizeProposedChanges(
   return out;
 }
 
+async function connectedModels(llm: LlmGatewayServiceShape, signal: AbortSignal) {
+  const catalog = await llm.delegate.catalog(signal);
+  if (!Array.isArray(catalog?.models)) throw new Error('catalog_unavailable');
+  const connected = new Set(Array.isArray(catalog.connected) ? catalog.connected : []);
+  return catalog.models.flatMap(m => {
+    if (!isPlainObject(m)) return [];
+    const model = memoryModel({ providerID: m.providerID, modelID: m.modelID ?? m.id });
+    if (!model || (connected.size && !connected.has(model.providerID))) return [];
+    return [{ ...model, label: str(m.name) ?? model.modelID }];
+  });
+}
+
 export function createGatewayModelInvoker(deps: {
   readonly selfDeviceId: string;
   readonly llm?: MaybeLazy<LlmGatewayServiceShape>;
@@ -729,22 +729,6 @@ export function createGatewayModelInvoker(deps: {
 }): ModelInvoker {
   const clock = deps.clock ?? Date.now;
 
-  const resolveModelRef = async (llm: LlmGatewayServiceShape, signal: AbortSignal): Promise<LlmModelRef | null> => {
-    if (deps.model) return deps.model;
-    const cat = await llm.delegate.catalog(signal);
-    if (!cat || !Array.isArray(cat.models)) return null;
-    const connected = new Set(Array.isArray(cat.connected) ? cat.connected : []);
-    for (const m of cat.models) {
-      if (!isPlainObject(m)) continue;
-      const providerID = str(m.providerID);
-      const modelID = str(m.modelID) ?? str(m.id);
-      if (providerID && modelID && (connected.size === 0 || connected.has(providerID))) {
-        return { providerID, modelID };
-      }
-    }
-    return null;
-  };
-
   return async (req: ModelInvokeRequest): Promise<ModelInvokeResponse> => {
     const requestId = `auto:${req.jobId}`;
     const attemptId = `att:${req.attempt}`;
@@ -754,12 +738,10 @@ export function createGatewayModelInvoker(deps: {
     const llm = resolveLazy(deps.llm);
     const smallModel = resolveLazy(deps.smallModel);
 
-    if (llm) {
-      const modelRef = await resolveModelRef(llm, req.signal);
-      if (!modelRef) {
-        throw new Error('no_connected_model_available');
-      }
-
+    let started = false;
+    let providerRequestId: string | undefined;
+    let u: Record<string, unknown> = {};
+    const begin = async (modelRef: LlmModelRef) => {
       if (usage) {
         await Promise.resolve(
           usage.beginCall({
@@ -778,8 +760,26 @@ export function createGatewayModelInvoker(deps: {
           }),
         );
       }
-
-      try {
+      started = true;
+    };
+    const receipt = (meta: { id?: unknown; usage?: unknown }) => {
+      providerRequestId = str(meta.id);
+      u = isPlainObject(meta.usage) ? meta.usage : {};
+    };
+    try {
+      let result: LlmModelRef & { text: string };
+      const selected = req.model ?? deps.model;
+      if (smallModel && (recordsMemory(req.consumer) || !llm)) {
+        result = await smallModel.generate({
+          system: buildSystemPrompt(req.consumer),
+          prompt: req.input.excerpt,
+          purpose,
+          model: selected ? `${selected.providerID}/${selected.modelID}` : undefined,
+        }, req.signal, { begin, receipt });
+      } else if (llm && !recordsMemory(req.consumer)) {
+        const modelRef = selected ?? (await connectedModels(llm, req.signal))[0];
+        if (!modelRef) throw new Error('no_connected_model_available');
+        await begin(modelRef);
         const res = await llm.delegate.complete(
           {
             providerID: modelRef.providerID,
@@ -791,104 +791,61 @@ export function createGatewayModelInvoker(deps: {
           },
           req.signal,
         );
-        const text = str(res.text) ?? str(res.content) ?? '';
-        const providerRequestId = str(res.id) ?? str(res.requestId);
-        const u = isPlainObject(res.usage) ? res.usage : {};
-        const costUsd = typeof u.costUsd === 'number' ? u.costUsd : 0;
-
-        if (usage) {
-          await Promise.resolve(
-            usage.settleCall({
-              requestId,
-              attemptId,
-              status: 'settled',
-              ...(providerRequestId ? { providerRequestId } : {}),
-              tokens: {
-                input: Number(u.inputTokens ?? u.prompt_tokens ?? 0),
-                output: Number(u.outputTokens ?? u.completion_tokens ?? 0),
-                reasoning: Number(u.reasoningTokens ?? 0),
-                cacheRead: Number(u.cacheReadTokens ?? 0),
-                cacheWrite: Number(u.cacheWriteTokens ?? 0),
-              },
-              costMicros: Math.round(costUsd * 1_000_000),
-              currency: 'USD',
-              settledAt: clock(),
-            }),
-          );
-        }
-
-        return {
-          ...(providerRequestId ? { modelRequestId: providerRequestId } : {}),
-          proposedChanges: normalizeProposedChanges(req, text),
-          externalEffect: 'paid_inference',
-        };
-      } catch (error) {
-        if (usage) {
-          const code = isPlainObject(error) ? str(error.code) : undefined;
-          const status =
-            req.signal.aborted
-              ? 'unresolved'
-              : code === 'no_provider' || code === 'validation_error'
-                ? 'failed_unsent'
-                : 'failed_error';
-          await Promise.resolve(
-            usage.settleCall({
-              requestId,
-              attemptId,
-              status,
-              settledAt: clock(),
-              ...(code ? { errorCode: code } : {}),
-            }),
-          ).catch(() => undefined);
-        }
-        throw error;
+        receipt({ id: res.id ?? res.requestId, usage: res.usage });
+        result = { ...modelRef, text: str(res.text) ?? str(res.content) ?? '' };
+      } else {
+        throw new Error('small_model_unavailable');
       }
-    }
+      const costUsd = typeof u.costUsd === 'number' ? u.costUsd : 0;
 
-    if (smallModel) {
-      const startedAt = clock();
-      const res = await smallModel.generate(
-        {
-          system: buildSystemPrompt(req.consumer),
-          prompt: req.input.excerpt,
-          purpose,
-        },
-        req.signal,
-      );
-      // Only meter with real providerID and modelID returned by smallModel; never fabricate provider/model
-      if (usage && str(res.providerID) && str(res.modelID)) {
-        await Promise.resolve(
-          usage.beginCall({
-            requestId,
-            attemptId,
-            projectId,
-            sid: req.input.sid,
-            turnId: req.input.range.from,
-            provider: res.providerID,
-            model: res.modelID,
-            agent: 'yuri-automation',
-            purpose,
-            executorDeviceId: deps.selfDeviceId,
-            exitDeviceId: deps.selfDeviceId,
-            observedAt: startedAt,
-          }),
-        );
+      if (usage && started) {
         await Promise.resolve(
           usage.settleCall({
             requestId,
             attemptId,
             status: 'settled',
+            ...(providerRequestId ? { providerRequestId } : {}),
+            tokens: {
+              input: Number(u.inputTokens ?? u.prompt_tokens ?? 0),
+              output: Number(u.outputTokens ?? u.completion_tokens ?? 0),
+              reasoning: Number(u.reasoningTokens ?? 0),
+              cacheRead: Number(u.cacheReadTokens ?? 0),
+              cacheWrite: Number(u.cacheWriteTokens ?? 0),
+            },
+            costMicros: Math.round(costUsd * 1_000_000),
+            currency: 'USD',
             settledAt: clock(),
           }),
         );
       }
+
       return {
-        proposedChanges: normalizeProposedChanges(req, res.text),
+        model: { providerID: result.providerID, modelID: result.modelID },
+        ...(providerRequestId ? { modelRequestId: providerRequestId } : {}),
+        proposedChanges: normalizeProposedChanges(req, result.text),
         externalEffect: 'paid_inference',
       };
+    } catch (error) {
+      if (usage && started) {
+        const code = isPlainObject(error) ? str(error.code) : undefined;
+        const status =
+          req.signal.aborted
+            ? 'unresolved'
+            : code === 'no_provider' || code === 'validation_error'
+              ? 'failed_unsent'
+              : 'failed_error';
+        await Promise.resolve(
+          usage.settleCall({
+            requestId,
+            attemptId,
+            status,
+            settledAt: clock(),
+            ...(code ? { errorCode: code } : {}),
+          }),
+        ).catch(() => undefined);
+      }
+      throw error;
     }
-
-    throw new Error('no_llm_or_small_model_configured');
   };
 }
 
@@ -1041,6 +998,10 @@ export function createGatewayAutomation(
   let featureRef: AutomationFeature | null = null;
 
   const options: AutomationOptions = {
+    memoryModels: async signal => {
+      const llm = resolveLazy(deps.llm);
+      return llm ? connectedModels(llm, signal) : [];
+    },
     resolveKnowledgeSource: deps.resolveKnowledgeSource,
     ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
     ...(sourceData ? { sourceData } : {}),

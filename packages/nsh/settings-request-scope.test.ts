@@ -78,6 +78,7 @@ function productionPages() {
     './native-action-menu': { NativeActionMenuButton: 'NativeActionMenuButton' },
     './gui-live-refresh': { notifyGuiPluginsChanged: vi.fn() },
     './model-picker': { ModelPicker: 'ModelPicker' },
+    './settings-memory-model': { SettingsMemoryModel: 'SettingsMemoryModel' },
     '../ui/src/lib/modelIdentifier': modelIdentifier,
     './desktop-theme': {
       DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),

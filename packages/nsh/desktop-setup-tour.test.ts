@@ -168,7 +168,7 @@ function loadPureSetupTourHelpers() {
     './settings-providers': { SettingsProviders: noop },
     './settings-protocol': { scopedSettingsPath: (p: string) => p, settingsMutation: () => ({}), settingsObject: () => ({}), settingsRows: () => [] },
     './settings-swarm': { SettingsSwarm: noop },
-    './settings-swarm-intro': { SyncIntro: noop, SelfHostHint: noop, SyncSecurity: noop },
+    './settings-swarm-intro': { SyncIntro: noop, SyncLoginHelp: noop, SyncSecurity: noop },
     './settings-swarm-core': {
       classifySwarmLoginError: () => 'other',
       createSwarmSettingsController: () => ({

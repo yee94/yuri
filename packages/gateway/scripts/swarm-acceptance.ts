@@ -268,24 +268,37 @@ try {
     }
   };
   await waitForMemory(c, 1);
+  const graph = (node: typeof b) => node.call(`automation/knowledge/graph?q=${memoryId}`);
+  assert.equal((await graph(c)).items[0]?.id, memoryId);
+  assert.equal((await graph(x)).total, 0);
   const policy = 'automation/knowledge/policy';
   const checkPolicy = async (node: typeof b, enabled: boolean) => {
     const deadline = Date.now() + 12000;
-    while ((await node.call(policy)).enabled !== enabled) {
+    for (;;) {
+      const value = await node.call(policy);
+      if (value.configured && value.enabled === enabled) break;
       assert.ok(Date.now() < deadline, 'Memory policy did not converge');
       await delay(200);
     }
   };
+  assert.deepEqual(await b.call(policy), { enabled: false, configured: false });
+  await b.call(policy, { enabled: true });
+  await checkPolicy(c, true);
   await b.call(policy, { enabled: false });
   await checkPolicy(c, false);
   assert.equal((await c.call(`automation/knowledge/timeline?type=all&q=${memoryId}`)).total, 1);
-  assert.equal((await x.call(policy)).enabled, true);
+  assert.deepEqual(await x.call(policy), { enabled: false, configured: false });
   await c.call(policy, { enabled: true });
   await checkPolicy(b, true);
   console.log('Shared automatic memory policy, retained timeline and account isolation verified');
   assert.equal(await search(x), 0);
   await c.call(`automation/knowledge/memory/${memoryId}/forget`, { operationId: randomUUID() });
   await waitForMemory(b, 0);
+  const forgottenGraph = await graph(b);
+  assert.equal(forgottenGraph.total, 0);
+  assert.deepEqual(forgottenGraph.terms, []);
+  assert.deepEqual(forgottenGraph.edges, []);
+  console.log('Memory graph follows replica grants, account boundaries and remote forgetting');
   console.log('Knowledge permission, catch-up and remote forgetting verified');
   const trigger = { taskId: randomUUID(), scheduleRevision: 'v1', scheduledInstant: new Date().toISOString(),
     authorityInstanceId: members[1].self.instanceId };
@@ -323,6 +336,20 @@ try {
   assert.ok(head.data.nextAnchor);
   const tail = await c.call('catalog/page', { collection: 'sessions', limit: 20, afterAnchor: head.data.nextAnchor });
   assert.equal(tail.data.items.length, 1);
+  const source = tail.data.items[0];
+  const matterId = randomUUID();
+  await b.call('automation/knowledge/mutate', {
+    entityType: 'matter', id: matterId, operationId: randomUUID(), expectedRevision: 0, origin: 'human',
+    patch: { projectId: source.projectId, title: 'Linked item', links: [{ sid: 'ses_test_0', catalogSid: source.sid, catalogProjectId: source.projectId, turnId: 't1' }] },
+  });
+  await b.call('sync/trigger', { scope: `swarm.knowledge.matter.${source.projectId}` });
+  const linked = await c.call(`automation/knowledge/matter/${matterId}`);
+  const lookup = await c.call('catalog/lookup', { sid: linked.record.links[0].catalogSid });
+  assert.equal(lookup.data.session.sid, source.sid);
+  assert.equal(lookup.data.session.writer.deviceId, members[1].self.deviceId);
+  assert.equal(lookup.data.local, undefined);
+  assert.equal((await b.call('catalog/lookup', { sid: source.sid })).data.local.id, 'ses_test_0');
+  console.log('Linked matter resolved to its authoring node outside the first session page');
   await c.stop();
   const restored = await open('C');
   assert.deepEqual((await restored.call('status')).self, members[2].self);

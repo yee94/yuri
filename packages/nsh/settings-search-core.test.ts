@@ -12,6 +12,17 @@ import {
 const t = (key: keyof typeof en) => en[key];
 
 describe('Native Settings field search (streamlined 3-group layout)', () => {
+  it('finds memory switch, extraction model, and run console under Memory settings', () => {
+    for (const term of ['记忆提取模型', 'memory model']) {
+      expect(searchSettingsFields(term, t)).toContainEqual(expect.objectContaining({ page: 'memory', id: 'memory.model' }));
+    }
+    for (const term of ['自动记忆', 'automatic capture']) {
+      expect(searchSettingsFields(term, t)).toContainEqual(expect.objectContaining({ page: 'memory', id: 'memory.enabled' }));
+    }
+    for (const term of ['运行控制台', 'run console']) {
+      expect(searchSettingsFields(term, t)).toContainEqual(expect.objectContaining({ page: 'memory', id: 'memory.console' }));
+    }
+  });
   it('keeps local settings first and makes optional sync discoverable', () => {
     const pages = SETTINGS_ENTRIES.map(entry => entry.page);
     expect(pages[0]).toBe('general');

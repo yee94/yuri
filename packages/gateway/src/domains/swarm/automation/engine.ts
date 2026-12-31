@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Effect } from 'effect';
-import { memoryPolicy, memoryScope, recordsMemory } from './memory-policy.ts';
+import { memoryModel, memoryPolicy, memoryScope, recordsMemory, selectedModel } from './memory-policy.ts';
 import type {
   AttemptRecord,
   AutomationEventInput,
@@ -587,6 +587,7 @@ export function createAutomationEngine(
     }
 
     const receipt: JobReceipt = {
+      model: memoryModel(result.model) ?? undefined,
       jobId: job.jobId,
       status: 'accepted',
       attempt: result.attempt,
@@ -677,7 +678,8 @@ export function createAutomationEngine(
         return Response.json({ error: 'input_not_found' }, { status: 404 });
       }
       store.updateAttempt(jobId, attempt, { deliveryStage: 'input_fetched', updatedAt: now });
-      return Response.json({ fragment });
+      const model = recordsMemory(job.consumer) ? selectedModel(context) : null;
+      return Response.json({ fragment, ...(model ? { model } : {}) });
     }
 
     if (pathname === '/job/renew') {
@@ -919,7 +921,9 @@ export function createAutomationEngine(
         });
         return Response.json({ error: 'input_fetch_failed', status: inputRes.status }, { status: inputRes.status });
       }
-      const { fragment } = (await inputRes.json()) as { fragment: InputFragment };
+      const { fragment, model } = (await inputRes.json()) as { fragment: InputFragment; model?: unknown };
+      const requestedModel = model === undefined ? null : memoryModel(model);
+      if (model !== undefined && !requestedModel) return Response.json({ error: 'invalid_model' }, { status: 400 });
 
       // 2. Renew lease before invoking model (source clock controls expiry)
       const renewRes = await context.network.request(
@@ -955,6 +959,7 @@ export function createAutomationEngine(
 
       // 3. Invoke model (no fixed generation deadline; respects abort signal only)
       const modelOutput = await options.invokeModel({
+        ...(requestedModel ? { model: requestedModel } : {}),
         jobId,
         attempt,
         consumer,
@@ -973,6 +978,7 @@ export function createAutomationEngine(
         expectedEntityVersions,
         resultDigest,
         proposedChanges: modelOutput.proposedChanges,
+        model: modelOutput.model,
         ...(modelOutput.modelRequestId ? { modelRequestId: modelOutput.modelRequestId } : {}),
         ...(modelOutput.externalEffect ? { externalEffect: modelOutput.externalEffect } : {}),
       };
@@ -2183,6 +2189,17 @@ export function createAutomationEngine(
     getJob: async (jobId: string) => {
       await ensureReady();
       return store.getJobById(jobId);
+    },
+    memoryRuns: async (caller, limit, offset) => {
+      await ensureReady();
+      const policy = options.authPolicy?.canAccessProject;
+      const page = store.memoryRuns(limit, offset, policy ? id => policy(caller.principal, id, 'read') : undefined);
+      const refs = new Map<string, string | undefined>();
+      for (const run of page.items) {
+        if (!refs.has(run.sid)) refs.set(run.sid, options.resolveKnowledgeSource?.(run.sid)?.catalogSid);
+        run.catalogSid = refs.get(run.sid);
+      }
+      return page;
     },
     listJobs: async (filter?: JobListFilter) => {
       await ensureReady();

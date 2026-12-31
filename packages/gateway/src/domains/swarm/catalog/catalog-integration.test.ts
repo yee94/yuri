@@ -180,6 +180,17 @@ describe('Risk 1: strict per-service method/path allowlists, anti-spoofing, and 
     const catalogOffer = peerNet.list('catalog');
     const sessionOffer = peerNet.list('session');
     const workspaceOffer = peerNet.list('workspace');
+    const lookup = await peerNet.request(catalogOffer, jsonReq('/lookup', { sid }));
+    expect(lookup.status).toBe(200);
+    const located = await lookup.json();
+    expect(located.data.session).toMatchObject({ sid, title: 'Secret Chat' });
+    expect(located.data.local).toBeUndefined();
+    expect(JSON.stringify(located)).not.toContain('secret transcript');
+    const titles = await peerNet.request(catalogOffer, jsonReq('/lookup', { sids: [sid, sid, 'missing'] }));
+    expect((await titles.json()).data).toEqual({ items: [{ sid, title: 'Secret Chat' }] });
+    const local = await catalog.handle(jsonReq('/api/yuri/swarm/catalog/lookup', { sid }), { principal: idHost, signal: new AbortController().signal });
+    expect(await local.json()).toMatchObject({ data: { local: { id: 'ns1' } } });
+    expect((await peerNet.request(sessionOffer, jsonReq('/lookup', { sid }))).status).toBe(403);
 
     // 1. From published 'catalog' service: MUST block session, workspace, sync, migrate, policy, takeover, arbitrary mutate
     const forbiddenViaCatalog: Array<[string, string, unknown]> = [

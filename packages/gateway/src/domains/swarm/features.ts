@@ -127,8 +127,8 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
       }
       const prefix = '/api/yuri/swarm/automation/knowledge/';
       const sub = path.slice(prefix.length);
-      const allowed = request.method === 'GET' ? /^(policy|timeline|(matter|memory|summary)\/[^/]+)$/
-        : request.method === 'POST' ? /^(policy|mutate|memory\/[^/]+\/(forget|restore))$/ : null;
+      const allowed = request.method === 'GET' ? /^(model|runs|policy|timeline|graph|(matter|memory|summary)\/[^/]+)$/
+        : request.method === 'POST' ? /^(model|policy|mutate|memory\/[^/]+\/(forget|restore))$/ : null;
       if (!path.startsWith(prefix) || !allowed?.test(sub)) return Response.json({ error: 'not_found' }, { status: 404 });
       return automation.handle(request, caller);
     }));

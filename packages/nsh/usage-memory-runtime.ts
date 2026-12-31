@@ -1,7 +1,15 @@
+import { signal } from 'nsh';
 import { getNativeSwarmTransport, swarmStatus } from './state';
 import { executeWithFailover, filterEligibleOffers, rankSwarmRoutes } from './swarm-selector';
 import { mobileSwarmAuthorizedAccountKey } from './mobile-swarm-home';
 import type { SettingsRequest } from './settings-protocol';
+
+/** Monotonic signal incremented when memory policy changes so open panels refresh immediately. */
+export const memoryPolicyVersion = signal(0);
+
+export function notifyMemoryPolicyChanged() {
+  memoryPolicyVersion.set(memoryPolicyVersion() + 1);
+}
 
 // Keep detail reads and edits on the same replica as the selected page.
 export function mobileMemoryRequest(account: string): SettingsRequest {

@@ -13,6 +13,7 @@ const signal = <T>(initial: T) => { let value = initial; return Object.assign(()
 const flush = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve(); };
 
 function chatModelsClosures(observations: string, ports: Record<string, unknown>) {
+  ports = { resolveActiveHostRuntime: () => null, useDesktopWindowActions: () => null, desktopWindowAcceptsKeys: () => true, ...ports };
   const source = ts.createSourceFile('chat-models.tsx', readFileSync(path.join(directory, 'chat-models.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'ChatModels')!;
   const body = declaration.body!.statements.filter(node => {
@@ -253,7 +254,18 @@ describe('shared ModelPicker & ChatModels controlled mode', () => {
       expect(content, file).toContain('<ModelPicker');
       expect(content, `${file} must not disable showVariants globally`).not.toContain('showVariants={false}');
     }
-    expect(readFileSync(path.join(directory, 'settings-defaults.tsx'), 'utf8')).toContain('showVariants={!summary}');
+    expect(readFileSync(path.join(directory, 'settings-defaults.tsx'), 'utf8')).toContain('showVariants={!isSummary}');
+    const defaults = readFileSync(path.join(directory, 'settings-defaults.tsx'), 'utf8');
+    expect(defaults).not.toContain('summary-ai.memory-model');
+    const memorySettings = readFileSync(path.join(directory, 'settings-memory.tsx'), 'utf8');
+    expect(memorySettings).toContain('id="memory.model"');
+    expect(memorySettings).toContain('<SettingsMemoryModel');
+    const memory = readFileSync(path.join(directory, 'settings-memory-model.tsx'), 'utf8');
+    expect(memory).toContain('<ModelPicker');
+    expect(memory).toContain('testID="settings-memory-model"');
+    for (const file of ['usage-memory.tsx', 'usage-memory-console.tsx']) {
+      expect(readFileSync(path.join(directory, file), 'utf8')).not.toMatch(/ModelPicker|memory-model-open/);
+    }
     const pickerSource = readFileSync(path.join(directory, 'model-picker.tsx'), 'utf8');
     expect(pickerSource).toContain("from './chat-models'");
     expect(pickerSource).toContain('<ChatModels');

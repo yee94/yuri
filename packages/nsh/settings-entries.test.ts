@@ -18,6 +18,7 @@ describe('streamlined NSH settings entries contract', () => {
     expect(SETTINGS_ENTRIES.filter(e => e.group === 'ai').map(e => e.page)).toEqual([
       'providers',
       'summary-ai',
+      'memory',
       'behavior',
       'agents',
       'assistants',

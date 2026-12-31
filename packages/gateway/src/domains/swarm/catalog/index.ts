@@ -75,6 +75,7 @@ const SERVICE_ALLOWLIST: Record<
   ReadonlyArray<{ readonly path: string; readonly canonical: string; readonly methods: readonly string[] }>
 > = {
   catalog: [
+    { path: '/lookup', canonical: '/lookup', methods: ['POST'] },
     { path: '/page', canonical: '/page', methods: ['POST'] },
     { path: '/watch', canonical: '/watch', methods: ['GET', 'POST'] },
     { path: '/mutate', canonical: '/mutate', methods: ['POST'] },
@@ -91,6 +92,7 @@ const SERVICE_ALLOWLIST: Record<
 };
 
 const LOCAL_UI_ALLOWLIST: ReadonlyArray<{ readonly canonical: string; readonly methods: readonly string[] }> = [
+  { canonical: '/lookup', methods: ['POST'] },
   { canonical: '/page', methods: ['GET', 'POST'] },
   { canonical: '/watch', methods: ['GET', 'POST'] },
   { canonical: '/mutate', methods: ['POST'] },
@@ -823,6 +825,33 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     }
 
     // ---- Catalog page ----
+    if (routePath === '/lookup') {
+      if (Array.isArray(payload.sids)) {
+        if (payload.sids.length > 50 || !payload.sids.every(id => typeof id === 'string' && id.length > 0)) {
+          return envelope(requestId, selfInstance, { error: { code: 'validation_error', message: 'Invalid session list' } }, 400);
+        }
+        const items: { sid: string; title: string }[] = [];
+        for (const sid of new Set(payload.sids)) {
+          caller.signal.throwIfAborted();
+          const session = s.getSession(sid);
+          if (!session || await checkAuth('catalog.read', { sid, projectId: session.projectId, locationId: session.locationId })) continue;
+          items.push({ sid, title: session.title });
+        }
+        return envelope(requestId, selfInstance, { data: { items } });
+      }
+      const sid = typeof payload.sid === 'string' ? payload.sid.trim() : '';
+      const session = sid && s.getSession(sid);
+      const denied = await checkAuth('catalog.read', session ? { sid, projectId: session.projectId, locationId: session.locationId } : { sid });
+      if (denied) return denied;
+      if (!session) return envelope(requestId, selfInstance, { error: { code: 'session_not_found', message: 'Session unavailable' } }, 404);
+      const local = !serviceNamespace && isSelfCaller && session.writer.deviceId === self.deviceId && session.writer.gatewayId === gatewayId
+        ? s.getSourceMapBySid(sid) : null;
+      return envelope(requestId, selfInstance, { data: {
+        session, project: s.getProject(session.projectId),
+        ...(local ? { local: { id: local.nativeSessionId, directory: local.localDirectory } } : {}),
+      } });
+    }
+
     if (routePath === '/page') {
       const collection = String(payload.collection ?? url.searchParams.get('collection') ?? 'sessions') as
         | 'projects'
