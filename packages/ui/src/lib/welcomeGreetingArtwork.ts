@@ -173,7 +173,7 @@ function sparkle(cx: number, cy: number, r: number, fill: string, opacity: strin
  * dynamically projected onto the active light/dark theme palette.
  */
 export function buildWelcomeGreetingArtworkSvg(
-  id: WelcomeGreetingArtworkId,
+  id: WelcomeGreetingArtworkId | 'source-offline',
   palette: WelcomeGreetingArtworkPalette,
 ): string {
   const { foreground: fg, mutedForeground: mutedFg, card } = palette;
@@ -311,16 +311,28 @@ export function buildWelcomeGreetingArtworkSvg(
       break;
     }
 
+    case 'source-offline':
     case 'paper-plane': {
       body =
         `<circle cx="80" cy="58" r="39" fill="${mutedFg}" fill-opacity="${op(0.06)}"/>` +
         `<circle cx="80" cy="58" r="49" stroke="${mutedFg}" stroke-opacity="${op(0.10)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        (id === 'source-offline' ?
+          `<g stroke-linecap="round" stroke-linejoin="round">` +
+          `<path d="M24 79 C39 90 49 81 60 72 M102 43 Q112 34 120 37" stroke="${mutedFg}" stroke-opacity="${op(0.42)}" stroke-width="1.5"/>` +
+          `<path d="M29 87 Q40 92 52 84" stroke="${mutedFg}" stroke-opacity="${op(0.3)}" stroke-width="1.3" stroke-dasharray="3 5"/>` +
+          `<g transform="rotate(-35 81 58)" stroke="${fg}" stroke-opacity="${op(0.60)}" stroke-width="1.5" fill="${card}">` +
+          `<path d="M70 47 H64 A11 11 0 0 0 64 69 H70 Z M92 47 H98 A11 11 0 0 1 98 69 H92 Z"/>` +
+          `<path d="M70 53 H77 M70 63 H77 M49 58 H53 M109 58 H113"/>` +
+          `<path d="M66 48 V68 M96 48 V68" stroke="${mutedFg}" stroke-opacity="${op(0.42)}" stroke-width="1.2"/>` +
+          `</g>` +
+          `<path d="M71 41 L68 36 M77 40 L78 34 M86 76 L85 82 M92 74 L96 79" stroke="${mutedFg}" stroke-opacity="${op(0.54)}" stroke-width="1.4"/>` +
+          `</g>` :
         `<path d="M32 86 C46 92 54 76 68 72" stroke="${mutedFg}" stroke-opacity="${op(0.36)}" stroke-width="1.45" stroke-dasharray="3.5 4.5" stroke-linecap="round"/>` +
         `<path d="M24 80 C30 83 35 84 40 81" stroke="${mutedFg}" stroke-opacity="${op(0.18)}" stroke-width="1.15" stroke-linecap="round"/>` +
         `<path d="M118 35 L56 58 L76 65 Z" fill="${card}" stroke="${fg}" stroke-opacity="${op(0.62)}" stroke-width="1.45" stroke-linejoin="round"/>` +
         `<path d="M118 35 L76 65 L86 79 Z" fill="${mutedFg}" fill-opacity="${op(0.12)}" stroke="${fg}" stroke-opacity="${op(0.56)}" stroke-width="1.45" stroke-linejoin="round"/>` +
         `<path d="M76 65 L79 76 L86 79 Z" fill="${mutedFg}" fill-opacity="${op(0.22)}" stroke="${mutedFg}" stroke-opacity="${op(0.44)}" stroke-width="1.15" stroke-linejoin="round"/>` +
-        `<path d="M114 38 L79 64" stroke="${fg}" stroke-opacity="${op(0.48)}" stroke-width="1.15" stroke-linecap="round"/>` +
+        `<path d="M114 38 L79 64" stroke="${fg}" stroke-opacity="${op(0.48)}" stroke-width="1.15" stroke-linecap="round"/>`) +
         `<path d="M98 87 h18 a4.5 4.5 0 0 0 0-9 a6.5 6.5 0 0 0-12-1.5 a4 4 0 0 0-6 10.5 Z" fill="${card}" fill-opacity="0.78" stroke="${mutedFg}" stroke-opacity="${frameOp}" stroke-width="1.25"/>` +
         `<path d="M38 44 h13" stroke="${mutedFg}" stroke-opacity="${op(0.24)}" stroke-width="1.3" stroke-linecap="round"/>` +
         sparkle(128, 28, 4.2, fg, op(0.58)) +
@@ -336,7 +348,7 @@ export function buildWelcomeGreetingArtworkSvg(
 
 /** Encodes a welcome greeting SVG as an NSH/Web-compatible data URI. */
 export function buildWelcomeGreetingArtworkUri(
-  id: WelcomeGreetingArtworkId,
+  id: WelcomeGreetingArtworkId | 'source-offline',
   palette: WelcomeGreetingArtworkPalette,
 ): string {
   return 'data:image/svg+xml,' + encodeURIComponent(buildWelcomeGreetingArtworkSvg(id, palette));

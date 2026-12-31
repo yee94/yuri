@@ -2002,8 +2002,11 @@ function YuriDesktopShell(props: {
   });
 
   const showPrimaryChat = () => !workbenchPanel.open() || !workbenchPanel.expanded();
+  const sourceOffline = (target: Parameters<typeof isSwarmChatTarget>[0]) =>
+    isSwarmChatTarget(target) && swarmCatalog.status().devices.some(device => device.deviceId === target.remote.hostId && !device.online);
   const workspaceHeader = () => (
     <DesktopHeader
+      sourceOffline={() => sourceOffline(desktopState.activeChat())}
       sessionTitle={liveTitle()}
       contextUsage={shell.contextUsage()}
       onRefresh={() => { void run(refresh); }}
@@ -2434,6 +2437,8 @@ function YuriDesktopShell(props: {
                                         target={initialEntry.target}
                                         active={isEntryActive}
                                         swarmOffline={() => swarmCatalog.offline()}
+                                        sourceOffline={() => sourceOffline(initialEntry.target)}
+                                        refreshDevices={swarmCatalog.refreshDevices}
                                         animateEntrance={animateEntrance}
                                         transitionToken={() => (isEntryActive() ? sessionTransitionToken() : 0)}
                                         onTitleChange={title => {

@@ -26,7 +26,7 @@ describe('welcomeGreetingArtwork', () => {
   it('renders valid theme-projected SVG data URIs for every greeting artwork in dark and light modes', () => {
     expect(WELCOME_GREETING_ARTWORK_IDS).toHaveLength(7);
 
-    for (const id of WELCOME_GREETING_ARTWORK_IDS) {
+    for (const id of [...WELCOME_GREETING_ARTWORK_IDS, 'source-offline'] as const) {
       const darkUri = buildWelcomeGreetingArtworkUri(id, DARK_PALETTE);
       const lightUri = buildWelcomeGreetingArtworkUri(id, LIGHT_PALETTE);
 

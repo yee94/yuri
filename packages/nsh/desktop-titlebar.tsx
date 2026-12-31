@@ -1106,6 +1106,7 @@ export function resolveDesktopHeaderRemoteHostLabel(
 }
 
 export function DesktopHeader(props: {
+  sourceOffline?: () => boolean;
   sessionTitle?: string;
   contextUsage?: DesktopContextUsage | null;
   onRefresh?: () => void;
@@ -1464,6 +1465,9 @@ export function DesktopHeader(props: {
                     >
                       {remoteHostLabel()}
                     </Text>
+                    <If when={props.sourceOffline?.()}>
+                      <Text testID="desktop-header-source-offline" style={{ fontSize: 11, color: p().warning, flexShrink: 0 }}>{t('remoteProjects.state.offline')}</Text>
+                    </If>
                   </View>
                 </View>
               </If>

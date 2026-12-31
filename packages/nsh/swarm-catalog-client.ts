@@ -367,10 +367,10 @@ function resolveSwarmHostStatus(online: boolean, canInteract: boolean): RemoteHo
   }
   if (canInteract) {
     return {
-      state: 'connected',
+      state: 'offline',
       tone: 'warning',
-      labelKey: 'remoteProjects.unknown',
-      online: true,
+      labelKey: 'remoteProjects.state.offline',
+      online: false,
       unauthorized: false,
       unavailable: false,
       canRetry: true,

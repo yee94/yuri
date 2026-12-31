@@ -141,6 +141,7 @@ export type DesktopSwarmCatalogController = Readonly<{
   resolveLocalSourceDeviceName: (session: Session) => string | undefined;
   mutateCatalog: (payload: Record<string, unknown>) => Promise<boolean>;
   refresh: () => Promise<void>;
+  refreshDevices: () => Promise<void>;
   dispose: () => void;
 }>;
 
@@ -282,7 +283,7 @@ export function createDesktopSwarmCatalogController(
     snapshotSig.set(nextSnap);
   }
 
-  async function refresh(queueIfBusy = false): Promise<void> {
+  async function refresh(queueIfBusy = false, devicesOnly = false): Promise<void> {
     if (disposed || !options.alive()) return;
     if (activeFlight) {
       if (queueIfBusy) pendingTrailingRefresh = true;
@@ -355,6 +356,7 @@ export function createDesktopSwarmCatalogController(
           snapshotSig.set(EMPTY_SWARM_CATALOG_SNAPSHOT);
         }
       });
+      if (devicesOnly && !accountChanged && prevPhase === 'connected') return;
       const nextSnap = await fetchSwarmCatalogSnapshot(
         lane.request,
         statusSnap.status,
@@ -561,6 +563,7 @@ export function createDesktopSwarmCatalogController(
     resolveLocalSourceDeviceName,
     mutateCatalog,
     refresh,
+    refreshDevices: () => refresh(false, true),
     dispose,
   };
 }

@@ -598,6 +598,33 @@ describe('desktop-swarm-chat', () => {
     chatA2.dispose();
   });
 
+  it('retains history and an editable draft during a source outage, then reopens once without sending', async () => {
+    const { signal } = await import('nsh');
+    const down = signal(false);
+    const opens: string[] = [];
+    mockRequestHandler = async path => {
+      opens.push(path);
+      return { data: { page: [{ id: `m-${opens.length}`, role: 'assistant', text: 'History' }], writerEpoch: 1 } };
+    };
+    const chat = createSwarmDesktopChat(makeSwarmTarget('sid-peer-down'), { sourceOffline: down });
+    await chat.draftReady;
+    await flushMicrotasks();
+    down.set(true);
+    chat.setDraftText('Keep this draft');
+    expect(chat.sourceOffline()).toBe(true);
+    expect(chat.messages()).toHaveLength(1);
+    expect(await chat.send()).toBe(false);
+    expect(await chat.command('review', '')).toBe(false);
+    expect(opens).toHaveLength(1);
+    down.set(false);
+    await flushMicrotasks();
+    expect(chat.sourceOffline()).toBe(false);
+    expect(chat.draft()).toBe('Keep this draft');
+    expect(chat.messages()).toHaveLength(2);
+    expect(opens).toEqual(Array(2).fill('/api/yuri/swarm/catalog/session/open'));
+    chat.dispose();
+  });
+
   it('keeps loaded messages visible and blocks all write commands while swarmOffline is true', async () => {
     const commands: Array<Record<string, unknown>> = [];
     mockRequestHandler = async (path, _method, body) => {

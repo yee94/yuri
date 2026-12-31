@@ -378,7 +378,10 @@ export function DesktopUnifiedProjectHeaderRow(props: {
                   >
                     {compactLabel()}
                   </Text>
-                  <If when={!remote().status.online}>
+                  <If when={remote().status.state === 'offline'}>
+                    <Text style={{ fontSize: 11, color: p().warning, flexShrink: 0 }}>{t('remoteProjects.state.offline')}</Text>
+                  </If>
+                  <If when={!remote().status.online && remote().status.state !== 'offline'}>
                     <View
                       style={{
                         width: 6,

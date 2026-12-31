@@ -89,6 +89,7 @@ import { createNativeChatStatusPopovers } from './chat-tasks';
 import { DesktopComposerStatus } from './desktop-composer-status';
 import type { DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
 import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-model';
+import { buildWelcomeGreetingArtworkUri } from '../ui/src/lib/welcomeGreetingArtwork';
 import { desktopCanOpenBtw, desktopOpenBtw, desktopSyncBtwModel } from './desktop-btw';
 import {
   createDesktopTextSelectionController,
@@ -643,6 +644,8 @@ export type DesktopChatProps = {
   onOpenFile?: (path: string, directory: string) => void;
   onOpenDiff?: (directory: string, path?: string) => void;
   swarmOffline?: () => boolean;
+  sourceOffline?: () => boolean;
+  refreshDevices?: () => Promise<void>;
 };
 
 export function DesktopChat(props: DesktopChatProps) {
@@ -774,7 +777,10 @@ export function DesktopChat(props: DesktopChatProps) {
     ...(session ? { loadLatestUser: true, beforeInboxDelivery: item => animateInboxDeliveryRef?.(item) } : {}),
     ...(isSwarm && props.swarmOffline ? { swarmOffline: props.swarmOffline } : {}),
   };
-  const chat = isSwarm ? createSwarmDesktopChat(props.target, chatDeps) : createChat(props.target, chatDeps);
+  const swarmChat = isSwarm ? createSwarmDesktopChat(props.target, {
+    ...chatDeps, sourceOffline: props.sourceOffline, refreshDevices: props.refreshDevices,
+  }) : undefined;
+  const chat = swarmChat ?? createChat(props.target, chatDeps);
   cleanup(() => { chat.active.set(false); });
 
   effect(() => {
@@ -802,6 +808,38 @@ export function DesktopChat(props: DesktopChatProps) {
     });
   });
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
+  const peerOffline = computed(() => !!swarmChat && !props.swarmOffline?.() && swarmChat.sourceOffline());
+  const reconnecting = signal(false);
+  const reconnectFailed = signal(false);
+  let probing = false;
+  async function reconnectSource(manual: boolean) {
+    if (probing || !viewActive() || !peerOffline()) return;
+    probing = true;
+    if (manual) reconnecting.set(true);
+    try {
+      await props.refreshDevices?.();
+      if (!mounted() || !viewActive() || !peerOffline()) return;
+      if (!props.sourceOffline?.()) await chat.refreshHistory();
+    } finally {
+      probing = false;
+      if (manual && mounted()) {
+        reconnecting.set(false);
+        reconnectFailed.set(peerOffline());
+      }
+    }
+  }
+  if (isSwarm) effect(() => {
+    if (!peerOffline()) { reconnectFailed.set(false); return; }
+    if (!viewActive() || !chat.active() || !desktopWindow.windowFocused() || lifecycle() !== 'active') return;
+    let delay = 4000;
+    let cancelled = false;
+    const check = async () => {
+      await reconnectSource(false);
+      if (!cancelled && peerOffline()) timer = setTimeout(check, delay = Math.min(30000, delay * 2));
+    };
+    let timer = setTimeout(check, delay);
+    cleanup(() => { cancelled = true; clearTimeout(timer); });
+  });
   const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);
   const remoteShells = createRemoteShells(props.target, () => !isSwarm && statusCurrent());
   const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
@@ -1445,6 +1483,7 @@ export function DesktopChat(props: DesktopChatProps) {
       !!chat.messageReadError(),
   );
   const historyList = createNativeHistoryList(coldOpeningRows);
+  const emptyOffline = computed(() => peerOffline() && coldHistoryError());
   const latestRowKey = computed(() => coldOpeningRows().at(-1)?.key);
   const latestIsReply = computed(() => coldOpeningRows().at(-1)?.head.role === 'assistant');
   const replyTrackStart = computed(() => replyMotionTrackStart(coldOpeningRows()));
@@ -4319,7 +4358,19 @@ export function DesktopChat(props: DesktopChatProps) {
     );
   }
 
-  const showReadOnlySubagentBanner = () => session && !assistantSurface() && readOnlyPrompt();
+  const showReadOnlySubagentBanner = () => session && !assistantSurface() && readOnlyPrompt() && !peerOffline();
+  const reconnectButton = (compact: boolean) => (
+    <Button testID="desktop-source-reconnect" disabled={reconnecting()} onPress={() => { void reconnectSource(true); }}
+      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, flexShrink: 0,
+        paddingHorizontal: compact ? 11 : 17, height: compact ? 27 : 34, borderRadius: 17,
+        backgroundColor: p().buttonSolid, opacity: reconnecting() ? 0.65 : 1 }}
+      hoverStyle={{ backgroundColor: p().buttonSolidHover }} activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}>
+      <Icon name="refresh" size={13} color={p().foreground} />
+      <Text style={{ fontSize: compact ? 12 : 13, fontWeight: '500', color: p().foreground }}>
+        {t(reconnecting() ? 'sessionAuth.sshExpired.reconnecting' : 'sessionAuth.sshExpired.reconnect')}
+      </Text>
+    </Button>
+  );
   const swarmReadOnlyOffline = () => isSwarm && (props.swarmOffline?.() === true || readOnlyPrompt());
   const authorityRecovering = signal(false);
   const showAuthorityRetiredBanner = () =>
@@ -4503,7 +4554,19 @@ export function DesktopChat(props: DesktopChatProps) {
           </If>
         </If>
 
-        <If when={coldHistoryError()}>
+        <If when={emptyOffline()}>
+          <View testID="desktop-source-offline-empty" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 24, paddingRight: 24 + workStatusReserve() }}>
+            <Image accessible={false} src={buildWelcomeGreetingArtworkUri('source-offline', p())} style={{ width: 144, height: 104, objectFit: 'contain', marginBottom: 6 }} />
+            <Text style={{ fontSize: 17, fontWeight: '600', textAlign: 'center', color: p().foreground }}>
+              {t('chat.source.offline', { device: props.target.remoteProject?.hostLabel || t('remoteProjects.unknown') })}
+            </Text>
+            <Text style={{ fontSize: 13, lineHeight: 20, textAlign: 'center', color: p().mutedForeground, maxWidth: 360, marginBottom: 5 }}>
+              {t(reconnectFailed() ? 'chat.source.check' : 'chat.source.wait')}
+            </Text>
+            {reconnectButton(false)}
+          </View>
+        </If>
+        <If when={coldHistoryError() && !emptyOffline()}>
           <View
             testID="desktop-chat-history-error"
             style={{
@@ -5426,6 +5489,7 @@ export function DesktopChat(props: DesktopChatProps) {
       <View
         onLayout={e => onComposerContainerLayout(e.bounds.size.height)}
         style={{
+          display: emptyOffline() ? 'none' : 'flex',
           position: 'absolute',
           left: 0,
           right: 0,
@@ -5577,6 +5641,13 @@ export function DesktopChat(props: DesktopChatProps) {
                       style={{ fontSize: 13, lineHeight: 20, color: p().mutedForeground, numberOfLines: 1 }}
                       current={statusCurrent}
                     />
+                  </View>
+                </If>
+                <If when={peerOffline() && !emptyOffline()}>
+                  <View testID="desktop-source-offline-banner" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingBottom: 8 }}>
+                    <Icon name="cloud-off" size={15} color={p().warning} />
+                    <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: p().mutedForeground }}>{t(reconnectFailed() ? 'chat.source.check' : 'chat.source.draft')}</Text>
+                    {reconnectButton(true)}
                   </View>
                 </If>
                 <If
@@ -5792,7 +5863,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       scrollbar={false}
                       submitBehavior="submit"
                       caret={!dictation.active()}
-                      disabled={readOnlyPrompt()}
+                      disabled={readOnlyPrompt() && !peerOffline()}
                       value={displayedDraft()}
                       selectedRange={dictation.selectedRange() ?? composer.selectedRange()}
                       onFocus={() => {

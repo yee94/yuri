@@ -51,6 +51,8 @@ export type DesktopChatController = ReturnType<typeof createChat>;
 export type SwarmDesktopChatDependencies = Parameters<typeof createChat>[1] & {
   swarmBinaryPut?: SwarmBinaryPutFn;
   swarmOffline?: () => boolean;
+  sourceOffline?: () => boolean;
+  refreshDevices?: () => Promise<void>;
 };
 type MessageCommit = { kind: 'snapshot'; error?: string } | { kind: 'patch'; messages: readonly Message[] };
 
@@ -95,7 +97,7 @@ function mergeChronologicalMessages(base: readonly Message[], incoming: readonly
 export function createSwarmDesktopChat(
   target: ChatTarget,
   dependencies: SwarmDesktopChatDependencies = {},
-): DesktopChatController {
+): DesktopChatController & { sourceOffline: () => boolean } {
   const sid = resolveSwarmSessionSid(target) ?? target.id;
   const boundRuntime = resolveActiveHostRuntime();
   const chatConnection = () => (boundRuntime ? boundRuntime.connection() : app.connection());
@@ -163,7 +165,10 @@ export function createSwarmDesktopChat(
   const resolvedSig = signal(false);
   const readOnlySig = signal(false);
   const isSwarmOffline = () => Boolean(dependencies?.swarmOffline?.());
-  const isWriteBlocked = () => Boolean(readOnlySig() || isSwarmOffline());
+  const sourceUnavailable = signal(false);
+  const peerDown = computed(() => Boolean(dependencies.sourceOffline?.()));
+  const isSourceOffline = computed(() => peerDown() || sourceUnavailable());
+  const isWriteBlocked = () => Boolean(readOnlySig() || isSwarmOffline() || isSourceOffline());
   const retiredSig = signal(false);
   const streamingIDsSig = signal<ReadonlySet<string>>(EMPTY_STREAMING_IDS);
   const revertSig = signal<NativeRevert | null>(null);
@@ -342,7 +347,7 @@ export function createSwarmDesktopChat(
     const valid = () =>
       !settled &&
       alive &&
-      !untracked(readOnlySig) &&
+      !untracked(isWriteBlocked) &&
       !!expectedHost &&
       durable.status() === 'ready' &&
       (!page || (page.current() && sameRuntimeScope(page.scope, expectedHost))) &&
@@ -580,6 +585,7 @@ export function createSwarmDesktopChat(
         if (frame.event === 'error') {
           applyLiveState(frame.liveState);
           streamState.set('disconnected');
+          if (untracked(active)) void dependencies.refreshDevices?.();
         }
       },
       onReconnected: () => {
@@ -589,6 +595,7 @@ export function createSwarmDesktopChat(
       onDisconnected: () => {
         if (!alive) return;
         streamState.set('disconnected');
+        if (untracked(active)) void dependencies.refreshDevices?.();
       },
     });
   };
@@ -620,6 +627,7 @@ export function createSwarmDesktopChat(
           }
           more.set(Boolean(res.next));
           readOnlySig.set(res.readOnly);
+          sourceUnavailable.set(false);
           if (res.sourceDeviceName) sourceDeviceNameSig.set(res.sourceDeviceName);
           applyLiveState(res.liveState);
           resolvedSig.set(true);
@@ -628,7 +636,7 @@ export function createSwarmDesktopChat(
           historyError.set('');
         });
         emitMessageCommit({ kind: 'snapshot' });
-        if (!res.readOnly && untracked(active)) {
+        if (!untracked(isWriteBlocked) && untracked(active)) {
           startSessionWatch();
         } else {
           stopSessionWatch();
@@ -637,10 +645,13 @@ export function createSwarmDesktopChat(
       } catch (err) {
         if (!alive || seq !== loadSeq) return;
         const msg = err instanceof Error ? err.message : String(err ?? 'Failed to open Swarm session');
+        const unavailable = record(err).code === 'session_source_unavailable';
         batch(() => {
+          if (unavailable) sourceUnavailable.set(true);
           loading.set(false);
           messageReadError.set(msg);
         });
+        if (unavailable && !untracked(peerDown) && untracked(active)) void dependencies.refreshDevices?.();
         emitMessageCommit({ kind: 'snapshot', error: msg });
       }
     })();
@@ -756,6 +767,11 @@ export function createSwarmDesktopChat(
         }
       }
 
+      if (!alive || untracked(isWriteBlocked) || !sameRuntimeScope(currentScope(), scope)) {
+        pendingSend.set(null);
+        await durable.flush();
+        return false;
+      }
       const kind = submission.delivery === 'queue' ? 'queue' : 'prompt';
       const body: Record<string, unknown> = {
         text: submission.text,
@@ -1050,11 +1066,17 @@ export function createSwarmDesktopChat(
     const isActive = active() || hasActiveFirstSendLease();
     const scope = chatRuntimeScope();
     const online = chatOnline();
+    const disconnected = isActive && peerDown();
     untracked(() => {
       if (!alive || !isActive || !scope || !online) {
         stopSessionWatch();
         if (!isActive) streamState.set('inactive');
         return;
+      }
+      if (disconnected) {
+        stopSessionWatch();
+        streamState.set('disconnected');
+        if (resolvedSig()) return;
       }
       void openLatest(!untracked(resolvedSig));
     });
@@ -1147,7 +1169,7 @@ export function createSwarmDesktopChat(
     canSend,
     sendAdmission: computed(() => ({
       allowed: !isWriteBlocked(),
-      reason: isSwarmOffline() ? 'offline' : readOnlySig() ? 'read_only' : '',
+      reason: isSwarmOffline() || isSourceOffline() ? 'offline' : readOnlySig() ? 'read_only' : '',
     })),
     subagentPromptReadOnly: () => isWriteBlocked(),
     authorityRetired: () => retiredSig(),
@@ -1278,5 +1300,5 @@ export function createSwarmDesktopChat(
     dispose,
   };
 
-  return controller as unknown as DesktopChatController;
+  return Object.assign(controller as unknown as DesktopChatController, { sourceOffline: isSourceOffline });
 }

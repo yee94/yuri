@@ -27,7 +27,8 @@ const unwrapRaw = (raw: (path: string, method?: string, body?: unknown) => Promi
   const r = await raw(path, method, body);
   if (r.status >= 200 && r.status < 300) return r.body;
   const b = record(r.body);
-  throw Object.assign(new Error(`HTTP ${r.status}: ${String(b.message || b.error || '')}`), { status: r.status, ...(typeof b.code === 'string' ? { code: b.code } : {}) });
+  const code = b.code ?? record(b.error).code;
+  throw Object.assign(new Error(`HTTP ${r.status}: ${String(b.message || b.error || '')}`), { status: r.status, ...(typeof code === 'string' ? { code } : {}) });
 };
 
 const COALESCEABLE_READ_PREFIXES = [
