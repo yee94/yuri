@@ -1,12 +1,19 @@
 import { isLikelyFileReferencePath, parseFileReference } from '../ui/src/components/chat/fileReferenceParser';
 import { isMediaSource } from '../ui/src/components/chat/video';
 import { contactDescriptorFrom, localAttachmentURI } from './attachments';
+import { parseNativeDeepLink } from './deep-links';
 import { record, text, type Attachment, type ChatTarget, type Row } from './model';
 import { resourceAbsolute, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import type { RemoteRuntimeTarget } from './runtime';
 
 export type NativeMediaSource = { kind: 'inlineMedia'; name: string; mime: string; data: string } | { kind: 'publicMedia'; name: string; mime: string; url: string } | { kind: 'remoteMedia'; name: string; path: string; directory: string; target: RemoteRuntimeTarget };
 export type NativeAttachmentSource = { kind: 'contact'; file: Extract<Attachment, { kind: 'contact' }> } | { kind: 'file'; path: string } | { kind: 'local'; uri: string } | { kind: 'direct'; src: string } | NativeMediaSource | { kind: 'unavailable' };
+export type NativeMarkdownLink =
+  | { kind: 'file'; path: string; line?: number }
+  | { kind: 'image'; src: string }
+  | { kind: 'external'; href: string }
+  | { kind: 'session'; sessionId: string; directory?: string }
+  | NativeMediaSource;
 
 const servePrefix = '/api/fs/serve', inlineMediaLimit = Math.ceil(4 * 1024 * 1024 / 3) * 4, UNAVAILABLE: NativeAttachmentSource = { kind: 'unavailable' };
 const rasterMime = /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif)$/i, rasterDataURL = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif);base64,[A-Za-z0-9+/]+={0,2}$/i;
@@ -87,8 +94,16 @@ export const nativeAttachmentAudio = (file: Row): boolean => {
   const nameOrUrl = nativeAttachmentName(file) || text(file.url) || text(file.uri) || text(record(file.source).uri);
   return resourceKind(stripQuery(nameOrUrl), mime) === 'audio';
 };
-export function nativeMarkdownLink(value: string, target: ChatTarget, hostID: string, origin?: string): { kind: 'file'; path: string; line?: number } | { kind: 'image'; src: string } | { kind: 'external'; href: string } | NativeMediaSource | null {
+export function nativeMarkdownLink(value: string, target: ChatTarget, hostID: string, origin?: string): NativeMarkdownLink | null {
   const href = value.trim(); if (!href || /^[#?]/.test(href)) return null;
+  const deepLink = parseNativeDeepLink(href);
+  if (deepLink) {
+    if (deepLink.type !== 'session') return null;
+    const sessionId = deepLink.sessionId.trim();
+    return sessionId
+      ? { kind: 'session', sessionId, ...(deepLink.directory ? { directory: deepLink.directory } : {}) }
+      : null;
+  }
   if (/^mailto:/i.test(href)) return target.remote ? null : { kind: 'external', href };
   const http = /^https?:/i.test(href), fileURL = /^file:/i.test(href), ref = http ? null : parseFileReference(href), line = ref?.line;
   const localLoc = !http && !fileURL && line !== undefined && ref && (resourceAbsolute(ref.path) || isLikelyFileReferencePath(ref.path));

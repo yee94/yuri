@@ -81,6 +81,7 @@ import {
   nativeAttachmentVideo,
   nativeMarkdownLink,
 } from './attachment-presentation';
+import { createChatSessionLinkOpener } from './deep-links';
 import { createSessionMediaGallery } from './native-media-gallery';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { BlockingRequests } from './blocking';
@@ -3570,9 +3571,24 @@ export function DesktopChat(props: DesktopChatProps) {
     });
   });
 
+  const openChatSessionLink = createChatSessionLinkOpener({
+    currentTarget: () => props.target,
+    pageCurrent: statusCurrent,
+    lane: lane.lane,
+    sessions: () => untracked(app.sessions),
+    openSession: target => desktopOpenSession(target),
+    notifyError: (key, params) => showActionToast(t(key, params), 'error'),
+  });
+
   function openDesktopMarkdownLink(href: string) {
+    if (!statusCurrent()) return;
     const activeLane = lane.lane();
-    if (!activeLane?.scope || !statusCurrent()) return;
+    const link = nativeMarkdownLink(href, props.target, activeLane?.scope?.hostID ?? '', app.connection()?.url);
+    if (link?.kind === 'session') {
+      void openChatSessionLink(link);
+      return;
+    }
+    if (!activeLane?.scope) return;
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
       desktopOpenBrowserTab(
@@ -3583,7 +3599,6 @@ export function DesktopChat(props: DesktopChatProps) {
       );
       return;
     }
-    const link = nativeMarkdownLink(href, props.target, activeLane.scope.hostID, app.connection()?.url);
     if (!link) return;
     if (link.kind === 'image') {
       if (sessionGallery.openLink(href, 'image')) return;
