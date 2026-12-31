@@ -45,6 +45,7 @@ export type SwarmDeviceSummary = Readonly<{
   deviceId: string;
   name: string;
   online: boolean;
+  mirrorReady?: boolean;
   services: readonly string[];
 }>;
 
@@ -61,6 +62,7 @@ export type SwarmAccountState =
 export type SwarmStatus = Readonly<{
   available: boolean;
   connected: boolean;
+  mirrorReady?: boolean;
   accountState?: SwarmAccountState;
   directoryUrl?: string;
   issuerId?: string;

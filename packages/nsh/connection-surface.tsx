@@ -1,10 +1,11 @@
-import { cleanup, computed, platform, signal } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, signal, Storage } from 'nsh';
 import { formatTandemLogin, parseTandemEnrollment, type TandemEnrollment, type TandemLogin } from '../ui/src/lib/tandemLogin';
 import { nav, type Route } from './app-navigation';
 import type { ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { connectMobileCatalogDevice } from './mobile-swarm-client';
-import { createStore } from './kit';
+import { createInterval, createStore } from './kit';
+import { sha256Hex } from './swarm-catalog-client';
 import { isCameraScanCancelled, isSwarmAccountSignedIn, loginTicketErrorKey, parseLoginLink } from './mobile-init-model';
 import { isMobileSwarmSelected, resolveMobileHomeSurfacePhase, resolveMobileSwarmIdentity } from './mobile-swarm-home';
 import { createWelcomeUiController, MobileConnectionWelcome, WelcomeDevicePage, type MobileConnectionWelcomeProps, type MobileWelcomeSwarmProps } from './mobile-welcome';
@@ -28,12 +29,14 @@ const [swarmForm, setSwarmForm] = createStore({
   dismissedPendingId: null as string | null,
 });
 
-function enterSwarmProjects() {
+function enterSwarmProjects(preserveNavigation = false) {
   welcomeController.pairingLink.set('');
   welcomeController.panel.set(null);
 
+  const routes = nav.routes();
+  if (preserveNavigation && routes.length > 1 && routes.at(-1)?.kind !== 'connect') return;
   app.tab.set(0);
-  if (nav.routes().length > 1) nav.popToRoot();
+  if (routes.length > 1) nav.popToRoot();
 }
 
 function notifyLoginError(message: string, options?: { toast?: boolean; }) {
@@ -41,7 +44,7 @@ function notifyLoginError(message: string, options?: { toast?: boolean; }) {
   if (options?.toast) loginNotice.set({ kind: 'error', title: message });
 }
 
-async function refreshWelcomeSwarm() {
+async function refreshWelcomeSwarm(preserveNavigation = false) {
   try {
     const st = await refreshSwarmStatus();
     if (st.pendingJoinRequestId) {
@@ -60,7 +63,7 @@ async function refreshWelcomeSwarm() {
           transport.startWatch('session', 1),
         ]);
       }
-      enterSwarmProjects();
+      enterSwarmProjects(preserveNavigation);
     }
   } catch {
     // Truthful status fallback handled by readSwarmStatus().
@@ -68,6 +71,30 @@ async function refreshWelcomeSwarm() {
 }
 
 let claimingJoin = false;
+const dismissedJoinKey = 'yuri.swarm.dismissedJoin';
+const dismissedJoin = signal<string | null | undefined>(undefined);
+const joinFingerprint = (id: string) => sha256Hex(new TextEncoder().encode(`${swarmStatus().issuerId ?? ''}:${id}`));
+
+export function observeMobileApproval() {
+  let active = true;
+  let readingDismissal = false;
+  cleanup(() => { active = false; });
+  effect(() => {
+    if (lifecycle() !== 'active' || !swarmStatus().pendingJoinRequestId || dismissedJoin() !== undefined || readingDismissal) return;
+    readingDismissal = true;
+    void Storage.getItem(dismissedJoinKey).then(value => {
+      if (active && dismissedJoin() === undefined) dismissedJoin.set(value ?? null);
+    }).catch(() => { /* Retry on the next foreground status refresh before resuming a stored request. */ })
+      .finally(() => { readingDismissal = false; });
+  });
+  createInterval(() => {
+    const id = welcomeSwarmProps.pendingJoinRequestId();
+    if (id && !welcomeController.isScanning() && !welcomeScanInFlight) {
+      void welcomeSwarmProps.onClaimDecision(() => active && welcomeSwarmProps.pendingJoinRequestId() === id && lifecycle() === 'active');
+    }
+  }, () => welcomeSwarmProps.pendingJoinRequestId() ? 1500 : false);
+}
+
 const welcomeSwarmProps: MobileWelcomeSwarmProps = {
   status: swarmStatus,
   scope: () => {
@@ -84,7 +111,10 @@ const welcomeSwarmProps: MobileWelcomeSwarmProps = {
   },
   pendingJoinRequestId: () => {
     const id = swarmForm.pendingJoinRequestId() || swarmStatus().pendingJoinRequestId;
-    return id && id !== swarmForm.dismissedPendingId() && !swarmStatus().connected ? id : null;
+    if (!id || id === swarmForm.dismissedPendingId() || swarmStatus().connected) return null;
+    const dismissed = dismissedJoin();
+    if (dismissed === undefined && !swarmForm.pendingJoinRequestId()) return null;
+    return dismissed && dismissed === joinFingerprint(id) ? null : id;
   },
   onCancelPending: () => {
     const current = swarmForm.pendingJoinRequestId() || swarmStatus().pendingJoinRequestId || null;
@@ -92,6 +122,11 @@ const welcomeSwarmProps: MobileWelcomeSwarmProps = {
       pendingJoinRequestId: null,
       dismissedPendingId: current,
     });
+    if (current) {
+      const fingerprint = joinFingerprint(current);
+      dismissedJoin.set(fingerprint);
+      void Storage.setItem(dismissedJoinKey, fingerprint).catch(() => {});
+    }
   },
   onClaimDecision: async current => {
     const id = welcomeSwarmProps.pendingJoinRequestId();
@@ -102,7 +137,7 @@ const welcomeSwarmProps: MobileWelcomeSwarmProps = {
       if (!current() || welcomeSwarmProps.pendingJoinRequestId() !== id || loginRedeemInFlight) return;
       const state = text(res.state);
       if (state === 'active') {
-        await refreshWelcomeSwarm();
+        await refreshWelcomeSwarm(true);
       } else if (state === 'expired' || state === 'rejected') {
         setSwarmForm({ pendingJoinRequestId: null, dismissedPendingId: id });
         welcomeError.set(t(state === 'expired' ? 'settings.swarm.joinPending.expired' : 'settings.swarm.joinPending.rejected'));

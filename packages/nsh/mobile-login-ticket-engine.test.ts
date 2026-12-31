@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ function runLoginEngineScenario(options: {
   initialDeepLink?: string;
   preview?: 'first-launch' | 'saved';
   holdApproval?: boolean;
+  dismissedOnPreviousLaunch?: boolean;
   unconfigured?: boolean;
   canScan?: boolean;
   steps: readonly string[];
@@ -66,7 +68,8 @@ function runLoginEngineScenario(options: {
         let activeIssuer = ${options.unconfigured ? "''" : 'trustedIssuer'};
         let accountState = activeIssuer ? 'signed_out' : 'unconfigured';
         let connected = false;
-        let pendingJoinRequestId = null;
+        let pendingJoinRequestId = ${options.dismissedOnPreviousLaunch ? "'dismissed-on-phone'" : 'null'};
+        if (pendingJoinRequestId) accountState = 'pending';
         let approved = false;
         let nextScanValue = ${JSON.stringify(options.preview ? `yuri://login?issuer=${TRUSTED_ISSUER}&ticket=${TICKET_ONE}` : null)};
         const redeemCalls = [];
@@ -91,7 +94,7 @@ function runLoginEngineScenario(options: {
             revision: '1',
             expiresAt: Date.now() + 3600000,
             major: 1,
-            metadata: {},
+            metadata: { mirrorReady: true },
           },
           path: 'lan',
           endpoint: 'http://127.0.0.1/catalog',
@@ -343,7 +346,10 @@ function runLoginEngineScenario(options: {
           </View>
         );
       }
-      void Storage.setItem('language', '${options.preview ? 'zh-CN' : 'en'}').then(() => mount(${options.preview ? 'YuriNativeApp' : 'LoginHarness'}));
+      void Storage.setItem('language', '${options.preview ? 'zh-CN' : 'en'}').then(async () => {
+        ${options.dismissedOnPreviousLaunch ? `await Storage.setItem('yuri.swarm.dismissedJoin', '${createHash('sha256').update(`${TRUSTED_ISSUER}:dismissed-on-phone`).digest('hex')}');` : ''}
+        mount(${options.preview ? 'YuriNativeApp' : 'LoginHarness'});
+      });
       `,
     );
 
@@ -518,7 +524,7 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       'expect(before.connectCalls).toEqual([]);',
       'expect(before.claimCalls.length >= 1).toBe(true);',
       'await app.wait(1800);',
-      'expect((await readAudit()).claimCalls.length).toBe(before.claimCalls.length);',
+      'expect((await readAudit()).claimCalls.length).toBeGreaterThan(before.claimCalls.length);',
       'await app.press("id:welcome-more-options");',
       'await app.press("id:welcome-open-history");',
       'await app.waitFor("id:swarm-pending-view");',
@@ -533,6 +539,35 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       'expect(app.shows("id:native-confirm-dialog")).toBe(false);',
       'await app.waitFor("id:swarm-pending-view", { state: "gone" });',
       'expect(app.shows("id:welcome-history-row-mini")).toBe(false);',
+      'await app.press("id:welcome-history-back");',
+      'await app.waitFor("id:welcome-history", { state: "gone" });',
+      'const afterCancel = await readAudit();',
+      'await app.wait(1800);',
+      'expect((await readAudit()).claimCalls.length).toBe(afterCancel.claimCalls.length);',
+    ] });
+  }, 60000);
+
+  test('cold launch does not claim a locally dismissed application retained by the native bridge', () => {
+    runLoginEngineScenario({ dismissedOnPreviousLaunch: true, steps: [
+      'await app.waitFor("id:welcome-scan-qr");',
+      'await app.wait(2000);',
+      'expect(app.shows("id:swarm-pending-view")).toBe(false);',
+      'expect((await readAudit()).claimCalls).toEqual([]);',
+    ] });
+  }, 60000);
+
+  test('approval enters ProjectsHome after leaving the pending device list', () => {
+    const link = `yuri://login?issuer=${TRUSTED_ISSUER}&ticket=${TICKET_ONE}`;
+    runLoginEngineScenario({ holdApproval: true, steps: [
+      'await app.waitFor("id:welcome-scan-qr");',
+      `await sendControl({ kind: "setScan", value: ${JSON.stringify(link)} });`,
+      'await app.press("id:welcome-scan-qr");',
+      'await app.waitFor("id:swarm-pending-view");',
+      'await app.press("id:welcome-history-back");',
+      'await app.waitFor("id:welcome-history", { state: "gone" });',
+      'await sendControl({ kind: "approve" });',
+      'await app.waitFor("text:Yuri Login Project");',
+      'expect((await readAudit()).pendingJoinRequestId).toBe(null);',
     ] });
   }, 60000);
 

@@ -27,6 +27,7 @@ export type SwarmNetworkErrorCode =
   | 'cursor_expired'
   | 'invalid_service'
   | 'invalid_argument'
+  | 'not_found'
   | 'keystore_corrupt'
   | 'closed'
   | 'protocol_error';
@@ -134,6 +135,7 @@ function mapRawCodeToErrorCode(code: string | undefined): SwarmNetworkErrorCode 
     case 'cursor_expired':
     case 'invalid_service':
     case 'invalid_argument':
+    case 'not_found':
     case 'keystore_corrupt':
     case 'closed':
     case 'protocol_error':
@@ -169,6 +171,8 @@ export function swarmErrorHttpStatus(code: SwarmNetworkErrorCode): number {
     case 'revoked':
     case 'rejected':
       return 403;
+    case 'not_found':
+      return 404;
     case 'stale_membership':
     case 'stale_offer':
     case 'pending_approval':

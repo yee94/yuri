@@ -1304,11 +1304,16 @@ describe('Yuri NSH Desktop PC client', () => {
         await app.waitUntil(() => app.viewStyle('id:desktop-app-root')?.backgroundColor === (mode === 'light' ? '#ffffffff' : '#1a1a1aff'));
         await app.press('id:desktop-settings-close');
         await app.waitFor('id:desktop-settings-window', { state: 'gone' });
-        await app.press('id:desktop-header-host-button');
-        await app.waitFor('id:desktop-services-row-local');
-        for (const id of ['desktop-header-host-button', 'desktop-services-tab-instance', 'desktop-services-row-local']) {
-          expect(app.viewStyle('id:' + id)?.backgroundColor).toBe(mode === 'light' ? '#00000013' : '#ffffff1c');
-        }
+        expect(app.count('id:desktop-header-host-button')).toBe(0);
+        await app.keyboard.press('mod+shift+s');
+        await app.keyboard.press('mod+alt+shift+s');
+        expect(app.count('id:desktop-services-popover')).toBe(0);
+        await app.press('id:desktop-header-more-button');
+        await app.waitFor('id:desktop-header-menu-services');
+        await app.press('id:desktop-header-menu-services');
+        await app.waitFor('id:desktop-services-tab-mcp');
+        expect(app.count('id:desktop-services-tab-instance')).toBe(0);
+        expect(app.viewStyle('id:desktop-services-tab-mcp')?.backgroundColor).toBe(mode === 'light' ? '#00000013' : '#ffffff1c');
         await app.keyboard.press('escape');
         await app.waitFor('id:desktop-services-popover', { state: 'gone' });
       }

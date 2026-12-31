@@ -324,6 +324,8 @@ it('dismisses only the current application and claims the next decision once', a
   const enterSwarmProjects = vi.fn();
   const { welcomeSwarmProps: pending, refreshWelcomeSwarm } = runInNewContext(swarmCode, {
     createStore: makeStore, swarmStatus: status, refreshSwarmStatus: async () => status(),
+    dismissedJoinKey: 'dismissed', dismissedJoin: cell(null), joinFingerprint: (id: string) => id,
+    Storage: { setItem: async () => {} },
     claimingJoin: false, welcomeBusy: () => false, loginRedeemInFlight: false, getNativeSwarmTransport: () => null,
     swarmAccountAction, enterSwarmProjects, record, text,
   });

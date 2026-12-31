@@ -3,12 +3,15 @@ import { settingsSearchItems } from './settings-search-core';
 import {
   buildSwarmProviderSecretEntries,
   classifySwarmLoginError,
+  classifySwarmSyncTriggerFeedback,
   createSwarmSettingsController,
+  deriveSwarmSyncDisplay,
   diffSharedConfigPatch,
   formatSwarmBytes,
   formatSwarmLoginLink,
   formatSwarmLoginRemaining,
   isSwarmLoginTicketExpired,
+  isSwarmMirrorJoining,
   mergeSwarmTrafficSnapshots,
   parseJsoncObject,
   parseSwarmConfigProviders,
@@ -938,5 +941,365 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
       issuerId,
       displayName: 'Laptop B',
     });
+  });
+
+  it('parses mirrorReady and pendingJoinRequestId with explicit-false semantics and never fakes sync success while keeping pause and error visible', async () => {
+    const status = parseSwarmStatus({
+      available: true,
+      connected: true,
+      workspaceReady: true,
+      mirrorReady: false,
+      accountState: 'active',
+      membershipEpoch: 2,
+      self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-self', instanceId: 'inst-self' },
+      devices: [
+        { deviceId: 'dev-self', name: 'MacBook', online: true, mirrorReady: false, services: ['folio'] },
+        { deviceId: 'dev-studio', name: 'Studio', online: true, mirrorReady: true, services: ['catalog', 'folio'] },
+        { deviceId: 'dev-phone', name: 'iPhone', online: true, services: [] },
+      ],
+    });
+    expect(status.mirrorReady).toBe(false);
+    expect(status.devices[0]?.mirrorReady).toBe(false);
+    expect(status.devices[1]?.mirrorReady).toBe(true);
+    expect(status.devices[2]).not.toHaveProperty('mirrorReady');
+
+    const legacyStatus = parseSwarmStatus({ available: true, connected: true, workspaceReady: true, devices: [] });
+    expect(legacyStatus).not.toHaveProperty('mirrorReady');
+    expect(isSwarmMirrorJoining(null, null, legacyStatus.mirrorReady)).toBe(false);
+
+    const pendingStatus = parseSwarmStatus({
+      available: true,
+      connected: false,
+      workspaceReady: false,
+      accountState: 'pending',
+      pendingJoinRequestId: 'jr-owner-42',
+      devices: [],
+    });
+    expect(pendingStatus.pendingJoinRequestId).toBe('jr-owner-42');
+
+    // Sync display priority: paused / offline / error stay visible even when mirrorReady === false
+    const baseSync = parseSwarmSyncStatus({
+      state: 'idle',
+      paused: false,
+      mirrorReady: false,
+      hosted: { enabled: false, confirmed: false, hostedScopes: [] },
+      allowRelayTransit: true,
+      missingSources: [],
+      scopes: [{ scope: 'catalog', state: 'synced' }],
+    });
+    expect(baseSync.mirrorReady).toBe(false);
+    expect(deriveSwarmSyncDisplay(baseSync, null, false)).toEqual({
+      labelKey: 'settings.swarm.sync.joining',
+      descriptionKey: 'settings.swarm.sync.joinDescription',
+      tone: 'warn',
+    });
+
+    expect(deriveSwarmSyncDisplay({ ...baseSync, missingSources: ['Studio'] }, null, false)).toEqual({
+      labelKey: 'settings.swarm.sync.joining',
+      descriptionKey: 'settings.swarm.sync.joinWaiting',
+      tone: 'warn',
+    });
+
+    expect(deriveSwarmSyncDisplay({ ...baseSync, paused: true, state: 'paused' }, null, false)).toEqual({
+      labelKey: 'settings.swarm.sync.state.paused',
+      descriptionKey: 'settings.swarm.sync.joinDescription',
+      tone: 'neutral',
+    });
+
+    expect(deriveSwarmSyncDisplay({ ...baseSync, state: 'offline' }, null, false)).toEqual({
+      labelKey: 'settings.swarm.sync.state.offline',
+      descriptionKey: 'settings.swarm.sync.joinWaiting',
+      tone: 'warn',
+    });
+
+    expect(
+      deriveSwarmSyncDisplay(
+        { ...baseSync, scopes: [{ scope: 'config', state: 'error' }] },
+        null,
+        false,
+      ),
+    ).toEqual({
+      labelKey: 'settings.swarm.sync.scope.error',
+      descriptionKey: 'settings.swarm.sync.joinDescription',
+      tone: 'warn',
+    });
+
+    // Only explicit false means joining; undefined preserves legacy Up to date behavior
+    const legacySync = parseSwarmSyncStatus({
+      state: 'idle',
+      paused: false,
+      hosted: { enabled: false, confirmed: false, hostedScopes: [] },
+      allowRelayTransit: true,
+      missingSources: [],
+      scopes: [{ scope: 'catalog', state: 'synced' }],
+    });
+    expect(deriveSwarmSyncDisplay(legacySync, null, undefined)).toEqual({
+      labelKey: 'settings.swarm.sync.state.idle',
+      tone: 'online',
+    });
+
+    // Fallback (sync === null) and trigger feedback must NEVER report synced/Up to date when mirrorReady === false
+    const fakeSyncedTrigger = {
+      state: 'synced' as const,
+      mirrorReady: false,
+      peersAttempted: 1,
+      peersSucceeded: 1,
+      peersSkippedUnauthorized: 0,
+      pushedOps: 0,
+      pulledOps: 0,
+      gaps: 0,
+    };
+    expect(deriveSwarmSyncDisplay(null, fakeSyncedTrigger, false)).toEqual({
+      labelKey: 'settings.swarm.sync.joining',
+      descriptionKey: 'settings.swarm.sync.joinDescription',
+      tone: 'warn',
+    });
+    expect(classifySwarmSyncTriggerFeedback(fakeSyncedTrigger, null, false)).toEqual({
+      kind: 'notice',
+      key: 'settings.swarm.sync.joinDescription',
+    });
+    expect(classifySwarmSyncTriggerFeedback(fakeSyncedTrigger, baseSync, false)).toEqual({
+      kind: 'notice',
+      key: 'settings.swarm.sync.joinDescription',
+    });
+    for (const state of ['partial', 'offline'] as const) {
+      expect(deriveSwarmSyncDisplay({ ...baseSync, mirrorReady: true }, { ...fakeSyncedTrigger, state }, true).labelKey)
+        .toBe('settings.swarm.sync.state.idle');
+    }
+    expect(
+      classifySwarmSyncTriggerFeedback(fakeSyncedTrigger, { ...baseSync, paused: true, state: 'paused' }, false),
+    ).toEqual({
+      kind: 'error',
+      key: 'settings.swarm.sync.state.paused',
+    });
+    expect(
+      classifySwarmSyncTriggerFeedback(
+        fakeSyncedTrigger,
+        { ...baseSync, scopes: [{ scope: 'config', state: 'error' }] },
+        false,
+      ),
+    ).toEqual({
+      kind: 'error',
+      key: 'settings.swarm.sync.incomplete',
+    });
+    expect(
+      classifySwarmSyncTriggerFeedback(
+        { ...fakeSyncedTrigger, state: 'offline' },
+        { ...baseSync, state: 'offline' },
+        false,
+      ),
+    ).toEqual({
+      kind: 'error',
+      key: 'settings.swarm.sync.joinWaiting',
+    });
+    expect(
+      classifySwarmSyncTriggerFeedback(
+        { ...fakeSyncedTrigger, mirrorReady: true },
+        { ...baseSync, mirrorReady: true },
+        true,
+      ),
+    ).toEqual({
+      kind: 'notice',
+      key: 'settings.swarm.sync.triggeredToast',
+    });
+  });
+
+  it('recovers pendingJoinRequestId from /status, handles rejected/expired outcomes, and suppresses no-op background emissions', async () => {
+    let statusPayload: Record<string, unknown> = {
+      available: true,
+      connected: false,
+      workspaceReady: false,
+      accountState: 'pending',
+      pendingJoinRequestId: 'jr-restore-1',
+      devices: [],
+    };
+    let pendingList: Array<Record<string, unknown>> = [];
+    let emitCount = 0;
+
+    const request: SwarmRequest = vi.fn(async path => {
+      if (path === '/api/yuri/swarm/status') return statusPayload;
+      if (path === '/api/yuri/swarm/account/pending') return { requests: pendingList };
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({
+      request,
+      current: () => true,
+      changed: () => { emitCount += 1; },
+    });
+
+    await controller.refreshStatus();
+    expect(controller.state().pendingJoinRequest?.requestId).toBe('jr-restore-1');
+    expect(controller.state().statusPhase).toBe('ready');
+
+    // Identical background refresh emits ZERO times and never toggles statusPhase to loading
+    const beforeNoop = emitCount;
+    await controller.refreshStatus({ background: true });
+    expect(emitCount).toBe(beforeNoop);
+    expect(controller.state().statusPhase).toBe('ready');
+
+    // Rejected outcome from gateway background claim clears pending request and records outcome
+    statusPayload = {
+      available: true,
+      connected: false,
+      workspaceReady: false,
+      accountState: 'rejected',
+      devices: [],
+    };
+    await controller.refreshStatus({ background: true });
+    expect(controller.state().pendingJoinRequest).toBeNull();
+    expect(controller.state().lastSignInOutcome).toBe('rejected');
+
+    // Expired outcome also recorded cleanly
+    statusPayload = {
+      available: true,
+      connected: false,
+      workspaceReady: false,
+      accountState: 'expired',
+      devices: [],
+    };
+    await controller.refreshStatus({ background: true });
+    expect(controller.state().lastSignInOutcome).toBe('expired');
+
+    // Signed-in approver: background refresh emits ONLY when pendingRequests actually changes
+    statusPayload = {
+      available: true,
+      connected: true,
+      workspaceReady: true,
+      mirrorReady: true,
+      accountState: 'active',
+      membershipEpoch: 2,
+      self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' },
+      devices: [{ deviceId: 'dev-a', name: 'Mac A', online: true, mirrorReady: true, services: ['catalog'] }],
+    };
+    await controller.refreshStatus({ background: true });
+    expect(controller.state().pendingRequests).toEqual([]);
+
+    const beforeApproverNoop = emitCount;
+    await controller.refreshStatus({ background: true });
+    expect(emitCount).toBe(beforeApproverNoop);
+
+    pendingList = [{ requestId: 'jr-new-1', appId: 'yuri', networkId: 'net-1', deviceIdentity: 'dev-b', displayName: 'New Mac' }];
+    await controller.refreshStatus({ background: true });
+    expect(emitCount).toBe(beforeApproverNoop + 1);
+    expect(controller.state().pendingRequests.map(r => r.requestId)).toEqual(['jr-new-1']);
+  });
+
+  it('keeps background claimDecision free of busyAction, serializes cancelJoin after in-flight claimDecision, preserves request on cancel failure, and clears on success', async () => {
+    const order: string[] = [];
+    let releaseClaim!: (value: unknown) => void;
+    let cancelFails = true;
+    let accountState: 'pending' | 'signed_out' = 'pending';
+    let pendingJoinRequestId: string | undefined = 'jr-cancel-1';
+    const busyObservedDuringBgClaim: Array<string | null> = [];
+
+    const request: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      if (path === '/api/yuri/swarm/status') {
+        return {
+          available: true,
+          connected: false,
+          workspaceReady: false,
+          accountState,
+          ...(pendingJoinRequestId ? { pendingJoinRequestId } : {}),
+          devices: [],
+        };
+      }
+      if (path === '/api/yuri/swarm/account/claimDecision' && method === 'POST') {
+        order.push('claim:start');
+        return await new Promise(resolve => {
+          releaseClaim = value => {
+            order.push('claim:end');
+            resolve(value);
+          };
+        });
+      }
+      if (path === '/api/yuri/swarm/account/cancelJoin' && method === 'POST') {
+        order.push(`cancel:${(body as { joinRequestId?: string })?.joinRequestId ?? ''}`);
+        if (cancelFails) throw httpError(503, 'Temporary directory failure');
+        accountState = 'signed_out';
+        pendingJoinRequestId = undefined;
+        return { ok: true };
+      }
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({
+      request,
+      current: () => true,
+    });
+    await controller.refreshStatus();
+    expect(controller.state().pendingJoinRequest?.requestId).toBe('jr-cancel-1');
+
+    // Start a background claimDecision -> must NOT set busyAction
+    const bgClaim = controller.claimDecision(undefined, { background: true });
+    busyObservedDuringBgClaim.push(controller.state().busyAction);
+    expect(busyObservedDuringBgClaim).toEqual([null]);
+
+    // Trigger cancelJoin while bgClaim is still in-flight -> must wait for claimDecision to settle first
+    const failedCancel = controller.cancelJoin();
+    expect(controller.state().busyAction).toBe('account:cancelJoin');
+    expect(order).toEqual(['claim:start']);
+
+    // Release bgClaim as still pending -> cancelJoin proceeds and fails -> pending request MUST be preserved
+    releaseClaim({ state: 'pending' });
+    await bgClaim;
+    await expect(failedCancel).rejects.toThrow('Temporary directory failure');
+    expect(order).toEqual(['claim:start', 'claim:end', 'cancel:jr-cancel-1']);
+    expect(controller.state().pendingJoinRequest?.requestId).toBe('jr-cancel-1');
+    expect(controller.state().busyAction).toBeNull();
+
+    // Retry cancelJoin when server succeeds -> clears pending request and refreshes status
+    cancelFails = false;
+    await controller.cancelJoin();
+    expect(controller.state().pendingJoinRequest).toBeNull();
+    expect(controller.state().status?.accountState).toBe('signed_out');
+    expect(controller.state().busyAction).toBeNull();
+  });
+
+  it('skips cancelJoin POST if an in-flight claimDecision activates the device first', async () => {
+    let releaseClaim!: (value: unknown) => void;
+    let cancelCalled = false;
+    let connected = false;
+
+    const request: SwarmRequest = vi.fn(async (path: string, method = 'GET') => {
+      if (path === '/api/yuri/swarm/status') {
+        return {
+          available: true,
+          connected,
+          workspaceReady: connected,
+          accountState: connected ? 'active' : 'pending',
+          ...(connected
+            ? { self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' } }
+            : { pendingJoinRequestId: 'jr-race-1' }),
+          devices: [],
+        };
+      }
+      if (path === '/api/yuri/swarm/account/pending') return { requests: [] };
+      if (path === '/api/yuri/swarm/account/claimDecision' && method === 'POST') {
+        return await new Promise(resolve => { releaseClaim = resolve; });
+      }
+      if (path === '/api/yuri/swarm/account/cancelJoin' && method === 'POST') {
+        cancelCalled = true;
+        return { ok: true };
+      }
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({ request, current: () => true });
+    await controller.refreshStatus();
+
+    const bgClaim = controller.claimDecision(undefined, { background: true });
+    const cancelPromise = controller.cancelJoin();
+
+    connected = true;
+    releaseClaim({
+      state: 'active',
+      self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' },
+      membershipEpoch: 2,
+    });
+    await Promise.all([bgClaim, cancelPromise]);
+    expect(cancelCalled).toBe(false);
+    expect(controller.state().status?.connected).toBe(true);
+    expect(controller.state().pendingJoinRequest).toBeNull();
   });
 });

@@ -47,11 +47,13 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       expect(trials.filter(r => r.ok)).toHaveLength(1);
       const created = await trials.find(r => r.ok)!.json();
       expect(created.self.issuerId).toBe(server.issuerId);
+      expect(a.getNetwork()?.firstDevice).toBe(true);
       expect(created.accountRecoveryKey.length).toBe(64);
       expect((await send(a, 'register', { trial: true })).ok).toBe(false);
       await a.close();
       a = createNetworkService({ ...options, dataDir });
       expect((await a.status()).connected).toBe(true);
+      expect(a.getNetwork()?.firstDevice).toBe(true);
       const input = { directoryUrl, issuerId: server.issuerId, networkId: created.networkId, accountId: created.self.accountId };
       expect((await send(b, 'signIn', { ...input, issuerId: 'f'.repeat(64) })).ok).toBe(false);
       const joined = await (await send(b, 'signIn', input)).json();
@@ -61,6 +63,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       await a.account.approve({ joinRequestId, expectedEpoch: created.membershipEpoch });
       expect((await b.account.claimDecision({ joinRequestId })).state).toBe('active');
       expect((await b.status()).self?.networkId).toBe(created.networkId);
+      expect(b.getNetwork()?.firstDevice).toBe(false);
     } finally {
       await Promise.all([a.close(), b.close()]);
       await server.close();
@@ -1224,6 +1227,154 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       }
     } finally {
       await Promise.allSettled([svcA.close(), svcB.close(), svcC.close(), svcD.close()]);
+      await server.close();
+    }
+  });
+
+  it('persists pending join across real Tandem SDK restart, auto-claims on approval, cleans up on rejection, and supports local cancelJoin without signing out enrolled devices', async () => {
+    const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
+      TandemDirectoryServer: {
+        start(opts: { host: string; port: number; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
+          directoryUrl: string;
+          issuerId: string;
+          close(): Promise<void>;
+        }>;
+      };
+    };
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
+    const dirA = await makeTempDir();
+    const dirB = await makeTempDir();
+    const dirC = await makeTempDir();
+
+    const makeSvc = (dataDir: string, deviceName: string) =>
+      createNetworkService({
+        dataDir,
+        appId: 'yuri',
+        deviceName,
+        sdkModulePath: REAL_SDK_PATH,
+        nativeLibraryPath: REAL_NATIVE_LIB,
+        profile: { directoryUrl: server.directoryUrl, issuerId: server.issuerId },
+        policy: { preloadServices: [], pendingClaimIntervalMs: 40 },
+      });
+
+    const svcA = makeSvc(dirA, 'Real-Approver-A');
+    let svcB = makeSvc(dirB, 'Real-Restart-B');
+    let svcC = makeSvc(dirC, 'Real-Cancel-C');
+
+    const waitUntil = async (fn: () => Promise<boolean> | boolean, timeoutMs = 5_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await fn()) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error('Timed out waiting for real Tandem SDK auto-claim');
+    };
+
+    try {
+      const regA = await svcA.account.register({ requestId: 'real-pj-reg-a', accountId: 'alice-pending-real' });
+      expect(regA.state).toBe('active');
+
+      // 1) B redeems login ticket -> restarts -> A approves -> B auto-claims on restart without manual claimDecision!
+      const t1 = await svcA.account.createLoginTicket();
+      const redB = await svcB.account.redeemLoginTicket({
+        ticket: t1.ticket,
+        issuerId: t1.issuerId,
+        displayName: 'Real-Restart-B',
+      });
+      const reqB = redB.joinRequest!.requestId;
+      expect((await svcB.status()).pendingJoinRequestId).toBe(reqB);
+      expect(svcB.getNetwork()).toBeNull();
+
+      await svcB.close();
+      await svcA.account.approve({
+        requestId: 'real-pj-app-b',
+        joinRequestId: reqB,
+        expectedEpoch: (await svcA.status()).membershipEpoch!,
+      });
+
+      svcB = makeSvc(dirB, 'Real-Restart-B');
+      await svcB.ready();
+      await waitUntil(() => svcB.getNetwork() !== null);
+
+      const statusB = await svcB.status();
+      expect(statusB.connected).toBe(true);
+      expect(statusB.accountState).toBe('active');
+      expect(statusB.pendingJoinRequestId).toBeUndefined();
+      expect(statusB.self?.accountId).toBe('alice-pending-real');
+
+      // Idempotent claimDecision on already-activated ID
+      const idempotent = await svcB.account.claimDecision({ joinRequestId: reqB });
+      expect(idempotent.state).toBe('active');
+
+      // Active device MUST refuse cancelJoin with 409 already_signed_in and stay connected
+      const cancelActive = await svcB.handleHttp(
+        new Request('http://127.0.0.1/api/yuri/swarm/account/cancelJoin', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ joinRequestId: reqB }),
+        }),
+      );
+      expect(cancelActive.status).toBe(409);
+      expect((await svcB.status()).connected).toBe(true);
+
+      // 2) C redeems login ticket -> cancels locally -> returns to signed_out -> restarts -> redeems fresh ticket -> auto-claims!
+      const t2 = await svcA.account.createLoginTicket();
+      const redC1 = await svcC.account.redeemLoginTicket({
+        ticket: t2.ticket,
+        issuerId: t2.issuerId,
+        displayName: 'Real-Cancel-C',
+      });
+      const reqC1 = redC1.joinRequest!.requestId;
+      expect((await svcC.status()).pendingJoinRequestId).toBe(reqC1);
+
+      const cancelC = await svcC.handleHttp(
+        new Request('http://127.0.0.1/api/yuri/swarm/account/cancelJoin', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ joinRequestId: reqC1 }),
+        }),
+      );
+      expect(cancelC.status).toBe(200);
+      expect(await cancelC.json()).toEqual({
+        cancelled: true,
+        scope: 'local',
+        joinRequestId: reqC1,
+        state: 'signed_out',
+      });
+      expect(await svcC.status()).toMatchObject({
+        available: true,
+        connected: false,
+        accountState: 'signed_out',
+        reason: 'not_signed_in',
+      });
+
+      await svcC.close();
+      svcC = makeSvc(dirC, 'Real-Cancel-C');
+      expect((await svcC.status()).pendingJoinRequestId).toBeUndefined();
+      expect((await svcC.status()).accountState).toBe('signed_out');
+
+      // Re-login after local cancel succeeds and auto-claims on approval
+      const t3 = await svcA.account.createLoginTicket();
+      const redC2 = await svcC.account.redeemLoginTicket({
+        ticket: t3.ticket,
+        issuerId: t3.issuerId,
+        displayName: 'Real-Cancel-C',
+      });
+      const reqC2 = redC2.joinRequest!.requestId;
+      await svcA.account.approve({
+        requestId: 'real-pj-app-c2',
+        joinRequestId: reqC2,
+        expectedEpoch: (await svcA.status()).membershipEpoch!,
+      });
+      await waitUntil(() => svcC.getNetwork() !== null);
+      expect((await svcC.status()).connected).toBe(true);
+    } finally {
+      await Promise.allSettled([svcA.close(), svcB.close(), svcC.close()]);
       await server.close();
     }
   });

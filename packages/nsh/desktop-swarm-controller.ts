@@ -15,6 +15,7 @@ import {
   type SwarmDesktopProjection,
 } from './swarm-catalog-client';
 import type { SwarmStatus } from './swarm-types';
+import { canAdoptCatalogSnapshot } from './swarm-vector';
 
 export const DESKTOP_SWARM_AUTH_CHANGED_EVENT = 'desktop.swarm.authChanged';
 
@@ -102,6 +103,39 @@ function classifySwarmPhase(
   return 'unconfigured';
 }
 
+function hasCorruptPaginationMarker(missingScopes: readonly string[]): boolean {
+  return missingScopes.some(
+    scope =>
+      scope.endsWith(':cursor_loop') ||
+      scope.endsWith(':cursor_stalled') ||
+      scope.endsWith(':truncated') ||
+      scope.endsWith(':preserved'),
+  );
+}
+
+function shouldAdoptDesktopSnapshot(
+  prev: SwarmCatalogSnapshot,
+  next: SwarmCatalogSnapshot,
+  forceResync: boolean,
+): boolean {
+  if (next.error || !next.active) return false;
+  if (hasCorruptPaginationMarker(next.missingScopes)) return false;
+  if (prev.active) {
+    if (!next.complete || next.missingScopes.length > 0) return false;
+    if (Object.keys(prev.coverage).length > 0) {
+      const decision = canAdoptCatalogSnapshot({
+        candidateCoverage: next.coverage,
+        seenCoverage: prev.coverage,
+        revoked: false,
+      });
+      if (!decision.adopt) return false;
+    } else if (!forceResync && next.revision > 0 && next.revision < prev.revision) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const INITIAL_SWARM_STATUS: SwarmStatus = Object.freeze({
   available: false,
   connected: false,
@@ -124,6 +158,7 @@ export type DesktopSwarmCatalogControllerOptions = {
   windowFocused?: () => boolean;
   refreshTriggers?: () => readonly unknown[];
   watchDebounceMs?: number;
+  pendingPollIntervalMs?: number;
 };
 
 export type DesktopSwarmCatalogController = Readonly<{
@@ -149,6 +184,7 @@ export function createDesktopSwarmCatalogController(
   options: DesktopSwarmCatalogControllerOptions,
 ): DesktopSwarmCatalogController {
   const watchDebounceMs = Math.max(0, options.watchDebounceMs ?? 120);
+  const pendingPollIntervalMs = Math.max(20, options.pendingPollIntervalMs ?? 1_500);
   const statusSig = signal<SwarmStatus>(INITIAL_SWARM_STATUS);
   const authorizedStatusSig = signal<SwarmStatus | null>(null);
   const phaseSig = signal<DesktopSwarmAuthPhase>('unknown');
@@ -160,13 +196,35 @@ export function createDesktopSwarmCatalogController(
   let disposed = false;
   let refreshEpoch = 0;
   let hadAuthorizedSession = false;
+  let hadPendingJoin = false;
   let activeFlight: Promise<void> | null = null;
   let pendingTrailingRefresh = false;
   let stopWatch: (() => void) | null = null;
   let watchScopeKey = '';
   let initialRefreshScopeKey = '';
   let watchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingPollTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingForceResync = false;
+
+  const isPendingStatus = (status: SwarmStatus): boolean =>
+    !status.connected && (status.accountState === 'pending' || Boolean(status.pendingJoinRequestId));
+
+  const clearPendingPollTimer = () => {
+    if (pendingPollTimer !== undefined) {
+      clearTimeout(pendingPollTimer);
+      pendingPollTimer = undefined;
+    }
+  };
+
+  const schedulePendingPoll = () => {
+    if (disposed || !options.alive() || !hadPendingJoin) return;
+    if (pendingPollTimer !== undefined) return;
+    pendingPollTimer = setTimeout(() => {
+      pendingPollTimer = undefined;
+      if (disposed || !options.alive() || !hadPendingJoin) return;
+      void refresh();
+    }, pendingPollIntervalMs);
+  };
 
   const clearWatchTimer = () => {
     if (watchRefreshTimer !== undefined) {
@@ -189,7 +247,9 @@ export function createDesktopSwarmCatalogController(
     refreshEpoch++;
     pendingTrailingRefresh = false;
     hadAuthorizedSession = false;
+    hadPendingJoin = false;
     initialRefreshScopeKey = '';
+    clearPendingPollTimer();
     stopWatchStream();
     batch(() => {
       statusSig.set(INITIAL_SWARM_STATUS);
@@ -204,6 +264,8 @@ export function createDesktopSwarmCatalogController(
 
   const applyRevokedState = (nextStatus?: SwarmStatus) => {
     refreshEpoch++;
+    hadPendingJoin = false;
+    clearPendingPollTimer();
     stopWatchStream();
     batch(() => {
       if (nextStatus) statusSig.set(nextStatus);
@@ -252,6 +314,8 @@ export function createDesktopSwarmCatalogController(
           scheduleCatalogRefresh(false);
         } else if (frame.event === 'resync_required') {
           scheduleCatalogRefresh(true);
+        } else if (frame.event === 'ready' && !untracked(snapshotSig).active) {
+          scheduleCatalogRefresh(true);
         }
       },
       onReconnected: () => {
@@ -274,10 +338,8 @@ export function createDesktopSwarmCatalogController(
     const verified = untracked(verifiedNamesSig);
     const nextSnap = await fetchSwarmCatalogSnapshot(lane.request, status, verified);
     if (disposed || myEpoch !== refreshEpoch || !lane.current()) return;
-    if (nextSnap.error) return;
     const prev = untracked(snapshotSig);
-    // Monotonic revision guard against stale out-of-order responses unless explicit resync.
-    if (!forceResync && prev.active && nextSnap.revision > 0 && nextSnap.revision < prev.revision) {
+    if (!shouldAdoptDesktopSnapshot(prev, nextSnap, forceResync)) {
       return;
     }
     snapshotSig.set(nextSnap);
@@ -304,11 +366,28 @@ export function createDesktopSwarmCatalogController(
       if (nextPhase === 'unknown') {
         // Initial status HTTP failure: do NOT claim unconfigured and do NOT enable legacy /api/hosts.
         statusSig.set(statusSnap.status);
+        if (hadPendingJoin) {
+          schedulePendingPoll();
+        }
         return;
       }
 
       if (nextPhase === 'unconfigured' || nextPhase === 'local_offline') {
         stopWatchStream();
+        const pendingNow = isPendingStatus(statusSnap.status);
+        const transientOutageDuringPending =
+          !pendingNow &&
+          hadPendingJoin &&
+          (statusSnap.fetchFailed ||
+            nextPhase === 'local_offline' ||
+            (statusSnap.status.reason ?? '').trim().toLowerCase() === 'directory_offline');
+        if (pendingNow || transientOutageDuringPending) {
+          hadPendingJoin = true;
+          schedulePendingPoll();
+        } else {
+          hadPendingJoin = false;
+          clearPendingPollTimer();
+        }
         batch(() => {
           statusSig.set(statusSnap.status);
           authorizedStatusSig.set(null);
@@ -329,6 +408,8 @@ export function createDesktopSwarmCatalogController(
       if (nextPhase === 'authorized_offline') {
         // Preserve already-authorized account scope, verified names, and read-only catalog snapshot!
         // Stop watch stream, block writes, and NEVER fall back to legacy /api/hosts.
+        hadPendingJoin = false;
+        clearPendingPollTimer();
         stopWatchStream();
         batch(() => {
           statusSig.set(statusSnap.status);
@@ -338,6 +419,8 @@ export function createDesktopSwarmCatalogController(
       }
 
       // nextPhase === 'connected'
+      hadPendingJoin = false;
+      clearPendingPollTimer();
       const nextAccountKey = swarmAccountScopeKey(statusSnap.status.self);
       const prevAccountKey = untracked(accountScopeKeySig);
       const accountChanged = Boolean(prevAccountKey && prevAccountKey !== nextAccountKey);
@@ -363,7 +446,7 @@ export function createDesktopSwarmCatalogController(
         statusSnap.verifiedDeviceNames,
       );
       if (disposed || myEpoch !== refreshEpoch || !lane.current()) return;
-      if (!nextSnap.error) {
+      if (shouldAdoptDesktopSnapshot(untracked(snapshotSig), nextSnap, accountChanged)) {
         snapshotSig.set(nextSnap);
       }
       ensureWatchStream(lane, statusSnap.status);
@@ -446,8 +529,12 @@ export function createDesktopSwarmCatalogController(
       lastLifecycleState = life;
 
       if (!isAlive || !lane?.current()) {
+        clearPendingPollTimer();
         stopWatchStream();
         return;
+      }
+      if (hadPendingJoin && !untracked(statusSig).connected) {
+        schedulePendingPoll();
       }
       const scopeKey = lane.scope ? `${lane.scope.hostID}\0${lane.scope.lease}` : '__default__';
       if (triggersChanged || focusedNow || resumed) {
@@ -530,7 +617,9 @@ export function createDesktopSwarmCatalogController(
     refreshEpoch++;
     pendingTrailingRefresh = false;
     hadAuthorizedSession = false;
+    hadPendingJoin = false;
     initialRefreshScopeKey = '';
+    clearPendingPollTimer();
     stopWatchStream();
     stopAuthChanged();
     stopSystemResume();

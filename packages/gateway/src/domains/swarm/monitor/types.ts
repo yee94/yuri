@@ -103,6 +103,7 @@ export interface SwarmSyncScopeView {
 }
 
 export interface SwarmSyncStatusResponse {
+  readonly mirrorReady?: boolean;
   readonly state: SwarmSyncOverallState;
   readonly paused: boolean;
   readonly hosted: SwarmSyncHostedView;
@@ -303,6 +304,7 @@ export interface SyncResultMeta {
 }
 
 export interface CreateMonitorContext {
+  readonly isMirrorReady?: () => boolean;
   readonly network: Network;
   readonly replica: ReplicaInstance;
   readonly dataDir: string;

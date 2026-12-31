@@ -43,6 +43,7 @@ import {
 export function DesktopLoginRedeemDialog(props: {
   login: () => TandemLogin | null;
   onClose: () => void;
+  pollIntervalMs?: number;
 }) {
   const { desktopShowToast, desktopOpenSettings } = useDesktopWindowActions();
   const p = () => desktopPalette();
@@ -50,6 +51,7 @@ export function DesktopLoginRedeemDialog(props: {
   const scopeLane = createScopeLane({ active: isOpen, requireLifecycleActive: false });
   const [st, setSt] = createStore({
     swarm: null as SwarmSettingsState | null,
+    pendingJoinId: '',
     error: '',
   });
 
@@ -68,14 +70,22 @@ export function DesktopLoginRedeemDialog(props: {
     const lane = scopeLane.lane();
     if (!login || !lane) {
       untracked(() => {
-        setSt({ error: '' });
+        setSt({ error: '', pendingJoinId: '' });
       });
       return;
     }
     untracked(() => {
-      setSt({ error: '' });
+      setSt({ error: '', pendingJoinId: '' });
       controller.replaceLane({
-        request: lane.request,
+        request: async (path, method, body) => {
+          const raw = await lane.request(path, method, body);
+          if (path === '/api/yuri/swarm/status' && (!method || method === 'GET') && raw && typeof raw === 'object') {
+            const rec = raw as Record<string, unknown>;
+            const nextPendingId = typeof rec.pendingJoinRequestId === 'string' ? rec.pendingJoinRequestId.trim() : '';
+            if (lane.current()) setSt('pendingJoinId', nextPendingId);
+          }
+          return raw;
+        },
         current: lane.current,
         changed: next => setSt('swarm', next),
       });
@@ -86,9 +96,13 @@ export function DesktopLoginRedeemDialog(props: {
   const swarm = () => st.swarm();
   const status = () => swarm()?.status ?? null;
   const busy = () => swarm()?.busyAction !== null && swarm()?.busyAction !== undefined;
+  const redeeming = () => swarm()?.busyAction === 'account:redeemLoginTicket';
   const alreadySignedIn = () =>
     Boolean(status()?.connected || status()?.self || status()?.accountState === 'active');
   const pendingJoin = () => swarm()?.pendingJoinRequest ?? null;
+  const activePendingId = () => pendingJoin()?.requestId || st.pendingJoinId() || '';
+  const isPending = () =>
+    !alreadySignedIn() && (Boolean(activePendingId()) || status()?.accountState === 'pending');
 
   async function handleConfirm() {
     const login = props.login();
@@ -99,10 +113,18 @@ export function DesktopLoginRedeemDialog(props: {
         issuerId: login.issuerId,
         ticket: login.ticket,
       });
-      if (res.state === 'rejected') {
-        setSt('error', t('settings.swarm.joinPending.rejected'));
+      if (res.state === 'active') {
+        setSt('pendingJoinId', '');
+        desktopShowToast(t('settings.swarm.account.signedInToast'), 'success');
+        props.onClose();
+      } else if (res.state === 'pending') {
+        if (res.joinRequest?.requestId) {
+          setSt('pendingJoinId', res.joinRequest.requestId);
+        }
+      } else if (res.state === 'rejected') {
+        setSt({ pendingJoinId: '', error: t('settings.swarm.joinPending.rejected') });
       } else if (res.state === 'expired') {
-        setSt('error', t('settings.swarm.joinPending.expired'));
+        setSt({ pendingJoinId: '', error: t('settings.swarm.joinPending.expired') });
       }
     } catch (error) {
       const kind = classifySwarmLoginError(error);
@@ -112,31 +134,108 @@ export function DesktopLoginRedeemDialog(props: {
     }
   }
 
-  async function handleClaim() {
-    if (busy()) return;
-    setSt('error', '');
-    try {
-      const res = await controller.claimDecision();
-      if (res.state === 'active') {
-        desktopShowToast(t('settings.swarm.account.signedInToast'), 'success');
-        props.onClose();
-      } else if (res.state === 'pending') {
-        desktopShowToast(t('settings.swarm.joinPending.stillPending'), 'info');
-      } else if (res.state === 'rejected') {
-        setSt('error', t('settings.swarm.joinPending.rejected'));
-      } else if (res.state === 'expired') {
-        setSt('error', t('settings.swarm.joinPending.expired'));
+  effect(() => {
+    if (!isOpen() || alreadySignedIn() || !isPending()) return;
+    const lane = scopeLane.lane();
+    if (!lane?.current()) return;
+    let active = true;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const intervalMs = Math.max(20, props.pollIntervalMs ?? 1_500);
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-    } catch (error) {
-      setSt('error', sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
+    };
+
+    const schedule = () => {
+      if (!active || !lane.current()) return;
+      clearTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        void pollOnce();
+      }, intervalMs);
+    };
+
+    const pollOnce = async () => {
+      if (!active || !lane.current() || inFlight) return;
+      if (untracked(redeeming)) {
+        schedule();
+        return;
+      }
+      inFlight = true;
+      try {
+        const id = untracked(activePendingId);
+        if (id) {
+          const raw = await lane.request('/api/yuri/swarm/account/claimDecision', 'POST', { joinRequestId: id });
+          if (!active || !lane.current()) return;
+          const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+          const nextState = typeof rec.state === 'string' ? rec.state : 'pending';
+          if (nextState === 'active') {
+            setSt({ pendingJoinId: '', error: '' });
+            desktopShowToast(t('settings.swarm.account.signedInToast'), 'success');
+            props.onClose();
+            return;
+          }
+          if (nextState === 'rejected' || nextState === 'expired') {
+            controller.clearPendingJoinRequest();
+            setSt({
+              pendingJoinId: '',
+              error: t(nextState === 'expired' ? 'settings.swarm.joinPending.expired' : 'settings.swarm.joinPending.rejected'),
+            });
+            void controller.refreshStatus();
+            return;
+          }
+        } else {
+          const raw = await lane.request('/api/yuri/swarm/status', 'GET');
+          if (!active || !lane.current()) return;
+          const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+          const nextPendingId = typeof rec.pendingJoinRequestId === 'string' ? rec.pendingJoinRequestId.trim() : '';
+          const nextState = typeof rec.accountState === 'string' ? rec.accountState : '';
+          if (rec.connected === true || nextState === 'active') {
+            setSt({ pendingJoinId: '', error: '' });
+            desktopShowToast(t('settings.swarm.account.signedInToast'), 'success');
+            props.onClose();
+            return;
+          }
+          if (nextState === 'rejected' || nextState === 'expired') {
+            controller.clearPendingJoinRequest();
+            setSt({
+              pendingJoinId: '',
+              error: t(nextState === 'expired' ? 'settings.swarm.joinPending.expired' : 'settings.swarm.joinPending.rejected'),
+            });
+            void controller.refreshStatus();
+            return;
+          }
+          if (nextPendingId) {
+            setSt('pendingJoinId', nextPendingId);
+          }
+        }
+      } catch {
+        // Another window may have cancelled the request while this dialog was open.
+        if (active && lane.current()) await controller.refreshStatus({ background: true });
+      } finally {
+        inFlight = false;
+        if (active && lane.current() && untracked(isOpen) && !untracked(alreadySignedIn) && untracked(isPending)) {
+          schedule();
+        }
+      }
+    };
+
+    schedule();
+    cleanup(() => {
+      active = false;
+      clearTimer();
+    });
+  });
 
   return (
     <DesktopModalOverlay
       testID="desktop-login-redeem-dialog"
       open={isOpen}
-      onClose={() => { if (!busy()) props.onClose(); }}
+      onClose={() => { if (!redeeming()) props.onClose(); }}
       zIndex={95}
       padding={28}
     >
@@ -157,10 +256,10 @@ export function DesktopLoginRedeemDialog(props: {
             <Button
               testID="desktop-login-redeem-close"
               accessibilityLabel={t('dialog.common.actions.close')}
-              disabled={busy()}
+              disabled={redeeming()}
               style={desktopIconButtonStyle('ghost', 'sm')}
-              hoverStyle={busy() ? undefined : desktopCloseButtonHoverStyle(true)}
-              activeStyle={busy() ? undefined : DESKTOP_CLOSE_ACTIVE_STYLE}
+              hoverStyle={redeeming() ? undefined : desktopCloseButtonHoverStyle(true)}
+              activeStyle={redeeming() ? undefined : DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={props.onClose}
             >
               <Icon name="close" size={15} color={p().mutedForeground} />
@@ -230,8 +329,8 @@ export function DesktopLoginRedeemDialog(props: {
             </View>
           </If>
 
-          {/* Pending approval after user confirmed redemption */}
-          <If when={swarm()?.statusPhase === 'ready' && !alreadySignedIn() && pendingJoin() !== null}>
+          {/* Pending approval after user confirmed redemption (closing continues auto-claim in Gateway background) */}
+          <If when={swarm()?.statusPhase === 'ready' && isPending()}>
             <View
               testID="desktop-login-redeem-pending"
               style={{
@@ -243,9 +342,12 @@ export function DesktopLoginRedeemDialog(props: {
                 gap: 8,
               }}
             >
-              <Text style={{ fontSize: 13.5, fontWeight: '600', color: p().foreground }}>
-                {t('settings.swarm.joinPending.section')}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <DesktopSpinner size={13} color={p().mutedForeground} />
+                <Text style={{ fontSize: 13.5, fontWeight: '600', color: p().foreground }}>
+                  {t('settings.swarm.joinPending.section')}
+                </Text>
+              </View>
               <Text style={{ fontSize: 12, lineHeight: 17, color: p().mutedForeground }}>
                 {t('settings.swarm.joinPending.description')}
               </Text>
@@ -257,35 +359,21 @@ export function DesktopLoginRedeemDialog(props: {
             </If>
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
               <Button
-                style={desktopButtonStyle('ghost', 'md')}
-                hoverStyle={desktopButtonHoverStyle('ghost')}
+                testID="desktop-login-redeem-pending-close"
+                style={desktopButtonStyle('solid', 'md')}
+                hoverStyle={desktopButtonHoverStyle('solid')}
                 activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                 onPress={props.onClose}
               >
-                <Text style={{ fontSize: 12.5, color: p().mutedForeground }}>
-                  {t('dialog.common.actions.close')}
-                </Text>
-              </Button>
-              <Button
-                testID="desktop-login-redeem-claim"
-                disabled={busy()}
-                style={desktopButtonStyle('solid', 'md')}
-                hoverStyle={busy() ? undefined : desktopButtonHoverStyle('solid')}
-                activeStyle={busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                onPress={() => { void handleClaim(); }}
-              >
-                <If when={swarm()?.busyAction === 'account:claimDecision'}>
-                  <DesktopSpinner size={13} color={p().foreground} />
-                </If>
                 <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
-                  {t('settings.swarm.joinPending.check')}
+                  {t('dialog.common.actions.close')}
                 </Text>
               </Button>
             </View>
           </If>
 
           {/* Signed out: explicit confirmation required before redeeming */}
-          <If when={swarm()?.statusPhase === 'ready' && !alreadySignedIn() && pendingJoin() === null}>
+          <If when={swarm()?.statusPhase === 'ready' && !alreadySignedIn() && !isPending()}>
             <View
               style={{
                 borderRadius: 12,

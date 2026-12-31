@@ -35,7 +35,7 @@ it('persists device profiles separately from grants and rejects invalid or stale
     store.close();
     store = await openDevicePolicies(root, network);
     expect(store.deviceProfile('node')).toEqual({ name: 'GPU Lab', description: 'CUDA\nDocker', revision: 1 });
-    expect(store.read('node')).toEqual({ access: 'off', allowedServices: [], policyRevision: 0 });
+    expect(store.read('node')).toEqual({ access: 'off', allowedServices: ['catalog', 'folio'], policyRevision: 0 });
     expect(() => store.updateProfile(input)).toThrow();
     expect(store.updateProfile({ ...input, name: '', description: '', expectedRevision: 1 })).toEqual({ name: '', description: '', revision: 2 });
   } finally {
@@ -102,7 +102,13 @@ it('enforces receiver-owned grants on published services and persists only expli
     const serve = async () => new Response('available');
     policy.network.publish('catalog', {}, serve);
     policy.network.publish('provider', {}, serve);
-    expect((await call('catalog', 'phone')).status).toBe(403);
+    policy.network.publish('folio', {}, serve);
+    policy.network.publish('session', {}, serve);
+    expect((await call('catalog', 'phone', 'A', '/page')).status).toBe(200);
+    expect((await call('catalog', 'phone', 'A', '/mutate')).status).toBe(403);
+    expect((await call('folio', 'phone')).status).toBe(200);
+    expect((await call('session', 'phone')).status).toBe(403);
+    policy.update({ deviceId: 'blocked', expectedRevision: 0, access: 'off', allowedServices: [] });
     expect((await call('catalog', 'phone', 'B')).status).toBe(403);
     expect((await call('provider', 'phone')).status).toBe(403);
     const grant = { deviceId: 'phone', expectedRevision: 0, access: 'off', allowedServices: ['catalog', 'provider'] };
@@ -118,6 +124,7 @@ it('enforces receiver-owned grants on published services and persists only expli
     const restored = await openDevicePolicies(root, network);
     try {
       expect(restored.read('phone')).toEqual({ access: 'off', allowedServices: ['catalog', 'provider'], policyRevision: 1 });
+      expect(restored.read('blocked').allowedServices).toEqual([]);
       expect(() => restored.update({ ...grant, expectedRevision: 1, allowedServices: ['arbitrary'] })).toThrow();
       expect(() => restored.update({ ...grant, expectedRevision: 1, allowedServices: ['clipboard'] })).toThrow();
       restored.update({ ...grant, expectedRevision: 1, allowedServices: ['desktop', 'clipboard'] });

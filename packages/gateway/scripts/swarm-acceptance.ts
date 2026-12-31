@@ -77,9 +77,12 @@ try {
   const a = await open('A');
   const b = await open('B');
   const c = await open('C');
-  const d = await open('D');
+  let d = await open('D');
   const e = await open('E');
   const x = await open('X');
+  for (const [node, label] of [[a, 'Alpha'], [b, 'Beta']] as const) {
+    await node.call('/api/projects', { path: await mkdtemp(join(root, label)), label });
+  }
   const accountId = `qa-${randomUUID()}`;
   const registered = await a.call('account/register', { accountId, displayName: 'A' });
   assert.ok(registered.accountRecoveryKey);
@@ -96,7 +99,8 @@ try {
   }
   console.log('A registered, local replica opened');
   await x.call('account/register', { accountId: `other-${randomUUID()}`, displayName: 'X' });
-  for (const [name, device] of [['B', b], ['C', c], ['D', d], ['E', e]] as const) {
+  for (const [name, original] of [['B', b], ['C', c], ['D', d], ['E', e]] as const) {
+    let device = original;
     const { ticket, issuerId } = await a.call('account/createLoginTicket', {});
     const join = await device.call('account/redeemLoginTicket', { ticket, issuerId, displayName: name });
     assert.equal(join.state, 'pending');
@@ -104,9 +108,45 @@ try {
     const joinRequestId = join.joinRequest.requestId;
     const pending = await a.call('account/pending');
     assert.ok(pending.requests.some((entry: { requestId: string }) => entry.requestId === joinRequestId));
+    if (name === 'D') {
+      await device.stop();
+      d = await open('D');
+      device = d;
+      assert.ok((await d.call('status')).pendingJoinRequestId === joinRequestId, 'Pending join lost on restart');
+    }
     await a.call('account/approve', { joinRequestId, expectedEpoch: (await a.call('status')).membershipEpoch });
-    await device.call('account/claimDecision', { joinRequestId });
+    if (name === 'B' || name === 'D') {
+      const deadline = Date.now() + 15000;
+      // No settings controller or explicit claim is running on the applicant.
+      while (!(await device.call('status')).workspaceReady) {
+        assert.ok(Date.now() < deadline, `${name} did not activate in the background`);
+        await delay(300);
+      }
+      assert.ok(!(await device.call('status')).pendingJoinRequestId);
+      console.log(`${name} claimed approval without settings${name === 'D' ? ' after restart' : ''}`);
+    } else {
+      await device.call('account/claimDecision', { joinRequestId });
+    }
     assert.equal((await device.call('status')).workspaceReady, true);
+    if (name === 'B') {
+      const deadline = Date.now() + 20000;
+      for (;;) {
+        const status = await device.call('status');
+        if (status.mirrorReady) break;
+        assert.ok(Date.now() < deadline, 'B did not publish a mirror after approval');
+        await delay(100);
+      }
+      for (const node of [b, a]) {
+        const page = await node.call('catalog/page', { collection: 'projects' });
+        assert.equal(page.complete, true);
+        assert.deepEqual(page.data.items.map((p: { name: string }) => p.name).sort(), ['Alpha', 'Beta']);
+      }
+      assert.equal((await b.call('sync/status')).mirrorReady, true);
+      const approvedId = (await b.call('status')).self.deviceId;
+      const onApprover = (await a.call('status')).devices.find((row: { deviceId: string }) => row.deviceId === approvedId);
+      assert.equal(onApprover?.mirrorReady, true);
+      console.log('Both pre-existing projects available when B first serves the catalog');
+    }
     console.log(`${name} approved and activated`);
   }
   const devices = [a, b, c];

@@ -1559,7 +1559,7 @@ export function DesktopHeader(props: {
           1. ContextUsageDisplay (subtle ring + hover/pressed % and used/limit)
           2. WorkStatusToggle (settings-2)
           3. OpenInAppButton (48x28 split pill with real app icon + chevron)
-          4. DesktopCurrentHostButton (48x28 pill with connection-* icon + chevron) + Services Popover
+          4. Usage / MCP popover anchor
           5. Right workbench panel toggle (folder-3)
           6. DesktopGitHubControl (24x24 circular avatar / account switcher)
           7. Session overflow menu (···) */}
@@ -1611,7 +1611,7 @@ export function DesktopHeader(props: {
           <DesktopOpenInAppButton directory={activeDir} />
         </If>
 
-        {/* 4. DesktopCurrentHostButton + shared Services Popover (Instance / Usage / MCP) */}
+        {/* 4. Shared Services Popover (Usage / MCP) */}
         <Popover
           open={desktopState.servicesMenuOpen()}
           placement="bottom"
@@ -1694,10 +1694,6 @@ export function DesktopHeader(props: {
               <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                 {'MCP'}
               </Text>
-              <DesktopShortcutKbd
-                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('toggle_services_menu'))}
-                variant="hint"
-              />
             </Button>
 
             <Button

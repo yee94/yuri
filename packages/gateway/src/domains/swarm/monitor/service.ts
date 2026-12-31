@@ -844,8 +844,10 @@ export async function createMonitor(
         ? Math.max(localEstimatedBytes, hostedStatus.usedBytes)
         : localEstimatedBytes;
 
+    const mirrorReady = context.isMirrorReady?.();
     const response: SwarmSyncStatusResponse = {
-      state: overallState,
+      state: overallState === 'idle' && mirrorReady === false ? 'syncing' : overallState,
+      ...(mirrorReady !== undefined ? { mirrorReady } : {}),
       paused: policy.paused,
       hosted: {
         enabled: policy.hostedEnabled,

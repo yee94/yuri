@@ -547,7 +547,7 @@ try {
     ],
   });
   await Promise.race([joining, (async () => {
-    for (let i = 0; i < 600 && !gwB.proxy.seenPaths.has('POST /api/yuri/swarm/account/claimDecision:200'); i++) await Bun.sleep(100);
+    for (let i = 0; i < 600 && !gwB.proxy.seenPaths.has('POST /api/yuri/swarm/account/signIn:200'); i++) await Bun.sleep(100);
   })()]);
   const pendingOnA = await gwA.http('account/pending');
   assert.equal(pendingOnA.status, 200);
@@ -738,9 +738,15 @@ try {
     ],
   });
 
+  // C has already closed its login UI. Only the Gateway can claim this decision.
+  const deadlineC = Date.now() + 20000;
+  while (!(await gwC.http('status')).body.workspaceReady) {
+    assert.ok(Date.now() < deadlineC, 'C did not activate after leaving the approval page');
+    await Bun.sleep(300);
+  }
+  assert.equal(gwC.proxy.seenPaths.has('POST /api/yuri/swarm/account/claimDecision:200'), false);
   const ctrlC = createSwarmSettingsController({ request: gwC.controllerRequest, current: () => true });
-  const claimedC = await ctrlC.claimDecision(joinRequestC);
-  assert.equal(claimedC.state, 'active');
+  await ctrlC.refreshAll();
   assert.equal(ctrlC.state().status?.workspaceReady, true);
 
   // Signed-in device must reject implicit account switching via login ticket (both client guard and gateway 409)

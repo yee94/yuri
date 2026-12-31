@@ -18,9 +18,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -135,6 +137,9 @@ public final class SwarmNetworkBridge {
     private final Map<String, StreamTask> activeStreams = new ConcurrentHashMap<>();
     private final Set<String> watchedServices = new LinkedHashSet<>();
     private final Map<String, List<DiscoveredOffer>> cachedOffersByService = new ConcurrentHashMap<>();
+    private final AtomicInteger eventsGeneration = new AtomicInteger(0);
+    private volatile Thread eventsThread;
+    private volatile RuntimeBridgeWebSocket eventsSocket;
     private SwarmStreamTransport.Traffic traffic = new SwarmStreamTransport.Traffic();
     private final List<Map<String, Object>> observeSamples = new ArrayList<>();
     private final File storageDir;
@@ -462,7 +467,10 @@ public final class SwarmNetworkBridge {
     public void updateNetworkState(boolean online, String transportType, boolean lanAllowed,
                                    boolean relayAllowed, boolean offlineDirectAllowed, boolean externalVpnActive) {
         Map<String, Object> snapshot;
+        boolean becameOnline;
+        List<String> servicesToRefresh = Collections.emptyList();
         synchronized (lock) {
+            becameOnline = !this.netOnline && online;
             this.netOnline = online;
             this.netTransportType = transportType == null ? "none" : transportType;
             this.netLanAllowed = lanAllowed;
@@ -470,9 +478,19 @@ public final class SwarmNetworkBridge {
             this.netOfflineDirectAllowed = offlineDirectAllowed;
             this.netExternalVpnActive = externalVpnActive;
             snapshot = networkSnapshotLocked();
+            if (becameOnline && foreground && !destroyed && session != null && !session.appGrant.isEmpty() && !watchedServices.isEmpty()) {
+                servicesToRefresh = new ArrayList<>(watchedServices);
+            }
         }
         NshView target = view;
         if (target != null) target.send("swarm.network.changed", snapshot);
+        if (becameOnline && foreground && !destroyed) {
+            startEventsSubscriptionIfNeeded();
+            if (!servicesToRefresh.isEmpty()) {
+                final List<String> refreshList = servicesToRefresh;
+                worker.execute(() -> refreshWatchedServicesSnapshot(refreshList));
+            }
+        }
     }
 
     public void setForeground(boolean active) {
@@ -487,6 +505,9 @@ public final class SwarmNetworkBridge {
                 }
             }
             activeStreams.clear();
+            stopEventsSubscription();
+        } else {
+            startEventsSubscriptionIfNeeded();
         }
     }
 
@@ -521,6 +542,7 @@ public final class SwarmNetworkBridge {
             }
         }
         activeStreams.clear();
+        stopEventsSubscription();
         synchronized (lock) {
             traffic = new SwarmStreamTransport.Traffic();
             observeSamples.clear();
@@ -806,6 +828,12 @@ public final class SwarmNetworkBridge {
                         dev.put("online", Boolean.TRUE.equals(d.get("active")));
                         dev.put("role", nonEmptyOr(RuntimeBridgeJson.string(d.get("role")), "member"));
                         dev.put("services", cachedServicesForDevice(dId));
+                        if (d.get("mirrorReady") instanceof Boolean explicitReady) {
+                            dev.put("mirrorReady", explicitReady);
+                        } else {
+                            Boolean cachedReady = cachedMirrorReadyForDevice(dId);
+                            if (cachedReady != null) dev.put("mirrorReady", cachedReady);
+                        }
                         devices.add(dev);
                     }
                 }
@@ -853,6 +881,21 @@ public final class SwarmNetworkBridge {
             out.put("vpnFree", true);
             return out;
         }
+    }
+
+    private Boolean cachedMirrorReadyForDevice(String deviceId) {
+        List<DiscoveredOffer> offers = cachedOffersByService.get("catalog");
+        if (offers == null) return null;
+        boolean sawFalse = false;
+        for (DiscoveredOffer off : offers) {
+            if (!deviceId.equals(off.offerKey.deviceId)) continue;
+            Object raw = off.metadata.get("mirrorReady");
+            if (raw instanceof Boolean ready) {
+                if (ready) return Boolean.TRUE;
+                sawFalse = true;
+            }
+        }
+        return sawFalse ? Boolean.FALSE : null;
     }
 
     private List<String> cachedServicesForDevice(String deviceId) {
@@ -1009,6 +1052,7 @@ public final class SwarmNetworkBridge {
                     SwarmStreamTransport.Principal p = currentPrincipalLocked();
                     selfMap = p != null ? p.toMap() : Collections.emptyMap();
                 }
+                startEventsSubscriptionIfNeeded();
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("state", "active");
                 out.put("self", selfMap);
@@ -1229,6 +1273,9 @@ public final class SwarmNetworkBridge {
                         clearPersistedSessionLocked();
                     }
                 }
+                if ("active".equals(state)) {
+                    startEventsSubscriptionIfNeeded();
+                }
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("state", state);
                 if ("active".equals(state)) {
@@ -1356,6 +1403,7 @@ public final class SwarmNetworkBridge {
                     SwarmStreamTransport.Principal p = currentPrincipalLocked();
                     selfMap = p != null ? p.toMap() : Collections.emptyMap();
                 }
+                startEventsSubscriptionIfNeeded();
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("state", "active");
                 out.put("self", selfMap);
@@ -1406,10 +1454,205 @@ public final class SwarmNetworkBridge {
             watchedServices.add(service);
         }
         List<Map<String, Object>> routes = refreshServiceSnapshot(service, major);
+        startEventsSubscriptionIfNeeded();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("service", service);
         out.put("routes", routes);
         return out;
+    }
+
+    private void stopEventsSubscription() {
+        eventsGeneration.incrementAndGet();
+        RuntimeBridgeWebSocket ws;
+        Thread t;
+        synchronized (lock) {
+            ws = eventsSocket;
+            eventsSocket = null;
+            t = eventsThread;
+            eventsThread = null;
+        }
+        if (ws != null) {
+            try { ws.close(); } catch (Exception ignored) {}
+        }
+        if (t != null) {
+            t.interrupt();
+        }
+    }
+
+    private void refreshWatchedServicesSnapshot(List<String> services) {
+        for (String svc : services) {
+            if (destroyed || !foreground) return;
+            try {
+                refreshServiceSnapshot(svc, 1);
+            } catch (Exception ignored) {
+                // Transient snapshot failure will be retried on next directory event or foreground backoff.
+            }
+        }
+    }
+
+    private void startEventsSubscriptionIfNeeded() {
+        final int gen;
+        synchronized (lock) {
+            if (destroyed || !foreground || eventsThread != null) return;
+            if (session == null || keypair == null || session.appGrant == null || session.appGrant.isEmpty()
+                || session.directoryUrl == null || session.directoryUrl.isEmpty()
+                || currentPrincipalLocked() == null) {
+                return;
+            }
+            gen = eventsGeneration.incrementAndGet();
+            Thread thread = new Thread(() -> runEventsLoop(gen), "yuri-nsh-swarm-events");
+            thread.setDaemon(true);
+            eventsThread = thread;
+            thread.start();
+        }
+    }
+
+    private void runEventsLoop(int gen) {
+        long backoffMs = 1_000L;
+        final long maxBackoffMs = 15_000L;
+        int attempt = 0;
+        try {
+            while (!destroyed && foreground && eventsGeneration.get() == gen) {
+                final String wsUrl;
+                final byte[] authFrame;
+                final String selfDeviceId;
+                synchronized (lock) {
+                    if (destroyed || !foreground || eventsGeneration.get() != gen) return;
+                    SwarmStreamTransport.Principal principal = currentPrincipalLocked();
+                    if (session == null || keypair == null || principal == null
+                        || session.appGrant == null || session.appGrant.isEmpty()
+                        || session.directoryUrl == null || session.directoryUrl.isEmpty()) {
+                        return;
+                    }
+                    wsUrl = SwarmStreamTransport.deriveEventsUrl(session.directoryUrl);
+                    if (wsUrl.isEmpty()) return;
+                    authFrame = SwarmStreamTransport.buildWsAuthFrame(
+                        "events", principal, keypair.seed, session.appGrant, "", "", ""
+                    );
+                    selfDeviceId = keypair.pkHex();
+                }
+
+                final boolean isReconnect = attempt > 0;
+                attempt++;
+                final CountDownLatch closedLatch = new CountDownLatch(1);
+                final AtomicBoolean opened = new AtomicBoolean(false);
+                RuntimeBridgeWebSocket ws = null;
+                try {
+                    ws = RuntimeBridgeWebSocket.connect(
+                        wsUrl,
+                        Collections.emptyMap(),
+                        10_000,
+                        1024 * 1024,
+                        new RuntimeBridgeWebSocket.Listener() {
+                            @Override
+                            public void onOpen() {}
+
+                            @Override
+                            public void onText(String text) {
+                                if (destroyed || eventsGeneration.get() != gen) return;
+                                handleDirectoryEventText(text, selfDeviceId);
+                            }
+
+                            @Override
+                            public void onBinary(byte[] data) {
+                                if (destroyed || eventsGeneration.get() != gen) return;
+                                handleDirectoryEventText(new String(data, StandardCharsets.UTF_8), selfDeviceId);
+                            }
+
+                            @Override
+                            public void onClosed(int code, String reason, Throwable failure) {
+                                closedLatch.countDown();
+                            }
+                        }
+                    );
+                    synchronized (lock) {
+                        if (destroyed || !foreground || eventsGeneration.get() != gen) {
+                            ws.close();
+                            return;
+                        }
+                        eventsSocket = ws;
+                    }
+                    ws.sendText(new String(authFrame, StandardCharsets.UTF_8));
+                    opened.set(true);
+                    backoffMs = 1_000L;
+                    if (isReconnect) {
+                        List<String> services;
+                        synchronized (lock) { services = new ArrayList<>(watchedServices); }
+                        if (!services.isEmpty()) {
+                            final List<String> refreshList = services;
+                            worker.execute(() -> refreshWatchedServicesSnapshot(refreshList));
+                        }
+                    }
+                    closedLatch.await();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception ignored) {
+                    // Disconnect or transient failure; fall through to bounded foreground backoff.
+                } finally {
+                    if (ws != null) {
+                        synchronized (lock) {
+                            if (eventsSocket == ws) eventsSocket = null;
+                        }
+                        try { ws.close(); } catch (Exception ignored) {}
+                    }
+                }
+
+                if (destroyed || !foreground || eventsGeneration.get() != gen) return;
+                synchronized (lock) {
+                    if (session == null || session.appGrant == null || session.appGrant.isEmpty()) return;
+                }
+                long waitMs = opened.get() ? 1_000L : backoffMs;
+                backoffMs = Math.min(backoffMs * 2L, maxBackoffMs);
+                try {
+                    Thread.sleep(waitMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        } finally {
+            synchronized (lock) {
+                if (eventsThread == Thread.currentThread()) {
+                    eventsThread = null;
+                }
+            }
+        }
+    }
+
+    private void handleDirectoryEventText(String text, String selfDeviceId) {
+        if (text == null || text.isEmpty() || destroyed) return;
+        Map<String, Object> ev;
+        try {
+            ev = RuntimeBridgeJson.object(RuntimeBridgeJson.parse(text));
+        } catch (Exception ignored) {
+            return;
+        }
+        if (ev == null) return;
+        String type = RuntimeBridgeJson.string(ev.get("type"));
+        if ("revoked".equals(type)) {
+            String revokedDev = nonNull(RuntimeBridgeJson.string(ev.get("revokedDeviceId")));
+            if (revokedDev.equals(selfDeviceId)) {
+                synchronized (lock) {
+                    if (session != null) session.appGrant = "";
+                    clearPersistedSessionLocked();
+                    lastAccountState = "revoked";
+                }
+                retireActiveConnections("revoked");
+                return;
+            }
+            List<String> services;
+            synchronized (lock) { services = new ArrayList<>(watchedServices); }
+            if (!services.isEmpty()) {
+                worker.execute(() -> refreshWatchedServicesSnapshot(services));
+            }
+        } else if ("directory_changed".equals(type)) {
+            List<String> services;
+            synchronized (lock) { services = new ArrayList<>(watchedServices); }
+            if (!services.isEmpty()) {
+                worker.execute(() -> refreshWatchedServicesSnapshot(services));
+            }
+        }
     }
 
     private List<Map<String, Object>> refreshServiceSnapshot(String service, int major) throws SwarmStreamTransport.SwarmException {

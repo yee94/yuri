@@ -876,4 +876,356 @@ describe('desktop-swarm-controller', () => {
 
     ctrl.dispose();
   });
+
+  it('refuses incomplete, preserved, cursor-looped, or coverage-regressing pages from overwriting an existing desktop snapshot while keeping mutateCatalog working', async () => {
+    const scope: RuntimeScope = { hostID: 'local', lease: 'lease-integrity' };
+    type PageMode = 'initial' | 'incomplete' | 'missing_scopes' | 'preserved' | 'regressed_coverage' | 'http_503' | 'advanced';
+    let pageMode: PageMode = 'initial';
+    const mutateCalls: Array<Record<string, unknown>> = [];
+
+    const lane = makeFakeHostLane(scope, async (path, _method, body) => {
+      if (path === '/api/yuri/swarm/status') {
+        return {
+          available: true,
+          connected: true,
+          accountState: 'active',
+          self: {
+            issuerId: 'iss',
+            accountId: 'acc',
+            networkId: 'net',
+            appId: 'yuri',
+            deviceId: 'dev-local',
+            instanceId: 'gw-local',
+          },
+          devices: [
+            { deviceId: 'dev-local', name: 'MacBook Pro', online: true, services: ['catalog', 'session'] },
+            { deviceId: 'dev-peer', name: 'Mac Studio', online: true, services: ['catalog', 'session'] },
+          ],
+        };
+      }
+      if (path === '/api/yuri/swarm/catalog/mutate') {
+        mutateCalls.push(body as Record<string, unknown>);
+        return { ok: true };
+      }
+      if (path === '/api/yuri/swarm/catalog/page') {
+        if (pageMode === 'http_503') {
+          throw Object.assign(new Error('HTTP 503 mirror_not_ready'), { status: 503 });
+        }
+        const col = (body as { collection?: string })?.collection;
+        const cov =
+          pageMode === 'initial'
+            ? { 'catalog:sessions': { 'gw-a': 5, 'gw-b': 3 } }
+            : pageMode === 'regressed_coverage'
+              ? { 'catalog:sessions': { 'gw-a': 4, 'gw-b': 6 } }
+              : { 'catalog:sessions': { 'gw-a': 5, 'gw-b': 6 } };
+        const complete = pageMode !== 'incomplete';
+        const missingScopes = pageMode === 'missing_scopes' ? ['dir:/offline'] : [];
+        const preserved = pageMode === 'preserved';
+
+        if (col === 'projects') {
+          return {
+            requestId: 'p',
+            servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+            revision: pageMode === 'initial' ? 1 : 2,
+            coverage: cov,
+            complete,
+            missingScopes,
+            data: {
+              items: [{
+                projectId: 'proj-peer',
+                spaceId: 'sp',
+                name: 'Peer Repo',
+                locationIds: ['loc-1'],
+                locations: [{
+                  locationId: 'loc-1',
+                  spaceId: 'sp',
+                  projectId: 'proj-peer',
+                  instance: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default' },
+                  sourceDeviceName: 'Mac Studio',
+                  workspaceRef: 'ws://peer',
+                  createdAt: 1,
+                  updatedAt: 2,
+                }],
+                createdAt: 1,
+                updatedAt: 2,
+                archivedAt: 0,
+                revision: 1,
+                anchor: 'p1',
+              }],
+              ...(preserved ? { preserved: true } : {}),
+            },
+          };
+        }
+        if (col === 'sessions') {
+          const items =
+            pageMode === 'initial'
+              ? [
+                  {
+                    sid: 'sid-1', spaceId: 'sp', projectId: 'proj-peer', locationId: 'loc-1',
+                    title: 'Keep One', sourceDeviceName: 'Mac Studio',
+                    writer: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default', epoch: 1 },
+                    contentRevision: 1, activityUpdatedAt: 2000, createdAt: 1000, updatedAt: 2000,
+                    archivedAt: 0, readWatermark: 0, manualUnread: false, hasReplica: false, replicaRefs: [],
+                    partitionScope: 'catalog:sessions', anchor: 's1',
+                  },
+                  {
+                    sid: 'sid-2', spaceId: 'sp', projectId: 'proj-peer', locationId: 'loc-1',
+                    title: 'Keep Two', sourceDeviceName: 'Mac Studio',
+                    writer: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default', epoch: 1 },
+                    contentRevision: 1, activityUpdatedAt: 1500, createdAt: 1000, updatedAt: 1500,
+                    archivedAt: 0, readWatermark: 0, manualUnread: false, hasReplica: false, replicaRefs: [],
+                    partitionScope: 'catalog:sessions', anchor: 's2',
+                  },
+                ]
+              : pageMode === 'advanced'
+                ? [
+                    {
+                      sid: 'sid-1', spaceId: 'sp', projectId: 'proj-peer', locationId: 'loc-1',
+                      title: 'Keep One', sourceDeviceName: 'Mac Studio',
+                      writer: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default', epoch: 1 },
+                      contentRevision: 1, activityUpdatedAt: 2000, createdAt: 1000, updatedAt: 2000,
+                      archivedAt: 0, readWatermark: 0, manualUnread: false, hasReplica: false, replicaRefs: [],
+                      partitionScope: 'catalog:sessions', anchor: 's1',
+                    },
+                    {
+                      sid: 'sid-2', spaceId: 'sp', projectId: 'proj-peer', locationId: 'loc-1',
+                      title: 'Keep Two', sourceDeviceName: 'Mac Studio',
+                      writer: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default', epoch: 1 },
+                      contentRevision: 1, activityUpdatedAt: 1500, createdAt: 1000, updatedAt: 1500,
+                      archivedAt: 0, readWatermark: 0, manualUnread: false, hasReplica: false, replicaRefs: [],
+                      partitionScope: 'catalog:sessions', anchor: 's2',
+                    },
+                    {
+                      sid: 'sid-3', spaceId: 'sp', projectId: 'proj-peer', locationId: 'loc-1',
+                      title: 'New Three', sourceDeviceName: 'Mac Studio',
+                      writer: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default', epoch: 1 },
+                      contentRevision: 1, activityUpdatedAt: 3000, createdAt: 1000, updatedAt: 3000,
+                      archivedAt: 0, readWatermark: 0, manualUnread: false, hasReplica: false, replicaRefs: [],
+                      partitionScope: 'catalog:sessions', anchor: 's3',
+                    },
+                  ]
+                : [];
+          return {
+            requestId: 's',
+            servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+            revision: pageMode === 'initial' ? 1 : 2,
+            coverage: cov,
+            complete,
+            missingScopes,
+            data: { items, ...(preserved ? { preserved: true } : {}) },
+          };
+        }
+        return {
+          requestId: 't',
+          servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+          revision: pageMode === 'initial' ? 1 : 2,
+          coverage: cov,
+          complete,
+          missingScopes,
+          data: { items: [], ...(preserved ? { preserved: true } : {}) },
+        };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const ctrl = createDesktopSwarmCatalogController({
+      hostLane: lane.controller,
+      alive: () => true,
+      localProjects: () => [],
+      localSessions: () => [],
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(ctrl.snapshot().sessions.map(s => s.sid)).toEqual(['sid-1', 'sid-2']);
+
+    for (const bad of ['incomplete', 'missing_scopes', 'preserved', 'regressed_coverage', 'http_503'] as const) {
+      pageMode = bad;
+      await ctrl.refresh();
+      expect(ctrl.snapshot().sessions.map(s => s.sid)).toEqual(['sid-1', 'sid-2']);
+    }
+
+    // Local UI mutateCatalog still succeeds even while catalog page returns 503
+    expect(await ctrl.mutateCatalog({ action: 'setPinned', sid: 'sid-1', pinned: true })).toBe(true);
+    expect(mutateCalls).toHaveLength(1);
+
+    // Complete snapshot with covering vector advances cleanly
+    pageMode = 'advanced';
+    await ctrl.refresh();
+    expect(ctrl.snapshot().sessions.map(s => s.sid)).toEqual(['sid-1', 'sid-2', 'sid-3']);
+    ctrl.dispose();
+  });
+
+  it('automatically refreshes desktop projects when pending approval activates without settings open, and stops polling on active/rejected/expired/cancel', async () => {
+    vi.useFakeTimers();
+    const scope: RuntimeScope = { hostID: 'local', lease: 'lease-pending-auto' };
+    type ApprovalMode = 'signed_out' | 'pending' | 'active' | 'rejected' | 'expired';
+    let mode: ApprovalMode = 'signed_out';
+    let statusCalls = 0;
+
+    const lane = makeFakeHostLane(scope, async (path, _method, body) => {
+      if (path === '/api/yuri/swarm/status') {
+        statusCalls += 1;
+        if (mode === 'signed_out') {
+          return { available: true, connected: false, accountState: 'signed_out', reason: 'not_signed_in', devices: [] };
+        }
+        if (mode === 'pending') {
+          return {
+            available: true,
+            connected: false,
+            accountState: 'pending',
+            pendingJoinRequestId: 'jr-desktop-1',
+            reason: 'pending_approval',
+            devices: [],
+          };
+        }
+        if (mode === 'rejected' || mode === 'expired') {
+          return {
+            available: true,
+            connected: false,
+            accountState: mode,
+            reason: mode === 'rejected' ? 'rejected' : 'membership_expired',
+            devices: [],
+          };
+        }
+        return {
+          available: true,
+          connected: true,
+          accountState: 'active',
+          self: {
+            issuerId: 'iss',
+            accountId: 'alice',
+            networkId: 'net-1',
+            appId: 'yuri',
+            deviceId: 'dev-local',
+            instanceId: 'gw-local',
+          },
+          devices: [
+            { deviceId: 'dev-local', name: 'MacBook Air', online: true, services: ['catalog', 'session'] },
+            { deviceId: 'dev-peer', name: 'Mac Studio', online: true, services: ['catalog', 'session'] },
+          ],
+        };
+      }
+      if (path === '/api/yuri/swarm/catalog/page') {
+        const col = (body as { collection?: string })?.collection;
+        if (col === 'projects') {
+          return {
+            requestId: 'p',
+            servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+            revision: 1,
+            coverage: {},
+            complete: true,
+            missingScopes: [],
+            data: {
+              items: [
+                {
+                  projectId: 'proj-approved',
+                  spaceId: 'sp',
+                  name: 'Auto-Approved Project',
+                  locationIds: ['loc-1'],
+                  locations: [
+                    {
+                      locationId: 'loc-1',
+                      spaceId: 'sp',
+                      projectId: 'proj-approved',
+                      instance: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default' },
+                      sourceDeviceName: 'Mac Studio',
+                      workspaceRef: 'ws://auto-approved',
+                      createdAt: 1,
+                      updatedAt: 2,
+                    },
+                  ],
+                  createdAt: 1,
+                  updatedAt: 2,
+                  archivedAt: 0,
+                  revision: 1,
+                  anchor: 'p1',
+                },
+              ],
+            },
+          };
+        }
+        return {
+          requestId: 's',
+          servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+          revision: 1,
+          coverage: {},
+          complete: true,
+          missingScopes: [],
+          data: { items: [] },
+        };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const ctrl = createDesktopSwarmCatalogController({
+      hostLane: lane.controller,
+      alive: () => true,
+      localProjects: () => [],
+      localSessions: () => [],
+      pendingPollIntervalMs: 100,
+    });
+
+    // 1. Initial signed_out: zero idle polling
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusCalls).toBe(1);
+
+    // 2. Redeem/signIn transitions Gateway to pending -> desktop observes without settings open
+    mode = 'pending';
+    emitHostEvent('desktop.swarm.authChanged', {
+      hostID: 'local',
+      path: '/api/yuri/swarm/account/redeemLoginTicket',
+      method: 'POST',
+      status: 200,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctrl.status().accountState).toBe('pending');
+    expect(ctrl.status().pendingJoinRequestId).toBe('jr-desktop-1');
+    expect(ctrl.authenticated()).toBe(false);
+
+    // Still pending after 1 poll tick
+    const callsAtPendingStart = statusCalls;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(statusCalls).toBeGreaterThan(callsAtPendingStart);
+    expect(ctrl.authenticated()).toBe(false);
+
+    // 3. Gateway finishes background auto-claim -> NO authChanged event, NO window focus change!
+    //    Desktop controller automatically picks up connected state and updates remote projects.
+    mode = 'active';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ctrl.phase()).toBe('connected');
+    expect(ctrl.authenticated()).toBe(true);
+    expect(ctrl.projection().remoteProjects).toHaveLength(1);
+    expect(ctrl.projection().remoteProjects[0]?.label).toBe('Auto-Approved Project');
+
+    // Pending polling MUST stop immediately once connected
+    const callsAfterActive = statusCalls;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusCalls).toBe(callsAfterActive);
+    ctrl.dispose();
+
+    // 4. Restart while pending -> rejection/expiry stops polling cleanly without leaking timers
+    for (const terminal of ['rejected', 'expired', 'signed_out'] as const) {
+      mode = 'pending';
+      statusCalls = 0;
+      const ctrl2 = createDesktopSwarmCatalogController({
+        hostLane: lane.controller,
+        alive: () => true,
+        localProjects: () => [],
+        localSessions: () => [],
+        pendingPollIntervalMs: 100,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctrl2.status().accountState).toBe('pending');
+      mode = terminal;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ctrl2.status().accountState).toBe(terminal);
+      expect(ctrl2.authenticated()).toBe(false);
+      const callsAtTerminal = statusCalls;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(statusCalls).toBe(callsAtTerminal);
+      ctrl2.dispose();
+    }
+  });
 });

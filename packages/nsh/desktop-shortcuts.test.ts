@@ -45,7 +45,6 @@ type DesktopShortcutCommand =
   | 'compact-session'
   | 'open-draft-project-picker'
   | 'open-draft-branch-picker'
-  | 'toggle-services-menu'
   | 'open-new-terminal'
   | 'new-terminal-tab'
   | 'close-terminal-tab'
@@ -692,6 +691,14 @@ describe('DesktopShortcutKbd token parsing and icon mapping', () => {
 });
 
 describe('desktop-shortcut-registry parity with Web shortcuts', () => {
+  it('ignores saved instance menu shortcuts while keeping usage available', () => {
+    const { registry } = loadDesktopShortcuts('macos');
+    for (const id of ['toggle_services_menu', 'cycle_services_tab']) {
+      expect(registry.getEffectiveDesktopShortcutCombos(id, { [id]: 'mod+alt+g' })).toEqual([]);
+    }
+    expect(registry.getEffectiveDesktopShortcutCombos('open_usage', {})).toEqual(['mod+shift+c']);
+  });
+
   it('matches Web default aliases, legacy IDs, display formatting, and NSH keystrokes', () => {
     const { registry } = loadDesktopShortcuts('macos');
     expect(registry.getEffectiveDesktopShortcutCombos('toggle_terminal', {})).toEqual([

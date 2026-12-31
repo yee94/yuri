@@ -1,4 +1,5 @@
 import { host } from 'nsh';
+import { formatMobileSwarmIdentityKey, resolveMobileSwarmIdentity } from './mobile-swarm-home';
 import { record, text } from './model';
 import { native } from './runtime';
 import {
@@ -94,6 +95,7 @@ function parseDevices(value: unknown): SwarmDeviceSummary[] {
       deviceId,
       name: text(obj.name) || deviceId,
       online: obj.online === true,
+      ...(typeof obj.mirrorReady === 'boolean' ? { mirrorReady: obj.mirrorReady } : {}),
       services,
     });
   }
@@ -106,6 +108,7 @@ export function parseSwarmStatus(raw: unknown): SwarmStatus {
   const self = parseIdentity(obj.self);
   // Strict truthfulness: never report connected=true unless native/gateway confirmed available + self identity.
   const connected = available && obj.connected === true && self !== undefined;
+  const mirrorReady = typeof obj.mirrorReady === 'boolean' ? obj.mirrorReady : undefined;
   const membershipEpoch =
     typeof obj.membershipEpoch === 'number' && Number.isSafeInteger(obj.membershipEpoch) && obj.membershipEpoch >= 0
       ? obj.membershipEpoch
@@ -129,6 +132,7 @@ export function parseSwarmStatus(raw: unknown): SwarmStatus {
   return {
     available,
     connected,
+    ...(mirrorReady !== undefined ? { mirrorReady } : {}),
     ...(accountState ? { accountState } : {}),
     ...(directoryUrl ? { directoryUrl } : {}),
     ...(issuerId ? { issuerId } : {}),
@@ -282,6 +286,72 @@ function parseRoute(raw: unknown): SwarmRoute | null {
   };
 }
 
+export type SwarmRoutesChangeEvent = Readonly<{
+  service: string;
+  type: 'snapshot' | 'added' | 'changed' | 'removed' | 'stale' | 'network';
+  reason?: string;
+}>;
+
+function canonicalCoverageSignature(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const scopes = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+  const parts: string[] = [];
+  for (const [scope, rawVec] of scopes) {
+    if (!rawVec || typeof rawVec !== 'object' || Array.isArray(rawVec)) continue;
+    const actors = Object.entries(rawVec as Record<string, unknown>)
+      .filter(([, seq]) => typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([actor, seq]) => `${actor}=${seq}`);
+    parts.push(`${scope}:${actors.join(',')}`);
+  }
+  return parts.join(';');
+}
+
+function routeListSignature(routes: readonly SwarmRoute[], nowMs = Date.now()): string {
+  if (routes.length === 0) return '';
+  const entries = routes.map(route => {
+    const mirrorFlag =
+      route.offer.metadata.mirrorReady === true
+        ? '1'
+        : route.offer.metadata.mirrorReady === false
+          ? '0'
+          : '?';
+    const readOnlyFlag = route.offer.metadata.readOnly === true ? '1' : '0';
+    const liveFlag = route.expiresAt > nowMs && route.offer.expiresAt > nowMs ? 'live' : 'exp';
+    return [
+      route.offer.id,
+      route.offer.service,
+      route.offer.instanceId,
+      route.offer.deviceId,
+      route.offer.revision,
+      route.offer.generation ?? '',
+      route.offer.major ?? 1,
+      mirrorFlag,
+      readOnlyFlag,
+      canonicalCoverageSignature(route.offer.metadata.coverage),
+      route.path,
+      route.endpoint ?? '',
+      liveFlag,
+    ].join('\0');
+  });
+  entries.sort();
+  return entries.join('\n');
+}
+
+function mergeIncomingRoute(prev: readonly SwarmRoute[], incoming: SwarmRoute): SwarmRoute[] {
+  const next = prev.filter(existing => {
+    if (existing.offer.id !== incoming.offer.id) return true;
+    const sameEndpoint = existing.path === incoming.path && (existing.endpoint ?? '') === (incoming.endpoint ?? '');
+    if (sameEndpoint) return false;
+    // Drop stale paths of the same offer when revision or mirrorReady transitions.
+    if (existing.offer.revision !== incoming.offer.revision) return false;
+    if (existing.offer.metadata.mirrorReady !== incoming.offer.metadata.mirrorReady) return false;
+    return true;
+  });
+  next.push(incoming);
+  return next;
+}
+
 /**
  * Creates a SwarmRouterTransport backed by the iOS/Android in-app native bridge (`swarm.*`).
  * No VPN, no TUN, no system proxy.
@@ -289,6 +359,8 @@ function parseRoute(raw: unknown): SwarmRoute | null {
 export function createNativeSwarmTransport(): {
   transport: SwarmRouterTransport;
   startWatch: (service: string, major?: number) => Promise<void>;
+  hasWatched: (service: string) => boolean;
+  subscribeRoutes: (listener: (event: SwarmRoutesChangeEvent) => void) => () => void;
   refresh: () => Promise<SwarmStatus>;
   dispose: () => void;
 } {
@@ -308,8 +380,39 @@ export function createNativeSwarmTransport(): {
     externalVpnActive: false,
   };
   const routesByService = new Map<string, SwarmRoute[]>();
+  const routeSignaturesByService = new Map<string, string>();
+  const watchedServices = new Set<string>();
+  const routeListeners = new Set<(event: SwarmRoutesChangeEvent) => void>();
   const streamCallbacks = new Map<string, { route: SwarmRoute; callbacks: SwarmStreamCallbacks }>();
   let streamSeq = 0;
+
+  function emitRoutesChanged(event: SwarmRoutesChangeEvent) {
+    for (const listener of [...routeListeners]) {
+      if (routeListeners.has(listener)) {
+        try {
+          listener(event);
+        } catch {
+          // Isolate listener failures.
+        }
+      }
+    }
+  }
+
+  function commitRoutes(
+    service: string,
+    nextRoutes: SwarmRoute[],
+    type: SwarmRoutesChangeEvent['type'],
+    reason?: string,
+    forceEmit = false,
+  ) {
+    const prevSig = routeSignaturesByService.get(service) ?? '';
+    const nextSig = routeListSignature(nextRoutes);
+    routesByService.set(service, nextRoutes);
+    if (forceEmit || prevSig !== nextSig) {
+      routeSignaturesByService.set(service, nextSig);
+      emitRoutesChanged({ service, type, ...(reason ? { reason } : {}) });
+    }
+  }
 
   const offWatch = host.available()
     ? host.on('swarm.watch.event', payload => {
@@ -318,24 +421,70 @@ export function createNativeSwarmTransport(): {
         if (!service) return;
         if (event.type === 'snapshot' && Array.isArray(event.routes)) {
           const parsed = (event.routes as unknown[]).map(parseRoute).filter((r): r is SwarmRoute => r !== null);
-          routesByService.set(service, parsed);
-        } else if ((event.type === 'added' || event.type === 'changed') && event.route) {
-          const parsed = parseRoute(event.route);
-          if (!parsed) return;
-          const prev = routesByService.get(service) ?? [];
-          routesByService.set(service, [...prev.filter(r => r.offer.id !== parsed.offer.id), parsed]);
+          commitRoutes(service, parsed, 'snapshot');
+        } else if (event.type === 'added' || event.type === 'changed') {
+          let nextRoutes = routesByService.get(service) ?? [];
+          let applied = false;
+          if (Array.isArray(event.routes)) {
+            for (const rawRoute of event.routes as unknown[]) {
+              const parsed = parseRoute(rawRoute);
+              if (parsed) {
+                nextRoutes = mergeIncomingRoute(nextRoutes, parsed);
+                applied = true;
+              }
+            }
+          } else if (event.route) {
+            const parsed = parseRoute(event.route);
+            if (parsed) {
+              nextRoutes = mergeIncomingRoute(nextRoutes, parsed);
+              applied = true;
+            }
+          }
+          if (applied) {
+            commitRoutes(service, nextRoutes, event.type);
+          }
         } else if (event.type === 'removed') {
           const offerId = text(event.offerId);
-          if (!offerId) return;
+          const instanceId = text(event.instanceId);
+          if (!offerId && !instanceId) return;
           const prev = routesByService.get(service) ?? [];
-          routesByService.set(service, prev.filter(r => r.offer.id !== offerId));
+          const next = prev.filter(r => {
+            if (offerId) return r.offer.id !== offerId;
+            return r.offer.instanceId !== instanceId;
+          });
+          commitRoutes(service, next, 'removed', text(event.reason) || undefined);
+        } else if (event.type === 'stale') {
+          const reason = text(event.reason) || 'disconnected';
+          watchedServices.delete(service);
+          if (reason === 'revoked') {
+            commitRoutes(service, [], 'stale', reason, true);
+          } else {
+            emitRoutesChanged({ service, type: 'stale', reason });
+          }
         }
       })
     : () => {};
 
   const offNet = host.available()
     ? host.on('swarm.network.changed', payload => {
-        cachedEnv = parseSwarmNetworkEnvironment(payload);
+        const prevEnv = cachedEnv;
+        const nextEnv = parseSwarmNetworkEnvironment(payload);
+        cachedEnv = nextEnv;
+        if (
+          prevEnv.online !== nextEnv.online ||
+          prevEnv.lanAllowed !== nextEnv.lanAllowed ||
+          prevEnv.relayAllowed !== nextEnv.relayAllowed ||
+          prevEnv.offlineDirectAllowed !== nextEnv.offlineDirectAllowed
+        ) {
+          if (!prevEnv.online && nextEnv.online) {
+            watchedServices.clear();
+          }
+          emitRoutesChanged({
+            service: 'catalog',
+            type: 'network',
+            reason: nextEnv.online ? 'online' : 'offline',
+          });
+        }
       })
     : () => {};
 
@@ -366,7 +515,20 @@ export function createNativeSwarmTransport(): {
     : () => {};
 
   async function refresh(): Promise<SwarmStatus> {
-    cachedStatus = await readSwarmStatus();
+    const prevIdentity = resolveMobileSwarmIdentity(cachedStatus);
+    const prevConnected = cachedStatus.connected;
+    const nextStatus = await readSwarmStatus();
+    const nextIdentity = resolveMobileSwarmIdentity(nextStatus);
+    const prevKey = prevIdentity ? formatMobileSwarmIdentityKey(prevIdentity) : null;
+    const nextKey = nextIdentity ? formatMobileSwarmIdentityKey(nextIdentity) : null;
+    cachedStatus = nextStatus;
+    if (!nextIdentity || prevKey !== nextKey) {
+      routesByService.clear();
+      routeSignaturesByService.clear();
+      watchedServices.clear();
+    } else if (!prevConnected && nextStatus.connected) {
+      watchedServices.clear();
+    }
     if (host.available()) {
       try {
         cachedEnv = parseSwarmNetworkEnvironment(await native<unknown>('swarm.network.state'));
@@ -381,11 +543,10 @@ export function createNativeSwarmTransport(): {
     if (!host.available()) throw new SwarmError('unavailable', 'native_bridge_unavailable');
     try {
       const res = record(await native<unknown>('swarm.watch', { service, major }));
+      watchedServices.add(service);
       if (Array.isArray(res.routes)) {
-        routesByService.set(
-          service,
-          (res.routes as unknown[]).map(parseRoute).filter((r): r is SwarmRoute => r !== null),
-        );
+        const parsed = (res.routes as unknown[]).map(parseRoute).filter((r): r is SwarmRoute => r !== null);
+        commitRoutes(service, parsed, 'snapshot');
       }
     } catch (error) {
       throw mapSwarmError(error);
@@ -393,7 +554,7 @@ export function createNativeSwarmTransport(): {
   }
 
   const transport: SwarmRouterTransport = {
-    identity: () => cachedStatus.self ?? null,
+    identity: () => resolveMobileSwarmIdentity(cachedStatus),
     networkEnvironment: () => cachedEnv,
     listRoutes: service => routesByService.get(service) ?? [],
     async request<T = unknown>(route: SwarmRoute, req: SwarmServiceRequest): Promise<SwarmServiceResponse<T>> {
@@ -466,12 +627,23 @@ export function createNativeSwarmTransport(): {
   return {
     transport,
     startWatch,
+    hasWatched: service => watchedServices.has(service),
+    subscribeRoutes(listener) {
+      routeListeners.add(listener);
+      return () => {
+        routeListeners.delete(listener);
+      };
+    },
     refresh,
     dispose() {
       offWatch();
       offNet();
       offStreamEvent();
       offStreamClosed();
+      routeListeners.clear();
+      watchedServices.clear();
+      routesByService.clear();
+      routeSignaturesByService.clear();
       for (const streamId of streamCallbacks.keys()) {
         void native('swarm.stream.close', { streamId }).catch(() => {});
       }

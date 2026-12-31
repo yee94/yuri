@@ -3,6 +3,13 @@ import { describe, expect, test } from 'vitest';
 import { getCustomizableShortcutActions, getEffectiveShortcutCombo, getEffectiveShortcutCombos, getShortcutAction, isShortcutCustomized } from './shortcuts';
 
 describe('getEffectiveShortcutCombo', () => {
+  test('ignores saved instance menu shortcuts', () => {
+    for (const id of ['toggle_services_menu', 'cycle_services_tab']) {
+      expect(getShortcutAction(id)).toBeUndefined();
+      expect(getEffectiveShortcutCombos(id, { [id]: 'mod+alt+g' })).toEqual([]);
+    }
+  });
+
   test('does not expose or reactivate the removed go-to-line action from a saved override', () => {
     expect(getShortcutAction('open_go_to_line')).toBeUndefined();
     expect(getCustomizableShortcutActions().some((action) => action.id === 'open_go_to_line')).toBe(false);

@@ -30,6 +30,7 @@ const PROTOCOL_VERSION = 1;
 
 export interface SyncHostPort {
   readonly network: Network;
+  readonly discoveryScope?: string;
   readonly store: ReplicaStore;
   readonly auth: ReplicaAuthController;
   readonly maxBatchOps: number;
@@ -913,10 +914,14 @@ export class FolioSyncTransport {
           )
         : scopePlan.allowedScopes;
 
+    // Full reconciliation must also discover partitions only the remote has. The
+    // peer filters its coverage, and every transfer still checks local policy.
     const isDynamicDiscovery =
       this.host.auth.isDynamicAuthorizePeerOnly &&
       (!targetScopes || targetScopes.length === 0) &&
-      candidateScopes.length === 0;
+      (allowedForRequest.length > 0 || (this.host.discoveryScope
+        ? this.host.auth.canPeerAccess(peerPrincipal, this.host.discoveryScope, 'write', 'outbound')
+        : candidateScopes.length === 0));
 
     if (!scopePlan.hasWildcard && !isDynamicDiscovery && allowedForRequest.length === 0) {
       return { allowed: false };

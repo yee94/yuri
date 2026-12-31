@@ -148,7 +148,6 @@ import {
   isDesktopTerminalFocused,
   readDesktopNavigableSessions,
   subscribeDesktopPrimaryModifier,
-  subscribeDesktopShortcutCommand,
   type DesktopNavigableSession,
 } from './desktop-shortcuts';
 import { resolveDesktopAdjacentSession } from './desktop-sidebar-focus';
@@ -1251,25 +1250,16 @@ function YuriDesktopShell(props: {
     }
   });
 
-  const toggleServicesTab = (tab: 'mcp' | 'usage') => {
+  const toggleUsage = () => {
     if (desktopState.activeMainTab() !== 'chat') {
       desktopOpenMainTab('chat');
     }
-    if (desktopState.servicesMenuOpen() && desktopState.servicesTab() === tab) {
+    if (desktopState.servicesMenuOpen() && desktopState.servicesTab() === 'usage') {
       setDesktopState('servicesMenuOpen', false);
     } else {
-      setDesktopState({ servicesTab: tab, servicesMenuOpen: true });
+      setDesktopState({ servicesTab: 'usage', servicesMenuOpen: true });
     }
   };
-
-  cleanup(
-    subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
-      if (cmd !== 'toggle-services-menu') return;
-      if (targetWindowId && targetWindowId !== props.windowId) return;
-      if (!app.connection() || desktopHasOpenModal()) return;
-      toggleServicesTab('mcp');
-    }),
-  );
 
   const isInChatOrNewSession = () =>
     !!app.connection() && desktopState.activeMainTab() === 'chat' && !desktopHasOpenModal();
@@ -1395,21 +1385,6 @@ function YuriDesktopShell(props: {
     setDesktopState('selectedAssistantId', botId);
     desktopOpenMainTab('assistant');
     desktopRequestComposerFocus(`assistant:${botId}`);
-  };
-
-  const cycleServicesTab = () => {
-    clearDesktopModHints();
-    if (!app.connection() || desktopHasOpenModal()) return;
-    if (desktopState.activeMainTab() !== 'chat') {
-      desktopOpenMainTab('chat');
-    }
-    const order = ['usage', 'mcp'] as const;
-    if (!desktopState.servicesMenuOpen()) {
-      setDesktopState('servicesMenuOpen', true);
-      return;
-    }
-    const idx = order.indexOf(desktopState.servicesTab());
-    setDesktopState('servicesTab', order[(idx + 1) % order.length]);
   };
 
   const cycleRightSidebarTab = () => {
@@ -1660,12 +1635,7 @@ function YuriDesktopShell(props: {
       },
       { when: 'always', overFocused: true },
     );
-    bindConnected('open_usage', () => toggleServicesTab('usage'));
-    bindConnected('toggle_services_menu', () => {
-      if (consumeDesktopSelectionShortcut('btw', props.windowId)) return;
-      emitDesktopShortcutCommand('toggle-services-menu', props.windowId);
-    });
-    bindAction('cycle_services_tab', cycleServicesTab);
+    bindConnected('open_usage', toggleUsage);
 
     // Quick-switch visible sidebar sessions (Mod+1..9) & assistants (Mod+Shift+1..4)
     for (let i = 0; i < 9; i++) {

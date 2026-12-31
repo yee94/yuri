@@ -35,6 +35,7 @@ import type {
   RemoteSidebarStatusProjection,
 } from './desktop-sidebar-remote';
 import { createGatewaySwarmBridge, parseSwarmStatus } from './swarm-bridge';
+import { mergeScopeVectors } from './swarm-vector';
 import type {
   SwarmCatalogCollection,
   SwarmCatalogSessionRow,
@@ -573,10 +574,11 @@ function parseSessionRow(raw: unknown, verifiedDeviceNames?: ReadonlyMap<string,
   };
 }
 
+
 async function fetchAllCatalogPages(
   request: GatewayRequestFn,
   collection: SwarmCatalogCollection,
-  maxPages = 5,
+  maxPages = Infinity,
   limit = 100,
 ): Promise<{
   items: Row[];
@@ -586,39 +588,75 @@ async function fetchAllCatalogPages(
   coverage: SwarmScopeVectors;
 }> {
   const items: Row[] = [];
+  const seenAnchors = new Set<string>();
   let afterAnchor: string | undefined;
   let revision = 0;
   let complete = true;
+  let hasMore = true;
+  let cursorFailed = false;
   const missingSet = new Set<string>();
-  const coverage: Record<string, Record<string, number>> = {};
+  let coverage: SwarmScopeVectors = {};
+  const pageLimit = Math.max(1, Math.floor(maxPages));
 
-  for (let page = 0; page < maxPages; page++) {
+  for (let page = 0; page < pageLimit; page++) {
     const body = afterAnchor ? { collection, limit, afterAnchor } : { collection, limit };
     const raw = record(await request('/api/yuri/swarm/catalog/page', 'POST', body));
     const rev = finiteNumber(raw.revision);
     if (rev > revision) revision = rev;
-    if (raw.complete === false) complete = false;
+    if (raw.complete !== true) complete = false;
     if (Array.isArray(raw.missingScopes)) {
       for (const s of raw.missingScopes) {
         if (typeof s === 'string' && s) missingSet.add(s);
       }
     }
     const rawCov = record(raw.coverage);
+    const pageCov: Record<string, Record<string, number>> = {};
     for (const [scope, vec] of Object.entries(rawCov)) {
-      const parsedVec: Record<string, number> = { ...(coverage[scope] ?? {}) };
+      const parsedVec: Record<string, number> = {};
       for (const [k, v] of Object.entries(record(vec))) {
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          parsedVec[k] = Math.max(parsedVec[k] ?? 0, v);
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          parsedVec[k] = v;
         }
       }
-      coverage[scope] = parsedVec;
+      pageCov[scope] = parsedVec;
     }
+    coverage = mergeScopeVectors(coverage, pageCov);
     const data = record(raw.data);
-    const pageItems = Array.isArray(data.items) ? data.items.map(record) : [];
+    if (!Array.isArray(data.items)) {
+      complete = false;
+      missingSet.add(`${collection}:invalid_page`);
+      break;
+    }
+    if (data.preserved === true) {
+      complete = false;
+      missingSet.add(`${collection}:preserved`);
+    }
+    const pageItems = data.items.map(record);
     items.push(...pageItems);
     const nextAnchor = text(data.nextAnchor).trim();
-    if (!nextAnchor || nextAnchor === afterAnchor || pageItems.length === 0) break;
+    if (!nextAnchor) {
+      hasMore = false;
+      break;
+    }
+    if (seenAnchors.has(nextAnchor) || nextAnchor === afterAnchor) {
+      complete = false;
+      cursorFailed = true;
+      missingSet.add(`${collection}:cursor_loop`);
+      break;
+    }
+    if (pageItems.length === 0) {
+      complete = false;
+      cursorFailed = true;
+      missingSet.add(`${collection}:cursor_stalled`);
+      break;
+    }
+    seenAnchors.add(nextAnchor);
     afterAnchor = nextAnchor;
+  }
+
+  if (hasMore && !cursorFailed) {
+    complete = false;
+    missingSet.add(`${collection}:truncated`);
   }
 
   return {
@@ -639,7 +677,7 @@ export async function fetchSwarmCatalogSnapshot(
   if (!status.available || !status.connected) {
     return EMPTY_SWARM_CATALOG_SNAPSHOT;
   }
-  const maxPages = options.maxPages ?? 5;
+  const maxPages = options.maxPages ?? Infinity;
   const limit = options.limit ?? 100;
   try {
     const [projectsPage, sessionsPage, tasksPage] = await Promise.all([
@@ -686,16 +724,17 @@ export async function fetchSwarmCatalogSnapshot(
       ]),
     ];
 
+    const mergedCoverage = mergeScopeVectors(
+      mergeScopeVectors(projectsPage.coverage, sessionsPage.coverage),
+      tasksPage.coverage,
+    );
+
     return {
       active: true,
       revision: Math.max(projectsPage.revision, sessionsPage.revision, tasksPage.revision),
       complete: projectsPage.complete && sessionsPage.complete && tasksPage.complete,
       missingScopes,
-      coverage: {
-        ...projectsPage.coverage,
-        ...sessionsPage.coverage,
-        ...tasksPage.coverage,
-      },
+      coverage: mergedCoverage,
       projects: [...seenProjects.values()],
       sessions: [...seenSessions.values()],
       tasks: [...seenTasks.values()],

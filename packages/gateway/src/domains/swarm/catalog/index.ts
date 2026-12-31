@@ -13,6 +13,7 @@ import {
   filterOffers,
   runExternalPolicyCheck,
 } from './policy.ts';
+import { createMirrorJoinCoordinator } from './mirror-join.ts';
 import {
   handleSessionAttachmentUpload,
   handleSessionCommand,
@@ -265,26 +266,39 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
   let store: CatalogStore | null = null;
   let replicaBridge: ReplicaBridge | null = null;
   let unsubscribeSourceEvents: (() => void) | null = null;
-  let backgroundSyncInFlight: Promise<void> | null = null;
-  let backgroundSyncPending = false;
+  let inBatchSync = 0;
   let eventQueue: Promise<void> = Promise.resolve();
   let closed = false;
   const activeWatchControllers = new Map<string, Set<AbortController>>();
   const catalogWatchListeners = new Set<(event: CatalogChangeNotification) => void>();
-  const publishedCatalogMetadata: Record<string, unknown> = {
+  const hasLocalSources = Boolean(options.listLocalProjects || options.sessionSource?.listSessionsPage);
+
+  const mirrorJoin = createMirrorJoinCoordinator({
+    network: context.network,
+    replica: context.replica,
+    replicaSync: options.replicaSync,
+    selfIdentity: self,
+    selfInstance,
     spaceId,
-    protocolVersion: SWARM_CATALOG_PROTOCOL_VERSION,
     gatewayId,
     deviceName,
-    scopes: [] as string[],
-    coverage: {} as Record<string, VectorClock>,
-  };
+    publishServices: options.publishServices !== false,
+    hasLocalSources,
+    autoSyncOnStart: options.autoSyncOnStart !== false,
+    isFirstDevice: options.isFirstDevice,
+    now,
+    retryBaseMs: options.mirrorRetryBaseMs,
+    retryMaxMs: options.mirrorRetryMaxMs,
+    catalogHandler: (req, caller) => handleRequest(req, caller, 'catalog'),
+    runLocalInitialScan: async () => {
+      const s = await ensureStore();
+      return runSyncWithReplica(s, undefined, false);
+    },
+  });
 
-  const refreshPublishedMetadata = (s: CatalogStore): void => {
-    const cov = s.getPartitionCoverage();
-    publishedCatalogMetadata.scopes = [...cov.scopes];
-    publishedCatalogMetadata.coverage = cov.coverage;
-    publishedCatalogMetadata.revision = s.getCatalogRevision();
+  const refreshPublishedMetadata = (_s: CatalogStore): void => {
+    if (inBatchSync > 0 || closed) return;
+    mirrorJoin.refreshPublishedMetadata();
   };
 
   const emitCatalogChange = (notification: CatalogChangeNotification): void => {
@@ -307,31 +321,41 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       readonly includeArchived?: boolean;
       readonly includeChildren?: boolean;
     },
+    notifyCoordinator = true,
   ) => {
-    const res = await syncLocalAuthority({
-      store: s,
-      selfInstance,
-      deviceName,
-      listLocalProjects: options.listLocalProjects,
-      sessionSource: options.sessionSource,
-      now,
-      directories: input?.directories,
-      runtimeId: input?.runtimeId,
-      includeArchived: input?.includeArchived,
-      includeChildren: input?.includeChildren,
-      onProjectChanged: async (project) => {
-        if (closed) return;
-        await replicaBridge?.publishProject(project);
-        refreshPublishedMetadata(s);
-      },
-      onSessionChanged: async (session) => {
-        if (closed) return;
-        await replicaBridge?.publishSession(session);
-        refreshPublishedMetadata(s);
-      },
-    });
-    if (!closed) refreshPublishedMetadata(s);
-    return res;
+    inBatchSync += 1;
+    try {
+      const res = await syncLocalAuthority({
+        store: s,
+        isClosed: () => closed,
+        selfInstance,
+        deviceName,
+        listLocalProjects: options.listLocalProjects,
+        sessionSource: options.sessionSource,
+        now,
+        directories: input?.directories,
+        runtimeId: input?.runtimeId,
+        includeArchived: input?.includeArchived,
+        includeChildren: input?.includeChildren,
+        onProjectChanged: async (project) => {
+          if (closed) return;
+          await replicaBridge?.publishProject(project);
+        },
+        onSessionChanged: async (session) => {
+          if (closed) return;
+          await replicaBridge?.publishSession(session);
+        },
+      });
+      const fullScan = !input?.directories?.length && input?.includeChildren !== false && input?.includeArchived !== false &&
+        (!input?.runtimeId || input.runtimeId === selfInstance.runtimeId);
+      if (!closed && notifyCoordinator && res.complete && fullScan) {
+        mirrorJoin.notifyLocalInitialScanComplete();
+      }
+      return res;
+    } finally {
+      inBatchSync = Math.max(0, inBatchSync - 1);
+      if (!closed) refreshPublishedMetadata(s);
+    }
   };
 
   const renameLocks = new Map<string, Promise<unknown>>();
@@ -411,28 +435,6 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     return eventQueue;
   };
 
-  const scheduleBackgroundInitialSync = (s: CatalogStore): void => {
-    if (closed || options.autoSyncOnStart === false) return;
-    if (!options.listLocalProjects && !options.sessionSource?.listSessionsPage) return;
-    if (backgroundSyncInFlight) {
-      backgroundSyncPending = true;
-      return;
-    }
-    backgroundSyncInFlight = (async () => {
-      try {
-        await runSyncWithReplica(s);
-      } catch {
-        // Initial sync errors stay recorded as partial directories without crashing startup
-      } finally {
-        backgroundSyncInFlight = null;
-        if (backgroundSyncPending && !closed) {
-          backgroundSyncPending = false;
-          scheduleBackgroundInitialSync(s);
-        }
-      }
-    })();
-  };
-
   const startIncrementalEventSubscription = async (s: CatalogStore): Promise<void> => {
     if (closed) return;
     const onEvent = (ev: CatalogSourceEvent) => enqueueSourceEvent(s, ev);
@@ -489,10 +491,10 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       spaceId,
       onChange: emitCatalogChange,
     });
-    refreshPublishedMetadata(s);
+    mirrorJoin.initialize(s, replicaBridge);
     // Start incremental event ingestion and non-blocking initial project/session sync WITHOUT blocking ready()!
     void startIncrementalEventSubscription(s).then(() => {
-      scheduleBackgroundInitialSync(s);
+      mirrorJoin.onEventSubscriptionReady();
     });
     return s;
   })();
@@ -745,10 +747,24 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       return envelope(requestId, selfInstance, { error: { code: 'unknown_action', message: `Unsupported policy action: ${action}` } }, 400);
     }
 
+    const requireRemoteMirrorReady = (): Response | null => {
+      if ((serviceNamespace === 'catalog' || !isSelfCaller) && !mirrorJoin.isMirrorReady()) {
+        return envelope(
+          requestId,
+          selfInstance,
+          { error: { code: 'mirror_not_ready', message: 'Catalog mirror initial merge has not completed yet' } },
+          503,
+        );
+      }
+      return null;
+    };
+
     // ---- Catalog watch (SSE delta stream, 0 body bytes) ----
     if (routePath === '/watch') {
       const denied = await checkAuth('catalog.read');
       if (denied) return denied;
+      const notReady = requireRemoteMirrorReady();
+      if (notReady) return notReady;
       const requestedScopes = Array.isArray(payload.scopes)
         ? (payload.scopes as string[]).filter((sc) => typeof sc === 'string' && sc.length > 0)
         : url.searchParams.getAll('scope').filter(Boolean);
@@ -830,6 +846,10 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         if (payload.sids.length > 50 || !payload.sids.every(id => typeof id === 'string' && id.length > 0)) {
           return envelope(requestId, selfInstance, { error: { code: 'validation_error', message: 'Invalid session list' } }, 400);
         }
+        const baseDenied = await checkAuth('catalog.read');
+        if (baseDenied) return baseDenied;
+        const notReady = requireRemoteMirrorReady();
+        if (notReady) return notReady;
         const items: { sid: string; title: string }[] = [];
         for (const sid of new Set(payload.sids)) {
           caller.signal.throwIfAborted();
@@ -843,6 +863,8 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       const session = sid && s.getSession(sid);
       const denied = await checkAuth('catalog.read', session ? { sid, projectId: session.projectId, locationId: session.locationId } : { sid });
       if (denied) return denied;
+      const notReady = requireRemoteMirrorReady();
+      if (notReady) return notReady;
       if (!session) return envelope(requestId, selfInstance, { error: { code: 'session_not_found', message: 'Session unavailable' } }, 404);
       const local = !serviceNamespace && isSelfCaller && session.writer.deviceId === self.deviceId && session.writer.gatewayId === gatewayId
         ? s.getSourceMapBySid(sid) : null;
@@ -865,6 +887,8 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
           : undefined;
       const denied = await checkAuth('catalog.read', projectId ? { projectId } : undefined);
       if (denied) return denied;
+      const notReady = requireRemoteMirrorReady();
+      if (notReady) return notReady;
 
       const limit = typeof payload.limit === 'number' ? payload.limit : undefined;
       const afterAnchor = typeof payload.afterAnchor === 'string' ? payload.afterAnchor : undefined;
@@ -883,7 +907,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       if (allowRemoteRouting && (preferRemote || !localCheck.ok)) {
         const policyState = s.getPolicyState();
         const offers = filterOffers({
-          offers: context.network.list('catalog').filter((o) => o.instanceId !== self.instanceId),
+          offers: context.network
+            .list('catalog')
+            .filter((o) => o.instanceId !== self.instanceId && o.metadata.mirrorReady === true),
           spaceId,
           now: now(),
           minimumCoverage,
@@ -1139,7 +1165,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
               );
             }
             let writerOffers = filterOffers({
-              offers: context.network.list('catalog'),
+              offers: context.network.list('catalog').filter((o) => o.metadata.mirrorReady === true),
               spaceId,
               targetDeviceId: targetSession.writer.deviceId,
               targetInstanceId: targetSession.writer.gatewayId,
@@ -1152,7 +1178,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
                 // ignore discovery failure; handled below as read_only_instance
               }
               writerOffers = filterOffers({
-                offers: context.network.list('catalog'),
+                offers: context.network.list('catalog').filter((o) => o.metadata.mirrorReady === true),
                 spaceId,
                 targetDeviceId: targetSession.writer.deviceId,
                 targetInstanceId: targetSession.writer.gatewayId,
@@ -1797,7 +1823,6 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       deviceName,
     };
     unpublishFns.push(
-      context.network.publish('catalog', publishedCatalogMetadata, (req, caller) => handleRequest(req, caller, 'catalog')),
       context.network.publish('session', { ...sessionMeta }, (req, caller) => handleRequest(req, caller, 'session')),
       context.network.publish('workspace', { ...sessionMeta }, (req, caller) => handleRequest(req, caller, 'workspace')),
     );
@@ -1806,6 +1831,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
   return {
     spaceId,
     selfInstance,
+    isMirrorReady() {
+      return mirrorJoin.isMirrorReady();
+    },
     resolveKnowledgeSource(nativeId) {
       const sid = store?.findSidByNativeSessionId(nativeId);
       const session = sid && store?.getSession(sid);
@@ -1856,7 +1884,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     async close() {
       if (closed) return;
       closed = true;
-      backgroundSyncPending = false;
+      mirrorJoin.close();
       unsubscribeSourceEvents?.();
       unsubscribeSourceEvents = null;
       abortDeviceWatches();

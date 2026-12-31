@@ -1540,4 +1540,527 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
       await rig.close();
     }
   }, 90_000);
+
+  test('real NSH Headless: swarm.watch.event syncing -> ready -> switch -> drop with cache retention, zero request storm, zero legacy calls, and offline-empty vs authoritative-empty distinction', async () => {
+    const rig = await startRealSwarmNamedServiceRig();
+    const legacyRestCalls: string[] = [];
+    const catalogPageCalls: Array<{ instanceId: string; collection: string }> = [];
+    const openedCatalogStreams: string[] = [];
+    const closedCatalogStreams: string[] = [];
+    let catalogWatchCalls = 0;
+
+    type Scenario = 'syncing_only' | 'ready_mac' | 'switch_mbp' | 'dropped_all' | 'empty_acct_offline' | 'empty_acct_online_no_mirror' | 'empty_acct_ready_empty';
+    let scenario: Scenario = 'syncing_only';
+    let pendingCount = 0;
+
+    const emptyPhoneIdentity: SwarmIdentity = {
+      issuerId: rig.idPhone.issuerId,
+      accountId: 'acc-empty-y3',
+      networkId: 'net-empty-y3',
+      appId: rig.idPhone.appId,
+      deviceId: 'dev-phone-empty',
+      instanceId: 'inst-phone-empty',
+    };
+
+    const makeOfferRoute = (deviceId: string, instanceId: string, mirrorReady: boolean, revision: string): SwarmRoute => {
+      const realRoute = rig.currentRoutes('catalog').find(r => r.offer.instanceId === instanceId);
+      const baseMeta = realRoute?.offer.metadata ?? {
+        spaceId: 'space-1',
+        coverage: { projects: { [deviceId]: 1 }, 'sessions:active': { [deviceId]: 1 } },
+      };
+      return {
+        offer: {
+          id: `offer-cat-${instanceId}`,
+          service: 'catalog',
+          instanceId,
+          deviceId,
+          revision,
+          expiresAt: Date.now() + 3_600_000,
+          major: 1,
+          metadata: {
+            ...baseMeta,
+            mirrorReady,
+          },
+        },
+        path: 'lan',
+        endpoint: `http://127.0.0.1:9000/${instanceId}`,
+        observedAt: Date.now(),
+        expiresAt: Date.now() + 3_600_000,
+      };
+    };
+
+    const currentRoutesFor = (service: string): SwarmRoute[] => {
+      if (service !== 'catalog') return rig.currentRoutes(service);
+      if (scenario === 'syncing_only') return [makeOfferRoute(rig.idMac.deviceId, rig.idMac.instanceId, false, '1')];
+      if (scenario === 'ready_mac') return [makeOfferRoute(rig.idMac.deviceId, rig.idMac.instanceId, true, '2')];
+      if (scenario === 'switch_mbp') return [makeOfferRoute(rig.idReplica.deviceId, rig.idReplica.instanceId, true, '3')];
+      if (scenario === 'dropped_all') return [];
+      if (scenario === 'empty_acct_offline' || scenario === 'empty_acct_online_no_mirror') return [];
+      if (scenario === 'empty_acct_ready_empty') return [makeOfferRoute('dev-empty-host', 'gw-empty-host', true, '1')];
+      return [];
+    };
+
+    const currentStatusFor = (): SwarmStatus => {
+      if (scenario === 'empty_acct_offline') {
+        return {
+          available: true,
+          connected: false,
+          accountState: 'active',
+          issuerId: emptyPhoneIdentity.issuerId,
+          accountId: emptyPhoneIdentity.accountId,
+          networkId: emptyPhoneIdentity.networkId,
+          deviceId: emptyPhoneIdentity.deviceId,
+          instanceId: emptyPhoneIdentity.instanceId,
+          devices: [],
+          reason: 'network_offline',
+          vpnFree: true,
+        };
+      }
+      if (scenario === 'empty_acct_online_no_mirror' || scenario === 'empty_acct_ready_empty') {
+        return {
+          available: true,
+          connected: true,
+          accountState: 'active',
+          self: emptyPhoneIdentity,
+          membershipEpoch: 1,
+          devices: [
+            { deviceId: emptyPhoneIdentity.deviceId, name: 'iPhone', online: true, services: [] },
+            ...(scenario === 'empty_acct_ready_empty'
+              ? [{ deviceId: 'dev-empty-host', name: 'Empty Mac', online: true, mirrorReady: true, services: ['catalog'] }]
+              : []),
+          ],
+          vpnFree: true,
+        };
+      }
+      const base = rig.currentStatus();
+      return {
+        ...base,
+        pendingCount,
+        devices: base.devices.map(d => {
+          if (d.deviceId === rig.idMac.deviceId) {
+            return {
+              ...d,
+              online: scenario === 'syncing_only' || scenario === 'ready_mac',
+              ...(scenario === 'syncing_only' ? { mirrorReady: false } : scenario === 'ready_mac' ? { mirrorReady: true } : {}),
+            };
+          }
+          if (d.deviceId === rig.idReplica.deviceId) {
+            return {
+              ...d,
+              online: scenario === 'switch_mbp',
+              ...(scenario === 'switch_mbp' ? { mirrorReady: true } : {}),
+            };
+          }
+          return d;
+        }),
+      };
+    };
+
+    const bridgeServer = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const cors = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+        'access-control-allow-headers': 'content-type',
+      };
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, cors);
+        res.end();
+        return;
+      }
+      if (url.pathname === '/bridge/status') {
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify(currentStatusFor()));
+        return;
+      }
+      if (url.pathname === '/bridge/routes') {
+        const svc = url.searchParams.get('service') ?? 'catalog';
+        if (svc === 'catalog') catalogWatchCalls += 1;
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ routes: currentRoutesFor(svc) }));
+        return;
+      }
+      if (url.pathname === '/bridge/set-scenario' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { scenario?: Scenario; bumpPending?: boolean };
+        if (body.scenario) scenario = body.scenario;
+        if (body.bumpPending) pendingCount += 1;
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ status: currentStatusFor(), routes: currentRoutesFor('catalog') }));
+        return;
+      }
+      if (url.pathname === '/bridge/stream-opened' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { instanceId?: string };
+        if (body.instanceId) openedCatalogStreams.push(body.instanceId);
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (url.pathname === '/bridge/stream-closed' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { instanceId?: string };
+        if (body.instanceId) closedCatalogStreams.push(body.instanceId);
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (url.pathname === '/bridge/metrics') {
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ catalogWatchCalls, catalogPageCalls, openedCatalogStreams, closedCatalogStreams }));
+        return;
+      }
+      if (url.pathname === '/bridge/request' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          service: string;
+          deviceId: string;
+          instanceId: string;
+          method: string;
+          requestPath: string;
+          body?: Record<string, unknown>;
+        };
+        if (input.service === 'catalog' && input.requestPath === '/page') {
+          catalogPageCalls.push({ instanceId: input.instanceId, collection: String(input.body?.collection ?? '') });
+        }
+        if (input.instanceId === 'gw-empty-host') {
+          res.writeHead(200, { 'content-type': 'application/json', ...cors });
+          res.end(
+            JSON.stringify({
+              status: 200,
+              headers: {},
+              body: {
+                requestId: 'empty-1',
+                servingInstance: { deviceId: 'dev-empty-host', gatewayId: 'gw-empty-host', runtimeId: 'default' },
+                revision: '1',
+                coverage: { projects: { 'dev-empty-host': 1 }, 'sessions:active': { 'dev-empty-host': 1 } },
+                complete: true,
+                missingScopes: [],
+                data: { items: [] },
+              },
+            }),
+          );
+          return;
+        }
+        const response = await rig.dispatchNamedService(
+          input.service,
+          input.deviceId,
+          input.instanceId,
+          input.method,
+          input.requestPath,
+          input.body,
+        );
+        const raw = await response.text();
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(
+          JSON.stringify({
+            status: response.status,
+            headers: Object.fromEntries(response.headers.entries()),
+            body: raw ? JSON.parse(raw) : {},
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/bridge/legacy-hit' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        legacyRestCalls.push(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200, { 'content-type': 'application/json', ...cors });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404, cors);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => bridgeServer.listen(0, '127.0.0.1', resolve));
+    const bridgePort = (bridgeServer.address() as { port: number }).port;
+    const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
+
+    const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-mobile-swarm-mirror-ui-'));
+    const appDir = stageIsolatedNshRoot(nshRoot, temp);
+    const hostPath = path.join(appDir, 'mobile-swarm-mirror-host.js');
+    const entryPath = path.join(appDir, 'mobile-swarm-mirror-entry.tsx');
+
+    try {
+      const baseManifest = JSON.parse(readFileSync(path.join(nshRoot, 'nsh.json'), 'utf8')) as {
+        capabilities?: { host?: string[]; network?: { http?: Array<Record<string, unknown>> }; [k: string]: unknown };
+        [k: string]: unknown;
+      };
+      writeFileSync(
+        path.join(appDir, 'nsh.json'),
+        JSON.stringify(
+          {
+            ...baseManifest,
+            web: { host: './mobile-swarm-mirror-host.js' },
+            capabilities: {
+              ...(baseManifest.capabilities ?? {}),
+              host: [...(baseManifest.capabilities?.host ?? []), 'test.scenario', 'test.metrics'],
+              network: {
+                http: [
+                  ...(baseManifest.capabilities?.network?.http ?? []),
+                  { host: '127.0.0.1', schemes: ['http'], methods: ['GET', 'POST', 'PUT', 'DELETE'] },
+                ],
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      writeFileSync(
+        hostPath,
+        `
+        export function createHost(player) {
+          const base = ${JSON.stringify(bridgeUrl)};
+          const streamInstanceById = new Map();
+          return {
+            async call(name, input) {
+              if (name === 'connection.list') return { selected: null, connections: [] };
+              if (name === 'authorization.cache.ready') return { owner: 'mirror-ui', tickets: [] };
+              if (name === 'authorization.cache.list') return [];
+              if (name === 'appearance.reset') return { revision: 1 };
+              if (name === 'appearance.apply') return { uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'system-ui', dark: 'system-ui' }, unsupportedFonts: [] };
+              if (name === 'swarm.status') {
+                const res = await fetch(base + '/bridge/status');
+                return await res.json();
+              }
+              if (name === 'swarm.network.state') {
+                return { online: true, transportType: 'wifi', lanAllowed: true, relayAllowed: true, offlineDirectAllowed: false, externalVpnActive: false };
+              }
+              if (name === 'swarm.watch') {
+                const svc = String((input && input.service) || 'catalog');
+                const res = await fetch(base + '/bridge/routes?service=' + encodeURIComponent(svc));
+                return await res.json();
+              }
+              if (name === 'swarm.request') {
+                const res = await fetch(base + '/bridge/request', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(input || {}),
+                });
+                return await res.json();
+              }
+              if (name === 'swarm.stream.open') {
+                const streamId = String((input && input.streamId) || '');
+                const instanceId = String((input && input.instanceId) || '');
+                streamInstanceById.set(streamId, instanceId);
+                if (input && input.service === 'catalog') {
+                  await fetch(base + '/bridge/stream-opened', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ instanceId }),
+                  });
+                }
+                player.hostEvent('swarm.stream.event', { streamId, ready: true });
+                return { ok: true };
+              }
+              if (name === 'swarm.stream.close') {
+                const streamId = String((input && input.streamId) || '');
+                const instanceId = streamInstanceById.get(streamId) || '';
+                streamInstanceById.delete(streamId);
+                if (instanceId) {
+                  await fetch(base + '/bridge/stream-closed', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ instanceId }),
+                  });
+                }
+                return { ok: true };
+              }
+              if (name === 'test.scenario') {
+                const res = await fetch(base + '/bridge/set-scenario', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(input || {}),
+                });
+                const data = await res.json();
+                if (input && input.emitStatus) {
+                  player.hostEvent('swarm.status.changed', data.status);
+                }
+                if (input && input.watchEventType === 'snapshot') {
+                  player.hostEvent('swarm.watch.event', { type: 'snapshot', service: 'catalog', routes: data.routes });
+                } else if (input && input.watchEventType === 'changed' && data.routes[0]) {
+                  player.hostEvent('swarm.watch.event', { type: 'changed', service: 'catalog', route: data.routes[0] });
+                } else if (input && input.watchEventType === 'removed') {
+                  player.hostEvent('swarm.watch.event', { type: 'removed', service: 'catalog', offerId: String(input.offerId || ''), reason: 'withdrawn' });
+                }
+                return data;
+              }
+              if (name === 'test.metrics') {
+                const res = await fetch(base + '/bridge/metrics');
+                return await res.json();
+              }
+              if (name === 'runtime.request') {
+                await fetch(base + '/bridge/legacy-hit', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(input || {}),
+                });
+                return { status: 404, body: {} };
+              }
+              return {};
+            },
+          };
+        }
+        `,
+      );
+
+      writeFileSync(
+        entryPath,
+        `
+        import { effect, host, mount, signal, Text, View } from 'nsh';
+        import { Button } from 'nsh/base';
+        import { app, startMobileSwarmRuntime, swarmStatus } from './state';
+        import { ProjectsHome } from './projects';
+        import { resolveMobileHomeSurfacePhase } from './mobile-swarm-home';
+        import { language } from './i18n';
+
+        function MirrorUiApp() {
+          language.set('en');
+          const phaseSig = signal('boot');
+          const metricsSig = signal('');
+
+          startMobileSwarmRuntime();
+
+          effect(() => {
+            const st = swarmStatus();
+            phaseSig.set(resolveMobileHomeSurfacePhase({ connectionsReady: true, swarmStatus: st }).phase);
+          });
+
+          const trigger = (payload: Record<string, unknown>) => {
+            void host.call('test.scenario', payload);
+          };
+          const readMetrics = () => {
+            void host.call('test.metrics', {}).then(m => metricsSig.set(JSON.stringify(m)));
+          };
+
+          return (
+            <View class="flex-1 bg-background">
+              <View testID="mirror-phase"><Text>{phaseSig()}</Text></View>
+              <View testID="mirror-metrics"><Text>{metricsSig()}</Text></View>
+              <Button testID="act-churn" onPress={() => trigger({ bumpPending: true, emitStatus: true, watchEventType: 'snapshot' })}><Text>Churn</Text></Button>
+              <Button testID="act-ready-mac" onPress={() => trigger({ scenario: 'ready_mac', watchEventType: 'changed' })}><Text>ReadyMac</Text></Button>
+              <Button testID="act-switch-mbp" onPress={() => trigger({ scenario: 'switch_mbp', watchEventType: 'snapshot' })}><Text>SwitchMbp</Text></Button>
+              <Button testID="act-drop-all" onPress={() => trigger({ scenario: 'dropped_all', watchEventType: 'removed', offerId: 'offer-cat-gw-mbp' })}><Text>DropAll</Text></Button>
+              <Button testID="act-empty-offline" onPress={() => trigger({ scenario: 'empty_acct_offline', emitStatus: true })}><Text>EmptyOffline</Text></Button>
+              <Button testID="act-empty-online-nomirror" onPress={() => trigger({ scenario: 'empty_acct_online_no_mirror', emitStatus: true })}><Text>EmptyOnlineNoMirror</Text></Button>
+              <Button testID="act-empty-ready" onPress={() => trigger({ scenario: 'empty_acct_ready_empty', watchEventType: 'snapshot' })}><Text>EmptyReady</Text></Button>
+              <Button testID="act-metrics" onPress={readMetrics}><Text>Metrics</Text></Button>
+              <View class="flex-1">
+                <If when={phaseSig() === 'connected'}>
+                  <ProjectsHome
+                    active
+                    visible
+                    onOpenChat={() => {}}
+                    onOpenProject={() => {}}
+                    onOpenFiles={() => {}}
+                    onOpenChanges={() => {}}
+                    onAddProject={() => {}}
+                    onEditProject={() => {}}
+                    onOpenRemoteSession={() => {}}
+                  />
+                </If>
+              </View>
+            </View>
+          );
+        }
+
+        mount(() => <MirrorUiApp />);
+        `,
+      );
+
+      const driverPath = path.join(appDir, 'mobile-swarm-mirror.test.tsx');
+      writeFileSync(
+        driverPath,
+        [
+          'import { expect, open, test } from "nsh/test";',
+          'test("mobile swarm mirror watch event recovery and empty state distinction", async () => {',
+          '  const app = await open("mobile-swarm-mirror-entry.tsx");',
+          '  try {',
+          '    await app.waitFor("id:mirror-phase >> text:connected");',
+          '    // 1. Only mirrorReady=false offer -> syncing view (NOT empty, NOT offline)',
+          '    await app.waitFor("id:projects-home-swarm-syncing");',
+          '    expect(app.shows("id:projects-home-empty")).toBe(false);',
+          '    expect(app.shows("id:projects-home-swarm-offline")).toBe(false);',
+          '    expect(app.texts().some(t => t.includes("Syncing projects and sessions…"))).toBe(true);',
+          '',
+          '    // 2. Repeated status + identical unready watch snapshots MUST NOT storm catalog/page or swarm.watch',
+          '    await app.press("id:act-churn");',
+          '    await app.press("id:act-churn");',
+          '    await app.press("id:act-churn");',
+          '    await new Promise(r => setTimeout(r, 150));',
+          '    await app.press("id:act-metrics");',
+          '    await app.waitUntil(() => app.texts().some(t => t.includes("catalogWatchCalls")));',
+          '',
+          '    // 3. swarm.watch.event (mirrorReady false -> true) auto-recovers without manual refresh!',
+          '    await app.press("id:act-ready-mac");',
+          '    await app.waitFor("text:Yuri Mobile Repo");',
+          '    await app.waitFor("text:Mobile Swarm Task");',
+          '    expect(app.shows("id:projects-home-swarm-syncing")).toBe(false);',
+          '    expect(app.shows("id:projects-home-empty")).toBe(false);',
+          '',
+          '    // 4. swarm.watch.event switches catalog mirror from gw-mac to gw-mbp seamlessly',
+          '    await app.press("id:act-switch-mbp");',
+          '    await new Promise(r => setTimeout(r, 220));',
+          '    await app.press("id:act-metrics");',
+          '    await app.waitUntil(() => app.texts().some(t => t.includes("gw-mbp")));',
+          '    expect(app.shows("text:Yuri Mobile Repo")).toBe(true);',
+          '',
+          '    // 5. swarm.watch.event drops all ready mirrors -> retains cache with card Offline, never shows empty',
+          '    await app.press("id:act-drop-all");',
+          '    await app.waitUntil(() => app.texts().some(t => t.includes("Offline")));',
+          '    expect(app.shows("text:Yuri Mobile Repo")).toBe(true);',
+          '    expect(app.shows("id:projects-home-empty")).toBe(false);',
+          '    expect(app.shows("id:projects-home-swarm-offline")).toBe(false);',
+          '',
+          '    // 6. Fresh account without cache: offline -> offline state (NOT empty); online without mirrors -> offline state (NOT empty); ready mirror with 0 items -> authoritative empty!',
+          '    await app.press("id:act-empty-offline");',
+          '    await app.waitFor("id:projects-home-swarm-offline");',
+          '    expect(app.shows("id:projects-home-empty")).toBe(false);',
+          '    expect(app.texts().some(t => t.includes("Waiting for a device to come online"))).toBe(true);',
+          '',
+          '    await app.press("id:act-empty-online-nomirror");',
+          '    await new Promise(r => setTimeout(r, 150));',
+          '    expect(app.shows("id:projects-home-swarm-offline")).toBe(true);',
+          '    expect(app.shows("id:projects-home-empty")).toBe(false);',
+          '',
+          '    await app.press("id:act-empty-ready");',
+          '    await app.waitFor("id:projects-home-empty");',
+          '    expect(app.shows("id:projects-home-swarm-offline")).toBe(false);',
+          '    expect(app.shows("id:projects-home-swarm-syncing")).toBe(false);',
+          '  } finally {',
+          '    app.dispose();',
+          '  }',
+          '});',
+        ].join('\n'),
+      );
+
+      const result = await runNshTestAsync(['test', driverPath, '--target', 'web'], '', 60_000, appDir);
+      if (result.status !== 0) {
+        throw new Error(`nsh headless mirror test failed (exit ${result.status}):\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+      }
+      expect(result.status).toBe(0);
+      // Zero legacy REST calls leaked
+      expect(legacyRestCalls).toEqual([]);
+      // Bounded swarm.watch calls (no storm from status churn!)
+      expect(catalogWatchCalls).toBeLessThanOrEqual(4);
+      // Verified switch from gw-mac -> gw-mbp and close of old stream
+      expect(catalogPageCalls.some(c => c.instanceId === 'gw-mac')).toBe(true);
+      expect(catalogPageCalls.some(c => c.instanceId === 'gw-mbp')).toBe(true);
+      expect(openedCatalogStreams).toContain('gw-mac');
+      expect(openedCatalogStreams).toContain('gw-mbp');
+      expect(closedCatalogStreams).toContain('gw-mac');
+      expect(closedCatalogStreams).toContain('gw-mbp');
+    } finally {
+      bridgeServer.close();
+      rmSync(temp, { recursive: true, force: true });
+      await rig.close();
+    }
+  }, 90_000);
 });

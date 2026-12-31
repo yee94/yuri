@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 import { YuriMark, YuriWordmark } from './branding';
 import { NativeConfirmDialogHost, showNativeConfirm } from './confirm-dialog';
 import { t } from './i18n';
-import { createActive, createInterval, createStore } from './kit';
+import { createActive, createStore } from './kit';
 import { parseLoginLink, type HomeSurfacePhase } from './mobile-init-model';
 import { MobileWelcomeArt, reliefPalette, welcomePalette } from './mobile-welcome-art';
 import { NativeInputMetadata } from './native-input-metadata';
@@ -386,13 +386,6 @@ export function WelcomeDevicePage(props: MobileConnectionWelcomeProps & { signed
   const pending = () => props.swarm?.pendingJoinRequestId();
   const title = () => t('settings.swarm.devices.section');
   const applicant = () => props.swarm?.status().accountId || t('settings.swarm.devices.unknown');
-  createInterval(() => {
-    const sw = props.swarm;
-    const id = pending();
-    if (id && sw && !disabled()) {
-      void sw.onClaimDecision(() => pending() === id && lifecycle() === 'active' && !disabled());
-    }
-  }, () => pending() ? 1500 : false, { active: props.active });
   const scope = computed(() => props.swarm?.scope() ?? null);
   const prefs = signal<Record<string, string | null>>({});
   const ready = signal(false), saving = signal(false), connecting = signal('');

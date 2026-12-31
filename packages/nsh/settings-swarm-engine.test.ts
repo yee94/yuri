@@ -156,6 +156,7 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
       'await app.press("id:settings-swarm-auth-submit");',
       'await app.waitFor("id:settings-swarm-join-pending-card");',
       'expect(app.shows("id:settings-swarm-claim-decision")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-join-pending-cancel")).toBe(false);',
 
       // Signed-in main page: concise account row + Copy invite, no raw internal IDs, no raw service list
       'await app.waitFor("id:settings-swarm-account-summary");',
@@ -422,6 +423,206 @@ test('signed-out SettingsSwarm validates pasted login link, submits once without
       'expect(app.shows("text:jr-ticket-join")).toBe(false);',
       'expect(app.shows("id:settings-swarm-claim-decision")).toBe(false);',
       'await app.waitFor("id:settings-swarm-account-summary");',
+    ],
+    60_000,
+    EXTRA_CAPS,
+    'macos',
+  );
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
+function applyHostConfigSteps(payload: Record<string, unknown>): string[] {
+  return [
+    'await app.clear("id:swarm-fixture-config");',
+    `await app.type("id:swarm-fixture-config", ${JSON.stringify(JSON.stringify(payload))});`,
+    'await app.press("id:swarm-fixture-apply");',
+  ];
+}
+
+test('desktop restores pending approval from /status, keeps Back to sign in steady across claim polling, preserves request on cancel failure, and returns to login on success', () => {
+  const result = runSettingsEngineFixture(
+    root,
+    'settings-swarm-fixture.tsx',
+    'tests/settings-swarm-host.js',
+    [
+      'await app.setViewport(1180, 820);',
+      ...applyHostConfigSteps({
+        accountState: 'pending',
+        pendingJoinRequestId: 'jr-restored-secret',
+        claimBehavior: 'pending',
+        cancelJoinBehavior: 'fail',
+      }),
+      'await app.press("id:swarm-fixture-open-wide");',
+      'await app.waitFor("id:settings-swarm-join-pending-card");',
+      'await app.waitFor("id:settings-swarm-join-pending-cancel");',
+      'expect(app.shows("id:settings-swarm-auth-invite")).toBe(false);',
+      'expect(app.texts().join("\\n")).not.toContain("jr-restored-secret");',
+      'expect(app.texts().join("\\n")).toContain("Waiting for approval");',
+      'expect(app.texts().join("\\n")).toContain("Back to sign in");',
+      'const pendingRow = app.layout("id:settings-swarm-join-pending-card");',
+      'const cancelBtn = app.layout("id:settings-swarm-join-pending-cancel");',
+      'expect(cancelBtn.x).toBeGreaterThan(pendingRow.x);',
+      'expect(Math.abs(cancelBtn.y + cancelBtn.height / 2 - (pendingRow.y + pendingRow.height / 2))).toBeLessThanOrEqual(8);',
+
+      // Wait for at least one background claimDecision poll and verify Back to sign in stays enabled (no polling flicker)
+      'await app.waitUntil(async () => { await app.press("id:swarm-fixture-audit"); return app.texts().some(t => t.includes("/api/yuri/swarm/account/claimDecision")); }, { timeout: 6000 });',
+      'expect(app.shows("id:settings-swarm-join-pending-card")).toBe(true);',
+      'expect(app.enabled("id:settings-swarm-join-pending-cancel")).toBe(true);',
+
+      // Cancel failure preserves pending join request
+      'await app.press("id:settings-swarm-join-pending-cancel");',
+      'await app.waitFor("id:settings-swarm-feedback");',
+      'expect(app.shows("id:settings-swarm-join-pending-card")).toBe(true);',
+      'expect(app.shows("id:settings-swarm-auth-invite")).toBe(false);',
+
+      // Cancel success clears pending state and returns to login form
+      ...applyHostConfigSteps({ cancelJoinBehavior: 'ok' }),
+      'await app.press("id:settings-swarm-join-pending-cancel");',
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+      'expect(app.shows("id:settings-swarm-join-pending-card")).toBe(false);',
+      'await app.press("id:swarm-fixture-audit");',
+      'await app.waitUntil(() => app.texts().some(t => t.includes("/api/yuri/swarm/account/cancelJoin")));',
+      'const cancelAudit = app.texts().find(t => t.includes("/api/yuri/swarm/account/cancelJoin")) || "";',
+      'expect(cancelAudit).toContain("\\"joinRequestId\\":\\"jr-restored-secret\\"");',
+    ],
+    60_000,
+    EXTRA_CAPS,
+    'macos',
+  );
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
+test('SettingsSwarm shows mirrorReady merging on self and peer devices, keeps pause/error visible, never fakes sync success, and refreshes automatically when ready', () => {
+  const result = runSettingsEngineFixture(
+    root,
+    'settings-swarm-fixture.tsx',
+    'tests/settings-swarm-host.js',
+    [
+      'await app.setViewport(1180, 860);',
+      ...applyHostConfigSteps({
+        accountState: 'active',
+        pendingRequests: [],
+        selfMirrorReady: false,
+        peerMirrorReady: { 'dev-desk': false },
+        triggerBehavior: 'fakeSyncedNotReady',
+        syncOverride: {
+          state: 'paused',
+          paused: true,
+          mirrorReady: false,
+          missingSources: [],
+          scopes: [{ scope: 'catalog', label: 'Catalog', state: 'synced', appliedEntries: 10, totalEntries: 10 }],
+        },
+      }),
+      'await app.press("id:swarm-fixture-open-wide");',
+      'await app.waitFor("id:settings-swarm-device-dev-self");',
+      'await app.waitFor("id:settings-swarm-device-syncing-dev-self");',
+      'await app.waitFor("id:settings-swarm-device-syncing-dev-desk");',
+      'expect(app.shows("id:settings-swarm-device-syncing-dev-linux")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-device-syncing-dev-offline")).toBe(false);',
+      'expect(app.texts().join("\\n")).toContain("Merging projects and sessions");',
+
+      // Expand self device and open Sync page
+      'await app.press("id:settings-swarm-device-expand-dev-self");',
+      'await app.waitFor("id:settings-swarm-tab-sync");',
+      'await app.press("id:settings-swarm-tab-sync");',
+      'await app.waitFor("id:settings-swarm-sync-status-pill");',
+
+      // Paused must remain visible even when mirrorReady === false
+      'expect(app.texts().join("\\n")).toContain("Paused");',
+      'expect(app.texts().join("\\n")).not.toContain("Up to date");',
+
+      // Resume into an error scope with mirrorReady === false -> Error must remain visible
+      ...applyHostConfigSteps({
+        syncOverride: {
+          state: 'syncing',
+          paused: false,
+          mirrorReady: false,
+          missingSources: [],
+          scopes: [{ scope: 'config', label: 'Config', state: 'error', appliedEntries: 1, totalEntries: 2 }],
+        },
+      }),
+      'await app.press("id:settings-swarm-sync-pause");',
+      'await app.waitUntil(() => app.texts().join("\\n").includes("Error"));',
+      'expect(app.texts().join("\\n")).not.toContain("Up to date");',
+
+      // Clear scope error while still mirrorReady === false -> Syncing, never Up to date, and Sync now never claims Sync completed
+      ...applyHostConfigSteps({
+        triggerBehavior: 'joining',
+        syncOverride: {
+          state: 'idle',
+          paused: false,
+          mirrorReady: false,
+          missingSources: [],
+          scopes: [{ scope: 'catalog', label: 'Catalog', state: 'synced', appliedEntries: 10, totalEntries: 10 }],
+        },
+      }),
+      'await app.press("id:settings-swarm-sync-now");',
+      'await app.waitFor("id:settings-swarm-feedback");',
+      'const joiningTexts = app.texts().join("\\n");',
+      'expect(joiningTexts).toContain("Merging projects and sessions");',
+      'expect(joiningTexts).not.toContain("Sync completed");',
+      'expect(joiningTexts).not.toContain("Up to date");',
+      'expect(joiningTexts).not.toContain("Synced");',
+
+      // Mirror finishes merging in background -> Sync page automatically updates to Up to date
+      ...applyHostConfigSteps({
+        selfMirrorReady: true,
+        peerMirrorReady: { 'dev-desk': true },
+        syncOverride: {
+          state: 'idle',
+          paused: false,
+          mirrorReady: true,
+          missingSources: [],
+          scopes: [{ scope: 'catalog', label: 'Catalog', state: 'synced', appliedEntries: 10, totalEntries: 10 }],
+        },
+      }),
+      'await app.waitUntil(() => app.texts().join("\\n").includes("Up to date"), { timeout: 6000 });',
+
+      // Return to account page -> self and peer syncing pills automatically clear
+      'await app.press("id:settings-swarm-tab-account");',
+      'await app.waitFor("id:settings-swarm-device-dev-self");',
+      'await app.waitUntil(() => !app.shows("id:settings-swarm-device-syncing-dev-self") && !app.shows("id:settings-swarm-device-syncing-dev-desk"), { timeout: 6000 });',
+    ],
+    60_000,
+    EXTRA_CAPS,
+    'macos',
+  );
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
+test('approver on Swarm settings page automatically sees incoming join request from pasted credentials without opening invite dialog', () => {
+  const result = runSettingsEngineFixture(
+    root,
+    'settings-swarm-fixture.tsx',
+    'tests/settings-swarm-host.js',
+    [
+      'await app.setViewport(1180, 820);',
+      ...applyHostConfigSteps({
+        accountState: 'active',
+        pendingRequests: [],
+        selfMirrorReady: true,
+      }),
+      'await app.press("id:swarm-fixture-open-wide");',
+      'await app.waitFor("id:settings-swarm-account-summary");',
+      'expect(app.shows("id:settings-swarm-pending-jr-pasted-1")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-invite-qr")).toBe(false);',
+
+      // Another device submits a join request via pasted credentials while approver stays on the settings page
+      ...applyHostConfigSteps({
+        addPendingRequest: {
+          requestId: 'jr-pasted-1',
+          appId: 'yuri',
+          networkId: 'net-personal',
+          deviceIdentity: 'dev-pasted-linux',
+          displayName: 'Linux Laptop',
+          expiresAt: 1900000000000,
+        },
+      }),
+      'await app.waitFor("id:settings-swarm-pending-jr-pasted-1", { timeout: 7000 });',
+      'expect(app.texts().join("\\n")).toContain("Linux Laptop");',
     ],
     60_000,
     EXTRA_CAPS,

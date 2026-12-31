@@ -2350,19 +2350,9 @@ export function DesktopShortcutsHelpDialog() {
             combos: [`${modSymbol} + ⇧ + 1...4`],
           },
           {
-            icon: 'stack',
-            label: t('helpDialog.item.toggleServicesMenu'),
-            combos: actionCombos('toggle_services_menu'),
-          },
-          {
             icon: 'timer',
             label: t('helpDialog.item.openUsage'),
             combos: actionCombos('open_usage'),
-          },
-          {
-            icon: 'stack',
-            label: t('helpDialog.item.cycleServicesTab'),
-            combos: actionCombos('cycle_services_tab'),
           },
           {
             icon: 'settings-3',

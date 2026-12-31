@@ -12,6 +12,7 @@ import {
   type SwarmNetwork,
 } from './adapter.ts';
 import {
+  extractErrorCode,
   isSwarmNetworkError,
   normalizeLoginTicketError,
   normalizeSdkError,
@@ -20,6 +21,13 @@ import {
   SwarmNetworkError,
   type SwarmNetworkErrorCode,
 } from './errors.ts';
+import {
+  deletePersistedPendingJoin,
+  readPersistedPendingJoin,
+  syncPendingSdkSessionIdentity,
+  writePersistedPendingJoin,
+  type PersistedPendingJoin,
+} from './pending-join.ts';
 import {
   createEncryptedFileKeyStore,
   ensurePersistentInstanceId,
@@ -65,6 +73,8 @@ export interface TandemNetworkPolicy {
   readonly connectTimeoutMs?: number;
   /** Base reconnect interval (ms) for recovering persisted login state after directory outage (default 1000ms). */
   readonly reconnectIntervalMs?: number;
+  /** Base interval (ms) for background claiming of a pending join approval (default 1500ms). */
+  readonly pendingClaimIntervalMs?: number;
   readonly useSystemVpn?: false;
   readonly preloadServices?: readonly string[];
 }
@@ -111,6 +121,7 @@ export interface NetworkStatus {
   readonly devices: readonly SwarmDeviceSummary[];
   readonly reason?: string;
   readonly accountState?: AccountLifecycleState;
+  readonly pendingJoinRequestId?: string;
   readonly membershipEpoch?: number;
   readonly pendingCount?: number;
   readonly abiVersion?: { readonly major: number; readonly minor: number };
@@ -195,6 +206,13 @@ export interface NetworkAccountService {
     readonly state: 'active' | 'pending' | 'rejected' | 'expired';
     readonly self?: Identity;
     readonly membershipEpoch?: number;
+  }>;
+
+  cancelJoin(input: { readonly joinRequestId: string }): Promise<{
+    readonly cancelled: true;
+    readonly scope: 'local';
+    readonly joinRequestId: string;
+    readonly state: 'signed_out';
   }>;
 
   revoke(input: {
@@ -310,6 +328,13 @@ function makeRequestId(prefix: string, explicit?: string): string {
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const ALLOWED_REDEEM_TICKET_KEYS = new Set(['ticket', 'issuerId', 'displayName', 'requestId']);
+const ALLOWED_CANCEL_JOIN_KEYS = new Set(['joinRequestId']);
+
+type ClaimDecisionOutcome = {
+  readonly state: 'active' | 'pending' | 'rejected' | 'expired';
+  readonly self?: Identity;
+  readonly membershipEpoch?: number;
+};
 
 export function createNetworkService(
   args: CreateNetworkServiceArgs,
@@ -335,6 +360,7 @@ export function createNetworkService(
 
   let sdkHandle: TandemNetworkHandle | null = null;
   let configuredIssuerId: string | null = null;
+  let activeInstanceId = '';
   let deploymentProfile: { directoryUrl: string; issuerId: string } | undefined;
   let displayDirectoryUrl: string | undefined;
   let keyStore: TandemKeyStore | null = args.keyStore ?? null;
@@ -351,7 +377,257 @@ export function createNetworkService(
   let recoveryPromise: Promise<boolean> | null = null;
   let accountState: AccountLifecycleState = 'unavailable';
 
+  let pendingJoin: PersistedPendingJoin | null = null;
+  let pendingClaimTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingClaimAttempts = 0;
+  let pendingEpoch = 0;
+  let pendingCancelInFlight = false;
+  let cancelJoinQueue: Promise<void> = Promise.resolve();
+  let inFlightClaim: {
+    readonly requestId: string;
+    readonly promise: Promise<ClaimDecisionOutcome>;
+  } | null = null;
+  let lastClaimedJoin: {
+    readonly requestId: string;
+    readonly self: Identity;
+    readonly membershipEpoch: number;
+  } | null = null;
+  let lastResolvedJoinOutcome: {
+    readonly requestId: string;
+    readonly state: 'rejected' | 'expired';
+  } | null = null;
+  let localJoinCancelled = false;
+
   const identityListeners = new Set<(event: IdentityChangeEvent) => void>();
+
+  function clearPendingClaimTimer(): void {
+    if (pendingClaimTimer !== null) {
+      clearTimeout(pendingClaimTimer);
+      pendingClaimTimer = null;
+    }
+  }
+
+  async function clearPendingJoinState(options: {
+    readonly removePersisted: boolean;
+    readonly removeUnauthenticatedSdkSession: boolean;
+  }): Promise<void> {
+    clearPendingClaimTimer();
+    const prev = pendingJoin;
+    pendingJoin = null;
+    pendingClaimAttempts = 0;
+    if (options.removePersisted && keyStore) {
+      await deletePersistedPendingJoin(keyStore, {
+        removeUnauthenticatedSdkSession: options.removeUnauthenticatedSdkSession,
+        appId,
+        issuerId: prev?.issuerId ?? configuredIssuerId ?? undefined,
+        instanceId: activeInstanceId || undefined,
+      });
+    }
+  }
+
+  function schedulePendingClaim(delayOverrideMs?: number): void {
+    if (closed || !sdkAvailable || !sdkHandle || !pendingJoin || activeNetwork !== null || pendingCancelInFlight) {
+      return;
+    }
+    if (pendingClaimTimer !== null || inFlightClaim !== null) return;
+    const baseMs = Math.max(20, args.policy?.pendingClaimIntervalMs ?? 1_500);
+    const delayMs =
+      delayOverrideMs !== undefined
+        ? Math.max(0, delayOverrideMs)
+        : Math.min(baseMs * 2 ** Math.min(pendingClaimAttempts, 3), Math.max(baseMs, 5_000));
+    pendingClaimTimer = setTimeout(() => {
+      pendingClaimTimer = null;
+      if (closed || !pendingJoin || activeNetwork !== null || pendingCancelInFlight) return;
+      const targetId = pendingJoin.requestId;
+      void runClaim(targetId, 'background').catch(() => {
+        // Transient claim errors keep pendingJoin persisted and retry with backoff.
+      });
+    }, delayMs);
+    if (typeof pendingClaimTimer === 'object' && 'unref' in pendingClaimTimer && typeof pendingClaimTimer.unref === 'function') {
+      pendingClaimTimer.unref();
+    }
+  }
+
+  async function persistAndTrackPendingJoin(
+    record: Omit<PersistedPendingJoin, 'version' | 'createdAt'>,
+    immediateFirstClaim = false,
+  ): Promise<void> {
+    pendingEpoch += 1;
+    clearPendingClaimTimer();
+    lastClaimedJoin = null;
+    lastResolvedJoinOutcome = null;
+    localJoinCancelled = false;
+    pendingClaimAttempts = 0;
+    const next: PersistedPendingJoin = {
+      version: 1,
+      requestId: record.requestId.trim(),
+      issuerId: record.issuerId.trim(),
+      accountId: record.accountId.trim(),
+      networkId: record.networkId.trim(),
+      ...(record.displayName?.trim() ? { displayName: record.displayName.trim() } : {}),
+      ...(record.expiresAt !== undefined && Number.isFinite(record.expiresAt) && record.expiresAt > 0
+        ? { expiresAt: record.expiresAt }
+        : {}),
+      createdAt: now(),
+    };
+    pendingJoin = next;
+    accountState = 'pending';
+    if (keyStore && next.issuerId && next.accountId && next.networkId) {
+      await writePersistedPendingJoin(
+        keyStore,
+        next,
+        activeInstanceId ? { appId, instanceId: activeInstanceId } : undefined,
+      ).catch(() => {});
+    }
+    schedulePendingClaim(immediateFirstClaim ? 0 : undefined);
+  }
+
+  function runClaim(
+    joinRequestId: string,
+    source: 'background' | 'explicit',
+  ): Promise<ClaimDecisionOutcome> {
+    if (closed) {
+      return Promise.reject(new SwarmNetworkError({ code: 'closed', message: 'Swarm network service has been closed' }));
+    }
+    if (activeNetwork && currentIdentity && accountState === 'active' && lastClaimedJoin?.requestId === joinRequestId) {
+      return Promise.resolve({
+        state: 'active',
+        self: currentIdentity,
+        membershipEpoch: currentEpoch,
+      });
+    }
+    if (lastResolvedJoinOutcome?.requestId === joinRequestId) {
+      return Promise.resolve({ state: lastResolvedJoinOutcome.state });
+    }
+    if (pendingCancelInFlight || pendingJoin?.requestId !== joinRequestId) {
+      return Promise.reject(new SwarmNetworkError({ code: 'not_found', message: 'No matching pending join request' }));
+    }
+    if (inFlightClaim && inFlightClaim.requestId === joinRequestId) {
+      return inFlightClaim.promise;
+    }
+
+    const myEpoch = pendingEpoch;
+    let flight: { readonly requestId: string; readonly promise: Promise<ClaimDecisionOutcome> } | null = null;
+    const work: Promise<ClaimDecisionOutcome> = (async () => {
+      const matchesCurrentPending = () => pendingJoin?.requestId === joinRequestId && myEpoch === pendingEpoch;
+      try {
+        const handle = await requireSdkHandle();
+        if (closed || !matchesCurrentPending()) throw new SwarmNetworkError({ code: 'not_found', message: 'Join request no longer pending' });
+        const res = await handle.account.claimDecision(joinRequestId);
+        if (closed) {
+          throw new SwarmNetworkError({ code: 'closed', message: 'Swarm network service has been closed' });
+        }
+
+        if (!matchesCurrentPending()) throw new SwarmNetworkError({ code: 'not_found', message: 'Join request no longer pending' });
+        if (res.state === 'active' && res.membership && res.appInstanceGrant) {
+          const alreadySameActive =
+            activeNetwork !== null &&
+            currentIdentity !== null &&
+            currentIdentity.issuerId === res.membership.principal.issuerId &&
+            currentIdentity.accountId === res.membership.principal.accountId &&
+            currentIdentity.networkId === res.membership.principal.networkId &&
+            currentIdentity.deviceId === res.membership.principal.deviceId &&
+            currentIdentity.instanceId === res.membership.principal.instanceId;
+          if (!alreadySameActive) {
+            await activateMembership(res.membership, res.appInstanceGrant, 'signed_in');
+          }
+          lastClaimedJoin = {
+            requestId: joinRequestId,
+            self: res.membership.principal,
+            membershipEpoch: res.membership.membershipEpoch,
+          };
+          lastResolvedJoinOutcome = null;
+          localJoinCancelled = false;
+          await clearPendingJoinState({
+            removePersisted: true,
+            removeUnauthenticatedSdkSession: false,
+          });
+          return {
+            state: 'active',
+            self: res.membership.principal,
+            membershipEpoch: res.membership.membershipEpoch,
+          };
+        }
+
+        if (res.state === 'rejected' || res.state === 'expired') {
+          if (matchesCurrentPending() || (source === 'explicit' && !activeNetwork)) {
+            if (matchesCurrentPending()) {
+              await clearPendingJoinState({
+                removePersisted: true,
+                removeUnauthenticatedSdkSession: true,
+              });
+            }
+            if (!activeNetwork) {
+              accountState = res.state;
+              lastResolvedJoinOutcome = { requestId: joinRequestId, state: res.state };
+              localJoinCancelled = false;
+            }
+          }
+          return { state: res.state };
+        }
+
+        // Still pending
+        if (matchesCurrentPending() && !activeNetwork && !pendingCancelInFlight) {
+          accountState = 'pending';
+          pendingClaimAttempts = 0;
+        } else if (source === 'explicit' && !activeNetwork && !pendingCancelInFlight) {
+          accountState = 'pending';
+        }
+        return { state: 'pending' };
+      } catch (error) {
+        if (closed) {
+          throw new SwarmNetworkError({ code: 'closed', message: 'Swarm network service has been closed' });
+        }
+        const rawCode = extractErrorCode(error);
+        const mapped = normalizeSdkError(error);
+        if (matchesCurrentPending() && !activeNetwork) {
+          if (rawCode === 'not_found' || mapped.code === 'not_found' || mapped.code === 'membership_expired') {
+            await clearPendingJoinState({
+              removePersisted: true,
+              removeUnauthenticatedSdkSession: true,
+            });
+            accountState = 'expired';
+            lastResolvedJoinOutcome = { requestId: joinRequestId, state: 'expired' };
+            localJoinCancelled = false;
+            return { state: 'expired' };
+          }
+          if (mapped.code === 'rejected') {
+            await clearPendingJoinState({
+              removePersisted: true,
+              removeUnauthenticatedSdkSession: true,
+            });
+            accountState = 'rejected';
+            lastResolvedJoinOutcome = { requestId: joinRequestId, state: 'rejected' };
+            localJoinCancelled = false;
+            return { state: 'rejected' };
+          }
+          if (mapped.code === 'revoked') {
+            await clearPendingJoinState({
+              removePersisted: true,
+              removeUnauthenticatedSdkSession: true,
+            });
+            await handleSelfRevoked();
+            if (source === 'background') return { state: 'rejected' };
+            throw mapped;
+          }
+          // Transient outage: keep pending join persisted and back off in background.
+          pendingClaimAttempts += 1;
+        }
+        throw mapped;
+      } finally {
+        if (flight && inFlightClaim === flight) {
+          inFlightClaim = null;
+        }
+        if (!closed && pendingJoin && activeNetwork === null && !pendingCancelInFlight) {
+          schedulePendingClaim();
+        }
+      }
+    })();
+
+    flight = { requestId: joinRequestId, promise: work };
+    inFlightClaim = flight;
+    return work;
+  }
 
   function clearReconnectTimer(): void {
     if (reconnectTimer !== null) {
@@ -569,6 +845,12 @@ export function createNetworkService(
   async function handleSelfRevoked(): Promise<void> {
     if (closed) return;
     clearReconnectTimer();
+    clearPendingClaimTimer();
+    pendingEpoch += 1;
+    pendingJoin = null;
+    lastClaimedJoin = null;
+    lastResolvedJoinOutcome = null;
+    localJoinCancelled = false;
     pendingSessionRestore = false;
     directoryOffline = false;
     if (accountState === 'revoked' && activeNetwork === null && currentIdentity === null) return;
@@ -581,6 +863,12 @@ export function createNetworkService(
   async function handleSelfExpired(): Promise<void> {
     if (closed) return;
     clearReconnectTimer();
+    clearPendingClaimTimer();
+    pendingEpoch += 1;
+    pendingJoin = null;
+    lastClaimedJoin = null;
+    lastResolvedJoinOutcome = null;
+    localJoinCancelled = false;
     pendingSessionRestore = false;
     directoryOffline = false;
     if (accountState === 'expired' && activeNetwork === null && currentIdentity === null) return;
@@ -829,10 +1117,37 @@ export function createNetworkService(
 
     const { directoryUrl, issuerId } = resolvedProfile.profile;
     configuredIssuerId = issuerId;
+    activeInstanceId = instanceId;
     // The directory selects the native link. Never expose URL query credentials in status.
     const directory = new URL(directoryUrl);
     displayDirectoryUrl = directory.origin + (directory.pathname === '/' ? '' : directory.pathname);
     deploymentProfile = directory.search ? undefined : { directoryUrl, issuerId };
+
+    // Restore persisted pending join metadata before opening SDK so claimDecision has accountId after restart.
+    let persistedPending = keyStore ? await readPersistedPendingJoin(keyStore) : null;
+    if (persistedPending && persistedPending.issuerId !== issuerId) {
+      if (keyStore) {
+        await deletePersistedPendingJoin(keyStore, {
+          removeUnauthenticatedSdkSession: true,
+          appId,
+          issuerId: persistedPending.issuerId,
+          instanceId,
+        });
+      }
+      persistedPending = null;
+    }
+    if (persistedPending && keyStore) {
+      const existingGrant = await resolvePersistedGrant();
+      if (!existingGrant) {
+        await syncPendingSdkSessionIdentity(keyStore, {
+          appId,
+          issuerId,
+          instanceId,
+          accountId: persistedPending.accountId,
+          networkId: persistedPending.networkId,
+        }).catch(() => {});
+      }
+    }
 
     try {
       sdkHandle = await loaded.driver.open(
@@ -922,6 +1237,20 @@ export function createNetworkService(
       } else if (initialStatus.reason === 'revoked') {
         accountState = 'revoked';
         await keyStore?.clear?.();
+      }
+
+      // Resume background auto-claim when a persisted pending join exists and this device is not yet active/revoked.
+      if (persistedPending) {
+        if (activeNetwork || pendingSessionRestore || accountState === 'offline') {
+          await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: false });
+        } else if (accountState === 'revoked') {
+          await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: true });
+        } else if (!closed) {
+          pendingJoin = persistedPending;
+          accountState = 'pending';
+          localJoinCancelled = false;
+          schedulePendingClaim(0);
+        }
       }
     } catch (error) {
       const normalized = normalizeSdkError(error, 'sdk_unavailable');
@@ -1060,7 +1389,12 @@ export function createNetworkService(
                 ? 'revoked'
                 : accountState === 'expired'
                   ? 'membership_expired'
-                  : sdkStatus.reason ?? 'not_signed_in';
+                  : localJoinCancelled && accountState === 'signed_out'
+                    ? 'not_signed_in'
+                    : sdkStatus.reason ?? 'not_signed_in';
+
+      const activePendingJoinRequestId =
+        !isConnected && accountState === 'pending' && pendingJoin ? pendingJoin.requestId : undefined;
 
       return {
         available: true,
@@ -1069,6 +1403,7 @@ export function createNetworkService(
         devices,
         ...(reason ? { reason } : {}),
         accountState,
+        ...(activePendingJoinRequestId ? { pendingJoinRequestId: activePendingJoinRequestId } : {}),
         membershipEpoch: sdkStatus.membershipEpoch,
         ...(sdkStatus.pendingCount !== undefined ? { pendingCount: sdkStatus.pendingCount } : {}),
         ...(abiVersion ? { abiVersion } : {}),
@@ -1076,12 +1411,15 @@ export function createNetworkService(
       };
     } catch (error) {
       const normalized = normalizeSdkError(error, 'protocol_error');
+      const activePendingJoinRequestId =
+        accountState === 'pending' && pendingJoin ? pendingJoin.requestId : undefined;
       return {
         available: sdkAvailable,
         connected: false,
         devices: [],
         reason: normalized.code,
         accountState,
+        ...(activePendingJoinRequestId ? { pendingJoinRequestId: activePendingJoinRequestId } : {}),
       };
     }
   }
@@ -1098,6 +1436,11 @@ export function createNetworkService(
           accountId: input.accountId.trim(),
           displayName: input.displayName ?? deviceName,
         });
+        pendingEpoch += 1;
+        lastClaimedJoin = null;
+        lastResolvedJoinOutcome = null;
+        localJoinCancelled = false;
+        await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: false });
         await activateMembership(res.membership, res.appInstanceGrant, 'registered');
         return {
           state: 'active',
@@ -1116,16 +1459,25 @@ export function createNetworkService(
         throw new SwarmNetworkError({ code: 'invalid_argument', message: 'accountId and networkId are required' });
       }
       const handle = await requireSdkHandle();
+      const requestId = makeRequestId('signin', input.requestId);
+      const trimmedAccountId = input.accountId.trim();
+      const trimmedNetworkId = input.networkId.trim();
+      const resolvedDisplayName = input.displayName ?? deviceName;
       try {
         const res = await handle.account.signIn({
-          requestId: makeRequestId('signin', input.requestId),
-          accountId: input.accountId.trim(),
-          networkId: input.networkId.trim(),
-          displayName: input.displayName ?? deviceName,
+          requestId,
+          accountId: trimmedAccountId,
+          networkId: trimmedNetworkId,
+          displayName: resolvedDisplayName,
           accountCredential: input.accountCredential,
         });
 
         if (res.state === 'active' && res.membership && res.appInstanceGrant) {
+          pendingEpoch += 1;
+          lastClaimedJoin = null;
+          lastResolvedJoinOutcome = null;
+          localJoinCancelled = false;
+          await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: false });
           await activateMembership(res.membership, res.appInstanceGrant, 'signed_in');
           return {
             state: 'active',
@@ -1136,8 +1488,25 @@ export function createNetworkService(
         }
 
         // Pending / rejected / expired MUST NOT expose an active Network
-        accountState = res.state;
         await deactivateNetwork(res.state === 'expired' ? 'expired' : 'signed_out');
+        if (res.state === 'pending') {
+          const joinReqId = res.joinRequest?.requestId?.trim() || requestId;
+          await persistAndTrackPendingJoin({
+            requestId: joinReqId,
+            issuerId: configuredIssuerId ?? '',
+            accountId: trimmedAccountId,
+            networkId: res.joinRequest?.networkId?.trim() || trimmedNetworkId,
+            displayName: res.joinRequest?.displayName ?? resolvedDisplayName,
+            expiresAt: res.joinRequest?.expiresAt,
+          });
+        } else {
+          pendingEpoch += 1;
+          lastClaimedJoin = null;
+          lastResolvedJoinOutcome = null;
+          localJoinCancelled = false;
+          await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: true });
+          accountState = res.state;
+        }
         return {
           state: res.state,
           ...(res.joinRequest ? { joinRequest: res.joinRequest } : {}),
@@ -1206,24 +1575,103 @@ export function createNetworkService(
     },
 
     async claimDecision(input) {
-      if (!input.joinRequestId) {
+      if (!input || typeof input.joinRequestId !== 'string' || !input.joinRequestId.trim()) {
         throw new SwarmNetworkError({ code: 'invalid_argument', message: 'joinRequestId is required' });
       }
-      const handle = await requireSdkHandle();
-      try {
-        const res = await handle.account.claimDecision(input.joinRequestId);
-        if (res.state === 'active' && res.membership && res.appInstanceGrant) {
-          await activateMembership(res.membership, res.appInstanceGrant, 'signed_in');
-          return {
-            state: 'active',
-            self: res.membership.principal,
-            membershipEpoch: res.membership.membershipEpoch,
-          };
+      await requireSdkHandle();
+      return await runClaim(input.joinRequestId.trim(), 'explicit');
+    },
+
+    async cancelJoin(input) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'Request body must be a JSON object' });
+      }
+      for (const key of Object.keys(input)) {
+        if (!ALLOWED_CANCEL_JOIN_KEYS.has(key)) {
+          throw new SwarmNetworkError({
+            code: 'invalid_argument',
+            message: `Unsupported field for cancelJoin: ${key}`,
+          });
         }
-        accountState = res.state;
-        return { state: res.state };
-      } catch (error) {
-        throw normalizeSdkError(error);
+      }
+      if (typeof input.joinRequestId !== 'string' || !input.joinRequestId.trim()) {
+        throw new SwarmNetworkError({ code: 'invalid_argument', message: 'joinRequestId is required' });
+      }
+      const targetId = input.joinRequestId.trim();
+      await requireSdkHandle();
+
+      const executeCancel = async () => {
+        if (closed) {
+          throw new SwarmNetworkError({ code: 'closed', message: 'Swarm network service has been closed' });
+        }
+        pendingCancelInFlight = true;
+        clearPendingClaimTimer();
+        try {
+          // Wait for any in-flight claim to settle so a concurrent approval is never misreported as cancelled.
+          while (inFlightClaim) {
+            await inFlightClaim.promise.catch(() => {});
+          }
+          if (closed) {
+            throw new SwarmNetworkError({ code: 'closed', message: 'Swarm network service has been closed' });
+          }
+
+          // Never sign out or disturb an already-enrolled/active device.
+          if (
+            activeNetwork !== null ||
+            currentIdentity !== null ||
+            accountState === 'active' ||
+            accountState === 'offline' ||
+            pendingSessionRestore ||
+            directoryOffline ||
+            (await resolvePersistedGrant()).length > 0
+          ) {
+            throw new SwarmNetworkError({
+              code: 'already_signed_in',
+              message: 'Device is already signed in; cannot cancel join request',
+            });
+          }
+
+          if (!pendingJoin || pendingJoin.requestId !== targetId) {
+            throw new SwarmNetworkError({
+              code: 'not_found',
+              message: 'No matching pending join request to cancel',
+            });
+          }
+
+          // Tandem SDK has no remote withdrawal op; explicitly abandon local claim and restore signed_out.
+          pendingEpoch += 1;
+          await clearPendingJoinState({
+            removePersisted: true,
+            removeUnauthenticatedSdkSession: true,
+          });
+          lastClaimedJoin = null;
+          lastResolvedJoinOutcome = null;
+          localJoinCancelled = true;
+          accountState = 'signed_out';
+          return {
+            cancelled: true as const,
+            scope: 'local' as const,
+            joinRequestId: targetId,
+            state: 'signed_out' as const,
+          };
+        } finally {
+          pendingCancelInFlight = false;
+          if (!closed && pendingJoin && activeNetwork === null) {
+            schedulePendingClaim();
+          }
+        }
+      };
+
+      const prev = cancelJoinQueue;
+      let release!: () => void;
+      cancelJoinQueue = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await prev;
+      try {
+        return await executeCancel();
+      } finally {
+        release();
       }
     },
 
@@ -1274,6 +1722,11 @@ export function createNetworkService(
           expectedEpoch: input.expectedEpoch,
           displayName: input.displayName ?? deviceName,
         });
+        pendingEpoch += 1;
+        lastClaimedJoin = null;
+        lastResolvedJoinOutcome = null;
+        localJoinCancelled = false;
+        await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: false });
         await activateMembership(res.membership, res.appInstanceGrant, 'recovered');
         return {
           state: 'active',
@@ -1297,6 +1750,12 @@ export function createNetworkService(
 
       // Close offers, streams, subscriptions and purge sensitive keystore entries (T1)
       clearReconnectTimer();
+      clearPendingClaimTimer();
+      pendingEpoch += 1;
+      pendingJoin = null;
+      lastClaimedJoin = null;
+      lastResolvedJoinOutcome = null;
+      localJoinCancelled = false;
       pendingSessionRestore = false;
       directoryOffline = false;
       currentGrant = '';
@@ -1441,11 +1900,13 @@ export function createNetworkService(
         });
       }
 
+      const reqId = makeRequestId('ticket', input.requestId);
+      const resolvedDisplayName = input.displayName?.trim() || deviceName;
       try {
         const res = await handle.account.redeemLoginTicket({
           ticket: input.ticket,
-          requestId: makeRequestId('ticket', input.requestId),
-          displayName: input.displayName?.trim() || deviceName,
+          requestId: reqId,
+          displayName: resolvedDisplayName,
         });
 
         // Defense in depth: ticket redemption may only initiate a pending join request.
@@ -1467,7 +1928,24 @@ export function createNetworkService(
           });
         }
 
-        accountState = res.state;
+        if (res.state === 'pending') {
+          const joinReqId = res.joinRequest?.requestId?.trim() || reqId;
+          await persistAndTrackPendingJoin({
+            requestId: joinReqId,
+            issuerId: configuredIssuerId,
+            accountId: res.accountId.trim(),
+            networkId: res.networkId.trim(),
+            displayName: res.joinRequest?.displayName ?? resolvedDisplayName,
+            expiresAt: res.joinRequest?.expiresAt,
+          });
+        } else {
+          pendingEpoch += 1;
+          lastClaimedJoin = null;
+          lastResolvedJoinOutcome = null;
+          localJoinCancelled = false;
+          await clearPendingJoinState({ removePersisted: true, removeUnauthenticatedSdkSession: true });
+          accountState = res.state;
+        }
         return {
           state: res.state,
           accountId: res.accountId,
@@ -1619,6 +2097,8 @@ export function createNetworkService(
               return noStoreJson(await account.reject(payload as Parameters<NetworkAccountService['reject']>[0]));
             case 'claimDecision':
               return noStoreJson(await account.claimDecision(payload as Parameters<NetworkAccountService['claimDecision']>[0]));
+            case 'cancelJoin':
+              return noStoreJson(await account.cancelJoin(payload as Parameters<NetworkAccountService['cancelJoin']>[0]));
             case 'revoke':
               return noStoreJson(await account.revoke(payload as Parameters<NetworkAccountService['revoke']>[0]));
             case 'recover':
@@ -1677,6 +2157,8 @@ export function createNetworkService(
       closed = true;
       clearExpiryTimer();
       clearReconnectTimer();
+      clearPendingClaimTimer();
+      pendingEpoch += 1;
 
       if (initPromise) {
         await initPromise.catch(() => {});

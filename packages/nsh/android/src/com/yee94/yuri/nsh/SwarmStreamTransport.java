@@ -259,6 +259,14 @@ public final class SwarmStreamTransport {
         return trimmed + "/v1/relay/service-v1";
     }
 
+    public static String deriveEventsUrl(String directoryUrl) {
+        if (directoryUrl == null || directoryUrl.isEmpty()) return "";
+        String trimmed = directoryUrl.endsWith("/") ? directoryUrl.substring(0, directoryUrl.length() - 1) : directoryUrl;
+        if (trimmed.startsWith("https://")) return "wss://" + trimmed.substring(8) + "/v1/events";
+        if (trimmed.startsWith("http://")) return "ws://" + trimmed.substring(7) + "/v1/events";
+        return trimmed + "/v1/events";
+    }
+
     public static Map<String, Object> fetchIssuerInfo(String directoryUrl) throws SwarmException {
         String base = directoryUrl.endsWith("/") ? directoryUrl.substring(0, directoryUrl.length() - 1) : directoryUrl;
         HttpURLConnection conn = null;

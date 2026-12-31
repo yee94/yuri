@@ -10,7 +10,7 @@ import { NativeChangesSheet } from './chat-changes';
 import { NativeChatHeaderEdge } from './chat-chrome-native';
 import { ChatModels } from './chat-models';
 import { Chat } from './chat-page';
-import { AddConnectionPage, canScanQr, handleTandemLogin, homeSurface, loginNotice, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
+import { AddConnectionPage, canScanQr, handleTandemLogin, homeSurface, loginNotice, observeMobileApproval, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
 import { NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeActionSheetHost } from './native-action-menu';
 import { ContextUsageRoute } from './context-usage-route';
@@ -460,6 +460,8 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   };
   void run(initializeRoot, { retry: initializeRoot, current: () => true });
   runtimeLifecycle();
+  // An approval belongs to the account even when the device list is no longer on screen.
+  observeMobileApproval();
   if (platform.os === 'ios' || platform.os === 'android') {
     const mobileSwarm = startMobileSwarmRuntime();
     let lastLifecycle = untracked(lifecycle);

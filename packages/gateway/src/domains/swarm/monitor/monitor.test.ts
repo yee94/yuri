@@ -911,6 +911,30 @@ describe('swarm monitor — Slice 2: traffic aggregation & redaction', () => {
 });
 
 describe('swarm monitor — Slice 3: sync status, policy persistence, confirmation gate & rollback', () => {
+  it('reports first import before idle without masking offline or paused state', async () => {
+    const offers: Offer[] = [];
+    const env = createStubEnv({ offersByService: { folio: offers } });
+    let ready = false;
+    const monitor = await createMonitor({ network: env.network, replica: env.replica, dataDir: await makeTempDir(),
+      accounts: env.accounts, isMirrorReady: () => ready });
+    const caller = { principal: env.self, signal: new AbortController().signal };
+    const status = async () => (await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller)).json();
+    try {
+      expect(await status()).toMatchObject({ state: 'offline', mirrorReady: false });
+      offers.push({ id: 'peer', service: 'folio', deviceId: 'dev-desk', instanceId: 'inst-desk',
+        revision: 'r1', expiresAt: Date.now() + 60000, metadata: {} });
+      expect(await status()).toMatchObject({ state: 'syncing', mirrorReady: false });
+      ready = true;
+      expect(await status()).toMatchObject({ state: 'idle', mirrorReady: true });
+      ready = false;
+      const pause = await monitor.handle(new Request('http://local/api/yuri/swarm/sync/policy', {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paused: true }),
+      }), caller);
+      expect(pause.ok).toBe(true);
+      expect(await status()).toMatchObject({ state: 'paused', mirrorReady: false });
+    } finally { await monitor.close(); }
+  });
+
   it('computes real sync status from replica scopes, vectors, byte estimates, active syncs, gaps and offline peers', async () => {
     const dataDir = await makeTempDir();
     let clock = 1_700_000_100_000;

@@ -18,6 +18,7 @@ const makeOffer = (overrides: Partial<SwarmOffer> = {}): SwarmOffer => ({
   major: 1,
   features: ['page', 'watch'],
   metadata: {
+    mirrorReady: true,
     coverage: { 'catalog/main': { a: 8, b: 6 } },
   },
   ...overrides,
@@ -42,12 +43,12 @@ describe('swarm-selector (Y1/Y3/T4 filtering, ranking, failover)', () => {
       makeOffer({
         id: 'incomparable',
         instanceId: 'inst-c',
-        metadata: { coverage: { 'catalog/main': { a: 7, b: 6 } } },
+        metadata: { mirrorReady: true, coverage: { 'catalog/main': { a: 7, b: 6 } } },
       }),
       makeOffer({
         id: 'ready',
         instanceId: 'inst-b',
-        metadata: { coverage: { 'catalog/main': { a: 8, b: 6 } } },
+        metadata: { mirrorReady: true, coverage: { 'catalog/main': { a: 8, b: 6 } } },
       }),
     ];
 
@@ -146,5 +147,38 @@ describe('swarm-selector (Y1/Y3/T4 filtering, ranking, failover)', () => {
 
     // 5) empty routes -> throws unavailable
     await expect(executeWithFailover([], async () => 'never')).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('strictly requires metadata.mirrorReady === true for catalog offers without restricting session or workspace routing', () => {
+    const catalogOffers: SwarmOffer[] = [
+      makeOffer({ id: 'cat-missing', instanceId: 'inst-missing', metadata: { coverage: { 'catalog/main': { a: 9 } } } }),
+      makeOffer({ id: 'cat-false', instanceId: 'inst-false', metadata: { mirrorReady: false, coverage: { 'catalog/main': { a: 9 } } } }),
+      makeOffer({ id: 'cat-string', instanceId: 'inst-string', metadata: { mirrorReady: 'true', coverage: { 'catalog/main': { a: 9 } } } }),
+      makeOffer({ id: 'cat-ready', instanceId: 'inst-ready', metadata: { mirrorReady: true, coverage: { 'catalog/main': { a: 9 } } } }),
+    ];
+
+    const filteredCatalog = filterEligibleOffers(catalogOffers, {
+      service: 'catalog',
+      now,
+      requiredMajor: 1,
+    });
+    expect(filteredCatalog.ready.map(o => o.instanceId)).toEqual(['inst-ready']);
+    expect(filteredCatalog.catchingUp).toEqual([]);
+
+    const sessionOffers: SwarmOffer[] = [
+      makeOffer({ id: 'sess-1', service: 'session', instanceId: 'inst-sess', metadata: {} }),
+      makeOffer({ id: 'sess-2', service: 'session', instanceId: 'inst-sess-false', metadata: { mirrorReady: false } }),
+    ];
+    expect(filterEligibleOffers(sessionOffers, { service: 'session', now }).ready.map(o => o.instanceId)).toEqual([
+      'inst-sess',
+      'inst-sess-false',
+    ]);
+
+    const workspaceOffers: SwarmOffer[] = [
+      makeOffer({ id: 'ws-1', service: 'workspace', instanceId: 'inst-ws', metadata: {} }),
+    ];
+    expect(filterEligibleOffers(workspaceOffers, { service: 'workspace', now }).ready.map(o => o.instanceId)).toEqual([
+      'inst-ws',
+    ]);
   });
 });

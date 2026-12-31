@@ -142,6 +142,17 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & { controller: Retu
     <Scroll testID="session-switcher-tasks" class="flex-1" ref={scroll.ref} onScroll={e => { scroll.onScroll(e); viewport.onScroll?.(e); }} onScrollDragStart={scroll.onScrollDragStart} onTouchStartCapture={scroll.onTouchStartCapture} scrollEventThrottle={16} scrollable={!scroll.dragging()} contentStyle={{ paddingBottom: safeArea().bottom + 12 }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout}>
         <If when={remote.swarmOnly?.() !== true}><ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport} scroll={scroll} hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} sourceDeviceContext={props.sourceDeviceContext} verifiedDeviceNames={props.verifiedDeviceNames} resolveSourceDeviceName={props.resolveSourceDeviceName} /></If>
+        <If when={remote.swarmOnly?.() === true && remote.orderedEntries().length === 0 && (remote.swarmPhase?.() === 'loading' || remote.swarmPhase?.() === 'syncing')}>
+          <View testID="session-switcher-swarm-syncing" class="items-center justify-center px-6 py-12">
+            <Text role="header" class="text-center text-sm font-semibold text-foreground">{t('settings.swarm.sync.joinLoading')}</Text>
+          </View>
+        </If>
+        <If when={remote.swarmOnly?.() === true && remote.orderedEntries().length === 0 && remote.swarmPhase?.() === 'offline'}>
+          <View testID="session-switcher-swarm-offline" class="items-center justify-center px-6 py-12">
+            <Text role="header" class="text-center text-sm font-semibold text-foreground">{t('remoteProjects.state.offline')}</Text>
+            <Text class="mt-1.5 text-center text-xs text-muted-foreground">{t('settings.swarm.sync.joinWaiting')}</Text>
+          </View>
+        </If>
         <Each of={remote.orderedEntries()} key={e => e.key}>{entry => <RemoteProjectCard entry={entry()} list={remote} scroll={scroll} activeSession={remoteActive()} onNewRemoteSession={props.onNewSession ? newRemote : undefined} onOpenRemoteSession={(target: RemoteProjectSessionTarget, remoteProject?: RemoteProjectDraftTarget) => { if (remoteProject) select({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target, remoteProject }); }} />}</Each>
       </View>
     </Scroll>

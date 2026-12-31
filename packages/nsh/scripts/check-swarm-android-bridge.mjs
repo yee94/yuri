@@ -277,6 +277,7 @@ try {
     'src/com/yee94/yuri/nsh/RuntimeBridgeFailure.java',
     'src/com/yee94/yuri/nsh/RuntimeBridgeJson.java',
     'src/com/yee94/yuri/nsh/RuntimeHostUri.java',
+    'src/com/yee94/yuri/nsh/RuntimeBridgeWebSocket.java',
     'src/com/yee94/yuri/nsh/DeepLinkInbox.java',
     'src/com/yee94/yuri/nsh/TandemCrypto.java',
     'src/com/yee94/yuri/nsh/SwarmStreamTransport.java',

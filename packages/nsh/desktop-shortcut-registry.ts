@@ -326,21 +326,9 @@ export const DESKTOP_SHORTCUT_ACTIONS: readonly DesktopShortcutAction[] = [
     customizable: true,
   },
   {
-    id: 'toggle_services_menu',
-    defaultCombo: 'mod+shift+s',
-    label: 'Toggle services menu',
-    customizable: true,
-  },
-  {
     id: 'open_usage',
     defaultCombo: 'mod+shift+c',
     label: 'Open usage',
-    customizable: true,
-  },
-  {
-    id: 'cycle_services_tab',
-    defaultCombo: 'mod+alt+shift+s',
-    label: 'Cycle services tab',
     customizable: true,
   },
   {

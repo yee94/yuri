@@ -19,16 +19,19 @@ import {
   type SwarmSessionReceiptStatus,
 } from './swarm-catalog-client';
 import { executeWithFailover, filterEligibleOffers, rankSwarmRoutes } from './swarm-selector';
+import { mergeScopeVectors } from './swarm-vector';
 import type {
   SwarmOpenStreamHandle,
   SwarmRouterTransport,
   SwarmServiceRouter,
 } from './swarm-service-router';
+import type { SwarmRoutesChangeEvent } from './swarm-bridge';
 import {
   isSwarmError,
   SwarmError,
   type SwarmCatalogCollection,
   type SwarmCatalogSessionRow,
+  type SwarmRoute,
   type SwarmScopeVectors,
   type SwarmServingInstance,
   type SwarmStatus,
@@ -39,6 +42,8 @@ export type MobileSwarmRuntimeDeps = Readonly<{
   router: SwarmServiceRouter | null;
   transport: SwarmRouterTransport | null;
   startWatch?: (service: string, major?: number) => Promise<void>;
+  hasWatched?: (service: string) => boolean;
+  subscribeRoutes?: (listener: (event: SwarmRoutesChangeEvent) => void) => () => void;
   status: SwarmStatus;
 }>;
 
@@ -46,7 +51,15 @@ export type MobileSwarmRuntimeOverrides = Partial<{
   router: SwarmServiceRouter | null;
   transport: SwarmRouterTransport | null;
   startWatch: (service: string, major?: number) => Promise<void>;
+  hasWatched: (service: string) => boolean;
+  subscribeRoutes: (listener: (event: SwarmRoutesChangeEvent) => void) => () => void;
   status: SwarmStatus;
+}>;
+
+export type MobileSwarmMirrorAvailability = Readonly<{
+  readyRoutes: readonly SwarmRoute[];
+  hasSyncingMirror: boolean;
+  hasAnyCatalogOffer: boolean;
 }>;
 
 export type MobileSwarmWriterTarget = Readonly<{
@@ -131,7 +144,7 @@ export async function ensureMobileSwarmServiceWatch(
   force = false,
 ): Promise<void> {
   if (!deps.startWatch || !deps.transport) return;
-  if (!force && deps.transport.listRoutes(service).length > 0) return;
+  if (!force && (deps.transport.listRoutes(service).length > 0 || deps.hasWatched?.(service) === true)) return;
   let flights = activeWatchFlights.get(deps.transport);
   if (!flights) {
     flights = new Map();
@@ -269,20 +282,76 @@ function parseSessionRow(
   };
 }
 
-function selectRankedCatalogRoutes(deps: MobileSwarmRuntimeDeps) {
+export function inspectMobileSwarmCatalogRoutes(
+  deps: MobileSwarmRuntimeDeps,
+  options?: { affinityInstanceId?: string; checkCoverage?: boolean },
+): MobileSwarmMirrorAvailability {
+  const statusSyncing =
+    deps.status.mirrorReady === false ||
+    deps.status.devices.some(device => device.online && device.mirrorReady === false);
   const transport = deps.transport;
-  if (!transport) return [];
+  if (!transport) {
+    return {
+      readyRoutes: [],
+      hasSyncingMirror: isMobileSwarmConnected(deps.status) && statusSyncing,
+      hasAnyCatalogOffer: false,
+    };
+  }
   const now = transport.now ? transport.now() : Date.now();
   const routes = transport.listRoutes('catalog');
+  const seenCoverage = options?.checkCoverage ? deps.router?.state().seenCoverage : undefined;
   const filtered = filterEligibleOffers(
     routes.map(r => r.offer),
-    { service: 'catalog', now, requiredMajor: 1 },
+    {
+      service: 'catalog',
+      now,
+      requiredMajor: 1,
+      requireMirrorReady: true,
+      ...(seenCoverage && Object.keys(seenCoverage).length > 0 ? { minimumCoverage: seenCoverage } : {}),
+    },
   );
   const readyIds = new Set(filtered.ready.map(o => o.id));
-  return rankSwarmRoutes(
+  const activeInstances = deps.router?.state().activeCatalogInstances;
+  const affinityInstanceId =
+    options?.affinityInstanceId ??
+    activeInstances?.sessions ??
+    activeInstances?.projects ??
+    (activeInstances ? Object.values(activeInstances)[0] : undefined);
+  const env = transport.networkEnvironment();
+  const readyRoutes = rankSwarmRoutes(
     routes.filter(r => readyIds.has(r.offer.id)),
-    { now, env: transport.networkEnvironment() },
+    {
+      now,
+      env,
+      ...(affinityInstanceId ? { affinityInstanceId } : {}),
+    },
   );
+  const liveCatalogRoutes = routes.filter(
+    r => r.offer.service === 'catalog' && r.offer.expiresAt > now && r.expiresAt > now && (r.offer.major ?? 1) === 1,
+  );
+  const hasExplicitUnreadyOffer = liveCatalogRoutes.some(r => r.offer.metadata.mirrorReady === false);
+  const catchingUpIds = new Set(filtered.catchingUp.map(entry => entry.offer.id));
+  const hasCatchingUpRoute =
+    catchingUpIds.size > 0 &&
+    rankSwarmRoutes(
+      routes.filter(r => catchingUpIds.has(r.offer.id)),
+      { now, env },
+    ).length > 0;
+  return {
+    readyRoutes,
+    hasSyncingMirror:
+      readyRoutes.length === 0 &&
+      isMobileSwarmConnected(deps.status) &&
+      (hasExplicitUnreadyOffer || hasCatchingUpRoute || statusSyncing),
+    hasAnyCatalogOffer: liveCatalogRoutes.length > 0,
+  };
+}
+
+function selectRankedCatalogRoutes(
+  deps: MobileSwarmRuntimeDeps,
+  options?: { affinityInstanceId?: string },
+) {
+  return inspectMobileSwarmCatalogRoutes(deps, options).readyRoutes;
 }
 
 export async function lookupMobileSession(deps: MobileSwarmRuntimeDeps, sid: string | string[], current: () => boolean) {
@@ -314,7 +383,9 @@ export async function connectMobileCatalogDevice(deps: MobileSwarmRuntimeDeps, d
       });
       if (result.status === 401 || result.status === 403) return false;
       if (result.status >= 200 && result.status < 300) {
-        const serving = record(record(result.body).servingInstance);
+        const body = record(result.body);
+        if (body.complete === false || record(body.data).preserved === true) continue;
+        const serving = record(body.servingInstance);
         return current() && serving.deviceId === deviceId && serving.gatewayId === route.offer.instanceId;
       }
     } catch { /* Try the next eligible path to this same computer. */ }
@@ -397,7 +468,8 @@ export function readCachedMobileSwarmCatalogSnapshot(
   return {
     active: true,
     revision: updatedAt,
-    complete: online && state.missingScopes.length === 0,
+    // Persisted pages are bounded and cannot prove current mirror coverage.
+    complete: false,
     missingScopes: state.missingScopes,
     coverage: state.seenCoverage,
     projects,
@@ -414,148 +486,74 @@ export function readCachedMobileSwarmCatalogSnapshot(
 async function fetchCollectionViaRouter(
   router: SwarmServiceRouter,
   collection: SwarmCatalogCollection,
-  maxPages: number,
   limit: number,
+  maxPages?: number,
 ) {
-  const items: unknown[] = [];
-  let afterAnchor: string | undefined;
-  let fromCache = true;
-  let offline = false;
-  let complete = true;
-  let servedBy: string | null = null;
-  let updatedAt = 0;
-  const missingSet = new Set<string>();
-  const coverage: Record<string, Record<string, number>> = {};
-
-  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-    const res = await router.queryCatalogPage({
-      collection,
-      limit,
-      ...(afterAnchor ? { afterAnchor } : {}),
-    });
-    if (!res.fromCache) fromCache = false;
-    if (res.offline) offline = true;
-    if (!res.complete) complete = false;
-    if (res.servedBy) servedBy = res.servedBy;
-    if (res.updatedAt > updatedAt) updatedAt = res.updatedAt;
-    for (const scope of res.missingScopes) missingSet.add(scope);
-    for (const [scope, vec] of Object.entries(res.coverage)) {
-      const merged: Record<string, number> = { ...(coverage[scope] ?? {}) };
-      for (const [k, v] of Object.entries(vec)) {
-        if (typeof v === 'number' && Number.isFinite(v)) merged[k] = Math.max(merged[k] ?? 0, v);
-      }
-      coverage[scope] = merged;
-    }
-    items.push(...res.items);
-    if (res.fromCache || !res.nextAnchor || res.nextAnchor === afterAnchor || res.items.length === 0) {
-      break;
-    }
-    afterAnchor = res.nextAnchor;
-  }
-
+  const res = await router.queryCatalogCollection({
+    collection,
+    limit,
+    ...(maxPages !== undefined ? { maxPages } : {}),
+  });
   return {
-    items,
-    fromCache,
-    offline,
-    complete,
-    servedBy,
-    updatedAt,
-    missingScopes: [...missingSet],
-    coverage: coverage as SwarmScopeVectors,
+    items: res.items as readonly unknown[],
+    fromCache: res.fromCache,
+    offline: res.offline,
+    complete: res.complete,
+    servedBy: res.servedBy,
+    updatedAt: res.updatedAt,
+    missingScopes: [...res.missingScopes],
+    coverage: res.coverage,
   };
-}
-
-/**
- * Fetches projects directly via transport when pagination or partial responses occur,
- * because `SwarmServiceRouter.mergePageItems` deduplicates by `row.sid` (which project rows omit).
- */
-async function fetchProjectsSupplementIfNeeded(
-  deps: MobileSwarmRuntimeDeps,
-  routerPage: Awaited<ReturnType<typeof fetchCollectionViaRouter>>,
-  maxPages: number,
-  limit: number,
-): Promise<unknown[]> {
-  if (!deps.transport || routerPage.fromCache || (routerPage.complete && routerPage.items.length > 0)) {
-    return routerPage.items;
-  }
-  const routes = selectRankedCatalogRoutes(deps);
-  if (routes.length === 0) return routerPage.items;
-  const collected: unknown[] = [];
-  let afterAnchor: string | undefined;
-  try {
-    for (let page = 0; page < maxPages; page++) {
-      const res = await executeWithFailover(routes, async route => {
-        const resp = await deps.transport!.request<Record<string, unknown>>(route, {
-          service: 'catalog',
-          method: 'POST',
-          path: '/page',
-          body: {
-            collection: 'projects',
-            limit,
-            ...(afterAnchor ? { afterAnchor } : {}),
-          },
-        });
-        if (resp.status === 401 || resp.status === 403) {
-          throw new SwarmError('denied', `Catalog denied (${resp.status})`);
-        }
-        if (resp.status < 200 || resp.status >= 300) {
-          throw new SwarmError('unavailable', `Catalog HTTP ${resp.status}`);
-        }
-        return resp.body;
-      });
-      const data = record(record(res).data);
-      const pageItems = Array.isArray(data.items) ? data.items : [];
-      collected.push(...pageItems);
-      const nextAnchor = text(data.nextAnchor).trim();
-      if (!nextAnchor || nextAnchor === afterAnchor || pageItems.length === 0) break;
-      afterAnchor = nextAnchor;
-    }
-  } catch {
-    return routerPage.items;
-  }
-  return collected.length >= routerPage.items.length ? collected : routerPage.items;
 }
 
 export async function fetchMobileSwarmCatalogSnapshot(
   deps: MobileSwarmRuntimeDeps,
-  options: { maxPages?: number; limit?: number; includeArchives?: boolean } = {},
+  options: { maxPages?: number; limit?: number; includeArchives?: boolean; forceWatch?: boolean } = {},
 ): Promise<MobileSwarmCatalogSnapshot> {
   if (!deps.router || !isMobileSwarmConnected(deps.status)) {
     return EMPTY_MOBILE_SWARM_CATALOG_SNAPSHOT;
   }
-  await ensureMobileSwarmServiceWatch(deps, 'catalog');
+  await ensureMobileSwarmServiceWatch(deps, 'catalog', options.forceWatch === true);
 
-  const maxPages = options.maxPages ?? 5;
+  const maxPages = options.maxPages;
   const limit = options.limit ?? 100;
   const verified = buildMobileVerifiedDeviceNames(deps.status);
 
   try {
     const [projectsPage, sessionsPage, tasksPage, archivesPage] = await Promise.all([
-      fetchCollectionViaRouter(deps.router, 'projects', maxPages, limit),
-      fetchCollectionViaRouter(deps.router, 'sessions', maxPages, limit),
-      fetchCollectionViaRouter(deps.router, 'tasks', maxPages, limit).catch(() => ({
-        items: [] as unknown[],
-        fromCache: true,
-        offline: false,
-        complete: false,
-        servedBy: null,
-        updatedAt: 0,
-        missingScopes: ['tasks'],
-        coverage: {} as SwarmScopeVectors,
-      })),
+      fetchCollectionViaRouter(deps.router, 'projects', limit, maxPages),
+      fetchCollectionViaRouter(deps.router, 'sessions', limit, maxPages),
+      fetchCollectionViaRouter(deps.router, 'tasks', limit, maxPages).catch(error => {
+        if (isSwarmError(error) && (error.code === 'revoked' || error.code === 'denied')) throw error;
+        const cachedTasks = deps.router!.getCachedPage('tasks');
+        return {
+          items: cachedTasks.items as readonly unknown[],
+          fromCache: true,
+          offline: false,
+          complete: false,
+          servedBy: null,
+          updatedAt: cachedTasks.updatedAt,
+          missingScopes: ['tasks'],
+          coverage: {} as SwarmScopeVectors,
+        };
+      }),
       options.includeArchives
-        ? fetchCollectionViaRouter(deps.router, 'archives', maxPages, limit).catch(() => ({
-            items: [] as unknown[],
-            fromCache: true,
-            offline: false,
-            complete: false,
-            servedBy: null,
-            updatedAt: 0,
-            missingScopes: ['archives'],
-            coverage: {} as SwarmScopeVectors,
-          }))
+        ? fetchCollectionViaRouter(deps.router, 'archives', limit, maxPages).catch(error => {
+            if (isSwarmError(error) && (error.code === 'revoked' || error.code === 'denied')) throw error;
+            const cachedArchives = deps.router!.getCachedPage('archives');
+            return {
+              items: cachedArchives.items as readonly unknown[],
+              fromCache: true,
+              offline: false,
+              complete: false,
+              servedBy: null,
+              updatedAt: cachedArchives.updatedAt,
+              missingScopes: ['archives'],
+              coverage: {} as SwarmScopeVectors,
+            };
+          })
         : Promise.resolve({
-            items: [] as unknown[],
+            items: [] as readonly unknown[],
             fromCache: false,
             offline: false,
             complete: true,
@@ -566,10 +564,8 @@ export async function fetchMobileSwarmCatalogSnapshot(
           }),
     ]);
 
-    const rawProjectItems = await fetchProjectsSupplementIfNeeded(deps, projectsPage, maxPages, limit);
-
     const seenProjects = new Map<string, SwarmCatalogProjectRow>();
-    for (const item of rawProjectItems) {
+    for (const item of projectsPage.items) {
       const parsed = parseProjectRow(item, verified);
       if (parsed && !seenProjects.has(parsed.projectId)) {
         seenProjects.set(parsed.projectId, parsed);
@@ -616,17 +612,17 @@ export async function fetchMobileSwarmCatalogSnapshot(
       archivesPage.updatedAt,
     );
 
+    const mergedCoverage = mergeScopeVectors(
+      mergeScopeVectors(projectsPage.coverage, sessionsPage.coverage),
+      mergeScopeVectors(tasksPage.coverage, archivesPage.coverage),
+    );
+
     return {
       active: true,
       revision: updatedAt,
       complete: projectsPage.complete && sessionsPage.complete && tasksPage.complete && archivesPage.complete,
       missingScopes,
-      coverage: {
-        ...projectsPage.coverage,
-        ...sessionsPage.coverage,
-        ...tasksPage.coverage,
-        ...archivesPage.coverage,
-      },
+      coverage: mergedCoverage,
       projects: [...seenProjects.values()],
       sessions: [...seenSessions.values()],
       tasks: [...seenTasks.values()],
@@ -661,6 +657,7 @@ export async function fetchMobileSwarmCatalogSnapshot(
 export function subscribeMobileSwarmCatalogWatch(
   deps: MobileSwarmRuntimeDeps,
   callbacks: {
+    onSelected?: (route: SwarmRoute) => void;
     onReady?: () => void;
     onFrame: (frame: SwarmCatalogWatchFrame) => void;
     onClosed?: (reason?: string) => void;
@@ -672,6 +669,7 @@ export function subscribeMobileSwarmCatalogWatch(
   const ranked = selectRankedCatalogRoutes(deps);
   const chosen = ranked[0];
   if (!chosen) return () => {};
+  callbacks.onSelected?.(chosen);
   let active = true;
   const handle: SwarmOpenStreamHandle = deps.transport.openStream(
     chosen,

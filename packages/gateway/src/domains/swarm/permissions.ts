@@ -58,7 +58,8 @@ export async function openDevicePolicies(directory: string, transport: Network, 
 
   function read(deviceId: string): DevicePolicy {
     const row = lookup.get<{ access: AgentHostAccess; services: string; revision: number }>(deviceId);
-    if (!row) return { access: 'off', allowedServices: [], policyRevision: 0 };
+    // Membership permits directory replication only. An explicit policy, even an empty one, always wins.
+    if (!row) return { access: 'off', allowedServices: ['catalog', 'folio'], policyRevision: 0 };
     return { access: row.access, allowedServices: JSON.parse(row.services), policyRevision: row.revision };
   }
 
@@ -109,7 +110,13 @@ export async function openDevicePolicies(directory: string, transport: Network, 
         if (!required || !hostAccess || !permits(await hostAccess(), required) || closed || !permits(read(peer.deviceId).access, required)) {
           return Response.json({ code: 'forbidden' }, { status: 403 });
         }
-      } else if (!read(peer.deviceId).allowedServices.includes(key)) return Response.json({ code: 'forbidden' }, { status: 403 });
+      } else {
+        const grant = read(peer.deviceId);
+        if (!grant.allowedServices.includes(key) || (key === 'catalog' && grant.policyRevision === 0 &&
+          !['/page', '/watch', '/lookup'].includes(new URL(request.url).pathname))) {
+          return Response.json({ code: 'forbidden' }, { status: 403 });
+        }
+      }
       let device = leases.get(peer.deviceId);
       if (!device) {
         device = new Map();

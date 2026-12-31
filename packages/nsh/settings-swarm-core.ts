@@ -6,6 +6,7 @@ import {
   type TandemLogin,
 } from '../ui/src/lib/tandemLogin';
 import type { IconName } from '../ui/src/components/icon/icons';
+import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { isAgentHostAccess, type AgentHostAccess } from './desktop-host-profile-core';
 import { text, type Row } from './model';
 import {
@@ -92,6 +93,7 @@ export type SwarmDevice = {
   readonly allowedServices: readonly string[];
   readonly policyRevision: number;
   readonly approvalState: 'approved' | 'pending' | 'revoked';
+  readonly mirrorReady?: boolean;
   readonly platform?: string;
   readonly lastSeenAt?: number;
   readonly fingerprint?: string;
@@ -182,7 +184,9 @@ export type SwarmStatus = {
   readonly connected: boolean;
   readonly directoryUrl?: string;
   readonly workspaceReady: boolean;
+  readonly mirrorReady?: boolean;
   readonly accountState: SwarmAccountState;
+  readonly pendingJoinRequestId?: string;
   readonly membershipEpoch: number;
   readonly pendingCount: number;
   readonly self?: SwarmIdentity;
@@ -306,6 +310,7 @@ export type SwarmSyncScopeStatus = {
 export type SwarmSyncStatus = {
   readonly state: 'idle' | 'syncing' | 'paused' | 'offline' | 'unavailable';
   readonly paused: boolean;
+  readonly mirrorReady?: boolean;
   readonly hosted: {
     readonly enabled: boolean;
     readonly confirmed: boolean;
@@ -320,12 +325,24 @@ export type SwarmSyncStatus = {
 
 export type SwarmSyncTriggerResult = {
   readonly state: 'synced' | 'partial' | 'offline' | 'unknown';
+  readonly mirrorReady?: boolean;
   readonly peersAttempted: number;
   readonly peersSucceeded: number;
   readonly peersSkippedUnauthorized: number;
   readonly pushedOps: number;
   readonly pulledOps: number;
   readonly gaps: number;
+};
+
+export type SwarmSyncDisplay = {
+  readonly labelKey: I18nKey;
+  readonly descriptionKey?: I18nKey;
+  readonly tone: 'online' | 'warn' | 'neutral';
+};
+
+export type SwarmSyncTriggerFeedback = {
+  readonly kind: 'notice' | 'error';
+  readonly key: I18nKey;
 };
 
 export type SwarmSyncPolicyPatch = {
@@ -766,18 +783,22 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
       allowedServices: stringList(item.allowedServices),
       policyRevision: policyRevision !== undefined && policyRevision >= 0 ? Math.floor(policyRevision) : 0,
       approvalState: rawState === 'revoked' ? 'revoked' : 'approved',
+      ...(typeof item.mirrorReady === 'boolean' ? { mirrorReady: item.mirrorReady } : {}),
       platform: optString(item.platform),
       lastSeenAt: optNumber(item.lastSeenAt),
       fingerprint: optString(item.fingerprint),
     });
   }
 
+  const pendingJoinRequestId = optString(raw.pendingJoinRequestId);
   return {
     available,
     connected,
     workspaceReady,
+    ...(typeof raw.mirrorReady === 'boolean' ? { mirrorReady: raw.mirrorReady } : {}),
     directoryUrl: displayEndpoint(raw.directoryUrl),
     accountState,
+    ...(pendingJoinRequestId ? { pendingJoinRequestId } : {}),
     membershipEpoch,
     pendingCount,
     self,
@@ -1012,6 +1033,7 @@ export function parseSwarmSyncStatus(value: unknown): SwarmSyncStatus {
   return {
     state: VALID_SYNC_STATE.has(rawState) ? (rawState as SwarmSyncStatus['state']) : 'idle',
     paused: raw.paused === true || rawState === 'paused',
+    ...(typeof raw.mirrorReady === 'boolean' ? { mirrorReady: raw.mirrorReady } : {}),
     hosted: {
       enabled: hostedRaw.enabled === true,
       confirmed: hostedRaw.confirmed === true,
@@ -1032,6 +1054,7 @@ function parseSyncTriggerResult(value: unknown): SwarmSyncTriggerResult {
     s === 'synced' || s === 'partial' || s === 'offline' ? s : 'unknown';
   return {
     state,
+    ...(typeof raw.mirrorReady === 'boolean' ? { mirrorReady: raw.mirrorReady } : {}),
     peersAttempted: Math.max(0, Math.floor(optNumber(raw.peersAttempted) ?? 0)),
     peersSucceeded: Math.max(0, Math.floor(optNumber(raw.peersSucceeded) ?? 0)),
     peersSkippedUnauthorized: Math.max(0, Math.floor(optNumber(raw.peersSkippedUnauthorized) ?? 0)),
@@ -1039,6 +1062,137 @@ function parseSyncTriggerResult(value: unknown): SwarmSyncTriggerResult {
     pulledOps: Math.max(0, Math.floor(optNumber(raw.pulledOps) ?? 0)),
     gaps: Math.max(0, Math.floor(optNumber(raw.gaps) ?? 0)),
   };
+}
+
+export function isSwarmMirrorJoining(
+  sync: SwarmSyncStatus | null,
+  lastTrigger: SwarmSyncTriggerResult | null,
+  statusMirrorReady?: boolean,
+): boolean {
+  if (sync && sync.mirrorReady !== undefined) return sync.mirrorReady === false;
+  if (lastTrigger && lastTrigger.mirrorReady !== undefined) return lastTrigger.mirrorReady === false;
+  return statusMirrorReady === false;
+}
+
+export function deriveSwarmSyncDisplay(
+  sync: SwarmSyncStatus | null,
+  lastTrigger: SwarmSyncTriggerResult | null,
+  statusMirrorReady?: boolean,
+): SwarmSyncDisplay {
+  const mirrorJoining = isSwarmMirrorJoining(sync, lastTrigger, statusMirrorReady);
+  if (sync) {
+    const hasError = sync.scopes.some(s => s.state === 'error');
+    const hasSyncing = sync.scopes.some(s => s.state === 'syncing');
+    const hasIncompleteScope = sync.scopes.some(s => s.state === 'pending' || s.state === 'stale');
+    const hasMissingSources = sync.missingSources.length > 0;
+    const superseded = sync.mirrorReady === true && lastTrigger?.mirrorReady === false;
+    const triggerOffline = !superseded && lastTrigger?.state === 'offline';
+    const triggerIncomplete =
+      !superseded && lastTrigger !== null &&
+      (lastTrigger.state === 'partial' || lastTrigger.state === 'unknown' || lastTrigger.gaps > 0);
+
+    if (sync.paused || sync.state === 'paused') {
+      return {
+        labelKey: 'settings.swarm.sync.state.paused',
+        descriptionKey: mirrorJoining ? 'settings.swarm.sync.joinDescription' : undefined,
+        tone: 'neutral',
+      };
+    }
+    if (sync.state === 'offline' || sync.state === 'unavailable' || triggerOffline) {
+      return {
+        labelKey: 'settings.swarm.sync.state.offline',
+        descriptionKey: mirrorJoining ? 'settings.swarm.sync.joinWaiting' : undefined,
+        tone: 'warn',
+      };
+    }
+    if (hasError) {
+      return {
+        labelKey: 'settings.swarm.sync.scope.error',
+        descriptionKey: mirrorJoining ? 'settings.swarm.sync.joinDescription' : undefined,
+        tone: 'warn',
+      };
+    }
+    if (mirrorJoining) {
+      return {
+        labelKey: 'settings.swarm.sync.joining',
+        descriptionKey: hasMissingSources ? 'settings.swarm.sync.joinWaiting' : 'settings.swarm.sync.joinDescription',
+        tone: 'warn',
+      };
+    }
+    if (sync.state === 'syncing' || hasSyncing) {
+      return { labelKey: 'settings.swarm.sync.state.syncing', tone: 'warn' };
+    }
+    if (hasIncompleteScope || hasMissingSources || triggerIncomplete) {
+      return { labelKey: 'settings.swarm.sync.incomplete', tone: 'warn' };
+    }
+    return { labelKey: 'settings.swarm.sync.state.idle', tone: 'online' };
+  }
+  if (lastTrigger) {
+    if (lastTrigger.state === 'offline') {
+      return {
+        labelKey: 'settings.swarm.sync.state.offline',
+        descriptionKey: mirrorJoining ? 'settings.swarm.sync.joinWaiting' : undefined,
+        tone: 'warn',
+      };
+    }
+    if (mirrorJoining) {
+      return {
+        labelKey: 'settings.swarm.sync.joining',
+        descriptionKey: 'settings.swarm.sync.joinDescription',
+        tone: 'warn',
+      };
+    }
+    if (lastTrigger.state === 'synced' && lastTrigger.gaps === 0) {
+      return { labelKey: 'settings.swarm.sync.state.idle', tone: 'online' };
+    }
+    return { labelKey: 'settings.swarm.sync.incomplete', tone: 'warn' };
+  }
+  if (mirrorJoining) {
+    return {
+      labelKey: 'settings.swarm.sync.joining',
+      descriptionKey: 'settings.swarm.sync.joinDescription',
+      tone: 'warn',
+    };
+  }
+  return { labelKey: 'settings.swarm.sync.incomplete', tone: 'neutral' };
+}
+
+export function classifySwarmSyncTriggerFeedback(
+  result: SwarmSyncTriggerResult,
+  sync: SwarmSyncStatus | null,
+  statusMirrorReady?: boolean,
+): SwarmSyncTriggerFeedback {
+  const mirrorJoining = isSwarmMirrorJoining(sync, result, statusMirrorReady);
+  const hasScopeError = sync !== null && sync.scopes.some(s => s.state === 'error');
+  const hasIncomplete =
+    result.state !== 'synced' ||
+    result.gaps > 0 ||
+    (sync !== null && (sync.missingSources.length > 0 || sync.scopes.some(s => s.state !== 'synced')));
+
+  if (sync?.paused || sync?.state === 'paused') {
+    return { kind: 'error', key: 'settings.swarm.sync.state.paused' };
+  }
+  if (result.state === 'offline' || sync?.state === 'offline') {
+    return {
+      kind: 'error',
+      key: mirrorJoining ? 'settings.swarm.sync.joinWaiting' : 'settings.swarm.sync.state.offline',
+    };
+  }
+  if (hasScopeError) {
+    return { kind: 'error', key: 'settings.swarm.sync.incomplete' };
+  }
+  if (mirrorJoining) {
+    return {
+      kind: 'notice',
+      key: (sync?.missingSources.length ?? 0) > 0
+        ? 'settings.swarm.sync.joinWaiting'
+        : 'settings.swarm.sync.joinDescription',
+    };
+  }
+  if (hasIncomplete) {
+    return { kind: 'error', key: 'settings.swarm.sync.incomplete' };
+  }
+  return { kind: 'notice', key: 'settings.swarm.sync.triggeredToast' };
 }
 
 export function parseSwarmConfigSnapshot(value: unknown): SwarmConfigSnapshot {
@@ -1356,6 +1510,14 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
   let owner: SwarmControllerDeps | null = deps;
   let disposed = false;
   let trafficRevision = 0;
+  let statusRevision = 0;
+  let statusInFlight: Promise<void> | null = null;
+  let syncRevision = 0;
+  let syncInFlight: Promise<void> | null = null;
+  let claimInFlight: Promise<SwarmClaimDecisionResult> | null = null;
+  let claimEpoch = 0;
+  let cancelPending = false;
+  let pendingJoinFromStatus = false;
   let monitorHistory: SwarmTrafficSnapshot | null = null;
   let providerHistory: SwarmTrafficSnapshot | null = null;
 
@@ -1375,37 +1537,41 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     return lane?.current() ? lane : null;
   };
 
-  async function refreshPendingRequests(lane: SettingsRequestLane, connected: boolean) {
+  async function refreshPendingRequests(lane: SettingsRequestLane, connected: boolean, background = false) {
     if (!connected) {
-      emit({ pendingRequests: [] });
+      if (state.pendingRequests.length > 0) emit({ pendingRequests: [] });
       return;
     }
     try {
       const raw = await lane.request('/api/yuri/swarm/account/pending');
       if (!lane.current()) return;
-      emit({ pendingRequests: parseSwarmPendingRequests(raw) });
+      const next = parseSwarmPendingRequests(raw);
+      if (!background || stableSerialize(next) !== stableSerialize(state.pendingRequests)) {
+        emit({ pendingRequests: next });
+      }
     } catch {
       // A failed refresh does not resolve the previous approvals.
       return;
     }
   }
 
-  async function refreshStatus(attempt = 0) {
+  async function runRefreshStatus(background: boolean, rev: number, attempt = 0): Promise<void> {
     const lane = captureLane();
     if (!lane) return;
-    if (attempt === 0) emit({ statusPhase: 'loading', statusError: '' });
+    if (!background && attempt === 0) emit({ statusPhase: 'loading', statusError: '' });
     let parsed: SwarmStatus | null = null;
     try {
       const raw = await lane.request('/api/yuri/swarm/status');
-      if (!lane.current()) return;
+      if (!lane.current() || rev !== statusRevision) return;
       parsed = parseSwarmStatus(raw);
     } catch (error) {
-      if (!lane.current()) return;
+      if (!lane.current() || rev !== statusRevision) return;
       if (optNumber(asRecord(error).status) === 409 && attempt < 2) {
         await new Promise(resolve => setTimeout(resolve, 120));
-        if (!lane.current()) return;
-        return refreshStatus(attempt + 1);
+        if (!lane.current() || rev !== statusRevision) return;
+        return runRefreshStatus(background, rev, attempt + 1);
       }
+      if (background && state.status) return;
       if (!state.status && isSwarmUnavailableError(error)) {
         emit({ statusPhase: 'unavailable', status: null, statusError: '', pendingRequests: [] });
       } else {
@@ -1421,16 +1587,92 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
       previous.networkId !== parsed.self?.networkId || previous.issuerId !== parsed.self?.issuerId ||
       previous.deviceId !== parsed.self?.deviceId || previous.instanceId !== parsed.self?.instanceId || previous.appId !== parsed.self?.appId);
     if (switched) transport.replaceLane(owner);
-    emit({
-      ...(switched ? initialSwarmState() : {}),
-      ...(state.status?.membershipEpoch !== parsed.membershipEpoch ? { loginTicket: null } : {}),
-      statusPhase: parsed.available ? 'ready' : 'unavailable',
-      status: parsed,
-      statusError: parsed.available ? '' : (parsed.reason ?? ''),
-      ...(parsed.connected ? { pendingJoinRequest: null, lastSignInOutcome: null } : { loginTicket: null }),
-    });
+
+    let nextPendingJoinRequest = switched ? null : state.pendingJoinRequest;
+    let nextLastSignInOutcome = switched ? null : state.lastSignInOutcome;
+    if (switched) pendingJoinFromStatus = false;
+
+    if (parsed.connected) {
+      pendingJoinFromStatus = false;
+      nextPendingJoinRequest = null;
+      nextLastSignInOutcome = null;
+    } else if (parsed.accountState === 'rejected' || parsed.accountState === 'expired') {
+      pendingJoinFromStatus = false;
+      nextPendingJoinRequest = null;
+      nextLastSignInOutcome = parsed.accountState;
+    } else if (parsed.accountState === 'revoked') {
+      pendingJoinFromStatus = false;
+      nextPendingJoinRequest = null;
+    } else if (parsed.pendingJoinRequestId) {
+      pendingJoinFromStatus = true;
+      nextPendingJoinRequest =
+        nextPendingJoinRequest?.requestId === parsed.pendingJoinRequestId
+          ? nextPendingJoinRequest
+          : {
+              requestId: parsed.pendingJoinRequestId,
+              appId: 'yuri',
+              networkId: '',
+              deviceIdentity: '',
+            };
+      nextLastSignInOutcome = null;
+    } else if (parsed.accountState === 'pending') {
+      pendingJoinFromStatus = true;
+      nextLastSignInOutcome = null;
+    } else if (pendingJoinFromStatus) {
+      pendingJoinFromStatus = false;
+      nextPendingJoinRequest = null;
+    }
+
+    const nextStatusPhase: SwarmSectionPhase = parsed.available ? 'ready' : 'unavailable';
+    const nextStatusError = parsed.available ? '' : (parsed.reason ?? '');
+    const nextLoginTicket =
+      switched || !parsed.connected || state.status?.membershipEpoch !== parsed.membershipEpoch
+        ? null
+        : state.loginTicket;
+
+    if (switched) {
+      emit({
+        ...initialSwarmState(),
+        statusPhase: nextStatusPhase,
+        status: parsed,
+        statusError: nextStatusError,
+        loginTicket: null,
+        pendingJoinRequest: nextPendingJoinRequest,
+        lastSignInOutcome: nextLastSignInOutcome,
+      });
+    } else {
+      const hasChanges =
+        !background ||
+        state.statusPhase !== nextStatusPhase ||
+        state.statusError !== nextStatusError ||
+        state.loginTicket !== nextLoginTicket ||
+        state.lastSignInOutcome !== nextLastSignInOutcome ||
+        stableSerialize(state.pendingJoinRequest) !== stableSerialize(nextPendingJoinRequest) ||
+        stableSerialize(state.status) !== stableSerialize(parsed);
+      if (hasChanges) {
+        emit({
+          statusPhase: nextStatusPhase,
+          status: parsed,
+          statusError: nextStatusError,
+          loginTicket: nextLoginTicket,
+          pendingJoinRequest: nextPendingJoinRequest,
+          lastSignInOutcome: nextLastSignInOutcome,
+        });
+      }
+    }
     const current = switched ? captureLane() : lane;
-    if (current) await refreshPendingRequests(current, parsed.connected);
+    if (current) await refreshPendingRequests(current, parsed.connected, background);
+  }
+
+  async function refreshStatus(options?: { background?: boolean }) {
+    const background = options?.background === true;
+    if (background && statusInFlight) return statusInFlight;
+    const rev = ++statusRevision;
+    const flight = runRefreshStatus(background, rev).finally(() => {
+      if (statusInFlight === flight) statusInFlight = null;
+    });
+    statusInFlight = flight;
+    return flight;
   }
 
   async function refreshServices() {
@@ -1483,19 +1725,34 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     });
   }
 
-  async function refreshSync() {
+  async function refreshSync(background = false) {
+    if (background && syncInFlight) return syncInFlight;
     const lane = captureLane();
     if (!lane) return;
-    emit({ syncPhase: 'loading' });
-    try {
-      const raw = await lane.request('/api/yuri/swarm/sync/status');
-      if (!lane.current()) return;
-      const parsed = parseSwarmSyncStatus(raw);
-      emit({ syncPhase: parsed.state === 'unavailable' ? 'unavailable' : 'ready', sync: parsed });
-    } catch (error) {
-      if (!lane.current()) return;
-      emit({ syncPhase: isSwarmUnavailableError(error) ? 'unavailable' : 'error', sync: null });
-    }
+    const rev = ++syncRevision;
+    if (!background) emit({ syncPhase: 'loading' });
+    const flight = (async () => {
+      try {
+        const raw = await lane.request('/api/yuri/swarm/sync/status');
+        if (!lane.current() || rev !== syncRevision) return;
+        const parsed = parseSwarmSyncStatus(raw);
+        const nextPhase: SwarmSectionPhase = parsed.state === 'unavailable' ? 'unavailable' : 'ready';
+        if (!background || state.syncPhase !== nextPhase || stableSerialize(state.sync) !== stableSerialize(parsed)) {
+          emit({ syncPhase: nextPhase, sync: parsed });
+        }
+        if (parsed.mirrorReady !== undefined && state.status && state.status.mirrorReady !== parsed.mirrorReady) {
+          void refreshStatus({ background: true });
+        }
+      } catch (error) {
+        if (!lane.current() || rev !== syncRevision) return;
+        if (background && state.sync) return;
+        emit({ syncPhase: isSwarmUnavailableError(error) ? 'unavailable' : 'error', sync: null });
+      }
+    })().finally(() => {
+      if (syncInFlight === flight) syncInFlight = null;
+    });
+    syncInFlight = flight;
+    return flight;
   }
 
   async function refreshConfigSecrets(lane: SettingsRequestLane) {
@@ -1642,44 +1899,88 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
       const membershipEpoch = optNumber(raw.membershipEpoch);
       if (lane.current()) {
         if (nextState === 'pending' && joinRequest) {
+          claimEpoch++;
+          pendingJoinFromStatus = false;
           emit({ pendingJoinRequest: joinRequest, lastSignInOutcome: null });
         } else if (nextState === 'rejected' || nextState === 'expired') {
+          pendingJoinFromStatus = false;
           emit({ pendingJoinRequest: null, lastSignInOutcome: nextState });
         } else if (nextState === 'active') {
+          pendingJoinFromStatus = false;
           emit({ pendingJoinRequest: null, lastSignInOutcome: null });
         }
       }
       return { state: nextState, self, membershipEpoch, joinRequest };
     });
-    if (result.state === 'active') {
-      await refreshAll();
-    } else {
-      await refreshStatus();
-    }
+    await refreshStatus({ background: state.status !== null });
     return result;
   }
 
-  async function claimDecision(joinRequestId?: string): Promise<SwarmClaimDecisionResult> {
-    const id = (joinRequestId ?? state.pendingJoinRequest?.requestId ?? '').trim();
-    if (!id) throw new Error('JOIN_REQUEST_ID_REQUIRED');
-    const result = await withAction('account:claimDecision', async lane => {
-      const raw = settingsObject(
-        await lane.request('/api/yuri/swarm/account/claimDecision', 'POST', { joinRequestId: id }),
-      );
-      const rawState = text(raw.state);
-      const nextState: SwarmAccountState = VALID_ACCOUNT_STATES.has(rawState)
-        ? (rawState as SwarmAccountState)
-        : 'pending';
-      const self = parseIdentity(raw.self);
-      const membershipEpoch = optNumber(raw.membershipEpoch);
-      if (lane.current()) {
-        if (nextState === 'active') {
-          emit({ pendingJoinRequest: null, lastSignInOutcome: null });
-        } else if (nextState === 'rejected' || nextState === 'expired') {
-          emit({ pendingJoinRequest: null, lastSignInOutcome: nextState });
-        }
+  async function runClaimDecisionRequest(
+    lane: SettingsRequestLane,
+    id: string,
+    myEpoch: number,
+  ): Promise<SwarmClaimDecisionResult> {
+    const raw = settingsObject(
+      await lane.request('/api/yuri/swarm/account/claimDecision', 'POST', { joinRequestId: id }),
+    );
+    const rawState = text(raw.state);
+    const nextState: SwarmAccountState = VALID_ACCOUNT_STATES.has(rawState)
+      ? (rawState as SwarmAccountState)
+      : 'pending';
+    const self = parseIdentity(raw.self);
+    const membershipEpoch = optNumber(raw.membershipEpoch);
+    if (lane.current() && myEpoch === claimEpoch) {
+      if (nextState === 'active') {
+        pendingJoinFromStatus = false;
+        emit({ pendingJoinRequest: null, lastSignInOutcome: null });
+      } else if (nextState === 'rejected' || nextState === 'expired') {
+        pendingJoinFromStatus = false;
+        emit({ pendingJoinRequest: null, lastSignInOutcome: nextState });
       }
-      return { state: nextState, self, membershipEpoch };
+    }
+    return { state: nextState, self, membershipEpoch };
+  }
+
+  async function claimDecision(
+    joinRequestId?: string,
+    options?: { background?: boolean },
+  ): Promise<SwarmClaimDecisionResult> {
+    const background = options?.background === true;
+    const id = (joinRequestId ?? state.pendingJoinRequest?.requestId ?? state.status?.pendingJoinRequestId ?? '').trim();
+    if (!id) throw new Error('JOIN_REQUEST_ID_REQUIRED');
+
+    if (background) {
+      if (state.busyAction !== null || cancelPending) {
+        return { state: 'pending' };
+      }
+      if (claimInFlight) return claimInFlight;
+      const lane = captureLane();
+      if (!lane) return { state: 'pending' };
+      const myEpoch = claimEpoch;
+      const flight = runClaimDecisionRequest(lane, id, myEpoch).finally(() => {
+        if (claimInFlight === flight) claimInFlight = null;
+      });
+      claimInFlight = flight;
+      const result = await flight;
+      if (result.state === 'active' && !cancelPending && myEpoch === claimEpoch && lane.current()) {
+        await refreshStatus({ background: true });
+      }
+      return result;
+    }
+
+    const result = await withAction('account:claimDecision', async lane => {
+      if (claimInFlight) {
+        const settled = await claimInFlight.catch(() => null);
+        if (!lane.current()) throw new Error('Runtime changed');
+        if (settled && settled.state !== 'pending') return settled;
+      }
+      const myEpoch = claimEpoch;
+      const flight = runClaimDecisionRequest(lane, id, myEpoch).finally(() => {
+        if (claimInFlight === flight) claimInFlight = null;
+      });
+      claimInFlight = flight;
+      return await flight;
     });
     if (result.state === 'active') {
       await refreshAll();
@@ -1687,7 +1988,41 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     return result;
   }
 
+  async function cancelJoin(joinRequestId?: string): Promise<void> {
+    const id = (joinRequestId ?? state.pendingJoinRequest?.requestId ?? state.status?.pendingJoinRequestId ?? '').trim();
+    if (!id) throw new Error('JOIN_REQUEST_ID_REQUIRED');
+    let shouldRefresh = false;
+    await withAction('account:cancelJoin', async lane => {
+      cancelPending = true;
+      try {
+        const inFlight = claimInFlight;
+        if (inFlight) {
+          const settled = await inFlight.catch(() => null);
+          if (!lane.current()) return;
+          if (settled && (settled.state === 'active' || settled.state === 'rejected' || settled.state === 'expired')) {
+            shouldRefresh = true;
+            return;
+          }
+        }
+        claimEpoch++;
+        await lane.request('/api/yuri/swarm/account/cancelJoin', 'POST', { joinRequestId: id });
+        if (lane.current()) {
+          pendingJoinFromStatus = false;
+          emit({ pendingJoinRequest: null, lastSignInOutcome: null });
+          shouldRefresh = true;
+        }
+      } finally {
+        cancelPending = false;
+      }
+    });
+    if (shouldRefresh) {
+      await refreshStatus({ background: state.status !== null });
+    }
+  }
+
   function clearPendingJoinRequest() {
+    pendingJoinFromStatus = false;
+    claimEpoch++;
     emit({ pendingJoinRequest: null, lastSignInOutcome: null });
   }
 
@@ -1780,14 +2115,17 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
       const networkId = optString(raw.networkId) ?? joinRequest?.networkId ?? self?.networkId;
       if (lane.current()) {
         if (nextState === 'pending' && joinRequest) {
+          claimEpoch++;
+          pendingJoinFromStatus = false;
           emit({ pendingJoinRequest: joinRequest, lastSignInOutcome: null });
         } else if (nextState === 'rejected' || nextState === 'expired') {
+          pendingJoinFromStatus = false;
           emit({ pendingJoinRequest: null, lastSignInOutcome: nextState });
         }
       }
       return { state: nextState, accountId, networkId, self, membershipEpoch, joinRequest };
     });
-    await refreshStatus();
+    await refreshStatus({ background: state.status !== null });
     return result;
   }
 
@@ -1797,6 +2135,14 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
         confirmRecoveryOrTransfer,
       });
       if (lane.current()) {
+        statusRevision++;
+        syncRevision++;
+        claimEpoch++;
+        statusInFlight = null;
+        syncInFlight = null;
+        claimInFlight = null;
+        cancelPending = false;
+        pendingJoinFromStatus = false;
         transport.replaceLane(owner);
         emit(initialSwarmState());
       }
@@ -1815,10 +2161,10 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
         });
         if (lane.current()) clearLoginTicket();
       });
-      await refreshAll();
+      await refreshStatus({ background: state.status !== null });
     } catch (error) {
       if (optNumber(asRecord(error).status) === 409) {
-        void refreshStatus();
+        void refreshStatus({ background: state.status !== null });
       }
       throw error;
     }
@@ -1834,10 +2180,10 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
         });
         if (lane.current()) clearLoginTicket();
       });
-      await refreshStatus();
+      await refreshStatus({ background: state.status !== null });
     } catch (error) {
       if (optNumber(asRecord(error).status) === 409) {
-        void refreshStatus();
+        void refreshStatus({ background: state.status !== null });
       }
       throw error;
     }
@@ -1920,7 +2266,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     await withAction('sync:policy', async lane => {
       await lane.request('/api/yuri/swarm/sync/policy', 'PUT', patch);
     });
-    await refreshSync();
+    await refreshSync(state.sync !== null);
   }
 
   async function triggerSync(scope?: string): Promise<SwarmSyncTriggerResult> {
@@ -1930,7 +2276,11 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
       if (lane.current()) emit({ lastSyncTrigger: parsed });
       return parsed;
     });
-    await refreshSync();
+    await refreshSync(state.sync !== null);
+    const latestMirrorReady = state.sync?.mirrorReady ?? result.mirrorReady;
+    if (latestMirrorReady !== undefined && state.status && state.status.mirrorReady !== latestMirrorReady) {
+      void refreshStatus({ background: true });
+    }
     return result;
   }
 
@@ -2086,6 +2436,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     redeemLoginTicket,
     signIn,
     claimDecision,
+    cancelJoin,
     clearPendingJoinRequest,
     recover,
     signOut,
@@ -2104,6 +2455,14 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     loadImportPreview,
     applyImport,
     replaceLane(next: SwarmControllerDeps | null) {
+      statusRevision++;
+      syncRevision++;
+      claimEpoch++;
+      statusInFlight = null;
+      syncInFlight = null;
+      claimInFlight = null;
+      cancelPending = false;
+      pendingJoinFromStatus = false;
       owner = next;
       if (next) {
         changed = next.changed;
@@ -2115,6 +2474,14 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     },
     dispose() {
       disposed = true;
+      statusRevision++;
+      syncRevision++;
+      claimEpoch++;
+      statusInFlight = null;
+      syncInFlight = null;
+      claimInFlight = null;
+      cancelPending = false;
+      pendingJoinFromStatus = false;
       transport.replaceLane(null);
     },
   };

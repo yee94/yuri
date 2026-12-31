@@ -28,7 +28,6 @@ export type DesktopShortcutCommand =
   | 'compact-session'
   | 'open-draft-project-picker'
   | 'open-draft-branch-picker'
-  | 'toggle-services-menu'
   | 'focus-input'
   | 'find-in-conversation'
   | 'abort-active-run'

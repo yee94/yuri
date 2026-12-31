@@ -154,7 +154,7 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
           offer: {
             id: `cat-${activeNode}`, service: 'catalog', instanceId: activeNode, deviceId: `dev-${activeNode}`,
             revision: 'r1', expiresAt: now + 60_000, major: 1, features: ['page'],
-            metadata: { coverage: { 'catalog/main': { a: 8, b: 6 } } },
+            metadata: { mirrorReady: true, coverage: { 'catalog/main': { a: 8, b: 6 } } },
           },
           path: 'lan', observedAt: now, expiresAt: now + 60_000,
         }],
@@ -471,6 +471,285 @@ describe('swarm-bridge & state.ts integration (Y3)', () => {
       expect(harness.call.mock.calls.some(([name]) => name === 'connection.select')).toBe(false);
     } finally {
       runtime.dispose();
+    }
+  });
+
+  it('persists mobile Swarm catalog cache to NSH Storage and restores it on an authorized offline cold restart while wiping it on revocation', async () => {
+    const state = await import('./state');
+    const mobileClient = await import('./mobile-swarm-client');
+
+    const fullSelf = {
+      issuerId: 'issuer-offline',
+      accountId: 'acct-offline',
+      networkId: 'net-offline',
+      appId: 'yuri',
+      deviceId: 'dev-phone',
+      instanceId: 'inst-phone',
+    } as const;
+    const readyRoute = {
+      offer: {
+        id: 'cat-mac',
+        service: 'catalog',
+        instanceId: 'gw-mac',
+        deviceId: 'dev-mac',
+        revision: '1',
+        expiresAt: Date.now() + 60_000,
+        major: 1,
+        metadata: {
+          mirrorReady: true,
+          coverage: { projects: { 'dev-mac': 2 }, 'sessions:active': { 'dev-mac': 2 } },
+        },
+      },
+      path: 'lan',
+      endpoint: 'http://127.0.0.1:9001',
+      observedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+
+    let online = true;
+    harness.call.mockImplementation(async (name: string, input: Record<string, unknown>) => {
+      if (name === 'swarm.status') {
+        if (online) {
+          return {
+            available: true,
+            connected: true,
+            accountState: 'active',
+            self: fullSelf,
+            devices: [
+              { deviceId: 'dev-phone', name: 'iPhone', online: true, services: [] },
+              { deviceId: 'dev-mac', name: 'Mac Studio', online: true, services: ['catalog', 'session'] },
+            ],
+            vpnFree: true,
+          };
+        }
+        return {
+          available: true,
+          connected: false,
+          accountState: 'active',
+          issuerId: fullSelf.issuerId,
+          accountId: fullSelf.accountId,
+          networkId: fullSelf.networkId,
+          deviceId: fullSelf.deviceId,
+          instanceId: fullSelf.instanceId,
+          devices: [],
+          reason: 'network_offline',
+          vpnFree: true,
+        };
+      }
+      if (name === 'swarm.network.state') {
+        return {
+          online,
+          transportType: online ? 'wifi' : 'none',
+          lanAllowed: online,
+          relayAllowed: online,
+          offlineDirectAllowed: false,
+          externalVpnActive: false,
+        };
+      }
+      if (name === 'swarm.watch') {
+        return { routes: online && input.service === 'catalog' ? [readyRoute] : [] };
+      }
+      if (name === 'swarm.request') {
+        const body = (input.body ?? {}) as { collection?: string };
+        const cov = { projects: { 'dev-mac': 2 }, 'sessions:active': { 'dev-mac': 2 } };
+        if (body.collection === 'projects') {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: 'p1',
+              servingInstance: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default' },
+              revision: '2',
+              coverage: cov,
+              complete: true,
+              missingScopes: [],
+              data: {
+                items: [{
+                  projectId: 'proj-persisted',
+                  spaceId: 'sp',
+                  name: 'Persisted Repo',
+                  locationIds: ['loc-1'],
+                  locations: [{
+                    locationId: 'loc-1',
+                    spaceId: 'sp',
+                    projectId: 'proj-persisted',
+                    instance: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default' },
+                    workspaceRef: 'ws://persisted',
+                    createdAt: 1,
+                    updatedAt: 2,
+                  }],
+                  createdAt: 1,
+                  updatedAt: 2,
+                  archivedAt: 0,
+                  revision: 2,
+                  anchor: 'proj-persisted',
+                }],
+              },
+            },
+          };
+        }
+        if (body.collection === 'sessions') {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: 's1',
+              servingInstance: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default' },
+              revision: '2',
+              coverage: cov,
+              complete: true,
+              missingScopes: [],
+              data: {
+                items: [{
+                  sid: 'sid-persisted',
+                  spaceId: 'sp',
+                  projectId: 'proj-persisted',
+                  locationId: 'loc-1',
+                  title: 'Offline Cached Session',
+                  writer: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default', epoch: 1 },
+                  contentRevision: 1,
+                  activityUpdatedAt: 1000,
+                  createdAt: 500,
+                  updatedAt: 1000,
+                  archivedAt: 0,
+                  readWatermark: 500,
+                  manualUnread: false,
+                  hasReplica: false,
+                  replicaRefs: [],
+                  partitionScope: 'sessions:active',
+                  anchor: 'sid-persisted',
+                }],
+              },
+            },
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: { requestId: 'e1', servingInstance: 'gw-mac', revision: '2', coverage: cov, complete: true, missingScopes: [], data: { items: [] } },
+        };
+      }
+      return true;
+    });
+
+    // 1. Online run fetches & persists catalog to NSH Storage
+    const rt1 = state.startMobileSwarmRuntime();
+    try {
+      await flush();
+      const snap = await mobileClient.fetchMobileSwarmCatalogSnapshot({
+        router: rt1.router,
+        transport: rt1.transport.transport,
+        startWatch: rt1.transport.startWatch,
+        status: state.swarmStatus(),
+      });
+      expect(snap.projects.map(p => p.projectId)).toEqual(['proj-persisted']);
+      expect(snap.sessions.map(s => s.sid)).toEqual(['sid-persisted']);
+      expect([...harness.storage.keys()].some(k => k.startsWith('yuri.swarm.light.v2:'))).toBe(true);
+    } finally {
+      rt1.dispose();
+    }
+
+    // 2. Cold restart while offline (flat identity fields, accountState='active', connected=false) -> restores cached snapshot!
+    online = false;
+    const rt2 = state.startMobileSwarmRuntime();
+    try {
+      await flush();
+      const cached = mobileClient.readCachedMobileSwarmCatalogSnapshot({
+        router: rt2.router,
+        transport: rt2.transport.transport,
+        startWatch: rt2.transport.startWatch,
+        status: state.swarmStatus(),
+      });
+      expect(cached).not.toBeNull();
+      expect(cached?.offline).toBe(true);
+      expect(cached?.projects.map(p => p.projectId)).toEqual(['proj-persisted']);
+      expect(cached?.sessions.map(s => s.sid)).toEqual(['sid-persisted']);
+
+      // 3. Revocation wipes persisted storage entry
+      await state.retireSwarmAccount(fullSelf);
+      expect([...harness.storage.keys()].some(k => k.startsWith('yuri.swarm.light.v2:'))).toBe(false);
+    } finally {
+      rt2.dispose();
+    }
+  });
+
+  it('dedupes unchanged swarm.watch.event renewals and emits changes on mirrorReady transition, switch, drop, and stale', async () => {
+    const bridge = await import('./swarm-bridge');
+    const emitHost = (name: string, payload: unknown) => {
+      for (const listener of harness.listeners.get(name) ?? []) listener(payload);
+    };
+    const events: Array<{ service: string; type: string; reason?: string }> = [];
+    const nativeTransport = bridge.createNativeSwarmTransport();
+    const off = nativeTransport.subscribeRoutes(ev => events.push(ev));
+
+    try {
+      const makeRawRoute = (instanceId: string, mirrorReady: boolean, expiresAt: number, revision = '1') => ({
+        offer: {
+          id: `offer-${instanceId}`,
+          service: 'catalog',
+          instanceId,
+          deviceId: `dev-${instanceId}`,
+          revision,
+          expiresAt,
+          major: 1,
+          metadata: { mirrorReady },
+        },
+        path: 'lan',
+        endpoint: `http://127.0.0.1:9000/${instanceId}`,
+        observedAt: expiresAt - 60_000,
+        expiresAt,
+      });
+
+      const future1 = Date.now() + 60_000;
+      const future2 = Date.now() + 120_000;
+
+      // Initial unready offer
+      emitHost('swarm.watch.event', {
+        type: 'snapshot',
+        service: 'catalog',
+        routes: [makeRawRoute('gw-mac', false, future1, '1')],
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ service: 'catalog', type: 'snapshot' });
+
+      // Pure heartbeat renewal (only expiresAt / observedAt changed) MUST NOT emit duplicate change!
+      emitHost('swarm.watch.event', {
+        type: 'snapshot',
+        service: 'catalog',
+        routes: [makeRawRoute('gw-mac', false, future2, '1')],
+      });
+      expect(events).toHaveLength(1);
+
+      // mirrorReady false -> true transition MUST emit change!
+      emitHost('swarm.watch.event', {
+        type: 'changed',
+        service: 'catalog',
+        route: makeRawRoute('gw-mac', true, future2, '2'),
+      });
+      expect(events).toHaveLength(2);
+      expect(nativeTransport.transport.listRoutes('catalog')[0]?.offer.metadata.mirrorReady).toBe(true);
+
+      // Removed offer MUST emit removed
+      emitHost('swarm.watch.event', {
+        type: 'removed',
+        service: 'catalog',
+        offerId: 'offer-gw-mac',
+        reason: 'withdrawn',
+      });
+      expect(events).toHaveLength(3);
+      expect(nativeTransport.transport.listRoutes('catalog')).toEqual([]);
+
+      // Stale revoked MUST emit stale
+      emitHost('swarm.watch.event', {
+        type: 'stale',
+        service: 'catalog',
+        reason: 'revoked',
+      });
+      expect(events).toHaveLength(4);
+      expect(events[3]).toEqual({ service: 'catalog', type: 'stale', reason: 'revoked' });
+    } finally {
+      off();
+      nativeTransport.dispose();
     }
   });
 });

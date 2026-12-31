@@ -18,7 +18,9 @@ export interface GatewaySessionSourceDeps {
   readonly upstream?: SessionUpstreamService;
   /** Optional multi-runtime resolver; falls back to `upstream` when omitted or returning undefined. */
   readonly resolveUpstream?: (runtimeId?: string) => SessionUpstreamService | undefined;
-  readonly sessionIndex?: Pick<SessionIndexApi, 'snapshot' | 'archivePage' | 'runtimeKey'>;
+  readonly sessionIndex?: Pick<SessionIndexApi, 'snapshot' | 'archivePage' | 'runtimeKey'> & {
+    readonly projectMany?: SessionIndexApi['projectMany'];
+  };
   readonly turnPages?: Pick<TurnPagesApi, 'loadPage'>;
   readonly contentSearch?: {
     search(input: {
@@ -113,27 +115,46 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
   const hasAnyUpstream = Boolean(deps.upstream || deps.resolveUpstream);
 
   const listSessionsPage: LocalSessionSource['listSessionsPage'] = hasAnyUpstream
-    ? async ({ runtimeId, directory, cursor, limit }) => {
+    ? async ({ runtimeId, directory, cursor, limit, includeChildren }) => {
         const up = pickUpstream(runtimeId);
         if (!up) throw new Error('Upstream runtime unavailable');
         const { url, headers } = buildUpstreamUrlAndHeaders(up, '/api/session', directory, {
           Accept: 'application/json',
         });
-        url.searchParams.set('limit', String(limit ?? 100));
+        const effectiveLimit =
+          typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100;
+        url.searchParams.set('limit', String(effectiveLimit));
+        if (includeChildren === false) {
+          url.searchParams.set('parentID', 'null');
+        }
         if (cursor) url.searchParams.set('cursor', cursor);
         else url.searchParams.set('order', 'desc');
         const res = await up.fetch(url, { headers });
         if (!res.ok) {
           throw new Error(`Upstream session list failed (${res.status})`);
         }
-        const payload = (await res.json()) as { data?: unknown; cursor?: { next?: unknown } };
+        const payload = (await res.json()) as {
+          data?: unknown;
+          cursor?: { next?: unknown };
+          truncated?: unknown;
+          partial?: unknown;
+        };
         if (!Array.isArray(payload?.data)) {
           throw new Error('Invalid upstream session list response');
         }
+        const rawItems = payload.data as RawUpstreamSession[];
+        const items =
+          deps.sessionIndex?.projectMany && rawItems.length > 0
+            ? ((await deps.sessionIndex.projectMany(
+                rawItems as unknown as Record<string, unknown>[],
+              )) as unknown as RawUpstreamSession[])
+            : rawItems;
         const next = typeof payload.cursor?.next === 'string' && payload.cursor.next ? payload.cursor.next : null;
+        const truncated = payload.truncated === true || payload.partial === true;
         return {
-          items: payload.data as RawUpstreamSession[],
+          items,
           nextCursor: next,
+          ...(truncated ? { truncated: true } : {}),
         };
       }
     : undefined;
@@ -152,7 +173,12 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
         if (res.status === 404) return null;
         if (!res.ok) throw new Error(`Upstream session get failed (${res.status})`);
         const payload = (await res.json()) as { data?: RawUpstreamSession } & RawUpstreamSession;
-        return (payload.data ?? payload) as RawUpstreamSession;
+        const session = (payload.data ?? payload) as RawUpstreamSession;
+        if (deps.sessionIndex?.projectMany && session) {
+          const projected = await deps.sessionIndex.projectMany([session as unknown as Record<string, unknown>]);
+          return (projected[0] as RawUpstreamSession | undefined) ?? session;
+        }
+        return session;
       }
     : undefined;
 

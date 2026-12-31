@@ -8,6 +8,12 @@ export function createHost() {
   let mode = 'normal';
   let accountState = 'signed_out';
   let membershipEpoch = 0;
+  let pendingJoinRequestId;
+  let claimBehavior = 'approve';
+  let cancelJoinBehavior = 'ok';
+  let selfMirrorReady;
+  let peerMirrorReady = {};
+  let triggerBehavior = 'complete';
   let devices = [
     {
       deviceId: 'dev-self',
@@ -118,9 +124,22 @@ export function createHost() {
       }
       if (name === 'settings.fixture.scopeAudit') return scope.audit(input);
       if (name === 'swarm.fixture.mode') {
-        mode = input.mode || 'normal';
+        if (typeof input.mode === 'string') mode = input.mode;
         if (typeof input.ticketTtlMs === 'number') ticketTtlMs = input.ticketTtlMs;
-        return { mode, ticketTtlMs };
+        if (typeof input.accountState === 'string') {
+          accountState = input.accountState;
+          if (accountState === 'active' && membershipEpoch < 1) membershipEpoch = 2;
+        }
+        if ('pendingJoinRequestId' in input) pendingJoinRequestId = input.pendingJoinRequestId || undefined;
+        if (typeof input.claimBehavior === 'string') claimBehavior = input.claimBehavior;
+        if (typeof input.cancelJoinBehavior === 'string') cancelJoinBehavior = input.cancelJoinBehavior;
+        if ('selfMirrorReady' in input) selfMirrorReady = typeof input.selfMirrorReady === 'boolean' ? input.selfMirrorReady : undefined;
+        if (input.peerMirrorReady && typeof input.peerMirrorReady === 'object') peerMirrorReady = { ...peerMirrorReady, ...input.peerMirrorReady };
+        if (typeof input.triggerBehavior === 'string') triggerBehavior = input.triggerBehavior;
+        if (Array.isArray(input.pendingRequests)) pendingRequests = input.pendingRequests;
+        if (input.addPendingRequest) pendingRequests = [...pendingRequests, input.addPendingRequest];
+        if (input.syncOverride && typeof input.syncOverride === 'object') syncState = { ...syncState, ...input.syncOverride };
+        return { mode, ticketTtlMs, accountState };
       }
       if (name === 'swarm.fixture.calls') {
         return { calls };
@@ -168,17 +187,23 @@ export function createHost() {
               connected: false,
               workspaceReady: false,
               accountState,
+              ...(pendingJoinRequestId ? { pendingJoinRequestId } : {}),
               membershipEpoch,
               devices: [],
             },
           };
         }
+        const statusDevices = devices.map(device => {
+          const override = device.deviceId === 'dev-self' ? selfMirrorReady : peerMirrorReady[device.deviceId];
+          return typeof override === 'boolean' ? { ...device, mirrorReady: override } : device;
+        });
         return {
           status: 200,
           body: {
             available: true,
             connected: true,
             workspaceReady: true,
+            ...(typeof selfMirrorReady === 'boolean' ? { mirrorReady: selfMirrorReady } : {}),
             directoryUrl: 'https://tandem.example.test',
             relayUrl: 'wss://relay.example.test/v1/relay/service-v1',
             accountState: 'active',
@@ -192,7 +217,7 @@ export function createHost() {
               deviceId: 'dev-self',
               instanceId: 'inst-self',
             },
-            devices,
+            devices: statusDevices,
           },
         };
       }
@@ -285,7 +310,16 @@ export function createHost() {
       }
 
       if (path === '/api/yuri/swarm/account/claimDecision' && method === 'POST') {
+        if (claimBehavior === 'pending') {
+          return { status: 200, body: { state: 'pending' } };
+        }
+        if (claimBehavior === 'rejected' || claimBehavior === 'expired') {
+          accountState = claimBehavior;
+          pendingJoinRequestId = undefined;
+          return { status: 200, body: { state: claimBehavior } };
+        }
         accountState = 'active';
+        pendingJoinRequestId = undefined;
         membershipEpoch = Math.max(membershipEpoch + 1, 2);
         return {
           status: 200,
@@ -302,6 +336,15 @@ export function createHost() {
             membershipEpoch,
           },
         };
+      }
+
+      if (path === '/api/yuri/swarm/account/cancelJoin' && method === 'POST') {
+        if (cancelJoinBehavior === 'fail') {
+          return { status: 503, body: { code: 'unavailable', error: 'cancel failed' } };
+        }
+        accountState = 'signed_out';
+        pendingJoinRequestId = undefined;
+        return { status: 200, body: { ok: true } };
       }
 
       if (path === '/api/yuri/swarm/account/recover' && method === 'POST') {
@@ -462,7 +505,13 @@ export function createHost() {
       }
 
       if (path === '/api/yuri/swarm/sync/status' && method === 'GET') {
-        return { status: 200, body: syncState };
+        return {
+          status: 200,
+          body: {
+            ...syncState,
+            ...(typeof selfMirrorReady === 'boolean' && !('mirrorReady' in syncState) ? { mirrorReady: selfMirrorReady } : {}),
+          },
+        };
       }
 
       if (path === '/api/yuri/swarm/sync/policy' && method === 'PUT') {
@@ -477,9 +526,25 @@ export function createHost() {
       }
 
       if (path === '/api/yuri/swarm/sync/trigger' && method === 'POST') {
+        if (triggerBehavior === 'paused') {
+          return { status: 409, body: { state: 'paused', mirrorReady: false } };
+        }
+        if (triggerBehavior === 'fakeSyncedNotReady') {
+          return {
+            status: 200,
+            body: { state: 'synced', mirrorReady: false, peersAttempted: 1, peersSucceeded: 1, peersSkippedUnauthorized: 0, pushedOps: 0, pulledOps: 0, gaps: 0 },
+          };
+        }
+        if (triggerBehavior === 'joining') {
+          return {
+            status: 200,
+            body: { state: 'partial', mirrorReady: false, peersAttempted: 1, peersSucceeded: 1, peersSkippedUnauthorized: 0, pushedOps: 1, pulledOps: 2, gaps: 0 },
+          };
+        }
         syncState = {
           ...syncState,
           state: 'idle',
+          ...(typeof selfMirrorReady === 'boolean' ? { mirrorReady: selfMirrorReady } : {}),
           missingSources: [],
           scopes: [
             { scope: 'catalog', label: 'Catalog', state: 'synced', appliedEntries: 42, totalEntries: 42 },

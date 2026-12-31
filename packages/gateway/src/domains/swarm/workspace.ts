@@ -3,8 +3,13 @@ import path from 'node:path';
 import type { Feature, Identity, Network } from './contracts.ts';
 import { bindResponse } from './stream.ts';
 
-type Workspace = { network: Network; feature: Feature; controller: AbortController };
-type OpenWorkspace = (network: Network, directory: string, signal: AbortSignal) => Promise<Feature>;
+export type WorkspaceFeature = Feature & { isMirrorReady?(): boolean };
+export function hasLocalMirror(network: Network, merged: boolean, offers = network.list('catalog')) {
+  return merged && offers.some(offer => offer.deviceId === network.self.deviceId &&
+    offer.instanceId === network.self.instanceId && offer.metadata.mirrorReady === true);
+}
+type Workspace = { network: Network; feature: WorkspaceFeature; controller: AbortController };
+type OpenWorkspace = (network: Network, directory: string, signal: AbortSignal) => Promise<WorkspaceFeature>;
 
 function directoryFor(root: string, id: Identity) {
   const key = [id.issuerId, id.accountId, id.networkId, id.appId, id.deviceId, id.instanceId];
@@ -50,6 +55,7 @@ export function createWorkspaceHost(root: string, open: OpenWorkspace) {
   return {
     activate, handle,
     get ready() { return !!active; },
+    get mirrorReady() { return active?.feature.isMirrorReady?.() === true; },
     close() {
       const done = activate(null);
       closed = true;

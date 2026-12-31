@@ -68,8 +68,8 @@ import { assistantQueueFrom, queuedAssistantMessage, type AssistantQueue } from 
 import { compareContactMessageKeyset, isContactVisiblePart } from '../ui/src/queries/assistantContactMessages';
 import { parseAssistantReadPosition, parseAssistantReadResponse, type AssistantReadPosition } from '../ui/src/queries/assistantDTO';
 import type { SwarmCatalogCollection, SwarmIdentity, SwarmStatus } from './swarm-types';
-import { createNativeSwarmTransport, readSwarmStatus } from './swarm-bridge';
-import { createSwarmServiceRouter, type SwarmCatalogState, type SwarmCatalogSwitchResult, type SwarmServiceRouter } from './swarm-service-router';
+import { createNativeSwarmTransport, parseSwarmNetworkEnvironment, readSwarmStatus } from './swarm-bridge';
+import { createSwarmServiceRouter, type SwarmCatalogState, type SwarmCatalogSwitchResult, type SwarmServiceRouter, type SwarmStorageAdapter } from './swarm-service-router';
 import { formatMobileSwarmIdentityKey, isMobileSwarmRevokedOrSignedOut, isMobileSwarmSelected, mobileSwarmAuthorizedAccountKey, resolveMobileSwarmIdentity } from './mobile-swarm-home';
 
 type SignalStore<T extends Record<string, unknown>> = { readonly [K in keyof T]: Signal<T[K]> };
@@ -534,19 +534,80 @@ export const swarmCatalogState: Accessor<SwarmCatalogState> = () => {
   return swarmCatalogStateSignal();
 };
 
+function sameSwarmIdentity(a?: SwarmIdentity, b?: SwarmIdentity): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.issuerId === b.issuerId &&
+    a.accountId === b.accountId &&
+    a.networkId === b.networkId &&
+    a.appId === b.appId &&
+    a.deviceId === b.deviceId &&
+    a.instanceId === b.instanceId
+  );
+}
+
+function sameSwarmStatus(a: SwarmStatus, b: SwarmStatus): boolean {
+  if (a === b) return true;
+  if (
+    a.available !== b.available ||
+    a.connected !== b.connected ||
+    a.mirrorReady !== b.mirrorReady ||
+    a.accountState !== b.accountState ||
+    a.directoryUrl !== b.directoryUrl ||
+    a.issuerId !== b.issuerId ||
+    a.hasBuiltInProfile !== b.hasBuiltInProfile ||
+    a.usingBuiltInProfile !== b.usingBuiltInProfile ||
+    a.deviceId !== b.deviceId ||
+    a.instanceId !== b.instanceId ||
+    a.accountId !== b.accountId ||
+    a.networkId !== b.networkId ||
+    a.pendingJoinRequestId !== b.pendingJoinRequestId ||
+    a.pendingCount !== b.pendingCount ||
+    a.membershipEpoch !== b.membershipEpoch ||
+    a.reason !== b.reason ||
+    a.vpnFree !== b.vpnFree ||
+    !sameSwarmIdentity(a.self, b.self) ||
+    a.devices.length !== b.devices.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.devices.length; i++) {
+    const da = a.devices[i]!;
+    const db = b.devices[i]!;
+    if (
+      da.deviceId !== db.deviceId ||
+      da.name !== db.name ||
+      da.online !== db.online ||
+      da.mirrorReady !== db.mirrorReady ||
+      da.services.length !== db.services.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < da.services.length; j++) {
+      if (da.services[j] !== db.services[j]) return false;
+    }
+  }
+  return true;
+}
+
 function applySwarmStatus(next: SwarmStatus): SwarmStatus {
-  const prev = swarmStatusSignal();
+  const prev = untracked(swarmStatusSignal);
   let identityToRetire: SwarmIdentity | null = null;
   if (isMobileSwarmSelected(prev) && isMobileSwarmRevokedOrSignedOut(next)) {
     identityToRetire = resolveMobileSwarmIdentity(prev);
   }
-  swarmStatusSignal.set(next);
-  swarmStatusReadySignal.set(true);
+  if (!sameSwarmStatus(prev, next)) {
+    swarmStatusSignal.set(next);
+  }
+  if (!untracked(swarmStatusReadySignal)) {
+    swarmStatusReadySignal.set(true);
+  }
   if (identityToRetire && boundSwarmRouter) {
     const router = boundSwarmRouter;
     const retiredKey = formatMobileSwarmIdentityKey(identityToRetire);
     void router.retireIdentity(identityToRetire).then(() => {
-      const activeKey = mobileSwarmAuthorizedAccountKey(swarmStatusSignal());
+      const activeKey = mobileSwarmAuthorizedAccountKey(untracked(swarmStatusSignal));
       if (boundSwarmRouter === router && (activeKey === null || activeKey === retiredKey)) {
         swarmCatalogStateSignal.set(router.state());
       }
@@ -596,29 +657,100 @@ export function startMobileSwarmRuntime(): {
   readonly dispose: () => void;
 } {
   const nativeTransport = createNativeSwarmTransport();
+  const storage: SwarmStorageAdapter | undefined =
+    typeof Storage?.getItem === 'function' && typeof Storage?.setItem === 'function'
+      ? {
+          getItem: key => Storage.getItem(key),
+          setItem: (key, value) => Storage.setItem(key, value),
+          ...(typeof Storage.removeItem === 'function' ? { removeItem: key => Storage.removeItem(key) } : {}),
+        }
+      : undefined;
   const router = createSwarmServiceRouter({
     transport: nativeTransport.transport,
+    ...(storage ? { storage } : {}),
   });
   boundNativeSwarmTransport = nativeTransport;
   const unbind = bindSwarmServiceRouter(router);
 
-  const syncAfterResume = async () => {
+  let disposed = false;
+  let syncFlight: Promise<void> | null = null;
+  let pendingSyncMode: 'foreground' | 'status_event' | null = null;
+  let lastConnectedIdentityKey: string | null = null;
+
+  const runSync = async (mode: 'startup' | 'foreground' | 'status_event') => {
+    if (disposed) return;
     const status = await refreshSwarmStatus();
-    if (status.available && status.connected) {
-      await Promise.allSettled([
-        nativeTransport.startWatch('catalog', 1),
-        nativeTransport.startWatch('session', 1),
-      ]);
-      await router.onForeground().catch(() => {});
+    if (disposed) return;
+    const identity = resolveMobileSwarmIdentity(status);
+    const identityKey = identity ? formatMobileSwarmIdentityKey(identity) : null;
+    if (status.available && status.connected && identityKey) {
+      const shouldStartWatch =
+        mode !== 'status_event' ||
+        lastConnectedIdentityKey !== identityKey ||
+        !nativeTransport.hasWatched('catalog') ||
+        !nativeTransport.hasWatched('session');
+      lastConnectedIdentityKey = identityKey;
+      if (shouldStartWatch) {
+        await Promise.allSettled([
+          nativeTransport.startWatch('catalog', 1),
+          nativeTransport.startWatch('session', 1),
+        ]);
+        if (disposed) return;
+        await router.onForeground().catch(() => {});
+      }
       swarmCatalogStateSignal.set(router.state());
+    } else if (isMobileSwarmSelected(status)) {
+      lastConnectedIdentityKey = null;
+      await router.hydrate().catch(() => {});
+      swarmCatalogStateSignal.set(router.state());
+    } else {
+      lastConnectedIdentityKey = null;
     }
+  };
+
+  const syncAfterResume = (mode: 'startup' | 'foreground' | 'status_event' = 'foreground'): Promise<void> => {
+    if (disposed) return Promise.resolve();
+    if (syncFlight) {
+      if (mode !== 'status_event' || pendingSyncMode === null) {
+        pendingSyncMode = mode === 'status_event' ? 'status_event' : 'foreground';
+      }
+      return syncFlight;
+    }
+    const flight = (async () => {
+      let currentMode: 'startup' | 'foreground' | 'status_event' = mode;
+      while (!disposed) {
+        await runSync(currentMode);
+        if (!pendingSyncMode || disposed) break;
+        currentMode = pendingSyncMode;
+        pendingSyncMode = null;
+      }
+    })().finally(() => {
+      if (syncFlight === flight) syncFlight = null;
+    });
+    syncFlight = flight;
+    return flight;
   };
 
   const offStatusChanged = host.available()
     ? host.on('swarm.status.changed', () => {
-        void syncAfterResume().catch(() => {});
+        void syncAfterResume('status_event').catch(() => {});
       })
     : () => {};
+  const offNetworkChanged = host.available()
+    ? host.on('swarm.network.changed', payload => {
+        const env = parseSwarmNetworkEnvironment(payload);
+        router.onNetworkChange(env);
+        swarmCatalogStateSignal.set(router.state());
+        if (env.online && runtimeForeground()) {
+          void syncAfterResume('status_event').catch(() => {});
+        }
+      })
+    : () => {};
+  const offRoutes = nativeTransport.subscribeRoutes(event => {
+    if (event.type === 'stale' && event.reason === 'revoked') {
+      void refreshSwarmStatus().catch(() => {});
+    }
+  });
   const offStreamClosed = host.available()
     ? host.on('swarm.stream.closed', payload => {
         const reason = text(record(payload).reason);
@@ -628,18 +760,22 @@ export function startMobileSwarmRuntime(): {
       })
     : () => {};
 
-  void syncAfterResume();
+  void syncAfterResume('startup');
 
   return {
     router,
     transport: nativeTransport,
-    handleForegroundResume: syncAfterResume,
+    handleForegroundResume: () => syncAfterResume('foreground'),
     handleBackgroundSuspend() {
       router.onBackground();
       swarmCatalogStateSignal.set(router.state());
     },
     dispose() {
+      disposed = true;
+      pendingSyncMode = null;
       offStatusChanged();
+      offNetworkChanged();
+      offRoutes();
       offStreamClosed();
       router.close();
       nativeTransport.dispose();

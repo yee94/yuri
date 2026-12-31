@@ -125,11 +125,20 @@ export type SubmitSessionCommandInput = Readonly<{
   body: Record<string, unknown>;
 }>;
 
+export type SwarmCatalogCollectionRequest = Readonly<{
+  collection: SwarmCatalogCollection;
+  filter?: Readonly<Record<string, unknown>>;
+  limit?: number;
+  maxPages?: number;
+  minimumCoverage?: SwarmScopeVectors;
+}>;
+
 export type SwarmServiceRouter = Readonly<{
   hydrate: () => Promise<void>;
   state: () => SwarmCatalogState;
   getCachedPage: (collection: SwarmCatalogCollection) => { items: readonly SwarmCatalogSessionRow[]; updatedAt: number; nextAnchor?: string };
   queryCatalogPage: (req: SwarmCatalogPageRequest) => Promise<SwarmCatalogQueryResult<SwarmCatalogSessionRow>>;
+  queryCatalogCollection: (req: SwarmCatalogCollectionRequest) => Promise<SwarmCatalogQueryResult<SwarmCatalogSessionRow>>;
   switchCatalogNode: (options?: { collection?: SwarmCatalogCollection; scope?: string }) => Promise<SwarmCatalogSwitchResult>;
   openSessionStream: (
     target: SwarmSessionStreamTarget,
@@ -159,7 +168,8 @@ type PersistedLightState = {
 };
 
 const STORAGE_PREFIX = 'yuri.swarm.light.v2:';
-const MAX_CACHED_ITEMS_PER_COLLECTION = 200;
+const MAX_CACHED_ITEMS_PER_COLLECTION = 10_000;
+const DEFAULT_CATALOG_PAGE_LIMIT = 100;
 
 function canonicalStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -458,7 +468,11 @@ export function createSwarmServiceRouter(options: {
     return true;
   }
 
-  function selectCatalogRoutes(collection: SwarmCatalogCollection, requiredCoverage?: SwarmScopeVectors) {
+  function selectCatalogRoutes(
+    collection: SwarmCatalogCollection,
+    requiredCoverage?: SwarmScopeVectors,
+    affinityOverride?: string,
+  ) {
     const routes = transport.listRoutes('catalog');
     const minCoverage = requiredCoverage ?? seenCoverage;
     const filtered = filterEligibleOffers(
@@ -467,6 +481,7 @@ export function createSwarmServiceRouter(options: {
         service: 'catalog',
         now: now(),
         requiredMajor: 1,
+        requireMirrorReady: true,
         minimumCoverage: Object.keys(minCoverage).length > 0 ? minCoverage : undefined,
       },
     );
@@ -476,29 +491,193 @@ export function createSwarmServiceRouter(options: {
       {
         now: now(),
         env: currentEnv(),
-        affinityInstanceId: activeCatalogInstances.get(collection),
+        affinityInstanceId: affinityOverride ?? activeCatalogInstances.get(collection),
       },
     );
     return { readyRoutes, catchingUp: filtered.catchingUp };
   }
 
+  function catalogRowKey(collection: SwarmCatalogCollection, row: unknown, index: number): string {
+    if (row && typeof row === 'object') {
+      const rec = row as Record<string, unknown>;
+      if (collection === 'projects') {
+        if (typeof rec.projectId === 'string' && rec.projectId.length > 0) return `p:${rec.projectId}`;
+        if (typeof rec.anchor === 'string' && rec.anchor.length > 0) return `a:${rec.anchor}`;
+      } else {
+        if (typeof rec.sid === 'string' && rec.sid.length > 0) return `s:${rec.sid}`;
+        if (typeof rec.anchor === 'string' && rec.anchor.length > 0) return `a:${rec.anchor}`;
+      }
+    }
+    return `idx:${index}`;
+  }
+
   function mergePageItems(
+    collection: SwarmCatalogCollection,
     existing: readonly SwarmCatalogSessionRow[],
     incoming: readonly SwarmCatalogSessionRow[],
     append: boolean,
   ): SwarmCatalogSessionRow[] {
     if (!append) return [...incoming];
-    const bySid = new Map<string, SwarmCatalogSessionRow>();
-    for (const row of existing) bySid.set(row.sid, row);
-    for (const row of incoming) bySid.set(row.sid, row);
-    return [...bySid.values()];
+    const byKey = new Map<string, SwarmCatalogSessionRow>();
+    for (let i = 0; i < existing.length; i++) {
+      const row = existing[i]!;
+      byKey.set(catalogRowKey(collection, row, i), row);
+    }
+    for (let i = 0; i < incoming.length; i++) {
+      const row = incoming[i]!;
+      byKey.set(catalogRowKey(collection, row, existing.length + i), row);
+    }
+    return [...byKey.values()];
+  }
+
+  type CatalogPageAttemptResult =
+    | Readonly<{
+        ok: true;
+        route: SwarmRoute;
+        payload: SwarmCatalogPageResponse<SwarmCatalogSessionRow>;
+        decision: ReturnType<typeof canAdoptCatalogSnapshot>;
+      }>
+    | Readonly<{
+        ok: false;
+        offline: boolean;
+        reason: string;
+        missingScopes: readonly string[];
+        gaps?: readonly ScopeMissingRange[];
+      }>;
+
+  async function requestCatalogPageFromRoutes(
+    readyRoutes: readonly SwarmRoute[],
+    reqBody: Record<string, unknown>,
+    minCoverage: SwarmScopeVectors,
+  ): Promise<CatalogPageAttemptResult> {
+    let lastRejected: {
+      reason: string;
+      missingScopes: readonly string[];
+      gaps?: readonly ScopeMissingRange[];
+    } | null = null;
+    let lastTransportError: string | null = null;
+
+    for (const route of readyRoutes) {
+      let response: SwarmServiceResponse<SwarmCatalogPageResponse<SwarmCatalogSessionRow>>;
+      try {
+        response = await transport.request<SwarmCatalogPageResponse<SwarmCatalogSessionRow>>(route, {
+          service: 'catalog',
+          method: 'POST',
+          path: '/page',
+          body: reqBody,
+        });
+      } catch (error) {
+        if (isSwarmError(error)) {
+          if (error.code === 'transportFailedBeforeDispatch') {
+            lastTransportError = error.code;
+            continue;
+          }
+          throw error;
+        }
+        throw error;
+      }
+
+      if (response.status === 401 || response.status === 403) {
+        throw new SwarmError('denied', `Catalog denied (${response.status})`);
+      }
+      if (response.status === 503) {
+        lastTransportError = 'unavailable';
+        continue;
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new SwarmError('unavailable', `Catalog HTTP ${response.status}`);
+      }
+
+      const payload = response.body;
+      const decision = canAdoptCatalogSnapshot({
+        candidateCoverage: payload?.coverage,
+        seenCoverage: minCoverage,
+        revoked: false,
+      });
+      if (!decision.adopt) {
+        lastRejected = {
+          reason: decision.reason,
+          missingScopes: decision.missingScopes,
+          gaps: decision.gaps,
+        };
+        continue;
+      }
+
+      const respMissing = Array.isArray(payload?.missingScopes)
+        ? payload.missingScopes.filter((s): s is string => typeof s === 'string' && s.length > 0)
+        : [];
+      const isPreserved = payload?.data?.preserved === true;
+      const isIncomplete = payload?.complete !== true || respMissing.length > 0 || isPreserved || !Array.isArray(payload?.data?.items);
+      if (isIncomplete) {
+        lastRejected = {
+          reason: isPreserved ? 'preserved_incomplete' : 'incomplete_snapshot',
+          missingScopes: respMissing,
+        };
+        continue;
+      }
+
+      return { ok: true, route, payload, decision };
+    }
+
+    if (lastRejected) {
+      return {
+        ok: false,
+        offline: false,
+        reason: lastRejected.reason,
+        missingScopes: lastRejected.missingScopes,
+        gaps: lastRejected.gaps,
+      };
+    }
+
+    return {
+      ok: false,
+      offline: true,
+      reason: lastTransportError ?? 'unavailable',
+      missingScopes: Object.keys(minCoverage),
+    };
+  }
+
+  function buildPreservedCacheResult(
+    collection: SwarmCatalogCollection,
+    cached: { items: SwarmCatalogSessionRow[]; nextAnchor?: string; updatedAt: number },
+    input: {
+      offline: boolean;
+      reason: string;
+      missingScopes: readonly string[];
+      gaps?: readonly ScopeMissingRange[];
+    },
+  ): SwarmCatalogQueryResult<SwarmCatalogSessionRow> {
+    if (input.offline) {
+      connected = false;
+      offline = true;
+    } else {
+      offline = false;
+    }
+    missingScopes = input.missingScopes;
+    lastError = input.reason;
+    emitState();
+    return {
+      collection,
+      items: cached.items,
+      nextAnchor: cached.nextAnchor,
+      servedBy: input.offline ? null : (activeCatalogInstances.get(collection) ?? null),
+      coverage: seenCoverage,
+      complete: false,
+      missingScopes: input.missingScopes,
+      fromCache: true,
+      offline: input.offline,
+      preserved: true,
+      ...(input.gaps ? { gaps: input.gaps } : {}),
+      updatedAt: cached.updatedAt,
+    };
   }
 
   async function queryCatalogPage(req: SwarmCatalogPageRequest): Promise<SwarmCatalogQueryResult<SwarmCatalogSessionRow>> {
-    await ensureAccountContext();
+    const startIdentity = await ensureAccountContext();
+    const startKey = startIdentity ? accountStorageKey(startIdentity) : null;
     const collection = req.collection;
     const cached = cachedPages.get(collection) ?? { items: [], updatedAt: 0 };
-    const requiredCoverage = req.minimumCoverage ?? seenCoverage;
+    const requiredCoverage = req.minimumCoverage ? mergeScopeVectors(seenCoverage, req.minimumCoverage) : seenCoverage;
     const { readyRoutes, catchingUp } = selectCatalogRoutes(collection, requiredCoverage);
 
     if (readyRoutes.length === 0) {
@@ -506,112 +685,72 @@ export function createSwarmServiceRouter(options: {
       if (catchingUp.length > 0) {
         const bestGap = catchingUp[0]!;
         connected = false;
-        offline = false;
-        missingScopes = bestGap.missingScopes;
-        lastError = bestGap.comparable ? 'behind_coverage' : 'incomparable_coverage';
-        emitState();
-        return {
-          collection,
-          items: cached.items,
-          nextAnchor: cached.nextAnchor,
-          servedBy: activeCatalogInstances.get(collection) ?? null,
-          coverage: seenCoverage,
-          complete: false,
-          missingScopes: bestGap.missingScopes,
-          fromCache: true,
+        return buildPreservedCacheResult(collection, cached, {
           offline: false,
-          preserved: true,
+          reason: bestGap.comparable ? 'behind_coverage' : 'incomparable_coverage',
+          missingScopes: bestGap.missingScopes,
           gaps: bestGap.gaps,
-          updatedAt: cached.updatedAt,
-        };
+        });
       }
-
-      connected = false;
-      offline = true;
-      missingScopes = seenScopeKeys;
-      lastError = 'unavailable';
-      emitState();
-      return {
-        collection,
-        items: cached.items,
-        nextAnchor: cached.nextAnchor,
-        servedBy: null,
-        coverage: seenCoverage,
-        complete: false,
-        missingScopes: seenScopeKeys,
-        fromCache: true,
+      return buildPreservedCacheResult(collection, cached, {
         offline: true,
-        preserved: true,
-        updatedAt: cached.updatedAt,
-      };
+        reason: 'unavailable',
+        missingScopes: seenScopeKeys,
+      });
     }
 
     try {
-      const result = await executeWithFailover(readyRoutes, async route => {
-        const response = await transport.request<SwarmCatalogPageResponse<SwarmCatalogSessionRow>>(route, {
-          service: 'catalog',
-          method: 'POST',
-          path: '/page',
-          body: {
-            collection,
-            ...(req.filter ? { filter: req.filter } : {}),
-            ...(req.afterAnchor ? { afterAnchor: req.afterAnchor } : {}),
-            ...(req.limit !== undefined ? { limit: req.limit } : {}),
-            ...(Object.keys(requiredCoverage).length > 0 ? { minimumCoverage: requiredCoverage } : {}),
-          },
-        });
-        if (response.status === 401 || response.status === 403) {
-          throw new SwarmError('denied', `Catalog denied (${response.status})`);
-        }
-        if (response.status < 200 || response.status >= 300) {
-          throw new SwarmError('unavailable', `Catalog HTTP ${response.status}`);
-        }
-        return { route, payload: response.body };
-      });
+      const reqBody: Record<string, unknown> = {
+        collection,
+        ...(req.filter ? { filter: req.filter } : {}),
+        ...(req.afterAnchor ? { afterAnchor: req.afterAnchor } : {}),
+        ...(req.limit !== undefined ? { limit: req.limit } : {}),
+        ...(Object.keys(requiredCoverage).length > 0 ? { minimumCoverage: requiredCoverage } : {}),
+      };
+      const attempt = await requestCatalogPageFromRoutes(readyRoutes, reqBody, requiredCoverage);
+      if (!attempt.ok) {
+        return buildPreservedCacheResult(collection, cached, attempt);
+      }
 
-      const decision = canAdoptCatalogSnapshot({
-        candidateCoverage: result.payload.coverage,
-        seenCoverage,
-        revoked: false,
-      });
-
-      if (!decision.adopt) {
-        lastError = decision.reason;
-        missingScopes = decision.missingScopes;
-        emitState();
+      // Guard against identity change / retirement while request was in flight.
+      const latestIdentity = transport.identity();
+      const latestKey = latestIdentity ? accountStorageKey(latestIdentity) : null;
+      if (startKey !== null && (loadedAccountKey !== startKey || latestKey !== startKey)) {
         return {
           collection,
-          items: cached.items,
-          nextAnchor: cached.nextAnchor,
-          servedBy: activeCatalogInstances.get(collection) ?? null,
-          coverage: seenCoverage,
+          items: [],
+          servedBy: null,
+          coverage: {},
           complete: false,
-          missingScopes: decision.missingScopes,
+          missingScopes: [],
           fromCache: true,
           offline: false,
           preserved: true,
-          gaps: decision.gaps,
-          updatedAt: cached.updatedAt,
+          updatedAt: 0,
         };
       }
 
-      const incoming = result.payload.data.items ?? [];
-      // Incomplete responses or missing scopes must never delete existing cached items.
-      const appendOrPreserve = Boolean(req.afterAnchor) || !result.payload.complete || result.payload.missingScopes.length > 0;
-      const mergedItems = mergePageItems(cached.items, incoming, appendOrPreserve);
+      const incoming = attempt.payload.data.items ?? [];
+      const nextAnchor =
+        typeof attempt.payload.data.nextAnchor === 'string' && attempt.payload.data.nextAnchor.trim().length > 0
+          ? attempt.payload.data.nextAnchor.trim()
+          : undefined;
+      // Preserve cached tail pages if this is only the first page of a multi-page response.
+      const appendOrPreserve = Boolean(req.afterAnchor) || Boolean(nextAnchor);
+      const mergedItems = mergePageItems(collection, cached.items, incoming, appendOrPreserve);
       const updatedAt = now();
 
-      const servedBy = normalizeServingInstance(result.payload.servingInstance, result.route.offer.instanceId);
-      seenCoverage = decision.mergedCoverage ?? mergeScopeVectors(seenCoverage, result.payload.coverage);
+      const servedBy = normalizeServingInstance(attempt.payload.servingInstance, attempt.route.offer.instanceId);
+      seenCoverage = mergeScopeVectors(seenCoverage, attempt.payload.coverage);
       activeCatalogInstances.set(collection, servedBy);
       cachedPages.set(collection, {
         items: mergedItems,
-        nextAnchor: result.payload.data.nextAnchor ?? cached.nextAnchor,
+        nextAnchor,
         updatedAt,
       });
       connected = true;
       offline = false;
-      missingScopes = result.payload.missingScopes ?? [];
+      missingScopes = [];
       lastUpdatedAt = updatedAt;
       lastError = null;
       await persist();
@@ -620,11 +759,11 @@ export function createSwarmServiceRouter(options: {
       return {
         collection,
         items: req.afterAnchor ? incoming : mergedItems,
-        nextAnchor: result.payload.data.nextAnchor,
+        ...(nextAnchor ? { nextAnchor } : {}),
         servedBy,
         coverage: seenCoverage,
-        complete: result.payload.complete,
-        missingScopes: result.payload.missingScopes ?? [],
+        complete: true,
+        missingScopes: [],
         fromCache: false,
         offline: false,
         updatedAt,
@@ -637,24 +776,167 @@ export function createSwarmServiceRouter(options: {
         }
         throw error;
       }
-      connected = false;
-      offline = true;
-      lastError = isSwarmError(error) ? error.code : (error instanceof Error ? error.message : 'unavailable');
-      missingScopes = Object.keys(requiredCoverage);
+      return buildPreservedCacheResult(collection, cached, {
+        offline: true,
+        reason: isSwarmError(error) ? error.code : (error instanceof Error ? error.message : 'unavailable'),
+        missingScopes: Object.keys(requiredCoverage),
+      });
+    }
+  }
+
+  async function queryCatalogCollection(
+    req: SwarmCatalogCollectionRequest,
+  ): Promise<SwarmCatalogQueryResult<SwarmCatalogSessionRow>> {
+    const startIdentity = await ensureAccountContext();
+    const startKey = startIdentity ? accountStorageKey(startIdentity) : null;
+    const collection = req.collection;
+    const cached = cachedPages.get(collection) ?? { items: [], updatedAt: 0 };
+    const baseRequiredCoverage = req.minimumCoverage ? mergeScopeVectors(seenCoverage, req.minimumCoverage) : seenCoverage;
+    const limit = Math.max(1, Math.floor(req.limit ?? DEFAULT_CATALOG_PAGE_LIMIT));
+    const maxPages = Math.max(1, Math.floor(req.maxPages ?? Infinity));
+
+    const stagedByKey = new Map<string, SwarmCatalogSessionRow>();
+    const seenAnchors = new Set<string>();
+    let afterAnchor: string | undefined;
+    let stagedCoverage: SwarmScopeVectors = baseRequiredCoverage;
+    let preferredInstance = activeCatalogInstances.get(collection);
+    let servedBy: string | null = null;
+    let paginationComplete = false;
+    let abortReason: string | null = null;
+    let rowCounter = 0;
+
+    try {
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+        const { readyRoutes, catchingUp } = selectCatalogRoutes(collection, stagedCoverage, preferredInstance);
+        if (readyRoutes.length === 0) {
+          if (catchingUp.length > 0) {
+            const bestGap = catchingUp[0]!;
+            connected = false;
+            return buildPreservedCacheResult(collection, cached, {
+              offline: false,
+              reason: bestGap.comparable ? 'behind_coverage' : 'incomparable_coverage',
+              missingScopes: bestGap.missingScopes,
+              gaps: bestGap.gaps,
+            });
+          }
+          return buildPreservedCacheResult(collection, cached, {
+            offline: true,
+            reason: 'unavailable',
+            missingScopes: Object.keys(stagedCoverage),
+          });
+        }
+
+        const reqBody: Record<string, unknown> = {
+          collection,
+          limit,
+          ...(req.filter ? { filter: req.filter } : {}),
+          ...(afterAnchor ? { afterAnchor } : {}),
+          ...(Object.keys(stagedCoverage).length > 0 ? { minimumCoverage: stagedCoverage } : {}),
+        };
+        const attempt = await requestCatalogPageFromRoutes(readyRoutes, reqBody, stagedCoverage);
+        if (!attempt.ok) {
+          return buildPreservedCacheResult(collection, cached, attempt);
+        }
+
+        const incoming = attempt.payload.data.items ?? [];
+        for (const row of incoming) {
+          stagedByKey.set(catalogRowKey(collection, row, rowCounter++), row);
+        }
+        stagedCoverage = attempt.decision.mergedCoverage ?? mergeScopeVectors(stagedCoverage, attempt.payload.coverage);
+        servedBy = normalizeServingInstance(attempt.payload.servingInstance, attempt.route.offer.instanceId);
+        preferredInstance = servedBy;
+
+        const nextAnchor =
+          typeof attempt.payload.data.nextAnchor === 'string' && attempt.payload.data.nextAnchor.trim().length > 0
+            ? attempt.payload.data.nextAnchor.trim()
+            : '';
+
+        if (!nextAnchor) {
+          paginationComplete = true;
+          break;
+        }
+        if (seenAnchors.has(nextAnchor) || nextAnchor === afterAnchor) {
+          abortReason = 'cursor_loop';
+          break;
+        }
+        if (incoming.length === 0) {
+          abortReason = 'cursor_stalled';
+          break;
+        }
+        seenAnchors.add(nextAnchor);
+        afterAnchor = nextAnchor;
+      }
+
+      if (!paginationComplete) {
+        const reason = abortReason ?? 'truncated';
+        return buildPreservedCacheResult(collection, cached, {
+          offline: false,
+          reason,
+          missingScopes: [`${collection}:${reason}`],
+        });
+      }
+
+      // Guard against identity change / retirement while multi-page fetch was in flight.
+      const latestIdentity = transport.identity();
+      const latestKey = latestIdentity ? accountStorageKey(latestIdentity) : null;
+      if (startKey !== null && (loadedAccountKey !== startKey || latestKey !== startKey)) {
+        return {
+          collection,
+          items: [],
+          servedBy: null,
+          coverage: {},
+          complete: false,
+          missingScopes: [],
+          fromCache: true,
+          offline: false,
+          preserved: true,
+          updatedAt: 0,
+        };
+      }
+
+      const finalItems = [...stagedByKey.values()];
+      const updatedAt = now();
+      // Concurrent collections may have advanced other scopes while this one was paging.
+      seenCoverage = mergeScopeVectors(seenCoverage, stagedCoverage);
+      if (servedBy) {
+        activeCatalogInstances.set(collection, servedBy);
+      }
+      cachedPages.set(collection, {
+        items: finalItems,
+        updatedAt,
+      });
+      connected = true;
+      offline = false;
+      missingScopes = [];
+      lastUpdatedAt = updatedAt;
+      lastError = null;
+      await persist();
       emitState();
+
       return {
         collection,
-        items: cached.items,
-        nextAnchor: cached.nextAnchor,
-        servedBy: null,
+        items: finalItems,
+        servedBy,
         coverage: seenCoverage,
-        complete: false,
-        missingScopes,
-        fromCache: true,
-        offline: true,
-        preserved: true,
-        updatedAt: cached.updatedAt,
+        complete: true,
+        missingScopes: [],
+        fromCache: false,
+        offline: false,
+        updatedAt,
       };
+    } catch (error) {
+      if (isSwarmError(error) && (error.code === 'revoked' || error.code === 'denied')) {
+        const identity = transport.identity();
+        if (error.code === 'revoked' && identity) {
+          await retireIdentity(identity);
+        }
+        throw error;
+      }
+      return buildPreservedCacheResult(collection, cached, {
+        offline: true,
+        reason: isSwarmError(error) ? error.code : (error instanceof Error ? error.message : 'unavailable'),
+        missingScopes: Object.keys(baseRequiredCoverage),
+      });
     }
   }
 
@@ -998,6 +1280,7 @@ export function createSwarmServiceRouter(options: {
         : { items: [], updatedAt: 0 };
     },
     queryCatalogPage,
+    queryCatalogCollection,
     switchCatalogNode,
     openSessionStream,
     submitSessionCommand,

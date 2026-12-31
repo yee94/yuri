@@ -343,24 +343,10 @@ const SHORTCUT_ACTIONS: ReadonlyArray<ShortcutAction> = [
     customizable: true,
   },
   {
-    id: 'toggle_services_menu',
-    defaultCombo: 'mod+shift+s',
-    label: 'Toggle services menu',
-    description: 'Open or close the services menu',
-    customizable: true,
-  },
-  {
     id: 'open_usage',
     defaultCombo: 'mod+shift+c',
     label: 'Open usage',
     description: 'Open the usage panel',
-    customizable: true,
-  },
-  {
-    id: 'cycle_services_tab',
-    defaultCombo: 'mod+alt+shift+s',
-    label: 'Cycle services tab',
-    description: 'Cycle through tabs in the services menu',
     customizable: true,
   },
   {

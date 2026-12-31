@@ -1,4 +1,4 @@
-import type { Handler, Identity, Network, Offer } from '../contracts.ts';
+import type { Handler, Identity, Network, Offer, Publication } from '../contracts.ts';
 import {
   assertValidNamedService,
   evaluateInboundAuthorization,
@@ -27,9 +27,11 @@ import type {
 
 export interface SwarmNetwork extends Network {
   readonly self: Identity;
+  /** Captured at verified join, independent of later membership or discovery changes. */
+  readonly firstDevice: boolean;
   readonly membershipEpoch: number;
   list(service: string): readonly Offer[];
-  publish(service: string, metadata: Record<string, unknown>, handler: Handler): () => void;
+  publish(service: string, metadata: Record<string, unknown>, handler: Handler): Publication;
   request(
     eligible: readonly Offer[],
     request: Request,
@@ -446,7 +448,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     }
   }
 
-  function publish(service: string, metadata: Record<string, unknown>, handler: Handler): () => void {
+  function publish(service: string, metadata: Record<string, unknown>, handler: Handler): Publication {
     assertOpenAndValid();
     assertValidNamedService(service);
     ensureWatching(service);
@@ -601,7 +603,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
 
     publications.set(token, entry);
 
-    return () => {
+    const withdraw = () => {
       if (entry.withdrawn) return;
       entry.withdrawn = true;
       if (entry.offer) {
@@ -611,13 +613,27 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       if (entry.lease) {
         const lease = entry.lease;
         entry.lease = null;
-        const withdrawal = lease.withdraw().catch(() => {});
+        const withdrawal = entry.pending.then(() => lease.withdraw()).catch(() => {});
         entry.pending = withdrawal;
         trackWithdrawal(withdrawal);
       } else {
         trackWithdrawal(entry.pending.catch(() => {}));
       }
     };
+    return Object.assign(withdraw, { update(next: Record<string, unknown>) {
+      const run = entry.pending.then(async () => {
+        if (closed || entry.withdrawn) return;
+        const { lease, offer } = entry;
+        if (!lease || !offer) throw new Error('Service publication unavailable');
+        await lease.update(next);
+        if (closed || entry.withdrawn) return;
+        entry.offer = { ...offer, opaqueMetadata: next, generation: lease.generation ?? offer.generation,
+          revision: lease.revision ?? offer.revision, expiresAt: now() + ttlMs };
+        directory.upsertLocalOffer(entry.offer);
+      });
+      entry.pending = run.catch(() => {});
+      return run;
+    } });
   }
 
   async function refreshServiceFromSdk(service: string): Promise<void> {
@@ -952,6 +968,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
 
   return {
     self,
+    firstDevice: options.membershipEpoch === 1,
     trafficSample: () => ({ epoch: trafficEpoch, at: performance.now(), ...totals, active: activeStreams.size }),
     get membershipEpoch() {
       return membershipEpoch;
@@ -1056,7 +1073,8 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       for (const entry of publications.values()) {
         entry.withdrawn = true;
         if (entry.lease) {
-          withdrawals.push(entry.lease.withdraw().catch(() => {}));
+          const lease = entry.lease;
+          withdrawals.push(entry.pending.then(() => lease.withdraw()).catch(() => {}));
         } else {
           withdrawals.push(entry.pending.catch(() => {}));
         }

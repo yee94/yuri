@@ -199,6 +199,15 @@ CREATE TABLE IF NOT EXISTS catalog_session_replica (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (space_id, sid)
 );
+
+CREATE TABLE IF NOT EXISTS catalog_publish_state (
+  space_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (space_id, kind, entity_id)
+);
 `;
 
 export function stableId(prefix: string, parts: readonly string[]): string {
@@ -424,19 +433,36 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     ).run(now(), spaceId, scope);
   };
 
-  const updatePartitionVector = (scope: string, vector: VectorClock, complete?: boolean): void => {
+  const normalizeVectorClock = (vector: VectorClock): VectorClock => {
+    const out: Record<string, number> = {};
+    for (const key of Object.keys(vector).sort()) {
+      const seq = vector[key];
+      if (typeof seq === 'number' && Number.isFinite(seq) && seq > 0) {
+        out[key] = seq;
+      }
+    }
+    return out;
+  };
+
+  const updatePartitionVector = (scope: string, vector: VectorClock, complete?: boolean): boolean => {
+    const normalizedJson = JSON.stringify(normalizeVectorClock(vector));
     const existing = db
-      .prepare('SELECT scope, complete FROM catalog_partition WHERE space_id = ? AND scope = ?')
-      .get<{ scope: string; complete: number }>(spaceId, scope);
+      .prepare('SELECT scope, complete, vector_json FROM catalog_partition WHERE space_id = ? AND scope = ?')
+      .get<{ scope: string; complete: number; vector_json: string }>(spaceId, scope);
     if (!existing) {
       const collection = scope.includes(':sessions:') ? 'sessions' : scope.endsWith(':org') ? 'org' : 'projects';
       const idxMatch = /:(\d+)$/.exec(scope);
       ensurePartition(scope, collection, idxMatch ? Number(idxMatch[1]) : 0);
     }
-    db.prepare(
-      `UPDATE catalog_partition SET vector_json = ?, complete = COALESCE(?, complete), updated_at = ?
-       WHERE space_id = ? AND scope = ?`,
-    ).run(JSON.stringify(vector), complete === undefined ? null : complete ? 1 : 0, now(), spaceId, scope);
+    const nextComplete = complete === undefined ? (existing?.complete ?? 1) : complete ? 1 : 0;
+    const changed = !existing || existing.vector_json !== normalizedJson || existing.complete !== nextComplete;
+    if (changed) {
+      db.prepare(
+        `UPDATE catalog_partition SET vector_json = ?, complete = COALESCE(?, complete), updated_at = ?
+         WHERE space_id = ? AND scope = ?`,
+      ).run(normalizedJson, complete === undefined ? null : complete ? 1 : 0, now(), spaceId, scope);
+    }
+    return changed;
   };
 
   const getPartitionCoverage = (): {
@@ -472,6 +498,42 @@ export function createCatalogStore(options: CatalogStoreOptions) {
       .prepare("SELECT key FROM catalog_meta WHERE space_id = ? AND key LIKE 'partial_dir:%' ORDER BY key ASC")
       .all<{ key: string }>(spaceId);
     return rows.map((r) => r.key.slice('partial_dir:'.length));
+  };
+
+  const getPublishedFingerprint = (kind: 'project' | 'session', entityId: string): string | null => {
+    const row = db
+      .prepare('SELECT fingerprint FROM catalog_publish_state WHERE space_id = ? AND kind = ? AND entity_id = ?')
+      .get<{ fingerprint: string }>(spaceId, kind, entityId);
+    return row?.fingerprint ?? null;
+  };
+
+  const markPublished = (kind: 'project' | 'session', entityId: string, fingerprint: string): void => {
+    db.prepare(
+      `INSERT INTO catalog_publish_state(space_id, kind, entity_id, fingerprint, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(space_id, kind, entity_id) DO UPDATE SET
+         fingerprint = excluded.fingerprint,
+         updated_at = excluded.updated_at`,
+    ).run(spaceId, kind, entityId, fingerprint, now());
+  };
+
+  const clearPublished = (kind: 'project' | 'session', entityId: string): void => {
+    db.prepare('DELETE FROM catalog_publish_state WHERE space_id = ? AND kind = ? AND entity_id = ?').run(
+      spaceId,
+      kind,
+      entityId,
+    );
+  };
+
+  const listPublishedEntities = (): Array<{
+    readonly kind: 'project' | 'session';
+    readonly entityId: string;
+    readonly fingerprint: string;
+  }> => {
+    const rows = db
+      .prepare('SELECT kind, entity_id, fingerprint FROM catalog_publish_state WHERE space_id = ?')
+      .all<{ kind: 'project' | 'session'; entity_id: string; fingerprint: string }>(spaceId);
+    return rows.map((r) => ({ kind: r.kind, entityId: r.entity_id, fingerprint: r.fingerprint }));
   };
 
   const renameProject = (projectId: string, name: string): CatalogProjectRow | null => {
@@ -540,18 +602,20 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     });
   };
 
-  const deleteSession = (sid: string): { readonly deleted: boolean; readonly partitionScope?: string } => {
+  const deleteSession = (sid: string): { readonly deleted: boolean; readonly partitionScope?: string; readonly changed: boolean } => {
     return db.transaction(() => {
       const row = db
         .prepare('SELECT partition_scope, deleted_at FROM catalog_session_link WHERE space_id = ? AND sid = ?')
         .get<{ partition_scope: string; deleted_at: number | null }>(spaceId, sid);
-      if (!row) return { deleted: false };
+      if (!row) return { deleted: false, changed: false };
+      let changed = false;
       if (row.deleted_at === null) {
         db.prepare('UPDATE catalog_session_link SET deleted_at = ?, hidden = 1, updated_at = ? WHERE space_id = ? AND sid = ?')
           .run(now(), now(), spaceId, sid);
         bumpCatalogRevision();
+        changed = true;
       }
-      return { deleted: true, partitionScope: row.partition_scope };
+      return { deleted: true, partitionScope: row.partition_scope, changed };
     });
   };
 
@@ -642,6 +706,11 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     readonly checkoutRef?: string;
     readonly label?: string;
     readonly preserveExistingName?: boolean;
+    readonly createdAt?: number;
+    readonly updatedAt?: number;
+    readonly archivedAt?: number;
+    readonly revision?: number;
+    readonly fromReplica?: boolean;
   }): {
     readonly project: CatalogProjectRow;
     readonly location: CatalogLocationRow;
@@ -650,36 +719,33 @@ export function createCatalogStore(options: CatalogStoreOptions) {
   } => {
     return db.transaction(() => {
       const ts = now();
-      const existingLocById = input.locationId
-        ? db
-            .prepare(
-              `SELECT location_id, project_id, source_device_name, checkout_ref, label
-               FROM catalog_location
-               WHERE space_id = ? AND location_id = ? AND deleted_at IS NULL`,
-            )
-            .get<{
-              location_id: string;
-              project_id: string;
-              source_device_name: string | null;
-              checkout_ref: string | null;
-              label: string | null;
-            }>(spaceId, input.locationId)
-        : undefined;
-      const existingLoc =
+      type LocRow = {
+        location_id: string;
+        project_id: string;
+        workspace_ref: string;
+        source_device_name: string | null;
+        checkout_ref: string | null;
+        label: string | null;
+        deleted_at: number | null;
+      };
+      const selectLocById = (locId: string): LocRow | undefined =>
+        db
+          .prepare(
+            `SELECT location_id, project_id, workspace_ref, source_device_name, checkout_ref, label, deleted_at
+             FROM catalog_location
+             WHERE space_id = ? AND location_id = ?`,
+          )
+          .get<LocRow>(spaceId, locId);
+      const existingLocById = input.locationId ? selectLocById(input.locationId) : undefined;
+      let existingLoc =
         existingLocById ??
         db
           .prepare(
-            `SELECT location_id, project_id, source_device_name, checkout_ref, label
+            `SELECT location_id, project_id, workspace_ref, source_device_name, checkout_ref, label, deleted_at
              FROM catalog_location
-             WHERE space_id = ? AND device_id = ? AND gateway_id = ? AND runtime_id = ? AND workspace_ref = ? AND deleted_at IS NULL`,
+             WHERE space_id = ? AND device_id = ? AND gateway_id = ? AND runtime_id = ? AND workspace_ref = ?`,
           )
-          .get<{
-            location_id: string;
-            project_id: string;
-            source_device_name: string | null;
-            checkout_ref: string | null;
-            label: string | null;
-          }>(
+          .get<LocRow>(
             spaceId,
             input.instance.deviceId,
             input.instance.gatewayId,
@@ -711,24 +777,101 @@ export function createCatalogStore(options: CatalogStoreOptions) {
           input.workspaceRef,
         ]);
 
+      // Match hydrated sanitized location rows by deterministic locationId to prevent PRIMARY KEY collisions on local sync
+      if (!existingLoc) {
+        existingLoc = selectLocById(locationId);
+      }
+
       const existingProj = db
-        .prepare('SELECT project_id, name, icon_ref, color, deleted_at, revision FROM catalog_project WHERE space_id = ? AND project_id = ?')
+        .prepare(
+          'SELECT project_id, name, icon_ref, color, created_at, updated_at, archived_at, deleted_at, revision FROM catalog_project WHERE space_id = ? AND project_id = ?',
+        )
         .get<{
           project_id: string;
           name: string;
           icon_ref: string | null;
           color: string | null;
+          created_at: number;
+          updated_at: number;
+          archived_at: number;
           deleted_at: number | null;
           revision: number;
         }>(spaceId, projectId);
 
       let changed = false;
       if (!existingProj) {
+        const createdAt = typeof input.createdAt === 'number' && input.createdAt > 0 ? input.createdAt : ts;
+        const updatedAt = typeof input.updatedAt === 'number' && input.updatedAt > 0 ? Math.max(input.updatedAt, createdAt) : ts;
+        const archivedAt = typeof input.archivedAt === 'number' && input.archivedAt >= 0 ? input.archivedAt : 0;
+        const revision = typeof input.revision === 'number' && input.revision >= 1 ? input.revision : 1;
         db.prepare(
           `INSERT INTO catalog_project(space_id, project_id, name, icon_ref, color, created_at, updated_at, archived_at, revision)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)`,
-        ).run(spaceId, projectId, input.name, input.iconRef ?? null, input.color ?? null, ts, ts);
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(spaceId, projectId, input.name, input.iconRef ?? null, input.color ?? null, createdAt, updatedAt, archivedAt, revision);
         changed = true;
+      } else if (input.fromReplica) {
+        const incomingRev = typeof input.revision === 'number' && input.revision >= 1 ? input.revision : existingProj.revision;
+        const incomingCreatedAt =
+          typeof input.createdAt === 'number' && input.createdAt > 0
+            ? Math.min(existingProj.created_at, input.createdAt)
+            : existingProj.created_at;
+        const incomingUpdatedAt =
+          typeof input.updatedAt === 'number' && input.updatedAt > 0
+            ? Math.max(existingProj.updated_at, input.updatedAt)
+            : existingProj.updated_at;
+        const incomingWins =
+          existingProj.deleted_at !== null ||
+          incomingRev > existingProj.revision ||
+          (incomingRev === existingProj.revision && incomingUpdatedAt > existingProj.updated_at) ||
+          (incomingRev === existingProj.revision &&
+            incomingUpdatedAt === existingProj.updated_at &&
+            Boolean(input.name) &&
+            input.name > existingProj.name);
+        const nextName = incomingWins ? (input.name || existingProj.name) : existingProj.name;
+        const nextIcon = incomingWins
+          ? (input.iconRef !== undefined ? input.iconRef : existingProj.icon_ref)
+          : (existingProj.icon_ref ?? input.iconRef ?? null);
+        const nextColor = incomingWins
+          ? (input.color !== undefined ? input.color : existingProj.color)
+          : (existingProj.color ?? input.color ?? null);
+        const nextArchived = incomingWins
+          ? (typeof input.archivedAt === 'number' && input.archivedAt >= 0 ? input.archivedAt : existingProj.archived_at)
+          : existingProj.archived_at;
+        const nextRevision = Math.max(existingProj.revision, incomingRev);
+        if (
+          existingProj.deleted_at !== null ||
+          nextName !== existingProj.name ||
+          nextIcon !== existingProj.icon_ref ||
+          nextColor !== existingProj.color ||
+          incomingCreatedAt !== existingProj.created_at ||
+          incomingUpdatedAt !== existingProj.updated_at ||
+          nextArchived !== existingProj.archived_at ||
+          nextRevision !== existingProj.revision
+        ) {
+          db.prepare(
+            `UPDATE catalog_project
+             SET name = ?,
+                 icon_ref = ?,
+                 color = ?,
+                 created_at = ?,
+                 updated_at = ?,
+                 archived_at = ?,
+                 deleted_at = NULL,
+                 revision = ?
+             WHERE space_id = ? AND project_id = ?`,
+          ).run(
+            nextName,
+            nextIcon ?? null,
+            nextColor ?? null,
+            incomingCreatedAt,
+            incomingUpdatedAt,
+            nextArchived,
+            nextRevision,
+            spaceId,
+            projectId,
+          );
+          changed = true;
+        }
       } else {
         const nextName = input.preserveExistingName && existingProj.name ? existingProj.name : (input.name || existingProj.name);
         const nextIcon = input.iconRef !== undefined ? input.iconRef : existingProj.icon_ref;
@@ -775,22 +918,34 @@ export function createCatalogStore(options: CatalogStoreOptions) {
         );
         changed = true;
       } else {
+        const incomingIsSanitized = input.workspaceRef.startsWith('wsref_');
+        const existingIsSanitized = existingLoc.workspace_ref.startsWith('wsref_');
+        // Real local path upgrades sanitized wsref_*; sanitized remote replay never overwrites a real local path
+        const nextWorkspaceRef = !incomingIsSanitized
+          ? input.workspaceRef
+          : existingIsSanitized
+            ? input.workspaceRef
+            : existingLoc.workspace_ref;
         const nextDevName = input.sourceDeviceName !== undefined ? input.sourceDeviceName : existingLoc.source_device_name;
         const nextCheckout = input.checkoutRef !== undefined ? input.checkoutRef : existingLoc.checkout_ref;
         const nextLabel = input.label !== undefined ? input.label : existingLoc.label;
         if (
+          existingLoc.deleted_at !== null ||
+          nextWorkspaceRef !== existingLoc.workspace_ref ||
           nextDevName !== existingLoc.source_device_name ||
           nextCheckout !== existingLoc.checkout_ref ||
           nextLabel !== existingLoc.label
         ) {
           db.prepare(
             `UPDATE catalog_location
-             SET source_device_name = ?,
+             SET workspace_ref = ?,
+                 source_device_name = ?,
                  checkout_ref = ?,
                  label = ?,
+                 deleted_at = NULL,
                  updated_at = ?
              WHERE space_id = ? AND location_id = ?`,
-          ).run(nextDevName ?? null, nextCheckout ?? null, nextLabel ?? null, ts, spaceId, locationId);
+          ).run(nextWorkspaceRef, nextDevName ?? null, nextCheckout ?? null, nextLabel ?? null, ts, spaceId, locationId);
           changed = true;
         }
       }
@@ -801,7 +956,7 @@ export function createCatalogStore(options: CatalogStoreOptions) {
       }
       const project = getProject(projectId)!;
       const location = project.locations.find((l) => l.locationId === locationId)!;
-      return { project, location, created: !existingLoc, changed };
+      return { project, location, created: !existingLoc || existingLoc.deleted_at !== null, changed };
     });
   };
 
@@ -1215,7 +1370,9 @@ export function createCatalogStore(options: CatalogStoreOptions) {
           }
           if (
             input.writer.epoch === existing.writer_epoch &&
-            (input.writer.gatewayId !== existing.writer_gateway_id || input.writer.runtimeId !== existing.writer_runtime_id)
+            (input.writer.deviceId !== existing.writer_device_id ||
+              input.writer.gatewayId !== existing.writer_gateway_id ||
+              input.writer.runtimeId !== existing.writer_runtime_id)
           ) {
             return { session: projectSessionRow(existing), accepted: false, reason: 'non_writer_instance', created: false, changed: false };
           }
@@ -1797,18 +1954,19 @@ export function createCatalogStore(options: CatalogStoreOptions) {
          ORDER BY writer_gateway_id ASC`,
       )
       .all<{ writer_device_id: string; writer_gateway_id: string; source_device_name: string | null }>(spaceId);
-    const byGateway = new Map<string, { deviceId: string; gatewayId: string; sourceDeviceName?: string }>();
+    const bySource = new Map<string, { deviceId: string; gatewayId: string; sourceDeviceName?: string }>();
     for (const row of rows) {
-      if (!byGateway.has(row.writer_gateway_id)) {
+      const sourceKey = `${row.writer_device_id}\0${row.writer_gateway_id}`;
+      if (!bySource.has(sourceKey)) {
         const resolved = row.source_device_name ?? options.resolveDeviceName?.(row.writer_device_id, row.writer_gateway_id);
-        byGateway.set(row.writer_gateway_id, {
+        bySource.set(sourceKey, {
           deviceId: row.writer_device_id,
           gatewayId: row.writer_gateway_id,
           ...(resolved ? { sourceDeviceName: resolved } : {}),
         });
       }
     }
-    return [...byGateway.values()];
+    return [...bySource.values()];
   };
 
   const findSidByNativeSessionId = (nativeSessionId: string): string | null => {
@@ -1836,6 +1994,10 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     getPartitionCoverage,
     setDirectoryPartial,
     listPartialDirectories,
+    getPublishedFingerprint,
+    markPublished,
+    clearPublished,
+    listPublishedEntities,
     getProject,
     renameProject,
     inspectSessionForRename,

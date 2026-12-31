@@ -2,6 +2,7 @@ import type { CanonicalEventBusService } from '../../../core/event-bus.ts';
 import type { SqliteDb } from '../../../core/sqlite.ts';
 import type { AgentHostAccess } from '../../remote-hosts/fleet-types.ts';
 import type { Caller, Feature, Identity, Offer } from '../contracts.ts';
+import type { SyncSummary } from '../replica/types.ts';
 
 export const SWARM_CATALOG_PROTOCOL_VERSION = 1;
 
@@ -227,6 +228,7 @@ export interface RawUpstreamSession {
 export interface LocalProjectInput {
   readonly id: string;
   readonly path: string;
+  readonly paths?: readonly string[];
   readonly label?: string;
   readonly iconRef?: string;
   readonly color?: string;
@@ -380,6 +382,14 @@ export interface CatalogChangeNotification {
   readonly vector: Record<string, number>;
 }
 
+export interface CatalogReplicaSync {
+  readonly actorId?: string;
+  readonly paused?: boolean;
+  scopes?(): readonly string[];
+  sync(scope?: string): Promise<SyncSummary>;
+  onSync?(listener: (summary: SyncSummary) => void): () => void;
+}
+
 export interface CatalogOptions {
   readonly gatewayId?: string;
   readonly runtimeId?: string;
@@ -398,6 +408,20 @@ export interface CatalogOptions {
   readonly eventBus?: Pick<CanonicalEventBusService, 'latestSeq' | 'replaySince' | 'onEvent'>;
   /** Trigger non-blocking initial project/session sync after startup (default true). */
   readonly autoSyncOnStart?: boolean;
+  /**
+   * Authoritative first-device (epoch 1 / network creator) signal for mirror bootstrap.
+   * Defaults to `() => true` only for standalone unit tests.
+   */
+  readonly isFirstDevice?: () => boolean;
+  /**
+   * Optional replica synchronization handle for initial mirror merge coordination.
+   * When omitted, `context.replica` is duck-typed if it implements `sync`.
+   */
+  readonly replicaSync?: CatalogReplicaSync;
+  /** Base retry delay in ms for failed initial scan or mirror merge attempts (default 250). */
+  readonly mirrorRetryBaseMs?: number;
+  /** Max retry delay in ms for failed initial scan or mirror merge attempts (default 5000). */
+  readonly mirrorRetryMaxMs?: number;
 }
 
 export interface CatalogEnvelope<T = unknown> {
@@ -415,6 +439,7 @@ export interface CatalogFeature extends Feature {
   resolveKnowledgeSource(nativeId: string): { catalogSid: string; catalogProjectId: string } | undefined;
   readonly spaceId: string;
   readonly selfInstance: InstanceRef;
+  isMirrorReady(): boolean;
   ready(): Promise<void>;
   reconcilePendingReceipts(): Promise<{
     readonly reconciled: number;

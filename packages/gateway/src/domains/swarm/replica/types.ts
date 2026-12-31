@@ -479,6 +479,8 @@ export interface HelloIdentityPayload {
 export interface CreateReplicaOptions {
   readonly network: Network;
   readonly dataDir: string;
+  /** Check this collection's grant before discovering partitions absent from local storage. */
+  readonly discoveryScope?: string;
   /**
    * Optional explicit external-issuer authorization & FR signing configuration.
    * When omitted, replica automatically initializes a persistent local Ed25519 identity

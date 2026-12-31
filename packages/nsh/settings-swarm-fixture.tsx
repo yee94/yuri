@@ -1,5 +1,5 @@
 import { host, mount, signal, Text, View } from 'nsh';
-import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
+import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { language } from './i18n';
 import { SettingsHome, SettingsPage, type SettingsRoute } from './settings';
 import { settingsEngineFixtureBoot } from './settings-engine-fixture-boot';
@@ -13,6 +13,7 @@ function SettingsSwarmFixtureApp() {
   const boot = settingsEngineFixtureBoot();
   const nav = createNavStack<FixtureRoute>([{ page: 'home' }]);
   const auditText = signal('');
+  const configDraft = signal('');
 
   const callbacks = {
     onOpen: (route: SettingsRoute) => nav.push(route),
@@ -62,6 +63,25 @@ function SettingsSwarmFixtureApp() {
             }}
           >
             <Text>Audit</Text>
+          </Button>
+          <Input
+            testID="swarm-fixture-config"
+            value={configDraft()}
+            style={{ width: 80, height: 24 }}
+            onChange={event => configDraft.set(event.value)}
+          />
+          <Button
+            testID="swarm-fixture-apply"
+            onPress={() => {
+              try {
+                const payload = JSON.parse(configDraft());
+                void host.call('swarm.fixture.mode', payload);
+              } catch {
+                // ignore malformed test payload
+              }
+            }}
+          >
+            <Text>Apply</Text>
           </Button>
         </View>
         <Text testID="swarm-fixture-audit-output">{auditText()}</Text>

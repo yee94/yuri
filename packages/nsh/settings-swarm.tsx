@@ -53,12 +53,15 @@ import { createSettingsTargetNavigation } from './settings-search-core';
 import {
   buildSwarmProviderSecretEntries,
   classifySwarmLoginError,
+  classifySwarmSyncTriggerFeedback,
   createSwarmSettingsController,
+  deriveSwarmSyncDisplay,
   formatSwarmBytes,
   transferSpeed,
   formatSwarmLoginLink,
   formatSwarmLoginRemaining,
   isSwarmLoginTicketExpired,
+  isSwarmMirrorJoining,
   parseSwarmLoginLink,
   sanitizeSwarmLoginErrorMessage,
   shortSwarmIssuerFingerprint,
@@ -75,8 +78,6 @@ import {
   type SwarmServiceHealth,
   type SwarmSettingsState,
   type SwarmSyncScopeStatus,
-  type SwarmSyncStatus,
-  type SwarmSyncTriggerResult,
   type SwarmTab,
   type SwarmTrafficEntry,
   type SwarmTransportKind,
@@ -213,51 +214,6 @@ function userErrorMessage(error: unknown): string {
   if (code === 'rejected') return t('settings.swarm.joinPending.rejected');
   if (code === 'expired') return t('settings.swarm.joinPending.expired');
   return t('settings.swarm.toast.actionFailed');
-}
-
-type SyncDisplay = { label: string; tone: 'online' | 'warn' | 'neutral' };
-
-function deriveSyncDisplay(
-  sync: SwarmSyncStatus | null,
-  lastTrigger: SwarmSyncTriggerResult | null,
-): SyncDisplay {
-  if (sync) {
-    const hasError = sync.scopes.some(s => s.state === 'error');
-    const hasSyncing = sync.scopes.some(s => s.state === 'syncing');
-    const hasIncompleteScope = sync.scopes.some(s => s.state === 'pending' || s.state === 'stale');
-    const hasMissingSources = sync.missingSources.length > 0;
-    const triggerOffline = lastTrigger?.state === 'offline';
-    const triggerIncomplete =
-      lastTrigger !== null &&
-      (lastTrigger.state === 'partial' || lastTrigger.state === 'unknown' || lastTrigger.gaps > 0);
-
-    if (sync.paused || sync.state === 'paused') {
-      return { label: t('settings.swarm.sync.state.paused'), tone: 'neutral' };
-    }
-    if (sync.state === 'offline' || sync.state === 'unavailable' || triggerOffline) {
-      return { label: t('settings.swarm.sync.state.offline'), tone: 'warn' };
-    }
-    if (hasError) {
-      return { label: t('settings.swarm.sync.scope.error'), tone: 'warn' };
-    }
-    if (sync.state === 'syncing' || hasSyncing) {
-      return { label: t('settings.swarm.sync.state.syncing'), tone: 'warn' };
-    }
-    if (hasIncompleteScope || hasMissingSources || triggerIncomplete) {
-      return { label: t('settings.swarm.sync.incomplete'), tone: 'warn' };
-    }
-    return { label: t('settings.swarm.sync.state.idle'), tone: 'online' };
-  }
-  if (lastTrigger) {
-    if (lastTrigger.state === 'synced' && lastTrigger.gaps === 0) {
-      return { label: t('settings.swarm.sync.state.idle'), tone: 'online' };
-    }
-    if (lastTrigger.state === 'offline') {
-      return { label: t('settings.swarm.sync.state.offline'), tone: 'warn' };
-    }
-    return { label: t('settings.swarm.sync.incomplete'), tone: 'warn' };
-  }
-  return { label: t('settings.swarm.sync.incomplete'), tone: 'neutral' };
 }
 
 function SwarmLoginQrCanvas(props: { value: () => string; size: number; testID: string }) {
@@ -589,15 +545,54 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
     () => (pageActive() && st().loginTicket !== null && !loginTicketExpired() ? 1000 : false),
   );
 
-  // Poll pending approvals while an active login invite QR is visible so incoming requests appear promptly.
+  // Poll pending approvals and joining mirrors silently while on the account page so incoming requests
+  // (from QR invite or pasted credentials) and mirror completion appear promptly without flickering.
   createInterval(
     () => {
-      if (pageActive() && st().loginTicket !== null && !loginTicketExpired() && !busy()) {
-        void lane.controller.refreshStatus();
+      if (pageActive() && ui.tab() === 'account' && signedIn() && !st().recoveryCredentials && !busy()) {
+        void lane.controller.refreshStatus({ background: true });
       }
     },
-    () => (pageActive() && st().loginTicket !== null && !loginTicketExpired() ? 3000 : false),
+    () => {
+      if (!pageActive() || ui.tab() !== 'account' || !signedIn() || st().recoveryCredentials) return false;
+      if (st().loginTicket !== null && !loginTicketExpired()) return 2000;
+      if (selfMirrorJoining() || anyPeerMirrorJoining()) return 2500;
+      return 3000;
+    },
   );
+
+  // Poll sync progress silently while viewing the sync page during initial merge or active sync.
+  createInterval(
+    () => {
+      if (pageActive() && ui.tab() === 'sync' && signedIn() && !busy()) {
+        void lane.controller.refreshSync(true);
+      }
+    },
+    () => {
+      if (!pageActive() || ui.tab() !== 'sync' || !signedIn()) return false;
+      const sync = st().sync;
+      if (sync?.paused || sync?.state === 'paused') return false;
+      const joining = isSwarmMirrorJoining(sync, st().lastSyncTrigger, st().status?.mirrorReady);
+      return joining || sync?.state === 'syncing' ? 2500 : false;
+    },
+  );
+
+  let wasPageActive = false;
+  effect(() => {
+    const activeNow = pageActive();
+    const prev = wasPageActive;
+    wasPageActive = activeNow;
+    if (!prev && activeNow) {
+      untracked(() => {
+        if (st().statusPhase === 'idle' || busy()) return;
+        void lane.controller.refreshStatus({ background: true }).then(() => {
+          if (pageActive() && ui.tab() === 'sync' && st().status?.connected) {
+            void lane.controller.refreshSync(true);
+          }
+        });
+      });
+    }
+  });
 
   let autoInviteRequested = false;
   effect(() => {
@@ -679,7 +674,8 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
   }
 
   const needsDirectory = () => st().status?.reason === 'profile_unconfigured';
-  const canStart = () => !mobile && !signedIn() && !st().pendingJoinRequest &&
+  const hasPendingJoin = () => st().pendingJoinRequest !== null || (!signedIn() && st().status?.accountState === 'pending');
+  const canStart = () => !mobile && !signedIn() && !hasPendingJoin() &&
     (needsDirectory() || (st().statusPhase === 'ready' && st().status?.accountState === 'signed_out'));
   const directoryDraft = () => canStart() ? tandemDirectoryInput(ui.loginLinkDraft()) : null;
   async function startTrial(directoryUrl?: string) {
@@ -730,11 +726,31 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
   }
 
   createInterval(() => {
-    if (busy() || ui.scanning() || !st().pendingJoinRequest) return;
-    void lane.controller.claimDecision().catch(() => {
-      // Keep the request visible while the directory is temporarily unreachable.
-    });
-  }, () => pageActive() && st().pendingJoinRequest ? 1500 : false);
+    if (busy() || ui.scanning()) return;
+    const pending = st().pendingJoinRequest;
+    if (pending?.requestId) {
+      void lane.controller.claimDecision(pending.requestId, { background: true }).catch(() => {
+        // Keep the request visible while the directory is temporarily unreachable,
+        // and check authoritative status in case background claim already settled it.
+        void lane.controller.refreshStatus({ background: true });
+      });
+      return;
+    }
+    if (!signedIn() && st().status?.accountState === 'pending') {
+      void lane.controller.refreshStatus({ background: true });
+    }
+  }, () => (pageActive() && !signedIn() && hasPendingJoin() ? 1500 : false));
+
+  async function handleCancelJoin() {
+    const requestId = st().pendingJoinRequest?.requestId ?? st().status?.pendingJoinRequestId;
+    if (!requestId || busy()) return;
+    setUi({ error: '', notice: '' });
+    try {
+      await lane.controller.cancelJoin(requestId);
+    } catch (error) {
+      showError(userErrorMessage(error));
+    }
+  }
 
   async function handleSignOut() {
     const ok = await confirmSettingsAction({
@@ -899,20 +915,20 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
     if (busy()) return;
     try {
       const res = await lane.controller.triggerSync();
-      const sync = st().sync;
-      const hasIncomplete =
-        res.state !== 'synced' ||
-        res.gaps > 0 ||
-        (sync !== null &&
-          (sync.missingSources.length > 0 || sync.scopes.some(s => s.state !== 'synced')));
-      if (res.state === 'offline') {
-        showError(t('settings.swarm.sync.state.offline'));
-      } else if (hasIncomplete) {
-        showError(t('settings.swarm.sync.incomplete'));
+      const feedback = classifySwarmSyncTriggerFeedback(res, st().sync, st().status?.mirrorReady);
+      if (feedback.kind === 'error') {
+        showError(t(feedback.key));
       } else {
-        showNotice(t('settings.swarm.sync.triggeredToast'));
+        showNotice(t(feedback.key));
       }
     } catch (error) {
+      const row = asRecord(error);
+      const nested = asRecord(row.error);
+      if (row.status === 409 && (row.state === 'paused' || nested.state === 'paused' || st().sync?.paused)) {
+        void lane.controller.refreshSync(true);
+        showError(t('settings.swarm.sync.state.paused'));
+        return;
+      }
       showError(userErrorMessage(error));
     }
   }
@@ -1035,6 +1051,15 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
 
   const selfDeviceId = () => st().status?.self?.deviceId;
   const signedIn = () => Boolean(st().status?.connected || st().status?.self);
+  const selfMirrorJoining = () =>
+    Boolean(st().status?.connected) &&
+    (st().status?.mirrorReady === false ||
+      (st().status?.devices.some(d => d.deviceId === selfDeviceId() && d.mirrorReady === false) ?? false));
+  const anyPeerMirrorJoining = () =>
+    Boolean(st().status?.connected) &&
+    (st().status?.devices.some(
+      d => d.deviceId !== selfDeviceId() && d.approvalState === 'approved' && d.online && d.mirrorReady === false,
+    ) ?? false);
   effect(() => {
     if (!pageActive() || signedIn() || st().statusPhase !== 'ready' || ui.scanner() !== null) return;
     let current = true;
@@ -1059,7 +1084,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
     devices: grantableDevices,
     active: () => !props.onTourLogin && isDesktop() && pageActive() && ui.tab() === 'account' && workspaceReady() && !st().recoveryCredentials,
   });
-  const syncDisplay = computed(() => deriveSyncDisplay(st().sync, st().lastSyncTrigger));
+  const syncDisplay = computed(() => deriveSwarmSyncDisplay(st().sync, st().lastSyncTrigger, st().status?.mirrorReady));
 
   const p = () => settingsPalette();
   const narrow = () => {
@@ -1091,14 +1116,27 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
         </If>
 
         <If when={(st().statusPhase === 'ready' || needsDirectory()) && !signedIn()}>
-          <If when={st().pendingJoinRequest !== null}>
+          <If when={hasPendingJoin()}>
             <SettingsGroup label={t('settings.swarm.devices.section')}>
-              <SettingsRow testID="settings-swarm-join-pending-card" label={st().pendingJoinRequest?.displayName || t('settings.swarm.devices.thisDevice')}>
-                <SettingsValue>{t('settings.swarm.joinPending.section')}</SettingsValue>
+              <SettingsRow centered testID="settings-swarm-join-pending-card" label={st().pendingJoinRequest?.displayName || t('settings.swarm.devices.thisDevice')}>
+                <View class="flex-row items-center gap-2">
+                  <SettingsValue>{t('settings.swarm.joinPending.section')}</SettingsValue>
+                  <If when={isDesktop() && Boolean(st().pendingJoinRequest?.requestId || st().status?.pendingJoinRequestId)}>
+                    <SettingsActionButton
+                      testID="settings-swarm-join-pending-cancel"
+                      compact
+                      disabled={busy()}
+                      spinning={st().busyAction === 'account:cancelJoin'}
+                      active={pageActive()}
+                      label={t('settings.swarm.joinPending.cancel')}
+                      onPress={() => { void handleCancelJoin(); }}
+                    />
+                  </If>
+                </View>
               </SettingsRow>
             </SettingsGroup>
           </If>
-          <If when={!st().pendingJoinRequest}>
+          <If when={!hasPendingJoin()}>
             <SettingsGroup description={authFeedback()}>
               <If when={ui.scanner() === true}>
                 <SettingsActionRow testID="settings-swarm-scan" label={t('settings.swarm.login.scan')} disabled={busy() || ui.scanning()} onPress={() => { void scanLogin(); }} />
@@ -1129,7 +1167,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
             </SettingsGroup>
           </If>
         </If>
-        <If when={!st().pendingJoinRequest}>
+        <If when={!hasPendingJoin()}>
           <SyncLoginHelp desktop={desktopLogin()} active={pageActive()} unavailable={st().statusPhase === 'unavailable' && !needsDirectory()} onError={showError}
             trial={canStart() && !ui.loginLinkDraft().trim() ? () => { void startTrial(); } : undefined} busy={busy()} />
         </If>
@@ -1360,6 +1398,9 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                     const expanded = () => ui.expandedDeviceId() === device().deviceId;
                     const displayName = () => device().fleetProfile?.name || device().name?.trim() || t('settings.swarm.devices.unknown');
                     const updateStatus = () => updates.status(device().deviceId);
+                    const selfJoining = () => isSelf() && Boolean(st().status?.connected) && (device().mirrorReady === false || st().status?.mirrorReady === false);
+                    const peerJoining = () => !isSelf() && device().approvalState === 'approved' && device().online && device().mirrorReady === false;
+                    const deviceJoining = () => selfJoining() || peerJoining();
                     return (
                       <View testID={`settings-swarm-device-${device().deviceId}`}>
                         <SettingsRow
@@ -1367,26 +1408,47 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                           centered
                           onLabelPress={mobile && isSelf() ? undefined : () => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
                           label={displayName()}
+                          description={deviceJoining() ? t('settings.swarm.sync.joinDescription') : undefined}
                           labelIcon={swarmDeviceIcon(device().name, device().platform)}
                           labelAccessory={<If when={!!updateStatus()}>
                             <StatusPill testID={`swarm-update-tag-${device().deviceId}`} label={t(updateStatus()!)} tone="warn" />
                           </If>}
-                          accessibilityLabel={updateStatus() ? `${displayName()} · ${t(updateStatus()!)}` : displayName()}
+                          accessibilityLabel={
+                            updateStatus()
+                              ? `${displayName()} · ${t(updateStatus()!)}`
+                              : deviceJoining()
+                                ? `${displayName()} · ${t('settings.swarm.sync.joining')}`
+                                : displayName()
+                          }
                         >
                           <View class="flex-row items-center gap-2">
                             <If when={isSelf()}>
+                              <If when={selfJoining()}>
+                                <StatusPill testID={`settings-swarm-device-syncing-${device().deviceId}`} label={t('settings.swarm.sync.joining')} tone="warn" />
+                              </If>
                               <StatusPill label={t('settings.swarm.devices.thisDevice')} tone="neutral" />
                             </If>
                             <If when={!isSelf()}>
                               <StatusPill
+                                testID={peerJoining() ? `settings-swarm-device-syncing-${device().deviceId}` : undefined}
                                 label={t(
                                   device().approvalState === 'revoked'
                                     ? 'settings.swarm.status.revoked'
-                                    : device().online
-                                      ? 'settings.swarm.status.online'
-                                      : 'settings.swarm.status.offline',
+                                    : peerJoining()
+                                      ? 'settings.swarm.sync.joining'
+                                      : device().online
+                                        ? 'settings.swarm.status.online'
+                                        : 'settings.swarm.status.offline',
                                 )}
-                                tone={device().approvalState === 'revoked' ? 'neutral' : device().online ? 'online' : 'neutral'}
+                                tone={
+                                  device().approvalState === 'revoked'
+                                    ? 'neutral'
+                                    : peerJoining()
+                                      ? 'warn'
+                                      : device().online
+                                        ? 'online'
+                                        : 'neutral'
+                                }
                               />
                             </If>
                             <If when={!mobile && workspaceReady() && device().approvalState === 'approved'}>
@@ -1411,7 +1473,9 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                         </SettingsRow>
 
                         <If when={expanded() && isSelf()}>
-                          <NavEntryRow testID="settings-swarm-tab-sync" separated label={t('settings.swarm.traffic.sync')} onPress={() => openSection('sync')} />
+                          <NavEntryRow testID="settings-swarm-tab-sync" separated label={t('settings.swarm.traffic.sync')}
+                            value={selfMirrorJoining() ? t('settings.swarm.sync.joining') : undefined}
+                            onPress={() => openSection('sync')} />
                           <NavEntryRow testID="settings-swarm-tab-config" separated label={t('settings.swarm.traffic.models')} onPress={() => openSection('config')} />
                           <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
                             <LocalDeviceSettings active={pageActive} operation={lane.lifetime.operation()!} />
@@ -1678,21 +1742,27 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
             {/* Fallback manual trigger when /sync/status is unavailable */}
             <If when={st().syncPhase === 'unavailable' && workspaceReady()}>
               <SettingsGroup label={t('settings.swarm.sync.section')}>
-                <If when={st().lastSyncTrigger !== null}>
+                <If when={st().lastSyncTrigger !== null || st().status?.mirrorReady === false}>
                   <SettingsRow
                     testID="settings-swarm-sync-trigger-summary"
                     label={t('settings.swarm.sync.section')}
-                    description={t('settings.swarm.sync.triggerSummary', {
-                      succeeded: st().lastSyncTrigger!.peersSucceeded,
-                      attempted: st().lastSyncTrigger!.peersAttempted,
-                      pushed: st().lastSyncTrigger!.pushedOps,
-                      pulled: st().lastSyncTrigger!.pulledOps,
-                    })}
+                    description={
+                      st().lastSyncTrigger !== null
+                        ? t('settings.swarm.sync.triggerSummary', {
+                            succeeded: st().lastSyncTrigger!.peersSucceeded,
+                            attempted: st().lastSyncTrigger!.peersAttempted,
+                            pushed: st().lastSyncTrigger!.pushedOps,
+                            pulled: st().lastSyncTrigger!.pulledOps,
+                          })
+                        : syncDisplay().descriptionKey
+                          ? t(syncDisplay().descriptionKey!)
+                          : undefined
+                    }
                   >
-                    <StatusPill label={syncDisplay().label} tone={syncDisplay().tone} />
+                    <StatusPill testID="settings-swarm-sync-status-pill" label={t(syncDisplay().labelKey)} tone={syncDisplay().tone} />
                   </SettingsRow>
                 </If>
-                <SettingsRow separated={st().lastSyncTrigger !== null} layout="stacked">
+                <SettingsRow separated={st().lastSyncTrigger !== null || st().status?.mirrorReady === false} layout="stacked">
                   <View class="flex-row flex-wrap items-center gap-2">
                     <SettingsActionButton
                       testID="settings-swarm-sync-now"
@@ -1712,10 +1782,17 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
             <If when={st().syncPhase !== 'unavailable' && st().sync !== null}>
               <SettingsGroup>
                 <SettingsRow
+                  testID="settings-swarm-sync-status"
                   label={t('settings.swarm.sync.section')}
-                  description={st().sync!.lastSyncedAt ? formatRelativeShort(st().sync!.lastSyncedAt!) : undefined}
+                  description={
+                    syncDisplay().descriptionKey
+                      ? t(syncDisplay().descriptionKey!)
+                      : st().sync!.lastSyncedAt
+                        ? formatRelativeShort(st().sync!.lastSyncedAt!)
+                        : undefined
+                  }
                 >
-                  <StatusPill label={syncDisplay().label} tone={syncDisplay().tone} />
+                  <StatusPill testID="settings-swarm-sync-status-pill" label={t(syncDisplay().labelKey)} tone={syncDisplay().tone} />
                 </SettingsRow>
 
                 <If when={st().sync!.missingSources.length > 0}>
@@ -1769,6 +1846,8 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                 <SettingsGroup label={t('settings.swarm.sync.scopesSection')}>
                   <Each of={st().sync!.scopes} key={sc => sc.scope}>
                     {(scope, idx) => {
+                      const displayedState = () => scope().state === 'synced' && scope().scope.split(':')[0] === 'catalog' &&
+                        isSwarmMirrorJoining(st().sync, st().lastSyncTrigger, st().status?.mirrorReady) ? 'syncing' : scope().state;
                       const meta = () => {
                         const parts: string[] = [];
                         if (scope().appliedEntries !== undefined && scope().totalEntries !== undefined) {
@@ -1787,11 +1866,11 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                           description={meta()}
                         >
                           <StatusPill
-                            label={t(SCOPE_STATE_LABEL_KEY[scope().state])}
+                            label={t(SCOPE_STATE_LABEL_KEY[displayedState()])}
                             tone={
-                              scope().state === 'synced'
+                              displayedState() === 'synced'
                                 ? 'online'
-                                : scope().state === 'syncing' || scope().state === 'stale' || scope().state === 'error'
+                                : displayedState() === 'syncing' || displayedState() === 'stale' || displayedState() === 'error'
                                   ? 'warn'
                                   : 'neutral'
                             }

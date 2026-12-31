@@ -19,6 +19,8 @@ export type SwarmOfferFilterOptions = Readonly<{
   targetDeviceId?: string;
   minimumCoverage?: SwarmScopeVectors;
   allowReadOnlyReplica?: boolean;
+  /** Defaults to true for `service === 'catalog'`; false for non-catalog services (`session`, `workspace`, etc.). */
+  requireMirrorReady?: boolean;
 }>;
 
 export type CatchingUpOffer = Readonly<{
@@ -72,6 +74,7 @@ export function filterEligibleOffers(
   options: SwarmOfferFilterOptions,
 ): FilteredOffers {
   const now = options.now ?? Date.now();
+  const requireMirrorReady = options.requireMirrorReady ?? (options.service === 'catalog');
   const ready: SwarmOffer[] = [];
   const catchingUp: CatchingUpOffer[] = [];
 
@@ -86,6 +89,7 @@ export function filterEligibleOffers(
       if (options.requiredFeatures.some(f => !provided.has(f))) continue;
     }
     if (options.allowReadOnlyReplica === false && offer.metadata.readOnly === true) continue;
+    if (requireMirrorReady && offer.metadata.mirrorReady !== true) continue;
 
     if (options.minimumCoverage && Object.keys(options.minimumCoverage).length > 0) {
       const coverage = extractOfferCoverage(offer);

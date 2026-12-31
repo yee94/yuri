@@ -337,10 +337,23 @@ import UIKit
             }
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutdown else { return }
+                let wasOnline = self.networkState.online
                 self.networkState.online = online
                 self.networkState.transportType = type
                 self.networkState.externalVpnActive = externalVpn
                 self.app?.send("swarm.network.changed", self.networkState.publicValue)
+                if !wasOnline && online && self.isForeground, let s = self.session, !s.appGrant.isEmpty {
+                    self.startEventsSubscriptionIfNeeded()
+                    let services = Array(self.watchedServices)
+                    if !services.isEmpty {
+                        Task { @MainActor [weak self] in
+                            guard let self, !self.isShutdown else { return }
+                            for svc in services {
+                                _ = try? await self.refreshServiceSnapshot(service: svc)
+                            }
+                        }
+                    }
+                }
             }
         }
         pathMonitor.start(queue: pathQueue)
@@ -687,13 +700,19 @@ import UIKit
                         continue
                     }
                     let services = cachedServicesForDevice(devId)
-                    devices.append([
+                    var deviceDict: [String: Any] = [
                         "deviceId": devId,
                         "name": (d["displayName"] as? String) ?? devId,
                         "online": (d["active"] as? Bool) ?? false,
                         "role": (d["role"] as? String) ?? "member",
                         "services": services,
-                    ])
+                    ]
+                    if let explicitReady = d["mirrorReady"] as? Bool {
+                        deviceDict["mirrorReady"] = explicitReady
+                    } else if let cachedReady = cachedMirrorReadyForDevice(devId) {
+                        deviceDict["mirrorReady"] = cachedReady
+                    }
+                    devices.append(deviceDict)
                 }
                 lastDevices = devices
                 lastPendingCount = (res["pendingCount"] as? Int) ?? 0
@@ -735,6 +754,18 @@ import UIKit
         ]
         if let reason { out["reason"] = reason }
         return out
+    }
+
+    private func cachedMirrorReadyForDevice(_ deviceId: String) -> Bool? {
+        guard let offers = cachedOffersByService["catalog"] else { return nil }
+        var sawFalse = false
+        for off in offers where off.offerKey.deviceId == deviceId {
+            if let ready = off.metadata["mirrorReady"] as? Bool {
+                if ready { return true }
+                sawFalse = true
+            }
+        }
+        return sawFalse ? false : nil
     }
 
     private func cachedServicesForDevice(_ deviceId: String) -> [String] {
@@ -1371,69 +1402,110 @@ import UIKit
     }
 
     private func startEventsSubscriptionIfNeeded() {
-        guard eventsTask == nil, isForeground,
-              let s = session, let kp = keypair, let principal = currentPrincipal(), !s.appGrant.isEmpty,
-              let wsUrl = SwarmStreamTransport.deriveEventsUrl(from: s.directoryUrl, principal: principal),
-              let authFrame = try? SwarmStreamTransport.buildWsAuthFrame(
-                role: "events",
-                principal: principal,
-                deviceSeed: kp.seed,
-                appGrant: s.appGrant
-              ) else {
+        guard eventsTask == nil, isForeground, !isShutdown,
+              let initialSession = session, !initialSession.appGrant.isEmpty else {
             return
         }
         eventsTask = Task { [weak self] in
-            let task = URLSession.shared.webSocketTask(with: wsUrl)
-            task.resume()
-            defer { task.cancel(with: .normalClosure, reason: nil) }
-            do {
-                try await task.send(.string(String(decoding: authFrame, as: UTF8.self)))
-            } catch {
-                await MainActor.run { [weak self] in self?.eventsTask = nil }
-                return
-            }
+            var backoffNs: UInt64 = 1_000_000_000
+            let maxBackoffNs: UInt64 = 15_000_000_000
+            var attempt = 0
             while !Task.isCancelled {
-                do {
-                    let msg = try await task.receive()
-                    let text: String
-                    switch msg {
-                    case .string(let s): text = s
-                    case .data(let d): text = String(decoding: d, as: UTF8.self)
-                    @unknown default: continue
+                let connParams: (URL, Data, Bool)? = await MainActor.run { [weak self] in
+                    guard let self, !self.isShutdown, self.isForeground,
+                          let s = self.session, let kp = self.keypair,
+                          let principal = self.currentPrincipal(), !s.appGrant.isEmpty,
+                          let wsUrl = SwarmStreamTransport.deriveEventsUrl(from: s.directoryUrl, principal: principal),
+                          let authFrame = try? SwarmStreamTransport.buildWsAuthFrame(
+                            role: "events",
+                            principal: principal,
+                            deviceSeed: kp.seed,
+                            appGrant: s.appGrant
+                          ) else {
+                        return nil
                     }
-                    guard let data = text.data(using: .utf8),
-                          let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let type = ev["type"] as? String else { continue }
-                    await MainActor.run { [weak self] in
-                        guard let self, !self.isShutdown else { return }
-                        if type == "revoked" {
-                            let revokedDev = (ev["revokedDeviceId"] as? String) ?? ""
-                            if revokedDev == self.keypair?.pkHex {
-                                if var current = self.session {
-                                    current.appGrant = ""
-                                    self.session = current
+                    return (wsUrl, authFrame, attempt > 0)
+                }
+                guard let (wsUrl, authFrame, isReconnect) = connParams else {
+                    break
+                }
+                attempt += 1
+                let task = URLSession.shared.webSocketTask(with: wsUrl)
+                task.resume()
+                var opened = false
+                do {
+                    try await task.send(.string(String(decoding: authFrame, as: UTF8.self)))
+                    opened = true
+                    backoffNs = 1_000_000_000
+                    if isReconnect {
+                        await MainActor.run { [weak self] in
+                            guard let self, !self.isShutdown else { return }
+                            let services = Array(self.watchedServices)
+                            if !services.isEmpty {
+                                Task { @MainActor [weak self] in
+                                    guard let self, !self.isShutdown else { return }
+                                    for svc in services {
+                                        _ = try? await self.refreshServiceSnapshot(service: svc)
+                                    }
                                 }
-                                self.clearPersistedSession()
-                                self.lastAccountState = "revoked"
-                                self.retireActiveConnections(reason: "revoked")
-                            } else {
+                            }
+                        }
+                    }
+                    while !Task.isCancelled {
+                        let msg = try await task.receive()
+                        let text: String
+                        switch msg {
+                        case .string(let s): text = s
+                        case .data(let d): text = String(decoding: d, as: UTF8.self)
+                        @unknown default: continue
+                        }
+                        guard let data = text.data(using: .utf8),
+                              let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              let type = ev["type"] as? String else { continue }
+                        await MainActor.run { [weak self] in
+                            guard let self, !self.isShutdown else { return }
+                            if type == "revoked" {
+                                let revokedDev = (ev["revokedDeviceId"] as? String) ?? ""
+                                if revokedDev == self.keypair?.pkHex {
+                                    if var current = self.session {
+                                        current.appGrant = ""
+                                        self.session = current
+                                    }
+                                    self.clearPersistedSession()
+                                    self.lastAccountState = "revoked"
+                                    self.retireActiveConnections(reason: "revoked")
+                                } else {
+                                    Task { @MainActor in
+                                        for svc in self.watchedServices {
+                                            _ = try? await self.refreshServiceSnapshot(service: svc)
+                                        }
+                                    }
+                                }
+                            } else if type == "directory_changed" {
                                 Task { @MainActor in
                                     for svc in self.watchedServices {
                                         _ = try? await self.refreshServiceSnapshot(service: svc)
                                     }
                                 }
                             }
-                        } else if type == "directory_changed" {
-                            Task { @MainActor in
-                                for svc in self.watchedServices {
-                                    _ = try? await self.refreshServiceSnapshot(service: svc)
-                                }
-                            }
                         }
                     }
                 } catch {
-                    break
+                    // Disconnect or transient failure; fall through to bounded foreground backoff.
                 }
+                task.cancel(with: .normalClosure, reason: nil)
+                if Task.isCancelled { break }
+                let shouldRetry = await MainActor.run { [weak self] in
+                    guard let self, !self.isShutdown, self.isForeground,
+                          let s = self.session, !s.appGrant.isEmpty else {
+                        return false
+                    }
+                    return true
+                }
+                if !shouldRetry { break }
+                let wait = opened ? 1_000_000_000 : backoffNs
+                backoffNs = min(backoffNs * 2, maxBackoffNs)
+                try? await Task.sleep(nanoseconds: wait)
             }
             await MainActor.run { [weak self] in
                 self?.eventsTask = nil

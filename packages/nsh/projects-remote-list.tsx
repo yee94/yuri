@@ -48,7 +48,7 @@ import {
 } from './session-source-device';
 import { isSwarmRemoteTarget } from './swarm-catalog-client';
 import { isMobileSwarmSelected } from './mobile-swarm-home';
-import { createMobileSwarmCatalogController } from './mobile-swarm-controller';
+import { createMobileSwarmCatalogController, type MobileSwarmCatalogPhase } from './mobile-swarm-controller';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import { NativeShimmerText } from './text-motion';
@@ -326,6 +326,8 @@ export type RemoteList = ReturnType<typeof createLegacyRemoteProjectsList> & {
   mutateSwarm?: (payload: Record<string, unknown>) => Promise<boolean>;
   swarmOnly?: () => boolean;
   swarmOffline?: () => boolean;
+  swarmSyncing?: () => boolean;
+  swarmPhase?: () => MobileSwarmCatalogPhase;
 };
 
 /**
@@ -376,6 +378,8 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     mutateSwarm: swarm.mutateSwarm,
     swarmOnly: swarmSelected,
     swarmOffline: swarm.offline,
+    swarmSyncing: swarm.syncing,
+    swarmPhase: swarm.catalogPhase,
   };
 }
 type Folders = NonNullable<RemoteHostSummaries['folders']>;

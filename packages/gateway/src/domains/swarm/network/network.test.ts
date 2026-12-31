@@ -868,6 +868,14 @@ describe('Swarm NetworkService (YN full contract)', () => {
     expect(() => netB.publish('http://127.0.0.1:8080', {}, async () => new Response('no'))).toThrow(/invalid_service|service/i);
 
     // Publish two services on B; withdrawing one MUST NOT affect the other
+    const mirror = netB.publish('catalog', { revision: 1 }, async () => new Response('mirror'));
+    await netB.flushPublications();
+    const original = netB.list('catalog')[0]!;
+    await mirror.update!({ revision: 2 });
+    expect(netB.list('catalog')).toMatchObject([{ id: original.id, metadata: { revision: 2 } }]);
+    expect(await netA.syncService('catalog')).toMatchObject([{ id: original.id, metadata: { revision: 2 } }]);
+    mirror();
+    await netB.flushPublications();
     let callsOnB = 0;
     const unpubCatalogB = netB.publish('catalog', { role: 'b' }, async (req, caller) => {
       callsOnB += 1;

@@ -444,6 +444,35 @@ describe.skipIf(!HAS_NATIVE_FOLIO)('Swarm Replica — local contract, SQLite per
 });
 
 describe.skipIf(!HAS_NATIVE_FOLIO)('Swarm Replica — outbound zero-leak & bidirectional device/scope authorization', () => {
+  it('discovers remote-only session partitions during catch-up even with local projects already present', async () => {
+    const bus = new TestSwarmBus();
+    const open = async (id: string) => {
+      const replica = await createReplica({ network: bus.createNetwork(makeIdentity(id)),
+        dataDir: makeTempDir('yuri-join-'), folioLibPath: TEST_FOLIO_LIB!, syncIntervalMs: 0,
+        authorizePeer: (_peer, scope) => scope.startsWith('catalog:'),
+      });
+      openReplicas.push(replica);
+      return replica;
+    };
+    const source = await open('a');
+    await source.write('catalog:sessions:2', [{ key: 'session/old', value: 'history' }]);
+    const member = await open('b');
+    await member.write('catalog:projects', [{ key: 'project/new', value: 'new' }]);
+    const result = await member.catchUp();
+    expect(result.complete).toBe(true);
+    expect(member.get('catalog:sessions:2', 'session/old')).toEqual(['history']);
+    expect(source.get('catalog:projects', 'project/new')).toEqual(['new']);
+    const empty = await createReplica({ network: bus.createNetwork(makeIdentity('c')),
+      dataDir: makeTempDir('yuri-empty-'), folioLibPath: TEST_FOLIO_LIB!, syncIntervalMs: 0,
+      discoveryScope: 'catalog:projects', authorizePeer: (_peer, scope) => scope.startsWith('catalog:'),
+    });
+    openReplicas.push(empty);
+    await empty.write('usage', [{ key: 'private', value: 'local' }]);
+    await empty.catchUp({ deviceId: makeIdentity('a').deviceId });
+    expect(empty.get('catalog:sessions:2', 'session/old')).toEqual(['history']);
+    expect(source.get('usage', 'private')).toEqual([]);
+  });
+
   it('never leaks scope names, vectors, or ops to unauthorized peers or unauthorized scopes during outbound sync', async () => {
     const authority = await createTestAuthority();
     const bus = new TestSwarmBus();

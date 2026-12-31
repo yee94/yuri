@@ -48,6 +48,7 @@ function makeRoute(
       major: 1,
       metadata: {
         spaceId: 'space-1',
+        ...(service === 'catalog' ? { mirrorReady: true } : {}),
         coverage: { projects: { [deviceId]: 1 }, 'sessions:active': { [deviceId]: 1 } },
         ...extraMeta,
       },
@@ -440,5 +441,262 @@ describe('mobile-swarm-client (Y3 single-hop named services)', () => {
     );
     expect(receipt.status).toBe('unknown');
     stop();
+  });
+
+  it('routes mobile catalog reads/watch/lookup/connect/mutate only to mirrorReady === true offers and preserves write-path no-blind-retry on HTTP 503', async () => {
+    const unreadyMac = makeRoute('catalog', 'dev-mac', 'gw-mac', 'lan', { mirrorReady: false });
+    const readyLinux = makeRoute('catalog', 'dev-linux', 'gw-linux', 'relay', { mirrorReady: true });
+    const readyMac = makeRoute('catalog', 'dev-mac', 'gw-mac', 'lan', { mirrorReady: true });
+    let catalogRoutes: SwarmRoute[] = [unreadyMac, readyLinux];
+    const requested: Array<{ deviceId: string; path: string }> = [];
+    const watchedDevices: string[] = [];
+    let mutateStatus = 200;
+
+    const transport: SwarmRouterTransport = {
+      identity: () => mobileIdentity,
+      networkEnvironment: () => onlineEnv,
+      listRoutes: service => (service === 'catalog' ? catalogRoutes : []),
+      async request<T>(route: SwarmRoute, req: SwarmServiceRequest) {
+        requested.push({ deviceId: route.offer.deviceId, path: req.path });
+        if (req.path === '/lookup') {
+          return { status: 200, headers: {}, body: { data: { session: { sid: 's1' } } } as T };
+        }
+        if (req.path === '/mutate') {
+          return { status: mutateStatus, headers: {}, body: mutateStatus === 200 ? { ok: true } as T : { error: { code: 'unavailable' } } as T };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            requestId: 'r1',
+            servingInstance: { deviceId: route.offer.deviceId, gatewayId: route.offer.instanceId, runtimeId: 'default' },
+            revision: '1',
+            coverage: { projects: { [route.offer.deviceId]: 1 } },
+            complete: true,
+            missingScopes: [],
+            data: { items: [] },
+          } as T,
+        };
+      },
+      openStream(route, _req, callbacks) {
+        watchedDevices.push(route.offer.deviceId);
+        callbacks.onReady(route);
+        return { close: () => {} };
+      },
+      verifyAuthority: async () => ({ valid: true }),
+    };
+
+    const router = createSwarmServiceRouter({ transport });
+    const deps = { router, transport, startWatch: vi.fn(async () => {}), status: makeStatus() };
+
+    // 1. connectMobileCatalogDevice must refuse unready dev-mac
+    expect(await connectMobileCatalogDevice(deps, 'dev-mac', () => true)).toBe(false);
+    expect(requested).toEqual([]);
+
+    // 2. lookupMobileSession & watch & mutate must skip unready dev-mac and use ready dev-linux
+    expect(await lookupMobileSession(deps, 's1', () => true)).toMatchObject({ data: { session: { sid: 's1' } } });
+    const stop = subscribeMobileSwarmCatalogWatch(deps, { onFrame: () => {} });
+    expect(watchedDevices).toEqual(['dev-linux']);
+    stop();
+    expect(await mutateMobileSwarmCatalog(deps, { action: 'setPinned', sid: 's1', pinned: true })).toBe(true);
+    expect(requested).toEqual([
+      { deviceId: 'dev-linux', path: '/lookup' },
+      { deviceId: 'dev-linux', path: '/mutate' },
+    ]);
+
+    // 3. Write path (/mutate) receiving HTTP 503 must NOT blindly retry a second catalog node
+    catalogRoutes = [readyMac, readyLinux];
+    requested.length = 0;
+    mutateStatus = 503;
+    expect(await mutateMobileSwarmCatalog(deps, { action: 'setPinned', sid: 's1', pinned: false })).toBe(false);
+    expect(requested).toEqual([{ deviceId: 'dev-mac', path: '/mutate' }]);
+  });
+
+  it('fetches >500 sessions and multi-page projects without count-based project supplement, handles authoritative project deletion, and preserves cache on incomplete/cursor-loop/offline mirror switches', async () => {
+    let projectCount = 120;
+    const totalSessions = 620;
+    let rev = 1;
+    let coverageVer = 1;
+    let scenario: 'ok' | 'deleted_projects' | 'incomplete_page' | 'cursor_loop' | 'offline' = 'ok';
+    const pageCalls: Array<{ collection: string; afterAnchor?: string }> = [];
+
+    const makeProject = (i: number) => ({
+      projectId: `proj-${i}`,
+      spaceId: 'space-1',
+      name: `Repo ${i}`,
+      locationIds: [`loc-${i}`],
+      locations: [{
+        locationId: `loc-${i}`,
+        spaceId: 'space-1',
+        projectId: `proj-${i}`,
+        instance: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default' },
+        workspaceRef: `ws://repo-${i}`,
+        createdAt: 100,
+        updatedAt: 200,
+      }],
+      createdAt: 100,
+      updatedAt: 200,
+      archivedAt: 0,
+      revision: rev,
+      anchor: `pa-${i}`,
+    });
+
+    const makeSession = (i: number) => ({
+      sid: `sid-${i}`,
+      spaceId: 'space-1',
+      projectId: 'proj-1',
+      locationId: 'loc-1',
+      title: `Session ${i}`,
+      writer: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default', epoch: 1 },
+      contentRevision: 1,
+      activityUpdatedAt: 10_000 - i,
+      createdAt: 1000,
+      updatedAt: 10_000 - i,
+      archivedAt: 0,
+      readWatermark: 1000,
+      manualUnread: false,
+      hasReplica: false,
+      replicaRefs: [],
+      partitionScope: 'sessions:active',
+      anchor: `sa-${i}`,
+    });
+
+    const transport: SwarmRouterTransport = {
+      identity: () => mobileIdentity,
+      networkEnvironment: () => onlineEnv,
+      listRoutes: service => {
+        if (service !== 'catalog' || scenario === 'offline') return [];
+        return [
+          makeRoute('catalog', 'dev-mac', 'gw-mac', 'lan', {
+            mirrorReady: true,
+            coverage: { projects: { 'dev-mac': coverageVer }, 'sessions:active': { 'dev-mac': coverageVer } },
+          }),
+        ];
+      },
+      async request<T>(route: SwarmRoute, req: SwarmServiceRequest) {
+        const body = (req.body ?? {}) as { collection: string; afterAnchor?: string; limit?: number };
+        pageCalls.push({ collection: body.collection, afterAnchor: body.afterAnchor });
+        const limit = body.limit ?? 100;
+        const cov = { projects: { 'dev-mac': coverageVer }, 'sessions:active': { 'dev-mac': coverageVer } };
+
+        if (body.collection === 'projects') {
+          const all = Array.from({ length: projectCount }, (_, idx) => makeProject(idx + 1));
+          const start = body.afterAnchor ? Number(body.afterAnchor.replace('pa-', '')) : 0;
+          const items = all.slice(start, start + limit);
+          const nextAnchor = start + items.length < all.length ? items[items.length - 1]!.anchor : undefined;
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: `p-${start}`,
+              servingInstance: { deviceId: route.offer.deviceId, gatewayId: route.offer.instanceId, runtimeId: 'default' },
+              revision: String(rev),
+              coverage: cov,
+              complete: scenario !== 'incomplete_page',
+              missingScopes: [],
+              data: { items, ...(nextAnchor ? { nextAnchor } : {}) },
+            } as T,
+          };
+        }
+        if (body.collection === 'sessions') {
+          if (scenario === 'cursor_loop') {
+            const next = body.afterAnchor === 'loop-1' ? 'loop-2' : 'loop-1';
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                requestId: 's-loop',
+                servingInstance: route.offer.instanceId,
+                revision: String(rev),
+                coverage: cov,
+                complete: true,
+                missingScopes: [],
+                data: { items: [makeSession(1)], nextAnchor: next },
+              } as T,
+            };
+          }
+          const all = Array.from({ length: totalSessions }, (_, idx) => makeSession(idx + 1));
+          const start = body.afterAnchor ? Number(body.afterAnchor.replace('sa-', '')) : 0;
+          const items = all.slice(start, start + limit);
+          const nextAnchor = start + items.length < all.length ? items[items.length - 1]!.anchor : undefined;
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: `s-${start}`,
+              servingInstance: { deviceId: route.offer.deviceId, gatewayId: route.offer.instanceId, runtimeId: 'default' },
+              revision: String(rev),
+              coverage: cov,
+              complete: scenario !== 'incomplete_page',
+              missingScopes: [],
+              data: { items, ...(nextAnchor ? { nextAnchor } : {}) },
+            } as T,
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            requestId: 'empty',
+            servingInstance: route.offer.instanceId,
+            revision: String(rev),
+            coverage: cov,
+            complete: true,
+            missingScopes: [],
+            data: { items: [] },
+          } as T,
+        };
+      },
+      openStream: () => ({ close: () => {} }),
+      verifyAuthority: async () => ({ valid: true }),
+    };
+
+    const router = createSwarmServiceRouter({ transport });
+    const deps = { router, transport, startWatch: vi.fn(async () => {}), status: makeStatus() };
+
+    // 1. Full initial fetch > 500 sessions (7 pages) + 120 projects (2 pages), with ZERO extra supplement passes
+    const initial = await fetchMobileSwarmCatalogSnapshot(deps);
+    expect(initial.complete).toBe(true);
+    expect(initial.projects).toHaveLength(120);
+    expect(initial.sessions).toHaveLength(620);
+    expect(pageCalls.filter(c => c.collection === 'projects')).toHaveLength(2);
+    expect(pageCalls.filter(c => c.collection === 'sessions')).toHaveLength(7);
+
+    // 2. Authoritative deletion lowers project count from 120 -> 118 with higher coverage; must NOT keep stale 120
+    scenario = 'deleted_projects';
+    projectCount = 118;
+    rev = 2;
+    coverageVer = 2;
+    pageCalls.length = 0;
+    const afterDelete = await fetchMobileSwarmCatalogSnapshot(deps);
+    expect(afterDelete.complete).toBe(true);
+    expect(afterDelete.projects).toHaveLength(118);
+    expect(afterDelete.sessions).toHaveLength(620);
+    expect(pageCalls.filter(c => c.collection === 'projects')).toHaveLength(2);
+
+    // 3. Incomplete page must NOT overwrite cached 118 projects / 620 sessions
+    scenario = 'incomplete_page';
+    coverageVer = 3;
+    const incomplete = await fetchMobileSwarmCatalogSnapshot(deps);
+    expect(incomplete.complete).toBe(false);
+    expect(incomplete.projects).toHaveLength(118);
+    expect(incomplete.sessions).toHaveLength(620);
+
+    // 4. Cursor loop on sessions must stop boundedly and preserve all 620 sessions
+    scenario = 'cursor_loop';
+    pageCalls.length = 0;
+    const looped = await fetchMobileSwarmCatalogSnapshot(deps);
+    expect(pageCalls.filter(c => c.collection === 'sessions').length).toBeLessThanOrEqual(4);
+    expect(looped.complete).toBe(false);
+    expect(looped.sessions).toHaveLength(620);
+
+    // 5. Offline -> preserves cached 118 projects & 620 sessions with offline: true
+    scenario = 'offline';
+    const offlineSnap = await fetchMobileSwarmCatalogSnapshot(deps);
+    expect(offlineSnap.fromCache).toBe(true);
+    expect(offlineSnap.offline).toBe(true);
+    expect(offlineSnap.complete).toBe(false);
+    expect(offlineSnap.projects).toHaveLength(118);
+    expect(offlineSnap.sessions).toHaveLength(620);
   });
 });

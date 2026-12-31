@@ -696,4 +696,181 @@ describe('swarm-catalog-client', () => {
       desktopChatMountKey(mkTarget(genB), 0, 'local:lease-1'),
     );
   });
+
+  it('fetches >500 desktop catalog sessions without truncation and marks cursor loops, stalled cursors, preserved responses, and truncated limits incomplete', async () => {
+    const status = {
+      available: true,
+      connected: true,
+      self: {
+        issuerId: 'iss',
+        accountId: 'acc',
+        networkId: 'net',
+        appId: 'yuri',
+        deviceId: 'dev-local',
+        instanceId: 'gw-local',
+      },
+      devices: [
+        { deviceId: 'dev-local', name: 'MacBook Pro', online: true, services: ['catalog', 'session'] },
+        { deviceId: 'dev-peer', name: 'Mac Studio', online: true, services: ['catalog', 'session'] },
+      ],
+    } as const;
+
+    const totalSessions = 650;
+    const makeSession = (i: number) => ({
+      sid: `sid-${i}`,
+      spaceId: 'sp-1',
+      projectId: 'proj-peer',
+      locationId: 'loc-1',
+      title: `Session ${i}`,
+      sourceDeviceName: 'Mac Studio',
+      writer: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default', epoch: 1 },
+      contentRevision: 1,
+      activityUpdatedAt: 10_000 - i,
+      createdAt: 1000,
+      updatedAt: 10_000 - i,
+      archivedAt: 0,
+      readWatermark: 1000,
+      manualUnread: false,
+      hasReplica: false,
+      replicaRefs: [],
+      partitionScope: 'catalog:sessions:p0',
+      anchor: `a-${i}`,
+    });
+
+    // 1. >500 sessions across 7 pages (default options)
+    const fullSnap = await fetchSwarmCatalogSnapshot(async (_path, _method, body) => {
+      const reqBody = (body ?? {}) as { collection?: string; afterAnchor?: string; limit?: number };
+      if (reqBody.collection === 'sessions') {
+        const limit = reqBody.limit ?? 100;
+        const start = reqBody.afterAnchor ? Number(reqBody.afterAnchor.replace('a-', '')) : 0;
+        const items = Array.from({ length: Math.min(limit, totalSessions - start) }, (_, idx) => makeSession(start + idx + 1));
+        const nextAnchor = start + items.length < totalSessions ? items[items.length - 1]!.anchor : undefined;
+        return {
+          requestId: `s-${start}`,
+          servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+          revision: 7,
+          coverage: { 'catalog:sessions': start === 0 ? { 'gw-a': 5 } : { 'gw-b': 3 } },
+          complete: true,
+          missingScopes: [],
+          data: { items, ...(nextAnchor ? { nextAnchor } : {}) },
+        };
+      }
+      return {
+        requestId: 'empty',
+        servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+        revision: 7,
+        coverage: { 'catalog:projects': { 'gw-a': 2 } },
+        complete: true,
+        missingScopes: [],
+        data: { items: [] },
+      };
+    }, status);
+
+    expect(fullSnap.complete).toBe(true);
+    expect(fullSnap.sessions).toHaveLength(650);
+    expect(fullSnap.coverage).toEqual({
+      'catalog:projects': { 'gw-a': 2 },
+      'catalog:sessions': { 'gw-a': 5, 'gw-b': 3 },
+    });
+
+    // 2. Multi-step cursor loop (loop-1 -> loop-2 -> loop-1) must terminate boundedly and mark complete: false
+    let loopCalls = 0;
+    const loopSnap = await fetchSwarmCatalogSnapshot(async (_path, _method, body) => {
+      const reqBody = (body ?? {}) as { collection?: string; afterAnchor?: string };
+      if (reqBody.collection === 'sessions') {
+        loopCalls += 1;
+        const nextAnchor = reqBody.afterAnchor === 'loop-1' ? 'loop-2' : 'loop-1';
+        return {
+          requestId: 'loop',
+          servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+          revision: 8,
+          coverage: {},
+          complete: true,
+          missingScopes: [],
+          data: { items: [makeSession(1)], nextAnchor },
+        };
+      }
+      return {
+        requestId: 'empty',
+        servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+        revision: 8,
+        coverage: {},
+        complete: true,
+        missingScopes: [],
+        data: { items: [] },
+      };
+    }, status);
+    expect(loopCalls).toBeLessThanOrEqual(4);
+    expect(loopSnap.complete).toBe(false);
+    expect(loopSnap.missingScopes.some(s => s.includes('cursor_loop'))).toBe(true);
+
+    // 3. Empty page with non-empty nextAnchor (stalled cursor) -> complete: false
+    let stallCalls = 0;
+    const stallSnap = await fetchSwarmCatalogSnapshot(async (_path, _method, body) => {
+      const reqBody = (body ?? {}) as { collection?: string };
+      if (reqBody.collection === 'sessions') {
+        stallCalls += 1;
+        return {
+          requestId: 'stall',
+          servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+          revision: 9,
+          coverage: {},
+          complete: true,
+          missingScopes: [],
+          data: { items: [], nextAnchor: 'stuck' },
+        };
+      }
+      return {
+        requestId: 'empty',
+        servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+        revision: 9,
+        coverage: {},
+        complete: true,
+        missingScopes: [],
+        data: { items: [] },
+      };
+    }, status);
+    expect(stallCalls).toBe(1);
+    expect(stallSnap.complete).toBe(false);
+
+    // 4. Explicit maxPages limit stopping while nextAnchor remains -> complete: false
+    const truncatedSnap = await fetchSwarmCatalogSnapshot(async (_path, _method, body) => {
+      const reqBody = (body ?? {}) as { collection?: string; afterAnchor?: string };
+      if (reqBody.collection === 'sessions') {
+        const start = reqBody.afterAnchor ? Number(reqBody.afterAnchor.replace('a-', '')) : 0;
+        return {
+          requestId: 'trunc',
+          servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+          revision: 10,
+          coverage: {},
+          complete: true,
+          missingScopes: [],
+          data: { items: [makeSession(start + 1)], nextAnchor: `a-${start + 1}` },
+        };
+      }
+      return {
+        requestId: 'empty',
+        servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+        revision: 10,
+        coverage: {},
+        complete: true,
+        missingScopes: [],
+        data: { items: [] },
+      };
+    }, status, undefined, { maxPages: 2, limit: 1 });
+    expect(truncatedSnap.complete).toBe(false);
+    expect(truncatedSnap.missingScopes.some(s => s.includes('truncated'))).toBe(true);
+
+    // 5. Preserved fallback page from server -> complete: false
+    const preservedSnap = await fetchSwarmCatalogSnapshot(async () => ({
+      requestId: 'pres',
+      servingInstance: { deviceId: 'dev-local', gatewayId: 'gw-local', runtimeId: 'default' },
+      revision: 11,
+      coverage: {},
+      complete: true,
+      missingScopes: [],
+      data: { items: [], preserved: true },
+    }), status);
+    expect(preservedSnap.complete).toBe(false);
+  });
 });

@@ -175,6 +175,7 @@ pub(crate) fn is_swarm_auth_mutation(method: &str, path: &str) -> bool {
                 | "/api/yuri/swarm/account/signIn"
                 | "/api/yuri/swarm/account/redeemLoginTicket"
                 | "/api/yuri/swarm/account/claimDecision"
+                | "/api/yuri/swarm/account/cancelJoin"
                 | "/api/yuri/swarm/account/recover"
                 | "/api/yuri/swarm/account/signOut"
                 | "/api/yuri/swarm/account/revoke"
@@ -374,6 +375,7 @@ mod tests {
             "/api/yuri/swarm/account/signIn",
             "/api/yuri/swarm/account/redeemLoginTicket",
             "/api/yuri/swarm/account/claimDecision",
+            "/api/yuri/swarm/account/cancelJoin",
             "/api/yuri/swarm/account/recover",
             "/api/yuri/swarm/account/signOut",
             "/api/yuri/swarm/account/revoke",

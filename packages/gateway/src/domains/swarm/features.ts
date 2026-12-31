@@ -1,9 +1,10 @@
 import type { Feature, Network } from './contracts.ts';
+import { hasLocalMirror, type WorkspaceFeature } from './workspace.ts';
 import type { openDevicePolicies } from './permissions.ts';
 import { createReplica } from './replica/index.ts';
 import { createUsage, type SwarmUsageFeature } from './usage/index.ts';
 import { readBody } from '../auth/http.ts';
-import { createCatalog, type CatalogOptions } from './catalog/index.ts';
+import { createCatalog, deriveSpaceId, type CatalogOptions } from './catalog/index.ts';
 import { createConfig } from './config/index.ts';
 import { createProvider, type ProviderService } from './provider/index.ts';
 import { createGatewayAutomation, type GatewayAutomationDeps } from './automation/index.ts';
@@ -31,7 +32,7 @@ export interface FeatureBindings {
 }
 
 export async function startFeatures(network: Network, dataDir: string, signal: AbortSignal,
-  policies: Awaited<ReturnType<typeof openDevicePolicies>>, bindings: FeatureBindings = {}): Promise<Feature> {
+  policies: Awaited<ReturnType<typeof openDevicePolicies>>, bindings: FeatureBindings = {}): Promise<WorkspaceFeature> {
   const routes = new Map<string, Feature>();
   const resources: Array<() => void | Promise<void>> = [];
   async function close() {
@@ -44,19 +45,21 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
   }
   try {
     const { accounts } = bindings;
-    const replica = await createReplica({ network, dataDir, paused: !!accounts, authorizePeer: (peer, scope) => {
+    const catalogPrefix = `catalog:${deriveSpaceId(network.self)}:`;
+    const replica = await createReplica({ network, dataDir, paused: !!accounts, discoveryScope: `${catalogPrefix}projects`, authorizePeer: (peer, scope) => {
       if (signal.aborted) return false;
       const allowed = policies.read(peer.deviceId).allowedServices;
       if (!allowed.includes('folio')) return false;
       if (scope === 'usage') return allowed.includes('usage');
-      if (scope.startsWith('catalog:')) return allowed.includes('catalog');
+      if (scope.startsWith(catalogPrefix)) return allowed.includes('catalog');
       if (scope === `config:${network.self.accountId}:${network.self.appId}`) return allowed.includes('config');
       if (scope.startsWith('swarm.knowledge.')) return allowed.includes('knowledge');
       if (scope === `swarm.automation.schedule.${network.self.networkId}`) return allowed.includes('worker');
       return false;
     } });
     resources.push(() => replica.close());
-    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts });
+    const isMirrorReady = () => hasLocalMirror(network, catalog.isMirrorReady());
+    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts, isMirrorReady });
     if (monitor && accounts) {
       resources.push(() => monitor.close());
       const policy = monitor.getPolicy();
@@ -101,6 +104,7 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     }
     const catalog = createCatalog(context, {
       ...bindings.catalog,
+      ...(accounts && { isFirstDevice: () => accounts.getNetwork()?.firstDevice === true }),
       gatewayId: bindings.catalog?.gatewayId ?? network.self.instanceId,
     });
     resources.push(() => catalog.close());
@@ -145,14 +149,14 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     resources.push(() => bindings.setUsage?.(null));
     bindings.setConfig?.(config);
     resources.push(() => bindings.setConfig?.(null));
-    return { close, async handle(request, caller) {
+    return { close, isMirrorReady: () => catalog.isMirrorReady(), async handle(request, caller) {
       const pathname = new URL(request.url).pathname;
       if (pathname === '/api/yuri/swarm/sync/trigger' && request.method === 'POST') {
         const { scope } = await readBody(request);
         if (scope !== undefined && (typeof scope !== 'string' || !scope.trim() || scope.length > 512)) {
           return Response.json({ code: 'invalid_scope' }, { status: 400 });
         }
-        if (monitor?.getPolicy().paused) return Response.json({ state: 'paused' }, { status: 409 });
+        if (monitor?.getPolicy().paused) return Response.json({ state: 'paused', mirrorReady: isMirrorReady() }, { status: 409 });
         const end = monitor?.beginSync(scope);
         try {
           const { peersAttempted, peersSucceeded, peersSkippedUnauthorized, pushedOps, pulledOps, results } = await replica.sync(scope);
@@ -160,8 +164,9 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
           caller.signal.throwIfAborted();
           const hosted = monitor?.getPolicy().hostedEnabled ? await monitor.syncHosted(scope, caller.signal) : undefined;
           const incomplete = peersSucceeded !== peersAttempted || gaps > 0 || hosted?.ok === false;
-          const state = incomplete ? 'partial' : peersAttempted || hosted?.scopes.length ? 'synced' : 'offline';
-          return Response.json({ state, peersAttempted, peersSucceeded, peersSkippedUnauthorized, pushedOps, pulledOps, gaps,
+          const mirrorReady = isMirrorReady();
+          const state = incomplete ? 'partial' : !peersAttempted && !hosted?.scopes.length ? 'offline' : mirrorReady ? 'synced' : 'partial';
+          return Response.json({ state, mirrorReady, peersAttempted, peersSucceeded, peersSkippedUnauthorized, pushedOps, pulledOps, gaps,
             ...(hosted && { hosted: { ok: hosted.ok, code: hosted.code, scopes: hosted.scopes.length } }),
           }, { headers: { 'cache-control': 'private, no-store' } });
         } finally {

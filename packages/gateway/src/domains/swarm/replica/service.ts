@@ -417,6 +417,7 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
 
   const transport = new FolioSyncTransport({
     network,
+    discoveryScope: options.discoveryScope,
     store,
     auth: authController,
     maxBatchOps: options.maxBatchOps ?? DEFAULT_MAX_BATCH_OPS,
