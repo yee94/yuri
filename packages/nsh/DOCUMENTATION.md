@@ -4,6 +4,8 @@
 
 ## Ownership
 
+聊天回复及 BTW 侧聊中的 Markdown 链接经 `attachment-presentation.ts` 的 `nativeMarkdownLink` 仅放行可验证的 `yuri://session/...`（及 receive-only 别名）会话导航，继续拒绝 `connect`、`open-project`、`new-session`、`settings`、`assistant` 等非会话深链与未知协议。桌面端（`desktop-chat.tsx` / `desktop-btw.tsx`）与移动端（`chat-page.tsx`）共用 `deep-links.ts` 的 `resolveChatSessionLink` 与 `createChatSessionLinkOpener`，仅在当前所属 Host（含 `target.remote`）范围内解析已有会话并按 `normalizePath`/`arePathsEquivalent` 校验目录，不跨机器猜测、不自动创建项目或会话；会话不存在、目录不匹配、归属不唯一或连接不可用时保留当前会话并弹出明确错误 Toast，切走会话/窗口或触发更新点击时放弃过期的异步结果。
+
 桌面「用量与套餐」的统计和剩余额度共用窗口底色及 `window.backdrop` 装饰，页面根容器不铺实色背景。
 
 `window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加装饰，拼豆仍由「对话动态背景」控制。只要另一个槽位接管背景，拼豆就让位。Fluid Glow 作为独立插件使用窗口背景槽位，移除该插件后恢复原有槽位和标题栏遮罩。[Fluid Glow 安装与停用](../../examples/fluid-glow/README.md)

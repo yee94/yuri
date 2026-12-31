@@ -57,6 +57,64 @@ it('resolves Markdown links to Host files, source lines, and native image previe
   expect(nativeMarkdownLink('/api/hosts/remote/api/fs/raw?path=%2Fwork%2Freport.eficy', remote, 'host')).toEqual({ kind: 'file', path: '/work/report.eficy' });
   expect(nativeMarkdownLink('/api/hosts/other/api/fs/raw?path=%2Fwork%2Freport.eficy', remote, 'host')).toBeNull();
 });
+it('classifies yuri://session Markdown links while rejecting other deep links and unknown schemes', () => {
+  const resolve = (href: string, target = session as typeof session | typeof remote) =>
+    nativeMarkdownLink(href, target, 'host', 'https://host.example');
+
+  expect(resolve('yuri://session/ses_123')).toEqual({ kind: 'session', sessionId: 'ses_123' });
+  expect(resolve('yuri://session/ses_123?directory=%2Fwork%2Fmy%20app')).toEqual({
+    kind: 'session',
+    sessionId: 'ses_123',
+    directory: '/work/my app',
+  });
+  expect(resolve('yuri://session/ses_cn?dir=%2FUsers%2F%E9%A1%B9%E7%9B%AE%20A')).toEqual({
+    kind: 'session',
+    sessionId: 'ses_cn',
+    directory: '/Users/项目 A',
+  });
+  expect(resolve('yuri://session/ses_win?path=C%3A%5CUsers%5Cfoo%20bar')).toEqual({
+    kind: 'session',
+    sessionId: 'ses_win',
+    directory: 'C:\\Users\\foo bar',
+  });
+  expect(resolve('yuri://session?id=ses_query&directory=/work/sub%20dir')).toEqual({
+    kind: 'session',
+    sessionId: 'ses_query',
+    directory: '/work/sub dir',
+  });
+  expect(resolve('yuri:/session/ses_authorityless?directory=/other')).toEqual({
+    kind: 'session',
+    sessionId: 'ses_authorityless',
+    directory: '/other',
+  });
+  expect(resolve('yuri://session/ses_remote?directory=%2Fsrv%2F%E8%BF%9C%E7%A8%8B%20repo', remote)).toEqual({
+    kind: 'session',
+    sessionId: 'ses_remote',
+    directory: '/srv/远程 repo',
+  });
+
+  for (const blocked of [
+    'yuri://connect?v=2&p=abc',
+    'yuri://open-project?directory=/work',
+    'yuri://project/%2Fwork',
+    'yuri://new-session?directory=/work&prompt=hi',
+    'yuri://new?path=/work',
+    'yuri://settings/providers',
+    'yuri://assistant/asst_1',
+    'yuri://sessions?filter=attention',
+    'yuri://status',
+    'yuri://changes/src/app.ts',
+    'yuri://view/instances',
+    'yuri://session',
+    'yuri://session/',
+    'yuri://session/%20',
+    'yuri-nsh://session/ses_123',
+    'custom://session/ses_123',
+  ]) {
+    expect(resolve(blocked), blocked).toBeNull();
+    expect(resolve(blocked, remote), `${blocked} (remote)`).toBeNull();
+  }
+});
 it('resolves remote image paths against the session and preserves the target for previews', () => {
   for (const url of ['file:///work/photo.png', '/work/photo.png', 'photo.png', '/api/fs/serve/work/photo.png',
     'https://host.example/api/fs/serve/work/photo.png', '/api/hosts/remote/api/fs/raw?path=%2Fwork%2Fphoto.png']) {

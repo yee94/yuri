@@ -21,6 +21,7 @@ import { AssistantAvatar } from './assistants-avatar-live';
 import { assistantNativeBackTopInset, AssistantConversationHeader, AssistantProcessing, AssistantTranscriptRow, AssistantWallpaper } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
 import { nativeAttachmentAudio, nativeAttachmentImage, nativeAttachmentSource, nativeAttachmentVideo, nativeMarkdownLink } from './attachment-presentation';
+import { createChatSessionLinkOpener } from './deep-links';
 import { resourceWebPreviewIntent } from './resource-web-preview';
 import { attachmentFrom } from './attachments';
 import { BlockingRequests } from './blocking';
@@ -347,15 +348,31 @@ export function Chat(props: ChatPageProps) {
     showEditor();
     requestAnimationFrame(() => { if (pageUi.openingEditor() && canEditDraft() && !selection.selectionBar()) { if (caret !== undefined) dispatch.referenceKeyboard.restoreSelection(caret, true); else editor?.focus(); } });
   }
+  const openBtwSessionLink = createChatSessionLinkOpener({
+    currentTarget: () => props.target,
+    pageCurrent: () => overlays.btwOnTop() && lifecycle() === 'active',
+    lane: () => overlays.btwOperations?.operation(),
+    sessions: () => untracked(app.sessions),
+    openSession: target => openChat(target),
+    notifyError: (key, params) => {
+      if (btwSideBySide()) showChatError(key, params);
+      else report(new Error(t(key, params)));
+    },
+  });
   function openBtwMarkdownLink(href: string) {
+    if (!overlays.btwOnTop() || lifecycle() !== 'active') return;
     const lane = overlays.btwOperations?.operation();
+    const link = nativeMarkdownLink(href, props.target, lane?.scope?.hostID ?? '', app.connection()?.url);
+    if (link?.kind === 'session') {
+      void openBtwSessionLink(link);
+      return;
+    }
     const linkCurrent = () => lane === overlays.btwOperations?.operation() && !!lane?.current() && overlays.btwOnTop() && lifecycle() === 'active';
     if (!lane?.scope || !linkCurrent()) return;
     if (resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
       loopbackPreview.set({ url: href, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
       return;
     }
-    const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
     else if (link?.kind === 'remoteMedia') void run(async () => openAppResourceFile(link.path, link.directory, undefined, link.target), { current: linkCurrent });
     else if (link?.kind === 'file') void run(async () => openAppResourceFile(link.path, props.target.directory, link.line, props.target.remote), { current: linkCurrent });
@@ -577,15 +594,28 @@ export function Chat(props: ChatPageProps) {
       }
     }
   }
+  const openChatSessionLink = createChatSessionLinkOpener({
+    currentTarget: () => props.target,
+    pageCurrent: () => statusCurrent() && isRouteOnTop(),
+    lane: operations.operation,
+    sessions: () => untracked(app.sessions),
+    openSession: target => openChat(target),
+    notifyError: (key, params) => showChatError(key, params),
+  });
   function openChatMarkdownLink(href: string) {
+    if (!statusCurrent() || !isRouteOnTop()) return;
     const lane = operations.operation();
+    const link = nativeMarkdownLink(href, props.target, lane?.scope?.hostID ?? '', app.connection()?.url);
+    if (link?.kind === 'session') {
+      void openChatSessionLink(link);
+      return;
+    }
     const linkCurrent = () => lane === operations.operation() && !!lane?.current() && statusCurrent() && isRouteOnTop();
     if (!lane?.scope || !linkCurrent()) return;
     if (resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
       loopbackPreview.set({ url: href, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
       return;
     }
-    const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'file') {
       const kind = resourceKind(link.path);
       if ((kind === 'image' || kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind, link.path)) return;

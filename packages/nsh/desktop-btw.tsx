@@ -21,6 +21,7 @@ import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurati
 import { nativeChatTextStyle } from './appearance';
 import { nativeSessionUserBubbleStyle } from './assistants-send-flight';
 import { nativeMarkdownLink } from './attachment-presentation';
+import { createChatSessionLinkOpener } from './deep-links';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { nativeBtwQuestion, type BtwState, type BtwTurn } from './chat-btw-model';
 import { NativeModelLogo } from './chat-identity';
@@ -214,7 +215,7 @@ export function DesktopBtwTabContent(props: {
   tab: Extract<DesktopContextTab, { kind: 'btw' }>;
   active: () => boolean;
 }) {
-  const { desktopOpenBrowserTab, desktopOpenFileAtLocation } = useDesktopWindowActions();
+  const { desktopOpenBrowserTab, desktopOpenFileAtLocation, desktopOpenSession, desktopShowToast } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const win = useDesktopWindowState();
   let scrollRef: ScrollRef | undefined;
@@ -304,10 +305,45 @@ export function DesktopBtwTabContent(props: {
     current.owner.retry(current.owner.capture());
   };
 
+  const openBtwSessionLink = createChatSessionLinkOpener({
+    currentTarget: () => ({
+      kind: 'session',
+      id: props.tab.sessionId,
+      title: props.tab.title,
+      directory: props.tab.directory,
+      remote: props.tab.remote,
+    }),
+    pageCurrent: () => props.active(),
+    lane: () => {
+      const currentEntry = untracked(entry);
+      if (!currentEntry || !currentEntry.alive || !currentEntry.owner.isCurrent()) return null;
+      return {
+        current: () => currentEntry.alive && currentEntry.owner.isCurrent(),
+        request: path => currentEntry.request(path),
+      };
+    },
+    sessions: () => untracked(app.sessions),
+    openSession: target => desktopOpenSession(target),
+    notifyError: (key, params) => desktopShowToast(t(key, params), 'error'),
+  });
+
   const handleOpenLink = (href: string) => {
+    if (!props.active()) return;
     const scope = untracked(app.runtimeScope);
-    if (!scope || !props.active() || !untracked(entry)?.owner.isCurrent()) return;
     const { remote } = props.tab;
+    const target: ChatTarget = {
+      kind: 'session',
+      id: props.tab.sessionId,
+      title: props.tab.title,
+      directory: props.tab.directory,
+      remote,
+    };
+    const link = nativeMarkdownLink(href, target, scope?.hostID ?? '', app.connection()?.url);
+    if (link?.kind === 'session') {
+      void openBtwSessionLink(link);
+      return;
+    }
+    if (!scope || !untracked(entry)?.owner.isCurrent()) return;
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
       desktopOpenBrowserTab(
@@ -318,14 +354,6 @@ export function DesktopBtwTabContent(props: {
       );
       return;
     }
-    const target: ChatTarget = {
-      kind: 'session',
-      id: props.tab.sessionId,
-      title: props.tab.title,
-      directory: props.tab.directory,
-      remote,
-    };
-    const link = nativeMarkdownLink(href, target, scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
     else if (link?.kind === 'remoteMedia') desktopOpenFileAtLocation({ path: link.path, directory: link.directory, remote: link.target });
     else if (link?.kind === 'file') desktopOpenFileAtLocation({
