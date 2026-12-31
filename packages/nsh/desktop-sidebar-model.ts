@@ -10,6 +10,13 @@ import {
   type SessionOrderSnapshot,
 } from './session-order';
 import type { RemoteHostStatusDisplay, RemoteSidebarSessionRow } from './desktop-sidebar-remote';
+import {
+  hasMultipleSourceDevices,
+  readSessionSourceDeviceFields,
+  resolveSessionListSourceDeviceLabel,
+  resolveVerifiedSourceDeviceName,
+  type SessionSourceDisplayContext,
+} from './session-source-device';
 
 /**
  * Matches Electron `compactHostName` (`RemoteHostIndicator.tsx`):
@@ -152,6 +159,8 @@ export type UnifiedSessionRecord = Readonly<{
   /** Directory label when a remote session lives in a branchless linked worktree (Detached HEAD). */
   worktreeLabel?: string;
   projectLabel?: string;
+  /** Verified compact source computer name shown on session list rows when multi-device disambiguation is useful. */
+  sourceDeviceName?: string;
   origin: UnifiedSessionOrigin;
 }>;
 
@@ -199,6 +208,7 @@ export type RemoteTaskSourceInput = Readonly<{
   pinned: boolean;
   branch?: string;
   worktreeLabel?: string;
+  sourceDeviceName?: string;
 }>;
 
 export type LocalProjectSourceInput = Readonly<{
@@ -207,7 +217,24 @@ export type LocalProjectSourceInput = Readonly<{
   allSessions: readonly Session[];
 }>;
 
-export function toLocalSessionRecord(session: Session): UnifiedSessionRecord {
+export type LocalSessionSourceOptions = Readonly<{
+  sourceDeviceName?: string | null;
+  verifiedDeviceNames?: ReadonlyMap<string, string> | null;
+  sourceDisplayContext?: SessionSourceDisplayContext;
+}>;
+
+export function toLocalSessionRecord(
+  session: Session,
+  options?: LocalSessionSourceOptions,
+): UnifiedSessionRecord {
+  const fields = readSessionSourceDeviceFields(session);
+  const sourceDeviceName = resolveSessionListSourceDeviceLabel({
+    sourceDeviceName: options?.sourceDeviceName ?? fields.sourceDeviceName,
+    sourceDeviceId: fields.sourceDeviceId,
+    isRemote: false,
+    verifiedDeviceNames: options?.verifiedDeviceNames,
+    context: options?.sourceDisplayContext,
+  });
   return {
     entityKey: localSessionEntityKey(session.id),
     orderId: session.id,
@@ -217,6 +244,7 @@ export function toLocalSessionRecord(session: Session): UnifiedSessionRecord {
     activityAt: sessionActivityAt(session),
     createdAt: session.created ?? 0,
     metadata: session.metadata,
+    ...(sourceDeviceName ? { sourceDeviceName } : {}),
     origin: { kind: 'local', session },
   };
 }
@@ -231,8 +259,22 @@ export function toRemoteSessionRecord(input: {
   worktreeLabel?: string;
   identity?: string;
   orderedRows?: readonly RemoteSidebarSessionRow[];
+  sourceDeviceName?: string | null;
+  verifiedDeviceNames?: ReadonlyMap<string, string> | null;
+  sourceDisplayContext?: SessionSourceDisplayContext;
 }): UnifiedSessionRecord {
   const identity = input.identity ?? remoteSessionLocationIdentity(input.entry, input.row.directory, input.row.id);
+  const fields = readSessionSourceDeviceFields(input.row);
+  const isSshHost = input.entry.host?.source === 'ssh';
+  const sourceDeviceName = resolveSessionListSourceDeviceLabel({
+    sourceDeviceName: input.sourceDeviceName ?? fields.sourceDeviceName,
+    sourceDeviceId: fields.sourceDeviceId,
+    remoteHostName: input.hostName,
+    isRemote: true,
+    isSshHost,
+    verifiedDeviceNames: input.verifiedDeviceNames,
+    context: input.sourceDisplayContext,
+  });
   return {
     entityKey: remoteSessionEntityKey(identity),
     orderId: identity,
@@ -245,6 +287,7 @@ export function toRemoteSessionRecord(input: {
     ...(input.branch ? { branch: input.branch } : {}),
     ...(!input.branch && input.worktreeLabel ? { worktreeLabel: input.worktreeLabel } : {}),
     projectLabel: input.projectLabel,
+    ...(sourceDeviceName ? { sourceDeviceName } : {}),
     origin: {
       kind: 'remote',
       entry: input.entry,
@@ -315,6 +358,9 @@ export function projectUnifiedPinned(input: {
   localPinned: readonly Session[];
   remoteTasks: readonly RemoteTaskSourceInput[];
   sessionOrder: SessionOrderSnapshot | null | undefined;
+  verifiedDeviceNames?: ReadonlyMap<string, string> | null;
+  sourceDisplayContext?: SessionSourceDisplayContext;
+  resolveLocalSourceDeviceName?: (session: Session) => string | undefined;
 }): UnifiedSessionRecord[] {
   type Orderable = {
     id: string;
@@ -326,9 +372,46 @@ export function projectUnifiedPinned(input: {
 
   const items: Orderable[] = [];
   const seenRemote = new Set<string>();
+  const pinnedRemotes = input.remoteTasks.filter(task => task.pinned && !task.session.archived);
+  const localRawNames = input.localPinned.map(session => {
+    const fields = readSessionSourceDeviceFields(session);
+    return resolveVerifiedSourceDeviceName({
+      sourceDeviceName: input.resolveLocalSourceDeviceName?.(session) ?? fields.sourceDeviceName,
+      sourceDeviceId: fields.sourceDeviceId,
+      verifiedDeviceNames: input.verifiedDeviceNames,
+    });
+  });
+  const effectiveContext: SessionSourceDisplayContext | undefined =
+    input.sourceDisplayContext === undefined
+      ? undefined
+      : {
+          ...input.sourceDisplayContext,
+          hasMultipleDevices:
+            input.sourceDisplayContext.hasMultipleDevices ??
+            hasMultipleSourceDevices(
+              [
+                ...localRawNames.map(sourceDeviceName => ({ sourceDeviceName, isRemote: false })),
+                ...pinnedRemotes.map(task => ({
+                  sourceDeviceName: resolveVerifiedSourceDeviceName({
+                    sourceDeviceName: task.sourceDeviceName ?? task.session.sourceDeviceName,
+                    remoteHostName: task.hostName,
+                    isSshHost: task.entry.host?.source === 'ssh',
+                    verifiedDeviceNames: input.verifiedDeviceNames,
+                  }),
+                  isRemote: true,
+                })),
+              ],
+              input.sourceDisplayContext.localDeviceName,
+            ),
+        };
 
-  for (const session of input.localPinned) {
-    const rec = toLocalSessionRecord(session);
+  for (let i = 0; i < input.localPinned.length; i += 1) {
+    const session = input.localPinned[i]!;
+    const rec = toLocalSessionRecord(session, {
+      sourceDeviceName: localRawNames[i],
+      verifiedDeviceNames: input.verifiedDeviceNames,
+      sourceDisplayContext: effectiveContext,
+    });
     items.push({
       id: rec.orderId,
       updated: rec.activityAt,
@@ -338,8 +421,7 @@ export function projectUnifiedPinned(input: {
     });
   }
 
-  for (const task of input.remoteTasks) {
-    if (!task.pinned || task.session.archived) continue;
+  for (const task of pinnedRemotes) {
     if (seenRemote.has(task.identity)) continue;
     seenRemote.add(task.identity);
     const rec = toRemoteSessionRecord({
@@ -351,6 +433,9 @@ export function projectUnifiedPinned(input: {
       branch: task.branch,
       worktreeLabel: task.worktreeLabel,
       identity: task.identity,
+      sourceDeviceName: task.sourceDeviceName,
+      verifiedDeviceNames: input.verifiedDeviceNames,
+      sourceDisplayContext: effectiveContext,
     });
     items.push({
       id: rec.orderId,
@@ -376,6 +461,9 @@ export function projectUnifiedActiveTasks(input: {
   remoteTasks: readonly RemoteTaskSourceInput[];
   pendingRequestSessionIds: ReadonlySet<string>;
   sessionOrder: SessionOrderSnapshot | null | undefined;
+  verifiedDeviceNames?: ReadonlyMap<string, string> | null;
+  sourceDisplayContext?: SessionSourceDisplayContext;
+  resolveLocalSourceDeviceName?: (session: Session) => string | undefined;
 }): UnifiedSessionRecord[] {
   type Orderable = {
     id: string;
@@ -388,9 +476,46 @@ export function projectUnifiedActiveTasks(input: {
 
   const combined: Orderable[] = [];
   const seenRemote = new Set<string>();
+  const activeRemotes = input.remoteTasks.filter(task => !task.pinned && !task.session.archived);
+  const localRawNames = input.localActive.map(session => {
+    const fields = readSessionSourceDeviceFields(session);
+    return resolveVerifiedSourceDeviceName({
+      sourceDeviceName: input.resolveLocalSourceDeviceName?.(session) ?? fields.sourceDeviceName,
+      sourceDeviceId: fields.sourceDeviceId,
+      verifiedDeviceNames: input.verifiedDeviceNames,
+    });
+  });
+  const effectiveContext: SessionSourceDisplayContext | undefined =
+    input.sourceDisplayContext === undefined
+      ? undefined
+      : {
+          ...input.sourceDisplayContext,
+          hasMultipleDevices:
+            input.sourceDisplayContext.hasMultipleDevices ??
+            hasMultipleSourceDevices(
+              [
+                ...localRawNames.map(sourceDeviceName => ({ sourceDeviceName, isRemote: false })),
+                ...activeRemotes.map(task => ({
+                  sourceDeviceName: resolveVerifiedSourceDeviceName({
+                    sourceDeviceName: task.sourceDeviceName ?? task.session.sourceDeviceName,
+                    remoteHostName: task.hostName,
+                    isSshHost: task.entry.host?.source === 'ssh',
+                    verifiedDeviceNames: input.verifiedDeviceNames,
+                  }),
+                  isRemote: true,
+                })),
+              ],
+              input.sourceDisplayContext.localDeviceName,
+            ),
+        };
 
-  for (const session of input.localActive) {
-    const rec = toLocalSessionRecord(session);
+  for (let i = 0; i < input.localActive.length; i += 1) {
+    const session = input.localActive[i]!;
+    const rec = toLocalSessionRecord(session, {
+      sourceDeviceName: localRawNames[i],
+      verifiedDeviceNames: input.verifiedDeviceNames,
+      sourceDisplayContext: effectiveContext,
+    });
     combined.push({
       id: rec.orderId,
       updated: rec.activityAt,
@@ -401,8 +526,7 @@ export function projectUnifiedActiveTasks(input: {
     });
   }
 
-  for (const task of input.remoteTasks) {
-    if (task.pinned || task.session.archived) continue;
+  for (const task of activeRemotes) {
     if (seenRemote.has(task.identity)) continue;
     seenRemote.add(task.identity);
     const rec = toRemoteSessionRecord({
@@ -414,6 +538,9 @@ export function projectUnifiedActiveTasks(input: {
       branch: task.branch,
       worktreeLabel: task.worktreeLabel,
       identity: task.identity,
+      sourceDeviceName: task.sourceDeviceName,
+      verifiedDeviceNames: input.verifiedDeviceNames,
+      sourceDisplayContext: effectiveContext,
     });
     combined.push({
       id: rec.orderId,
@@ -506,6 +633,9 @@ export function buildUnifiedSidebarRows(input: {
   worktreeBranchForRemote: (entryKey: string, directory: string) => string;
   worktreeLabelForRemote?: (entryKey: string, directory: string) => string;
   defaultVisibleLimit?: number;
+  verifiedDeviceNames?: ReadonlyMap<string, string> | null;
+  sourceDisplayContext?: SessionSourceDisplayContext;
+  resolveLocalSourceDeviceName?: (session: Session) => string | undefined;
 }): UnifiedSidebarRow[] {
   const defaultLimit = input.defaultVisibleLimit ?? 5;
   const rows: UnifiedSidebarRow[] = [];
@@ -568,11 +698,45 @@ export function buildUnifiedSidebarRows(input: {
             s => Boolean(input.alwaysVisibleLocalIds?.has(s.id)),
           );
       const scopeId = `project:${project.id}`;
+      const localContext: SessionSourceDisplayContext | undefined =
+        input.sourceDisplayContext === undefined
+          ? undefined
+          : {
+              ...input.sourceDisplayContext,
+              hasMultipleDevices:
+                input.sourceDisplayContext.hasMultipleDevices ??
+                hasMultipleSourceDevices(
+                  [
+                    ...visible.map(s => {
+                      const fields = readSessionSourceDeviceFields(s);
+                      return {
+                        sourceDeviceName: resolveVerifiedSourceDeviceName({
+                          sourceDeviceName: input.resolveLocalSourceDeviceName?.(s) ?? fields.sourceDeviceName,
+                          sourceDeviceId: fields.sourceDeviceId,
+                          verifiedDeviceNames: input.verifiedDeviceNames,
+                        }),
+                        isRemote: false,
+                      };
+                    }),
+                    ...input.projects
+                      .filter(p => p.origin.kind === 'remote')
+                      .map(p => ({
+                        sourceDeviceName: p.origin.kind === 'remote' ? p.origin.hostName : undefined,
+                        isRemote: true,
+                      })),
+                  ],
+                  input.sourceDisplayContext.localDeviceName,
+                ),
+            };
       for (const s of visible) {
         rows.push({
           kind: 'session-row',
           key: `ses:${s.id}`,
-          item: toLocalSessionRecord(s),
+          item: toLocalSessionRecord(s, {
+            sourceDeviceName: input.resolveLocalSourceDeviceName?.(s),
+            verifiedDeviceNames: input.verifiedDeviceNames,
+            sourceDisplayContext: localContext,
+          }),
           depth: 1,
           dragScope: scopeId,
         });
@@ -619,6 +783,11 @@ export function buildUnifiedSidebarRows(input: {
                 remoteSessionMatchKey(target, row.directory, row.id) === input.activeRemoteSessionMatchKey),
           );
       const scopeId = `remote-project:${project.id}`;
+      const containerHostName = compactRemoteHostName(remoteSource.hostName, remoteSource.isSshHost);
+      const remoteTreeContext: SessionSourceDisplayContext = {
+        ...input.sourceDisplayContext,
+        containerHostName,
+      };
       for (const row of visible) {
         const branch = input.worktreeBranchForRemote(remoteSource.entry.key, row.directory);
         const worktreeLabel = branch ? '' : (input.worktreeLabelForRemote?.(remoteSource.entry.key, row.directory) ?? '');
@@ -634,6 +803,8 @@ export function buildUnifiedSidebarRows(input: {
             branch,
             worktreeLabel,
             orderedRows,
+            verifiedDeviceNames: input.verifiedDeviceNames,
+            sourceDisplayContext: remoteTreeContext,
           }),
           depth: 1,
           dragScope: scopeId,
@@ -729,6 +900,7 @@ function sameUnifiedSessionRecord(a: UnifiedSessionRecord, b: UnifiedSessionReco
     a.branch !== b.branch ||
     a.worktreeLabel !== b.worktreeLabel ||
     a.projectLabel !== b.projectLabel ||
+    a.sourceDeviceName !== b.sourceDeviceName ||
     a.origin.kind !== b.origin.kind
   ) {
     return false;

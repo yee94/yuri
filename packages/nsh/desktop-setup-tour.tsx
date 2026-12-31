@@ -1,4 +1,3 @@
-import { shake } from 'radashi';
 import {
   Canvas,
   cleanup,
@@ -19,12 +18,7 @@ import {
   View,
 } from 'nsh';
 import { hasMacGlass } from './glass-surface';
-import { Button, Switch, Tab, Tabs } from 'nsh/base';
-import {
-  buildPairingConnectionPayload,
-  encodePairingConnectionPayload,
-  type PairingEndpointCandidate,
-} from '../ui/src/lib/connectionPayload';
+import { Button, Tab, Tabs } from 'nsh/base';
 import { parseSpeechSettings, type SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import { VOLCENGINE_TTS_RESOURCES, VOLCENGINE_TTS_VOICES } from '../ui/src/lib/voice/volcengine-catalog';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -34,7 +28,7 @@ import { assistantQRMatrix } from './assistants-qr';
 import { YuriWordmark } from './branding';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createScopeLane, createStore } from './kit';
+import { createInterval, createScopeLane, createStore } from './kit';
 import { record, text, type Row } from './model';
 import { DesktopNavPageProvider } from './navigation-page';
 import { NativeProviderLogo } from './provider-logo';
@@ -49,6 +43,15 @@ import {
 import { SettingsIntegration } from './settings-integration';
 import { SettingsProviders } from './settings-providers';
 import { scopedSettingsPath, settingsMutation, settingsObject, settingsRows } from './settings-protocol';
+import {
+  classifySwarmLoginError,
+  createSwarmSettingsController,
+  formatSwarmLoginLink,
+  formatSwarmLoginRemaining,
+  isSwarmLoginTicketExpired,
+  sanitizeSwarmLoginErrorMessage,
+  type SwarmSettingsState,
+} from './settings-swarm-core';
 import { setupTourASRResources, createSetupTourDoubao } from './setup-tour-voice';
 import { app } from './state';
 import {
@@ -455,7 +458,7 @@ function DesktopTourQrCanvas(props: { value: string; size?: number }) {
     <Canvas
       testID="desktop-tour-qr-canvas"
       accessible
-      accessibilityLabel={t('settings.remoteInstances.clientAuth.qrAlt')}
+      accessibilityLabel={t('settings.swarm.login.scan')}
       style={{ width: size, height: size, borderRadius: 12 }}
       draw={(cx, { width: w, height: h }) => {
         const grid = matrix();
@@ -485,140 +488,112 @@ function DesktopTourQrCanvas(props: { value: string; size?: number }) {
   );
 }
 
-function DesktopTourPairingPanel(props: {
+function DesktopTourLoginInvitePanel(props: {
   active: () => boolean;
   pairedDevice: () => string | null;
   onPaired: (deviceName: string) => void;
 }) {
+  const { desktopOpenSettings } = useDesktopWindowActions();
   const tp = () => desktopTourPalette();
   const scopeLane = createScopeLane({ active: props.active });
   const [st, setSt] = createStore({
-    loading: true,
-    error: '',
-    includeRelay: true,
-    relayAvailable: false,
-    pairingCode: '',
-    pairingId: '',
-    fingerprint: '',
+    swarm: null as SwarmSettingsState | null,
+    now: Date.now(),
     copied: false,
-    refreshNonce: 0,
+    error: '',
   });
 
-  let flightId = 0;
-  let pollTimer: ReturnType<typeof setInterval> | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let autoIssued = false;
 
-  const stopPolling = () => {
-    if (pollTimer !== undefined) {
-      clearInterval(pollTimer);
-      pollTimer = undefined;
-    }
-  };
+  const controller = createSwarmSettingsController({
+    request: async () => { throw new Error('settings_operation_stale'); },
+    current: () => false,
+    changed: next => setSt('swarm', next),
+  });
+
   cleanup(() => {
-    stopPolling();
     if (copyTimer !== undefined) clearTimeout(copyTimer);
+    controller.dispose();
   });
 
   effect(() => {
     const isActive = props.active();
     const lane = scopeLane.lane();
-    const wantRelay = st.includeRelay();
-    const _nonce = st.refreshNonce();
-    stopPolling();
-    if (!isActive || !lane) return;
-
-    const myFlight = ++flightId;
-    setSt({ loading: true, error: '', pairingCode: '', pairingId: '', fingerprint: '' });
-
-    void (async () => {
-      try {
-        const transports = settingsObject(await lane.request('/api/client-auth/pairing/transports'));
-        if (flightId !== myFlight || !lane.current()) return;
-
-        const relayAvail = transports.relayAvailable === true;
-        const effectiveRelay = wantRelay && relayAvail;
-        const lan = text(transports.lan).trim() || undefined;
-        const local = text(transports.local).trim() || undefined;
-        const relayUrl = text(transports.relayUrl).trim() || undefined;
-        const label = text(transports.serverName).trim() || undefined;
-
-        const serverUrl = effectiveRelay ? lan : (lan ?? local);
-        const includeDirect = effectiveRelay ? Boolean(lan) : true;
-
-        const created = settingsObject(
-          await lane.request('/api/client-auth/pairing/sessions', 'POST', shake({
-            label,
-            allowedClientKinds: ['mobile', 'desktop'],
-            serverUrl: serverUrl || undefined,
-            includeRelay: effectiveRelay,
-            includeDirect,
-            ...(effectiveRelay && relayUrl ? { relayUrl } : {}),
-          })),
-        );
-        if (flightId !== myFlight || !lane.current()) return;
-
-        const pairing = record(created.pairing);
-        const server = record(created.server);
-        const pairingId = text(pairing.id);
-        const secret = text(pairing.secret);
-        if (!pairingId || !secret) throw new Error(t('tour.pairUnavailable'));
-
-        const candidates = Array.isArray(server.candidates)
-          ? (server.candidates as PairingEndpointCandidate[])
-          : [];
-        const payload = buildPairingConnectionPayload({
-          pairingId,
-          secret,
-          label: label || text(server.label) || undefined,
-          fingerprint: text(pairing.fingerprint) || undefined,
-          expiresAt: text(pairing.expiresAt) || undefined,
-          candidates,
-        });
-        const encoded = encodePairingConnectionPayload(payload);
-
-        setSt({
-          loading: false,
-          relayAvailable: relayAvail,
-          pairingId,
-          pairingCode: encoded,
-          fingerprint: text(pairing.fingerprint).trim(),
-        });
-
-        // Poll connected clients every 2.5s for redemption confirmation
-        pollTimer = setInterval(() => {
-          if (flightId !== myFlight || !lane.current() || lifecycle() !== 'active') return;
-          void lane
-            .request('/api/client-auth/clients')
-            .then(raw => {
-              if (flightId !== myFlight || !lane.current()) return;
-              const obj = settingsObject(raw);
-              const clients = settingsRows(obj.clients ?? raw);
-              const matched = clients.find(c => text(c.pairingId) === pairingId && !c.revokedAt);
-              if (matched) {
-                stopPolling();
-                const name =
-                  text(matched.deviceName).trim() ||
-                  text(matched.label).trim() ||
-                  text(matched.devicePlatform).trim() ||
-                  text(matched.id) ||
-                  'Mobile';
-                props.onPaired(name);
-              }
-            })
-            .catch(() => {});
-        }, 2500);
-      } catch (err) {
-        if (flightId !== myFlight || !lane.current()) return;
-        setSt({
-          loading: false,
-          error: err instanceof Error ? err.message : t('tour.pairUnavailable'),
-        });
-      }
-    })();
+    if (!isActive || !lane) {
+      autoIssued = false;
+      untracked(() => {
+        controller.clearLoginTicket();
+        setSt({ copied: false, error: '' });
+      });
+      return;
+    }
+    untracked(() => {
+      setSt({ copied: false, error: '', now: Date.now() });
+      controller.replaceLane({
+        request: lane.request,
+        current: lane.current,
+        changed: next => setSt('swarm', next),
+      });
+      void controller.refreshStatus().then(() => {
+        if (!lane.current() || !untracked(props.active)) return;
+        if (controller.state().status?.connected && !autoIssued) {
+          autoIssued = true;
+          void issueTicket();
+        }
+      });
+    });
   });
 
+  const swarm = () => st.swarm();
+  const ticket = () => swarm()?.loginTicket ?? null;
+  const expired = () => isSwarmLoginTicketExpired(ticket(), st.now());
+  const signedIn = () => Boolean(swarm()?.status?.connected || swarm()?.status?.self);
+  const busy = () => swarm()?.busyAction !== null && swarm()?.busyAction !== undefined;
+  const pendingRequests = () => swarm()?.pendingRequests ?? [];
+  const inviteUrl = computed(() => {
+    const cur = ticket();
+    if (!cur) return '';
+    try {
+      return formatSwarmLoginLink(cur);
+    } catch {
+      return '';
+    }
+  });
+
+  createInterval(
+    () => setSt('now', Date.now()),
+    () => (props.active() && ticket() !== null && !expired() ? 1000 : false),
+  );
+
+  createInterval(
+    () => {
+      if (props.active() && lifecycle() === 'active' && signedIn() && !busy()) {
+        void controller.refreshStatus();
+      }
+    },
+    () => (props.active() && signedIn() ? 2500 : false),
+  );
+
+  async function issueTicket() {
+    setSt('error', '');
+    try {
+      await controller.createLoginTicket();
+      setSt({ now: Date.now(), copied: false, error: '' });
+    } catch (error) {
+      const kind = classifySwarmLoginError(error);
+      setSt(
+        'error',
+        kind === 'unavailable'
+          ? t('settings.swarm.status.unavailable')
+          : sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'),
+      );
+    }
+  }
+
   async function handleCopyCode() {
-    const code = st.pairingCode();
+    if (expired()) return;
+    const code = inviteUrl();
     if (!code) return;
     await Clipboard.writeText(code).catch(() => {});
     setSt('copied', true);
@@ -626,9 +601,28 @@ function DesktopTourPairingPanel(props: {
     copyTimer = setTimeout(() => setSt('copied', false), 2000);
   }
 
+  async function handleApprove(requestId: string, label: string) {
+    setSt('error', '');
+    try {
+      await controller.approveJoinRequest(requestId);
+      props.onPaired(label);
+    } catch (error) {
+      setSt('error', sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+    }
+  }
+
+  async function handleReject(requestId: string) {
+    setSt('error', '');
+    try {
+      await controller.rejectJoinRequest(requestId);
+    } catch (error) {
+      setSt('error', sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+    }
+  }
+
   return (
     <View
-      testID="desktop-tour-pairing-panel"
+      testID="desktop-tour-login-invite-panel"
       style={{
         ...desktopTourGlassCardStyle({ radius: 20, accent: props.pairedDevice() ? 'emerald' : 'cyan' }),
         padding: 18,
@@ -638,10 +632,10 @@ function DesktopTourPairingPanel(props: {
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
           <Text style={{ fontSize: 15, fontWeight: '600', color: tp().fg }}>
-            {t('tour.pairDialogTitle')}
+            {t('settings.swarm.login.invite')}
           </Text>
           <Text style={{ fontSize: 12, color: tp().fgMuted }}>
-            {t('tour.pairDialogSubtitle')}
+            {t('settings.swarm.login.inviteHint')}
           </Text>
         </View>
         <If when={Boolean(props.pairedDevice())}>
@@ -666,85 +660,103 @@ function DesktopTourPairingPanel(props: {
         </If>
       </View>
 
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
-        {/* QR Code Glass Frame */}
-        <View
-          style={{
-            ...desktopTourGlassCardStyle({ variant: 'clear', radius: 16 }),
-            width: 174,
-            height: 174,
-            padding: 6,
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <If when={st.loading()}>
-            <DesktopSpinner size={24} color={tp().cyan} />
-          </If>
-          <If when={!st.loading() && Boolean(st.error())}>
-            <View style={{ alignItems: 'center', gap: 8, padding: 10 }}>
-              <Icon name="scan-2" size={20} color={tp().fgMuted} />
-              <Text style={{ fontSize: 11, color: tp().fgMuted, textAlign: 'center' }}>
-                {st.error()}
-              </Text>
-              <DesktopTourGhostCta
-                label={t('chat.questionDelegate.retry')}
-                icon="refresh"
-                bordered
-                onPress={() => setSt('refreshNonce', st.refreshNonce() + 1)}
-              />
-            </View>
-          </If>
-          <If when={!st.loading() && !st.error() && Boolean(st.pairingCode())}>
-            <DesktopTourQrCanvas value={st.pairingCode()} size={162} />
-          </If>
+      <If when={!swarm() || (swarm()?.statusPhase === 'loading' && !swarm()?.status)}>
+        <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 28, gap: 8 }}>
+          <DesktopSpinner size={22} color={tp().cyan} />
+          <Text style={{ fontSize: 12, color: tp().fgMuted }}>{t('common.loading')}</Text>
         </View>
+      </If>
 
-        {/* Controls & Metadata */}
-        <View style={{ flex: 1, minWidth: 0, gap: 12 }}>
-          <If when={st.relayAvailable()}>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                paddingHorizontal: 12,
-                paddingVertical: 9,
-                borderRadius: 12,
-                backgroundColor: desktopGlassInsetFill(),
-              }}
-            >
-              <Text style={{ fontSize: 12.5, fontWeight: '500', color: tp().fg, flex: 1 }}>
-                {t('tour.pairRelayToggle')}
-              </Text>
-              <Switch
-                checked={st.includeRelay()}
-                onChange={e => setSt('includeRelay', e.checked)}
-              />
-            </View>
-          </If>
+      <If when={swarm()?.statusPhase === 'unavailable'}>
+        <View style={{ gap: 6, paddingVertical: 8 }}>
+          <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
+            {t('settings.swarm.status.unavailable')}
+          </Text>
+          <Text style={{ fontSize: 12, color: tp().fgMuted }}>
+            {swarm()?.statusError || t('settings.swarm.status.unavailableHint')}
+          </Text>
+        </View>
+      </If>
 
-          <If when={Boolean(st.fingerprint())}>
-            <View style={{ gap: 3 }}>
-              <Text style={{ fontSize: 11, color: tp().fgSubtle }}>{t('tour.pairFingerprint')}</Text>
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: '600',
-                  color: tp().fg,
-                  fontFamily: 'monospace',
-                }}
-              >
-                {st.fingerprint()}
-              </Text>
-            </View>
-          </If>
-
+      <If when={swarm()?.statusPhase === 'ready' && !signedIn()}>
+        <View style={{ gap: 10, paddingVertical: 6 }}>
+          <Text style={{ fontSize: 12.5, color: tp().fgMuted }}>
+            {t('settings.swarm.status.signedOut')}
+          </Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <If when={Boolean(st.pairingCode())}>
+            <DesktopTourPrimaryCta
+              testID="desktop-tour-open-swarm-settings"
+              label={t('settings.swarm.account.signIn')}
+              onPress={() => desktopOpenSettings({ page: 'swarm', target: 'swarm.account' })}
+            />
+            <DesktopTourGhostCta
+              label={t('tour.pairDownloadApp')}
+              icon="external-link"
+              bordered
+              onPress={() => { void openUrl(RELEASES_URL).catch(() => {}); }}
+            />
+          </View>
+        </View>
+      </If>
+
+      <If when={swarm()?.statusPhase === 'ready' && signedIn()}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
+          {/* QR Code Glass Frame */}
+          <View
+            style={{
+              ...desktopTourGlassCardStyle({ variant: 'clear', radius: 16 }),
+              width: 174,
+              height: 174,
+              padding: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <If when={swarm()?.busyAction === 'account:createLoginTicket' && !ticket()}>
+              <DesktopSpinner size={24} color={tp().cyan} />
+            </If>
+            <If when={Boolean(st.error()) && !ticket()}>
+              <View style={{ alignItems: 'center', gap: 8, padding: 10 }}>
+                <Icon name="scan-2" size={20} color={tp().fgMuted} />
+                <Text style={{ fontSize: 11, color: tp().fgMuted, textAlign: 'center' }}>
+                  {st.error()}
+                </Text>
+                <DesktopTourGhostCta
+                  label={t('settings.swarm.login.refresh')}
+                  icon="refresh"
+                  bordered
+                  onPress={() => { void issueTicket(); }}
+                />
+              </View>
+            </If>
+            <If when={ticket() !== null && expired()}>
+              <View style={{ alignItems: 'center', gap: 6, padding: 10 }}>
+                <Icon name="time" size={20} color={tp().fgMuted} />
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: tp().fg, textAlign: 'center' }}>
+                  {t('settings.swarm.login.expired')}
+                </Text>
+              </View>
+            </If>
+            <If when={ticket() !== null && !expired() && Boolean(inviteUrl())}>
+              <DesktopTourQrCanvas value={inviteUrl()} size={162} />
+            </If>
+          </View>
+
+          {/* Controls & Pending Approvals */}
+          <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
+            <If when={ticket() !== null}>
+              <Text style={{ fontSize: 11.5, fontWeight: '600', color: expired() ? tp().fgMuted : tp().emerald, fontVariant: ['tabular-nums'] }}>
+                {expired()
+                  ? t('settings.swarm.login.expired')
+                  : formatSwarmLoginRemaining(ticket()!.expiresAt, st.now())}
+              </Text>
+            </If>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <Button
+                testID="desktop-tour-login-copy"
+                disabled={busy() || expired() || !inviteUrl()}
                 style={{
                   ...desktopTourGlassCapsuleStyle({ variant: 'clear' }),
                   height: 32,
@@ -752,14 +764,17 @@ function DesktopTourPairingPanel(props: {
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 6,
+                  opacity: busy() || expired() || !inviteUrl() ? 0.45 : 1,
                   ...desktopSpringTransition(),
                 }}
                 hoverStyle={
-                  hasMacGlass()
-                    ? { glassTintColor: tp().glassTintHover }
-                    : desktopGlassPillHoverStyle({ prominent: true })
+                  busy() || expired() || !inviteUrl()
+                    ? undefined
+                    : hasMacGlass()
+                      ? { glassTintColor: tp().glassTintHover }
+                      : desktopGlassPillHoverStyle({ prominent: true })
                 }
-                activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                activeStyle={busy() || expired() || !inviteUrl() ? undefined : DESKTOP_GLASS_PILL_ACTIVE_STYLE}
                 onPress={() => { void handleCopyCode(); }}
               >
                 <DesktopConfirmPop active={() => st.copied()}>
@@ -772,20 +787,61 @@ function DesktopTourPairingPanel(props: {
                 <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
                   {st.copied()
                     ? t('onboarding.common.status.copiedToClipboard')
-                    : t('mobile.connect.link.label')}
+                    : t('settings.swarm.login.copy')}
                 </Text>
               </Button>
-            </If>
 
-            <DesktopTourGhostCta
-              label={t('tour.pairDownloadApp')}
-              icon="external-link"
-              bordered
-              onPress={() => { void openUrl(RELEASES_URL).catch(() => {}); }}
-            />
+              <DesktopTourGhostCta
+                testID="desktop-tour-login-refresh"
+                label={t('settings.swarm.login.refresh')}
+                icon="refresh"
+                bordered
+                onPress={() => { void issueTicket(); }}
+              />
+
+              <DesktopTourGhostCta
+                label={t('tour.pairDownloadApp')}
+                icon="external-link"
+                bordered
+                onPress={() => { void openUrl(RELEASES_URL).catch(() => {}); }}
+              />
+            </View>
+
+            <If when={pendingRequests().length > 0}>
+              <View style={{ gap: 6 }}>
+                <Each of={pendingRequests()} key={req => req.requestId}>
+                  {req => (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        borderRadius: 10,
+                        backgroundColor: desktopGlassInsetFill(),
+                      }}
+                    >
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: '500', color: tp().fg, numberOfLines: 1 }}>
+                        {req().displayName || req().deviceIdentity}
+                      </Text>
+                      <DesktopTourGhostCta
+                        label={t('settings.swarm.pending.approve')}
+                        bordered
+                        onPress={() => { void handleApprove(req().requestId, req().displayName || req().deviceIdentity); }}
+                      />
+                      <DesktopTourGhostCta
+                        label={t('settings.swarm.pending.reject')}
+                        onPress={() => { void handleReject(req().requestId); }}
+                      />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
           </View>
         </View>
-      </View>
+      </If>
     </View>
   );
 }
@@ -2044,7 +2100,7 @@ export function DesktopSetupTour(props?: {
                     </>
                   }
                 >
-                  <DesktopTourPairingPanel
+                  <DesktopTourLoginInvitePanel
                     active={() => isOpen() && tour.step() === 3 && tour.page() === 'pair'}
                     pairedDevice={() => tour.pairedDevice()}
                     onPaired={name => {

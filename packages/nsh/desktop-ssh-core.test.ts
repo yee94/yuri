@@ -54,9 +54,6 @@ import { ensureLocaleLoaded } from './i18n';
 import {
   DEFAULT_SSH_PORT,
   DEFAULT_SSH_REMOTE_PORT,
-  checkSshHostUpdate,
-  connectSshHost,
-  disconnectSshHost,
   discoverSshConfig,
   draftFromDiscoveryEntry,
   extractSshErrorCode,
@@ -65,25 +62,17 @@ import {
   formatSshTargetSummary,
   formatSshUpdateSummary,
   formatSshVersion,
-  getSshLogs,
-  getSshStatuses,
   isSshAuthErrorCode,
   isSshBackgroundUpdateBusy,
   isSshPhaseBusy,
   isSshPhaseConnected,
-  listSshHosts,
   looksLikeSshCommand,
   normalizeSshBackgroundUpdate,
   normalizeSshHostStatus,
   parseSshCommand,
-  removeSshHost,
   resolveSshHostId,
-  retrySshHostUpdate,
-  saveSshHost,
   sshPhaseLabel,
   sshPhaseLabelKey,
-  subscribeSshStatus,
-  upgradeSshHost,
   validateSshHostInput,
 } from './desktop-ssh-core';
 
@@ -383,287 +372,7 @@ describe('formatters and phase helpers', () => {
   });
 });
 
-describe('bridge wrappers and status subscriptions', () => {
-  test('listSshHosts distinguishes a missing inventory from an empty inventory', async () => {
-    mocks.call.mockResolvedValueOnce({}).mockResolvedValueOnce({ hosts: [] });
-    await expect(listSshHosts()).rejects.toThrow('invalid_ssh_host_list');
-    expect((await listSshHosts()).hosts).toEqual([]);
-  });
-
-  test('listSshHosts and discoverSshConfig normalize bridge responses', async () => {
-    mocks.call.mockResolvedValueOnce({
-      hosts: [
-        { id: 'h1', label: 'Prod', host: 'prod.internal', user: 'ops', port: 22, remotePort: 3456, createdAt: 10, updatedAt: 20 },
-        { id: '', host: 'invalid' },
-      ],
-      statuses: {
-        h1: {
-          id: 'h1',
-          phase: 'connected',
-          localPort: 51234,
-          remoteVersion: '0.4.2',
-          backgroundUpdate: { state: 'running', from: '0.4.1', to: '0.4.2', method: 'host-update', progress: 120 },
-          updatedAt: 30,
-        },
-      },
-    });
-
-    const listed = await listSshHosts();
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.list', {});
-    expect(listed.hosts).toHaveLength(1);
-    expect(listed.hosts[0]).toMatchObject({ id: 'h1', autoUpgrade: true });
-    expect(listed.statuses.h1).toEqual({
-      id: 'h1',
-      phase: 'connected',
-      localPort: 51234,
-      localUrl: 'http://127.0.0.1:51234',
-      remoteVersion: '0.4.2',
-      backgroundUpdate: {
-        state: 'running',
-        from: '0.4.1',
-        to: '0.4.2',
-        method: 'host-update',
-        progress: 100,
-      },
-      updatedAt: 30,
-    });
-
-    mocks.call.mockResolvedValueOnce({
-      entries: [
-        { alias: 'dev', hostName: '10.0.0.5', user: 'alice', port: 2222 },
-        { alias: '-bad-option', hostName: '10.0.0.6' },
-      ],
-    });
-    const discovered = await discoverSshConfig();
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.discoverConfig', {});
-    expect(discovered).toEqual([{ alias: 'dev', hostName: '10.0.0.5', user: 'alice', port: 2222 }]);
-  });
-
-  test('saveSshHost rejects invalid or relay payloads before calling native bridge', async () => {
-    await expect(saveSshHost({ host: '-oProxyCommand=id' })).rejects.toThrow('host_option_injection');
-    await expect(
-      saveSshHost({ host: 'srv', relay: 'wss://relay.invalid' } as never),
-    ).rejects.toThrow('ssh_relay_forbidden');
-    expect(mocks.call).not.toHaveBeenCalled();
-
-    mocks.call.mockResolvedValueOnce({
-      host: { id: 'h2', label: 'Staging', host: 'staging.internal', port: 22, remotePort: 3456, autoUpgrade: false, createdAt: 1, updatedAt: 2 },
-      hosts: [{ id: 'h2', label: 'Staging', host: 'staging.internal', port: 22, remotePort: 3456, autoUpgrade: false, createdAt: 1, updatedAt: 2 }],
-    });
-
-    const saved = await saveSshHost({
-      label: 'Staging',
-      host: 'staging.internal',
-      autoUpgrade: false,
-    });
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.save', {
-      host: {
-        label: 'Staging',
-        host: 'staging.internal',
-        port: 22,
-        remotePort: 3456,
-        autoUpgrade: false,
-      },
-    });
-    expect(saved.host.id).toBe('h2');
-    expect(saved.host.autoUpgrade).toBe(false);
-  });
-
-  test('connectSshHost, disconnectSshHost, removeSshHost, getSshStatuses, and getSshLogs invoke exact bridge methods', async () => {
-    mocks.call.mockResolvedValueOnce({
-      status: { id: 'h1', phase: 'connected', localPort: 44100, updatedAt: 100 },
-      connection: { id: 'ssh:h1', url: 'http://127.0.0.1:44100' },
-      runtimeScope: { hostID: 'ssh:h1', lease: 'lease-1' },
-    });
-
-    const connected = await connectSshHost('h1', { password: 'once', select: false });
-    expect(mocks.call).toHaveBeenCalledWith(
-      'desktop.ssh.connect',
-      { id: 'h1', password: 'once', select: false },
-      { timeout: 60_000 },
-    );
-    expect(connected.connectionId).toBe('ssh:h1');
-    expect(connected.status.localUrl).toBe('http://127.0.0.1:44100');
-
-    mocks.call.mockResolvedValueOnce({
-      status: { id: 'h1', phase: 'connected', localPort: 44100, updatedAt: 100 },
-      connection: { id: 'ssh:h1', url: 'http://127.0.0.1:44100' },
-    });
-    await connectSshHost('h1', { select: false, reuseIfConnected: true, timeoutMs: 120_000 });
-    expect(mocks.call).toHaveBeenCalledWith(
-      'desktop.ssh.connect',
-      { id: 'h1', select: false, reuseIfConnected: true },
-      { timeout: 120_000 },
-    );
-
-    mocks.call.mockResolvedValueOnce({
-      status: { id: 'h1', phase: 'disconnected', updatedAt: 101 },
-    });
-    const disconnected = await disconnectSshHost('h1');
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.disconnect', { id: 'h1' });
-    expect(disconnected.status.phase).toBe('disconnected');
-
-    mocks.call.mockResolvedValueOnce({
-      statuses: { h1: { id: 'h1', phase: 'disconnected', updatedAt: 102 } },
-    });
-    const statuses = await getSshStatuses('h1');
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.status', { id: 'h1' });
-    expect(statuses.h1?.phase).toBe('disconnected');
-
-    mocks.call.mockResolvedValueOnce({ lines: ['tunnel listening on 127.0.0.1:44100', 42, 'probe ok'] });
-    const logs = await getSshLogs('h1');
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.logs', { id: 'h1' });
-    expect(logs).toEqual(['tunnel listening on 127.0.0.1:44100', 'probe ok']);
-
-    mocks.call.mockResolvedValueOnce({ hosts: [] });
-    const removed = await removeSshHost('h1');
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.remove', { id: 'h1' });
-    expect(removed.hosts).toEqual([]);
-  });
-
-  test('checkSshHostUpdate, upgradeSshHost, and retrySshHostUpdate call update bridge endpoints and normalize results', async () => {
-    mocks.call.mockResolvedValueOnce({
-      status: {
-        id: 'h1',
-        phase: 'connected',
-        remoteVersion: '0.4.1',
-        targetVersion: '0.4.2',
-        updateAvailable: true,
-        updatedAt: 200,
-      },
-      remoteVersion: '0.4.1',
-      targetVersion: '0.4.2',
-      updateAvailable: true,
-      method: 'portable',
-      supported: true,
-    });
-
-    const checked = await checkSshHostUpdate('h1', 'beta');
-    expect(mocks.call).toHaveBeenCalledWith(
-      'desktop.ssh.checkUpdate',
-      { id: 'h1', channel: 'beta' },
-      { timeout: 30_000 },
-    );
-    expect(checked).toMatchObject({
-      remoteVersion: '0.4.1',
-      targetVersion: '0.4.2',
-      updateAvailable: true,
-      method: 'portable',
-      supported: true,
-    });
-
-    mocks.call.mockResolvedValueOnce({
-      status: {
-        id: 'h1',
-        phase: 'connected',
-        backgroundUpdate: { state: 'running', from: '0.4.1', to: '0.4.2', method: 'portable', progress: 15 },
-        updatedAt: 201,
-      },
-    });
-    const upgraded = await upgradeSshHost('h1', { targetVersion: '0.4.2', channel: 'stable' });
-    expect(mocks.call).toHaveBeenCalledWith(
-      'desktop.ssh.upgrade',
-      { id: 'h1', targetVersion: '0.4.2', channel: 'stable' },
-      { timeout: 30_000 },
-    );
-    expect(upgraded.status.backgroundUpdate).toEqual({
-      state: 'running',
-      from: '0.4.1',
-      to: '0.4.2',
-      method: 'portable',
-      progress: 15,
-    });
-
-    await expect(upgradeSshHost('h1', { targetVersion: '-evil' })).rejects.toThrow('invalid_target_version');
-
-    mocks.call.mockResolvedValueOnce({
-      status: {
-        id: 'h1',
-        phase: 'connected',
-        backgroundUpdate: { state: 'checking', from: '0.4.1', to: '0.4.2' },
-        updatedAt: 202,
-      },
-    });
-    const retried = await retrySshHostUpdate('h1');
-    expect(mocks.call).toHaveBeenCalledWith('desktop.ssh.retryUpdate', { id: 'h1' }, { timeout: 30_000 });
-    expect(retried.status.backgroundUpdate?.state).toBe('checking');
-  });
-
-  test('subscribeSshStatus parses direct and wrapped desktop.ssh.status events including backgroundUpdate normalization', () => {
-    const received: unknown[] = [];
-    const unsubscribe = subscribeSshStatus(status => received.push(status));
-
-    // Direct payload with backgroundUpdate
-    mocks.emit('desktop.ssh.status', {
-      id: 'h1',
-      phase: 'connected',
-      localPort: 50001,
-      remoteVersion: '0.4.1',
-      targetVersion: '0.4.2',
-      updateAvailable: true,
-      backgroundUpdate: {
-        state: 'running',
-        from: '0.4.1',
-        to: '0.4.2',
-        method: 'npm',
-        progress: 42,
-      },
-      updatedAt: 300,
-    });
-
-    // Wrapped payload with invalid method & out-of-range progress clamped
-    mocks.emit('desktop.ssh.status', {
-      status: {
-        id: 'h2',
-        phase: 'unknown-phase',
-        backgroundUpdate: {
-          state: 'failed',
-          method: 'unsupported-method',
-          progress: -10,
-          error: 'network timeout',
-        },
-        updatedAt: 301,
-      },
-    });
-
-    // Malformed payload without id is ignored
-    mocks.emit('desktop.ssh.status', { phase: 'connected' });
-
-    expect(received).toEqual([
-      {
-        id: 'h1',
-        phase: 'connected',
-        localPort: 50001,
-        localUrl: 'http://127.0.0.1:50001',
-        remoteVersion: '0.4.1',
-        targetVersion: '0.4.2',
-        updateAvailable: true,
-        backgroundUpdate: {
-          state: 'running',
-          from: '0.4.1',
-          to: '0.4.2',
-          method: 'npm',
-          progress: 42,
-        },
-        updatedAt: 300,
-      },
-      {
-        id: 'h2',
-        phase: 'disconnected',
-        backgroundUpdate: {
-          state: 'failed',
-          progress: 0,
-          error: 'network timeout',
-        },
-        updatedAt: 301,
-      },
-    ]);
-
-    unsubscribe();
-    mocks.emit('desktop.ssh.status', { id: 'h3', phase: 'connected', updatedAt: 302 });
-    expect(received).toHaveLength(2);
-  });
-
+describe('SSH input and error handling', () => {
   test('normalizeSshBackgroundUpdate and normalizeSshHostStatus ignore invalid state shapes cleanly', () => {
     expect(normalizeSshBackgroundUpdate({ state: 'bogus' })).toBeUndefined();
     expect(normalizeSshBackgroundUpdate(null)).toBeUndefined();

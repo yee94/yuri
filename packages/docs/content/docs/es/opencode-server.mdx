@@ -70,13 +70,7 @@ yuri startup enable --port 3000 --api-only --host 0.0.0.0 --ui-password secret
 
 El servicio de inicio recuerda `--port`, `--host`, `--ui-password` y `--api-only`. El reinicio por CLI y el reinicio durante una actualización reutilizan esos ajustes guardados.
 
-Para crear un enlace de conexión para otra app de Yuri, usa:
-
-```bash
-yuri connect-url --port 3000 --server http://your-host:3000 --qr
-```
-
-Ejecuta `yuri connect-url --help` para ver todas las opciones del enlace, incluidas `--name`, `--lan`, `--server`, `--api-only`, `--ui-password` y `--qr`.
+Para conectar otro dispositivo mediante una cuenta en un directorio de confianza configurado, consulta [Conectar un dispositivo](/es/connect-devices/); para acceso directo desde escritorio, usa [SSH](/es/remote-instances/).
 
 ## "OpenCode is restarting"
 

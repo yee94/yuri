@@ -328,4 +328,42 @@ describe('Y4 yuri.jsonc single commit entry, comment preservation, and recovery'
       expect(cfg2.getStatus().lastError).toBeUndefined();
     });
   });
+
+  it('never drops immediate in-place A->B->A edits after atomic rename across concurrent workspaces with polling disabled', async () => {
+    const contentA = `{\n  // state A\n  "version": 1,\n  "providers": {\n    "work": { "baseURL": "http://127.0.0.1:3425" }\n  },\n  "plugins": {\n    "watched": { "package": "@example/watched@1.0.0", "enabled": true }\n  }\n}\n`;
+    const contentB = `{\n  // state B\n  "version": 1,\n  "providers": {\n    "work": { "baseURL": "http://127.0.0.1:3425" }\n  },\n  "plugins": {\n    "watched": { "package": "@example/watched@2.0.0", "enabled": true }\n  }\n}\n`;
+
+    const runWorkspace = async () => {
+      const { context, dir } = makeContext();
+      const configPath = path.join(dir, 'spaces', 'acc-1', 'yuri', 'yuri.jsonc');
+      const cfg = createConfig(context, { watchFile: true, watchPollIntervalMs: 0 });
+      cleanups.push(() => cfg.close());
+
+      await cfg.patch({
+        scope: 'shared',
+        operationId: 'watch-race-init',
+        changes: { providers: { work: { baseURL: 'http://127.0.0.1:3425' } } },
+      });
+
+      fs.writeFileSync(configPath, contentA, 'utf8');
+      await vi.waitFor(() => {
+        expect(cfg.getSnapshot().config.plugins.watched?.package).toBe('@example/watched@1.0.0');
+      });
+
+      const tmpB = `${configPath}.ext-b.tmp`;
+      fs.writeFileSync(tmpB, contentB, 'utf8');
+      fs.renameSync(tmpB, configPath);
+      await vi.waitFor(() => {
+        expect(cfg.getSnapshot().config.plugins.watched?.package).toBe('@example/watched@2.0.0');
+      });
+
+      // Immediately write back state A in-place on the newly renamed inode (zero settle delay, polling disabled).
+      fs.writeFileSync(configPath, contentA, 'utf8');
+      await vi.waitFor(() => {
+        expect(cfg.getSnapshot().config.plugins.watched?.package).toBe('@example/watched@1.0.0');
+      });
+    };
+
+    await Promise.all(Array.from({ length: 8 }, () => runWorkspace()));
+  });
 });

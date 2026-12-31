@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type {
   AutomationOptions,
   Caller,
+  CatalogSourceRef,
   ConflictBranch,
   ForgetMemoryInput,
   ForgetMemoryReport,
@@ -25,9 +26,6 @@ import type {
   MemorySourceRef,
   MutationOrigin,
   RestoreMemoryInput,
-  RunmarkImportConflict,
-  RunmarkImportPayload,
-  RunmarkImportReport,
   SessionInvalidationInput,
   SummaryEvidenceRef,
   SummaryRecord,
@@ -49,16 +47,17 @@ export function summaryPartitionScope(projectId: string): string {
   return `swarm.knowledge.summary.${projectId}`;
 }
 
+function catalogRef(ref: CatalogSourceRef): CatalogSourceRef {
+  return ref.catalogSid && ref.catalogProjectId ? { catalogSid: ref.catalogSid, catalogProjectId: ref.catalogProjectId } : {};
+}
+
 function dedupeSources(list: ReadonlyArray<MemorySourceRef>): MemorySourceRef[] {
-  const seen = new Set<string>();
-  const out: MemorySourceRef[] = [];
+  const out = new Map<string, MemorySourceRef>();
   for (const s of list) {
     const k = `${s.sid}::${s.messageId}::${s.inputRevision}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push({ sid: s.sid, messageId: s.messageId, inputRevision: s.inputRevision });
+    if (!out.has(k) || s.catalogSid) out.set(k, { sid: s.sid, messageId: s.messageId, inputRevision: s.inputRevision, ...catalogRef(s) });
   }
-  return out;
+  return [...out.values()];
 }
 
 function dedupeMatterLinks(list: ReadonlyArray<MatterLinkRef>): MatterLinkRef[] {
@@ -70,6 +69,7 @@ function dedupeMatterLinks(list: ReadonlyArray<MatterLinkRef>): MatterLinkRef[] 
       byKey.set(k, {
         sid: link.sid,
         turnId: link.turnId,
+        ...catalogRef(link),
         ...(link.inputRevision ? { inputRevision: link.inputRevision } : {}),
         ...(link.invalidated ? { invalidated: true } : {}),
       });
@@ -77,6 +77,8 @@ function dedupeMatterLinks(list: ReadonlyArray<MatterLinkRef>): MatterLinkRef[] 
       byKey.set(k, {
         sid: prev.sid,
         turnId: prev.turnId,
+        ...catalogRef(prev),
+        ...catalogRef(link),
         ...(link.inputRevision ?? prev.inputRevision ? { inputRevision: link.inputRevision ?? prev.inputRevision } : {}),
         ...(prev.invalidated || link.invalidated ? { invalidated: true } : {}),
       });
@@ -135,19 +137,6 @@ export interface KnowledgeModuleDeps {
   readonly ensureReady: () => Promise<void>;
   readonly flushOutbox: () => Promise<number>;
   readonly cancelJobsForSessionSources: (sid: string, messageIds?: readonly string[]) => Promise<readonly string[]>;
-  readonly importRunmarkImpl?: (
-    store: AutomationStore,
-    caller: Caller,
-    payload: RunmarkImportPayload,
-    helpers: {
-      now: () => number;
-      enqueueMemorySync: (store: AutomationStore, rec: MemoryRecord, now: number) => void;
-      enqueueMatterSync: (store: AutomationStore, rec: MatterRecord, now: number) => void;
-      enqueueSummarySync: (store: AutomationStore, rec: SummaryRecord, now: number) => void;
-      canAccessProject: (caller: Caller, projectId: string, op: 'mutate') => boolean;
-      canAccessAgent: (caller: Caller, scope: string, agentKey: string | undefined, op: 'mutate') => boolean;
-    },
-  ) => Promise<RunmarkImportReport>;
 }
 
 export interface KnowledgeModule {
@@ -689,6 +678,8 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       signal: new AbortController().signal,
     };
     const changes = result.proposedChanges;
+    const source = options.resolveKnowledgeSource?.(job.sid);
+    const link = <T extends { sid: string }>(ref: T) => source && ref.sid === job.sid ? { ...ref, ...source } : ref;
 
     if (changes.memories) {
       for (const mem of changes.memories) {
@@ -714,7 +705,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
               agentKey: mem.agentKey,
               kind: mem.kind,
               body: mem.body,
-              sources: mem.sources,
+              sources: mem.sources?.map(link),
             },
           },
           now,
@@ -742,7 +733,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
               title: mat.title,
               progress: mat.progress,
               status: mat.status,
-              links: mat.links,
+              links: mat.links?.map(link),
             },
           },
           now,
@@ -768,7 +759,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
             recipeVersion: job.recipeVersion,
             conclusions: sum.conclusions,
             remaining: sum.remaining,
-            evidenceRefs: sum.evidenceRefs,
+            evidenceRefs: sum.evidenceRefs?.map(link),
             status: 'active',
           },
         },
@@ -848,7 +839,8 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
         return;
       }
       if (incoming.revision >= local.revision) {
-        const mergedLocked = [...new Set([...local.lockedFields, ...incoming.lockedFields])];
+        const mergedLocked = incoming.revision > local.revision && incoming.lastOrigin === 'human'
+          ? incoming.lockedFields : [...new Set([...local.lockedFields, ...incoming.lockedFields])];
         const mergedLinks = dedupeMatterLinks([...local.links, ...incoming.links]);
         const historyMap = new Map<string, MatterHistoryEvent>();
         for (const h of [...local.historyRefs, ...incoming.historyRefs]) historyMap.set(h.eventId, h);
@@ -915,18 +907,32 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       const store = getStore();
       const types = new Set<KnowledgeEntityType>(filter.entityTypes ?? ['memory', 'matter', 'summary']);
       const items: KnowledgeIndexItem[] = [];
+      const view = filter.timeline;
+      const projects = new Set<string>();
+      const agents = new Set<string>();
+      const visible = (project: string, status: string, time: number, content: string, agent?: string) => {
+        if (!view) return true;
+        if (!canAccessProject(caller, project, 'read') || !canAccessAgent(caller, project, agent, 'read')) return false;
+        if (view.query && (!canAccessProject(caller, project, 'search') || !canAccessAgent(caller, project, agent, 'search'))) return false;
+        projects.add(project);
+        if (agent) agents.add(agent);
+        return time >= view.start && time < view.end && (!view.status || view.status === status)
+          && (!view.query || content.toLowerCase().includes(view.query));
+      };
 
       if (types.has('memory')) {
         for (const mem of store.listMemories()) {
-          if (mem.status === 'forgotten') continue;
+          if (mem.status === 'forgotten' && view?.status !== 'forgotten') continue;
           if (!filter.includeInvalidated && mem.status === 'invalidated') continue;
           if (filter.scope && mem.scope !== filter.scope) continue;
-          if (filter.projectId && mem.scope !== filter.projectId) continue;
-          if (filter.agentKey && mem.agentKey !== filter.agentKey) continue;
-          if (filter.sid && !mem.sources.some((s) => s.sid === filter.sid)) continue;
+          if (filter.sid && !mem.sources.some((s) => s.sid === filter.sid || s.catalogSid === filter.sid)) continue;
           if (!canAccessProject(caller, mem.scope, 'list')) continue;
           if (!canAccessAgent(caller, mem.scope, mem.agentKey, 'list')) continue;
+          if (!visible(mem.scope, mem.status, mem.updatedAt, mem.status === 'forgotten' ? '' : mem.body, mem.agentKey)) continue;
+          if (filter.projectId && mem.scope !== filter.projectId && !(view && mem.scope !== 'account' && mem.sources.some(s => s.catalogProjectId === filter.projectId))) continue;
+          if (filter.agentKey && mem.agentKey !== filter.agentKey) continue;
           items.push({
+            ...(view && mem.status !== 'forgotten' ? { preview: mem.body.slice(0, 280) } : {}),
             entityType: 'memory',
             id: mem.id,
             scope: mem.scope,
@@ -943,10 +949,12 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
 
       if (types.has('matter')) {
         for (const mat of store.listMatters()) {
-          if (filter.projectId && mat.projectId !== filter.projectId) continue;
-          if (filter.sid && !mat.links.some((l) => l.sid === filter.sid)) continue;
+          if (filter.sid && !mat.links.some((l) => (l.sid === filter.sid || l.catalogSid === filter.sid) && (!view || !l.invalidated))) continue;
           if (!canAccessProject(caller, mat.projectId, 'list')) continue;
+          if (!visible(mat.projectId, mat.status, mat.updatedAt, view?.query ? `${mat.title}\n${mat.progress}` : '')) continue;
+          if (filter.projectId && mat.projectId !== filter.projectId && !(view && mat.links.some(l => !l.invalidated && l.catalogProjectId === filter.projectId))) continue;
           items.push({
+            ...(view ? { preview: mat.progress.slice(0, 280) } : {}),
             entityType: 'matter',
             id: mat.id,
             projectId: mat.projectId,
@@ -964,11 +972,13 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       if (types.has('summary')) {
         for (const sum of store.listSummaries()) {
           if (!filter.includeInvalidated && sum.status !== 'active') continue;
-          if (filter.projectId && sum.projectId !== filter.projectId) continue;
-          if (filter.sid && sum.sid !== filter.sid) continue;
+          if (filter.sid && sum.sid !== filter.sid && !sum.evidenceRefs.some(s => s.catalogSid === filter.sid)) continue;
           if (filter.jobId && sum.jobId !== filter.jobId) continue;
           if (!canAccessProject(caller, sum.projectId, 'list')) continue;
+          if (!visible(sum.projectId, sum.status, sum.updatedAt, view?.query ? [...sum.conclusions, ...sum.remaining].join('\n') : '')) continue;
+          if (filter.projectId && sum.projectId !== filter.projectId && !(view && sum.evidenceRefs.some(s => s.catalogProjectId === filter.projectId))) continue;
           items.push({
+            ...(view ? { preview: sum.conclusions.join('\n'), remaining: sum.remaining } : {}),
             entityType: 'summary',
             id: sum.id,
             projectId: sum.projectId,
@@ -983,6 +993,11 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       }
 
       const missingPartitions = store.listMissingPartitions(filter.jobId);
+      if (view) {
+        items.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id) || a.entityType.localeCompare(b.entityType));
+        return { items: items.slice(view.offset, view.offset + view.limit), total: items.length,
+          projects: [...projects], agents: [...agents], partial: missingPartitions.length > 0, missingPartitions };
+      }
       return {
         items,
         partial: missingPartitions.length > 0,
@@ -1123,10 +1138,14 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       const now = clock();
 
       if (input.entityType === 'memory') {
-        const scope = asString(input.patch.scope) ?? store.getMemory(input.id)?.scope ?? 'account';
-        const agentKey = asString(input.patch.agentKey) ?? store.getMemory(input.id)?.agentKey;
+        const existing = store.getMemory(input.id);
+        if (existing && (!canAccessProject(caller, existing.scope, 'mutate') || !canAccessAgent(caller, existing.scope, existing.agentKey, 'mutate'))) {
+          return { applied: false, rejectedReason: 'forbidden', revision: 0 };
+        }
+        const scope = asString(input.patch.scope) ?? asString(input.patch.projectId) ?? existing?.scope ?? 'account';
+        const agentKey = asString(input.patch.agentKey) ?? existing?.agentKey;
         if (!canAccessProject(caller, scope, 'mutate') || !canAccessAgent(caller, scope, agentKey, 'mutate')) {
-          return { applied: false, rejectedReason: 'forbidden', revision: store.getMemory(input.id)?.revision ?? 0 };
+          return { applied: false, rejectedReason: 'forbidden', revision: 0 };
         }
         const outcome = store.transaction(() =>
           mutateMemoryInTx(store, caller.principal.instanceId, input, now),
@@ -1136,18 +1155,20 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       }
 
       if (input.entityType === 'matter') {
-        const projectId = asString(input.patch.projectId) ?? store.getMatter(input.id)?.projectId ?? 'default';
-        if (!canAccessProject(caller, projectId, 'mutate')) {
-          return { applied: false, rejectedReason: 'forbidden', revision: store.getMatter(input.id)?.revision ?? 0 };
+        const existing = store.getMatter(input.id);
+        const projectId = asString(input.patch.projectId) ?? existing?.projectId ?? 'default';
+        if ((existing && !canAccessProject(caller, existing.projectId, 'mutate')) || !canAccessProject(caller, projectId, 'mutate')) {
+          return { applied: false, rejectedReason: 'forbidden', revision: 0 };
         }
         const outcome = store.transaction(() => mutateMatterInTx(store, caller, input, now));
         await flushOutbox();
         return outcome;
       }
 
-      const projectId = asString(input.patch.projectId) ?? store.getSummary(input.id)?.projectId ?? 'default';
-      if (!canAccessProject(caller, projectId, 'mutate')) {
-        return { applied: false, rejectedReason: 'forbidden', revision: store.getSummary(input.id)?.revision ?? 0 };
+      const existing = store.getSummary(input.id);
+      const projectId = asString(input.patch.projectId) ?? existing?.projectId ?? 'default';
+      if ((existing && !canAccessProject(caller, existing.projectId, 'mutate')) || !canAccessProject(caller, projectId, 'mutate')) {
+        return { applied: false, rejectedReason: 'forbidden', revision: 0 };
       }
       const outcome = store.transaction(() => mutateSummaryInTx(store, input, now));
       await flushOutbox();
@@ -1172,6 +1193,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       }
 
       const conflictBranchesPurged = existing?.conflictBranches.length ?? 0;
+      if (input.expectedRevision !== undefined && input.expectedRevision !== existing?.revision) throw new Error('stale_revision');
       const forgottenRevision = (existing?.revision ?? 0) + 1;
       const sourcesToBarrier = existing?.sources ?? [];
       const tombstone: MemoryRecord = {
@@ -1241,6 +1263,8 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
       if (
         !canAccessProject(caller, existing.scope, 'mutate') ||
         !canAccessAgent(caller, existing.scope, existing.agentKey, 'mutate') ||
+        !canAccessProject(caller, input.scope ?? existing.scope, 'mutate') ||
+        !canAccessAgent(caller, input.scope ?? existing.scope, input.agentKey ?? existing.agentKey, 'mutate') ||
         (options.authPolicy?.canRestoreForgotten &&
           !options.authPolicy.canRestoreForgotten(caller.principal, input.id))
       ) {
@@ -1368,28 +1392,6 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
         updatedMatters,
         cancelledJobs: cancelled.length,
       };
-    },
-
-    importRunmark: async (caller: Caller, payload: RunmarkImportPayload): Promise<RunmarkImportReport> => {
-      await ensureReady();
-      if (!deps.importRunmarkImpl) {
-        throw new Error('runmark_import_not_wired');
-      }
-      const report = await deps.importRunmarkImpl(getStore(), caller, payload, {
-        now: clock,
-        enqueueMemorySync,
-        enqueueMatterSync,
-        enqueueSummarySync,
-        canAccessProject: (c, p, op) => canAccessProject(c, p, op),
-        canAccessAgent: (c, s, a, op) => canAccessAgent(c, s, a, op),
-      });
-      await flushOutbox();
-      return report;
-    },
-
-    listImportConflicts: async (): Promise<readonly RunmarkImportConflict[]> => {
-      await ensureReady();
-      return getStore().listRunmarkConflicts();
     },
   };
 

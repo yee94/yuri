@@ -73,7 +73,6 @@ export type SourceEventOrigin =
   | 'interactive'
   | 'catalog_sync'
   | 'history_import'
-  | 'runmark_import'
   | 'system_aux'
   | 'task_replay'
   | 'automation_job'
@@ -307,13 +306,15 @@ export interface ScheduleDefinitionRecord {
 }
 
 // ---------------------------------------------------------------------------
-// Y8 · Shared Memory, Matter, Summary, Forgetting & Runmark Import
+// Y8 · Shared Memory, Matter, Summary & Forgetting
 // ---------------------------------------------------------------------------
 
 export type KnowledgeEntityType = 'memory' | 'matter' | 'summary';
-export type MutationOrigin = 'human' | 'auto' | 'import';
+export type MutationOrigin = 'human' | 'auto';
 
-export interface MemorySourceRef {
+export interface CatalogSourceRef { readonly catalogSid?: string; readonly catalogProjectId?: string }
+
+export interface MemorySourceRef extends CatalogSourceRef {
   readonly sid: string;
   readonly messageId: string;
   readonly inputRevision: string;
@@ -349,7 +350,7 @@ export interface MemoryRecord {
 
 export type MatterStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'archived';
 
-export interface MatterLinkRef {
+export interface MatterLinkRef extends CatalogSourceRef {
   readonly sid: string;
   readonly turnId: string;
   readonly inputRevision?: string;
@@ -384,7 +385,7 @@ export interface MatterRecord {
   readonly lastOrigin: MutationOrigin;
 }
 
-export interface SummaryEvidenceRef {
+export interface SummaryEvidenceRef extends CatalogSourceRef {
   readonly sid: string;
   readonly turnId: string;
   readonly messageId?: string;
@@ -407,6 +408,8 @@ export interface SummaryRecord {
 }
 
 export interface KnowledgeIndexItem {
+  readonly preview?: string;
+  readonly remaining?: readonly string[];
   readonly entityType: KnowledgeEntityType;
   readonly id: string;
   readonly scope?: 'account' | string;
@@ -427,6 +430,7 @@ export interface KnowledgeIndexItem {
 }
 
 export interface KnowledgeListFilter {
+  readonly timeline?: { query: string; status: string; start: number; end: number; offset: number; limit: number };
   readonly entityTypes?: ReadonlyArray<KnowledgeEntityType>;
   readonly scope?: string;
   readonly projectId?: string;
@@ -437,6 +441,9 @@ export interface KnowledgeListFilter {
 }
 
 export interface KnowledgeListResult {
+  readonly total?: number;
+  readonly projects?: readonly string[];
+  readonly agents?: readonly string[];
   readonly items: ReadonlyArray<KnowledgeIndexItem>;
   readonly partial: boolean;
   readonly missingPartitions: readonly string[];
@@ -486,6 +493,7 @@ export interface KnowledgeMutateOutcome {
 }
 
 export interface ForgetMemoryInput {
+  readonly expectedRevision?: number;
   readonly id: string;
   readonly operationId: string;
   readonly reason?: string;
@@ -524,58 +532,6 @@ export interface SessionInvalidationInput {
   readonly tightenedScope?: boolean;
 }
 
-export interface RunmarkImportItem {
-  readonly sourceRecordId: string;
-  readonly entityType: 'memory' | 'matter' | 'summary';
-  readonly targetId?: string;
-  readonly scope?: 'account' | string;
-  readonly projectId?: string;
-  readonly agentKey?: string;
-  readonly kind?: string;
-  readonly title?: string;
-  readonly body?: string;
-  readonly progress?: string;
-  readonly status?: MatterStatus;
-  readonly sid?: string;
-  readonly range?: TurnRange;
-  readonly inputRevision?: string;
-  readonly recipeVersion?: string;
-  readonly conclusions?: readonly string[];
-  readonly remaining?: readonly string[];
-  readonly sources?: ReadonlyArray<MemorySourceRef>;
-  readonly links?: ReadonlyArray<MatterLinkRef>;
-  readonly evidenceRefs?: ReadonlyArray<SummaryEvidenceRef>;
-  readonly forgotten?: boolean;
-  readonly toolHistory?: readonly unknown[];
-}
-
-export interface RunmarkImportPayload {
-  readonly sourceSystem: string;
-  readonly watermark: string;
-  readonly items: ReadonlyArray<RunmarkImportItem>;
-}
-
-export interface RunmarkImportConflict {
-  readonly conflictId: string;
-  readonly sourceSystem: string;
-  readonly sourceRecordId: string;
-  readonly entityType: KnowledgeEntityType;
-  readonly reason: string;
-  readonly existingId?: string;
-  readonly candidateJson: string;
-  readonly createdAt: number;
-}
-
-export interface RunmarkImportReport {
-  readonly sourceSystem: string;
-  readonly watermark: string;
-  readonly imported: number;
-  readonly skippedDuplicates: number;
-  readonly skippedForgotten: number;
-  readonly conflicts: ReadonlyArray<RunmarkImportConflict>;
-  readonly toolHistoryCopied: false;
-}
-
 // ---------------------------------------------------------------------------
 // Second-parameter Injected Dependencies (AutomationOptions)
 // ---------------------------------------------------------------------------
@@ -604,6 +560,7 @@ export interface AutomationEventBus {
 }
 
 export interface SettledTurnSnapshot {
+  readonly observedAt?: number;
   readonly sid: string;
   readonly projectId: string;
   readonly turnId: string;
@@ -707,6 +664,7 @@ export interface ExistingTaskDedupPort {
 }
 
 export interface AutomationOptions {
+  readonly resolveKnowledgeSource?: (nativeId: string) => CatalogSourceRef | undefined;
   readonly eventBus?: AutomationEventBus;
   readonly invokeModel?: ModelInvoker;
   readonly sourceData?: NativeSourceDataPort;
@@ -770,8 +728,6 @@ export interface KnowledgeServiceApi {
     updatedMatters: number;
     cancelledJobs: number;
   }>;
-  importRunmark(caller: Caller, payload: RunmarkImportPayload): Promise<RunmarkImportReport>;
-  listImportConflicts(): Promise<readonly RunmarkImportConflict[]>;
 }
 
 export interface AutomationFeature extends Feature {

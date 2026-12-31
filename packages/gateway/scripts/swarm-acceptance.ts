@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,8 @@ import { once } from 'node:events';
 
 const dist = process.env.YURI_SWARM_TEST_DIST;
 if (dist) {
+  const bundle = await readFile(resolve(dist, 'index.mjs'), 'utf8');
+  assert.ok(!bundle.includes('.yuri-legacy-migration-v1.json'), 'Gateway bundles the old first-launch importer');
   for (const key of Object.keys(process.env)) {
     if (/^(YURI_)?(TANDEM|FOLIO)_/.test(key)) delete process.env[key];
   }
@@ -24,11 +26,11 @@ const teardown: Array<() => Promise<void>> = [];
 const failures: unknown[] = [];
 try {
   Object.assign(process.env, {
-    HOME: root, XDG_CONFIG_HOME: join(root, 'config'), YURI_DISABLE_LEGACY_MIGRATION: '1',
+    HOME: root, XDG_CONFIG_HOME: join(root, 'config'),
     XDG_STATE_HOME: join(root, 'state'), XDG_DATA_HOME: join(root, 'data'),
   });
   const { TandemDirectoryServer } = await import(pathToFileURL(resolve(sdk)).href);
-  const authority = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, dataDir: join(root, 'authority'), nativeLibPath });
+  const authority = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: '127.0.0.1', port: 0, dataDir: join(root, 'authority'), nativeLibPath });
   teardown.push(() => authority.close());
   const isolated = join(root, 'dist-gateway');
   if (dist) {
@@ -46,6 +48,9 @@ try {
     : await import('../src/server.ts');
   async function open(name: string) {
     const gateway = await startGatewayServer({ host: '127.0.0.1', port: 0, runtime: 'test', dataDir: join(root, name),
+      ...(name === 'B' ? { remoteHostsAdapter: { listHosts: () => [
+        { id: 'old-pair', name: 'Paired', source: 'relay' }, { id: 'dev-ssh', name: 'Dev', source: 'ssh' },
+      ] } } : {}),
       attachSignals: false, opencodeMode: 'builtin', opencodeWorkspaceDir: root, messageQueueDispatchIntervalMs: 0 });
     let stopped = false;
     const stop = async () => {
@@ -79,22 +84,21 @@ try {
   const registered = await a.call('account/register', { accountId, displayName: 'A' });
   assert.ok(registered.accountRecoveryKey);
   assert.equal((await a.call('status')).workspaceReady, true);
-  const migration = await a.call('migration/status');
-  assert.equal(migration.sourceInstance, registered.self.instanceId);
-  assert.deepEqual(migration.dataRetention, { legacyDataDeleted: false, secretsDeleted: false });
-  assert.equal(migration.retiredAuthCount, 0);
-  const inventory = await a.call('migration/inventory', {});
-  assert.deepEqual(inventory.failedSources, []);
-  assert.equal(inventory.complete, true);
-  assert.ok(inventory.countsByScope.instances > 0);
-  assert.equal(inventory.sourceInstance, registered.self.instanceId);
+  const localInstance = JSON.parse(await readFile(join(root, 'A', 'swarm/network/instance.json'), 'utf8'));
+  assert.equal(registered.self.instanceId, localInstance.instanceId);
+  await a.call('migration/status', undefined, 404);
+  await a.call('migration/inventory', {}, 404);
+  await a.call('migration/gate', undefined, 404);
+  const files = await readdir(join(root, 'A'), { recursive: true });
+  assert.deepEqual(files.filter(file => /swarm-migration[.-]/.test(file)), []);
   for (const endpoint of ['services', 'traffic', 'sync/status', 'config/status', 'provider/status', 'automation/status', 'desktop/status']) {
     await a.call(endpoint);
   }
   console.log('A registered, local replica opened');
   await x.call('account/register', { accountId: `other-${randomUUID()}`, displayName: 'X' });
   for (const [name, device] of [['B', b], ['C', c], ['D', d], ['E', e]] as const) {
-    const join = await device.call('account/signIn', { accountId, networkId: registered.networkId, displayName: name });
+    const { ticket, issuerId } = await a.call('account/createLoginTicket', {});
+    const join = await device.call('account/redeemLoginTicket', { ticket, issuerId, displayName: name });
     assert.equal(join.state, 'pending');
     await device.call('usage/checkpoint', undefined, 503);
     const joinRequestId = join.joinRequest.requestId;
@@ -119,6 +123,42 @@ try {
     for (const [j, member] of members.entries()) if (i !== j) await allow(member.self.deviceId);
   }
   await a.stop();
+  const fleet = async () => {
+    const { run } = await b.call('/api/yuri/scripts/run?wait=1', { source: 'return await yuri.fleet.list();' });
+    assert.equal(run.status, 'success');
+    assert.equal(run.result.hubId, members[1].self.instanceId);
+    return run.result.hosts.map((host: { id: string }) => host.id).sort();
+  };
+  assert.deepEqual(await fleet(), []);
+  const peer = (await d.call('status')).self;
+  const setAccess = (access: string, expectedRevision: number) => d.call('permissions', {
+    deviceId: members[1].self.deviceId, access, allowedServices: [], expectedRevision,
+  });
+  await setAccess('read-only', 0);
+  assert.deepEqual(await fleet(), [`swarm:${peer.deviceId}`]);
+  const proof = randomUUID();
+  const file = { host: `swarm:${peer.deviceId}`, cwd: join(root, 'D'), path: 'fleet-check.txt' };
+  await writeFile(join(file.cwd, file.path), proof);
+  const readPeer = async () => {
+    const { run } = await b.call('/api/yuri/scripts/run?wait=1', {
+      source: `try { return (await yuri.fleet.read(${JSON.stringify(file)})).text; } catch { return null; }`,
+    });
+    assert.equal(run.status, 'success');
+    return run.result;
+  };
+  assert.equal(await readPeer(), null);
+  await setAccess('full', 1);
+  assert.equal(await readPeer(), proof);
+  await setAccess('off', 2);
+  assert.equal(await readPeer(), null);
+  const updates = async () => (await b.call('nodes/check', { targets: [peer, { ...peer, instanceId: 'retired' }] })).nodes.map((r: {state: string}) => r.state);
+  assert.deepEqual(await updates(), ['denied', 'offline']);
+  await d.call('permissions', { deviceId: members[1].self.deviceId, access: 'off', allowedServices: ['node-update'], expectedRevision: 3 });
+  assert.deepEqual(await updates(), ['unsupported', 'offline']);
+  await setAccess('off', 4);
+  assert.deepEqual(await updates(), ['denied', 'offline']);
+  assert.deepEqual(await fleet(), []);
+  console.log('Fleet script sees only authorized Tandem devices after first node exit');
   console.log('X isolated, A stopped');
   const id = { requestId: randomUUID(), attemptId: 'one' };
   await b.call('usage/calls/begin', { ...id, provider: 'synthetic', model: 'test' });
@@ -228,6 +268,21 @@ try {
     }
   };
   await waitForMemory(c, 1);
+  const policy = 'automation/knowledge/policy';
+  const checkPolicy = async (node: typeof b, enabled: boolean) => {
+    const deadline = Date.now() + 12000;
+    while ((await node.call(policy)).enabled !== enabled) {
+      assert.ok(Date.now() < deadline, 'Memory policy did not converge');
+      await delay(200);
+    }
+  };
+  await b.call(policy, { enabled: false });
+  await checkPolicy(c, false);
+  assert.equal((await c.call(`automation/knowledge/timeline?type=all&q=${memoryId}`)).total, 1);
+  assert.equal((await x.call(policy)).enabled, true);
+  await c.call(policy, { enabled: true });
+  await checkPolicy(b, true);
+  console.log('Shared automatic memory policy, retained timeline and account isolation verified');
   assert.equal(await search(x), 0);
   await c.call(`automation/knowledge/memory/${memoryId}/forget`, { operationId: randomUUID() });
   await waitForMemory(b, 0);
@@ -270,7 +325,7 @@ try {
   assert.equal(tail.data.items.length, 1);
   await c.stop();
   const restored = await open('C');
-  assert.equal((await restored.call('status')).self.deviceId, members[2].self.deviceId);
+  assert.deepEqual((await restored.call('status')).self, members[2].self);
   assert.equal((await catalog(restored)).data.items.length, 21);
   console.log('21 sessions, duplicate registration, source identity, metadata-only exchange and restart verified');
   let count = 0;
@@ -322,6 +377,11 @@ try {
   assert.equal(await readPreference(restored), undefined);
   assert.equal((await catalog(b)).data.items.length, 21);
   console.log('Revocation after first node exit and account switch isolation verified');
+  await b.call('account/signOut', { confirmRecoveryOrTransfer: true });
+  const standalone = await b.call('/api/yuri/scripts/run?wait=1', { source: 'return await yuri.fleet.list();' });
+  assert.equal(standalone.run.status, 'success');
+  assert.deepEqual(standalone.run.result.hosts.map((host: { id: string }) => host.id), []);
+  console.log('Sign-out does not restore SSH or old pairings');
 } catch (error) {
   failures.push(error);
 } finally {

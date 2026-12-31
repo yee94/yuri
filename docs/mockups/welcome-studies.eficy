@@ -1,0 +1,101 @@
+import { component, signal, computed } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import { Scan, ChevronLeft, ChevronRight, Monitor, X, Maximize2, Columns3, ArrowLeft, Check, Link2, MoreHorizontal, Laptop, RotateCcw } from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+const mark = '__MARK__';
+const word = '__WORD__';
+const designs = [
+  {name:'原版', note:'黑白点阵', color:'#b5b5b5'},
+  {name:'星轨', note:'银白细线 · 深空蓝', color:'#9bbfff'},
+  {name:'棱镜', note:'冷光玻璃 · 极光紫', color:'#b9a5ff'},
+  {name:'浮雕', note:'浅色纸面 · 暖灰', color:'#ede6d8'},
+];
+const focus = signal(1);
+const layout = signal<'all'|'pair'|'single'>('all');
+const compact = signal(false);
+const page = signal<'home'|'options'|'devices'|'project'>('home');
+const pending = signal(false);
+const project = signal('');
+const shown = computed(() => layout.value === 'all' ? [1,2,3] : layout.value === 'pair' ? [0,focus.value] : [focus.value]);
+function reset(){ pending.value = false; page.value = 'home'; }
+function scan(){ pending.value = true; page.value = 'devices'; }
+function enter(label:string){ project.value = label; page.value = 'project'; }
+function select(id:number){ focus.value = id; if (layout.value === 'all' || id === 0) layout.value = 'single'; }
+function move(amount:number){ focus.value = (focus.value+amount+2)%3+1; }
+const css = `
+.yr{background:#101012;color:#f1f1f3;min-height:100vh;padding:clamp(14px,3vw,40px);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;--line:#ffffff18;line-height:1.45;color-scheme:dark}
+.yr *{box-sizing:border-box}.yr button{font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;color:inherit;transition:background .18s,opacity .18s,transform .18s;white-space:nowrap}.yr button:focus-visible{outline:2px solid #85acff;outline-offset:3px}.yr button:active{transform:scale(.975)}.yr button:hover{opacity:.82}.yr button svg{flex:none}
+.yr .wrap{max-width:1220px;margin:auto}.yr .top,.yr .tools,.yr .caption,.yr .row,.yr .sim{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.yr .top{padding-bottom:22px;border-bottom:1px solid var(--line)}.yr .brand{display:flex;align-items:center;gap:18px}.yr .brand img{width:68px}.yr h1{font-size:18px;font-weight:500;letter-spacing:.02em;border-left:1px solid #ffffff30;padding-left:18px;margin:0}.yr .tools{padding:20px 0 24px}.yr .group{display:flex;align-items:center;gap:3px;padding:4px;background:#1c1c20;border:1px solid var(--line);border-radius:12px}.yr .group button,.yr .utility{font-size:13px;font-weight:500;color:#aaaab2;padding:8px 13px;min-height:36px;border-radius:8px}.yr .group button[aria-pressed=true]{background:#37373d;color:white;box-shadow:0 1px 4px #0003}.yr .group button:hover,.yr .utility:hover{background:#ffffff0d;color:#fff;opacity:1}.yr .swatch{width:8px;height:8px;border-radius:50%;display:inline-block}.yr .gallery{display:grid;gap:clamp(14px,2vw,32px);align-items:start;justify-content:center}.yr .all{grid-template-columns:repeat(3,minmax(0,1fr))}.yr .pair{grid-template-columns:repeat(2,minmax(0,390px))}.yr .single{grid-template-columns:minmax(0,390px)}.yr .small{max-width:1010px;margin:auto}.yr .small.pair{grid-template-columns:repeat(2,minmax(0,320px))}.yr .small.single{grid-template-columns:minmax(0,320px)}
+.yr .caption{margin:0 1px 14px;gap:6px}.yr .caption strong{font-size:16px;font-weight:550}.yr .caption span{font-size:12px;color:#96969f;margin-left:10px}.yr .caption button{height:32px;width:32px;color:#a3a3ae;border:1px solid var(--line);border-radius:50%}.yr .frame{container-type:inline-size;position:relative;width:100%;aspect-ratio:390/844;overflow:hidden;border-radius:clamp(24px,3vw,42px);box-shadow:0 14px 34px #0003;isolation:isolate}.yr .small .frame{aspect-ratio:320/568}.yr .frame::after{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff25;pointer-events:none;z-index:9}.yr .phone{--bg:#181818;--ink:#f3f3f3;--muted:#aaa;--rule:#ffffff19;--fill:#ffffff0d;position:absolute;inset:0;overflow:hidden;color:var(--ink);background:var(--bg);font-size:4cqw;line-height:1.25;display:flex;flex-direction:column;padding:7cqw 7.2cqw 5.8cqw}.yr .v1{--bg:#080b13;--ink:#f2f6ff;--muted:#a2afc7}.yr .v2{--bg:#0d0c13;--ink:#f9f7ff;--muted:#b9b3ca}.yr .v3{--bg:#eceae4;--ink:#24231f;--muted:#716e65;--fill:#17130b09;--rule:#17130b1d;color-scheme:light}.yr .word{width:22.56cqw;z-index:2;position:relative}.yr .v3 .word{filter:invert(1)}
+.yr .art{position:relative;flex:1;display:grid;place-items:center;isolation:isolate}.yr .portrait{position:absolute;width:37cqw;aspect-ratio:1;mask:url(${mark}) center/contain no-repeat;-webkit-mask:url(${mark}) center/contain no-repeat;background:white}.yr .field{position:absolute;inset:0 -7.2cqw;overflow:hidden;pointer-events:none}.yr .dots{position:absolute;width:105cqw;aspect-ratio:1;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-15deg);background:radial-gradient(circle,#ffffff77 .26cqw,transparent .35cqw) center/3.6cqw 3.6cqw;mask-image:radial-gradient(ellipse,#000 15%,transparent 70%)}
+.yr .v1 .art::before{content:'';position:absolute;width:140cqw;aspect-ratio:1;background:radial-gradient(circle at 50% 50%,#36568a80,transparent 38%),radial-gradient(ellipse at 63% 46%,#274c932e,transparent 53%);z-index:-2}.yr .v1 .portrait{width:34cqw;background:linear-gradient(156deg,#fff 40%,#adc9ff 95%)}.yr .orbit{position:absolute;top:50%;left:50%;border:1px solid #a2c7ff35;border-radius:50%;transform:translate(-50%,-50%) rotate(-30deg);width:94cqw;height:37cqw}.yr .orbit b{position:absolute;border-radius:50%;width:1.7cqw;height:1.7cqw;background:#fff;box-shadow:0 0 3px 1px #e0f5ff,0 0 14px 3px #5195ff}.yr .orbit.one{border-color:#a7cdff61}.yr .one b{left:49%;top:-.95cqw}.yr .orbit.two{width:72cqw;height:57cqw;transform:translate(-50%,-50%) rotate(35deg);border-style:dashed;border-color:#adcaff3a}.yr .two b{right:-.8cqw;top:49%;width:1.1cqw;height:1.1cqw}.yr .orbit.three{width:53cqw;height:91cqw;transform:translate(-50%,-50%) rotate(-24deg)}.yr .three b{left:49%;bottom:-.7cqw;background:#7db4ff;width:1.2cqw;height:1.2cqw}.yr .star{position:absolute;border-radius:50%;background:#c7dcff;box-shadow:0 0 4px #8db9ff}.yr .v1 .ring{position:absolute;width:49cqw;aspect-ratio:1;border-radius:50%;border:1px solid #adceff36;background:radial-gradient(circle at 50% 55%,#0f1729 0%,#111d33ef 55%,#36568a7a 72%);box-shadow:inset 5px 7px 18px #8abfff24,inset 1px 1px 0 #e4eeff44,0 0 38px #448cff25}
+.yr .v2 .field{inset:-12cqw -8cqw;mask-image:linear-gradient(transparent,#000 21%,#000 76%,transparent)}.yr .v2 .field::before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse 47% 22% at 23% 56%,#669affd9,transparent),radial-gradient(ellipse 51% 24% at 76% 38%,#dd9fffcb,transparent),radial-gradient(ellipse 38% 29% at 57% 57%,#6246d6,transparent);filter:blur(3cqw)}.yr .ribbon{position:absolute;top:50%;left:50%;width:156cqw;height:43cqw;transform:translate(-50%,-50%) rotate(-26deg);background:linear-gradient(180deg,#ffeaffb8,transparent 3%,#aeceff45 25%,#6257f34f 55%,transparent 96%,#d3dcff88);border-radius:50%;border-top:1px solid #fff9;box-shadow:0 -2cqw 6cqw #d6bdff48}.yr .ribbon.second{transform:translate(-50%,-50%) rotate(-41deg);height:23cqw;opacity:.75}.yr .prism{position:absolute;width:55cqw;aspect-ratio:1;transform:rotate(-12deg);border-radius:32%;background:linear-gradient(135deg,#fff8,#d2d7ff22 24%,#15124177 56%,#ffffff22 80%,#e2cdff99);border:1px solid #ffffff80;backdrop-filter:blur(4cqw);box-shadow:inset 1px 1px 1px 0 white,inset -2px -2px 7px #c9b4ff90,0 5cqw 12cqw #04001266}.yr .v2 .portrait{width:39cqw;background:linear-gradient(127deg,#c7edff 2%,white 46%,#fff8ff 63%,#c9b6ff 95%)}
+.yr .v3 .field{background:radial-gradient(ellipse closest-side,#d7d3cb,transparent)}.yr .relief{position:absolute;left:50%;top:50%;border-radius:50%;aspect-ratio:1;transform:translate(-50%,-50%);box-shadow:-1px -1px 1px #fff,1px 1px 1px #bcb7ad}.yr .stamp{position:absolute;width:54cqw;aspect-ratio:1;border-radius:50%;background:linear-gradient(145deg,#fcfbf8,#dbd7cf);box-shadow:1.5cqw 2.8cqw 6cqw #776e6044,-2cqw -2cqw 6cqw #fff9,inset 1px 1px 1px white;display:grid;place-items:center}.yr .v3 .portrait{width:40cqw;background:linear-gradient(135deg,#fefefe,#d9d5ca)}.yr .stamp .carve{width:40cqw;height:40cqw;filter:drop-shadow(.8cqw 1.2cqw 1cqw #6d615565) drop-shadow(-.5cqw -.4cqw .5cqw white)}.yr .brass{position:absolute;top:39%;left:75.7%;height:3.35cqw;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 32% 25%,#ffe6ac,#ad723b 63%,#795027);box-shadow:0 2px 4px #50391447}
+.yr .copy{position:relative;padding:3cqw 0 15cqw}.yr .copy h2{font-size:11cqw;line-height:1.2;font-weight:600;letter-spacing:-.045em;margin:0}.yr .copy p{font-size:4.86cqw;color:var(--muted);margin:3cqw 0 0;line-height:1.6}.yr .phone .scan{width:100%;min-height:14.35cqw;gap:3cqw;border-radius:99px;font-size:4.4cqw;font-weight:550;background:var(--ink);color:var(--bg)}.yr .phone svg{width:5.5cqw;height:5.5cqw}.yr .phone .more{margin:3cqw auto 0;min-height:10cqw;color:var(--muted);font-size:3.7cqw}.yr .small .copy{padding-bottom:8cqw}.yr .small .art{max-height:99cqw}.yr .small .word{width:23cqw}.yr .small .v1 .art::before{width:100cqw}.yr .small .phone{padding-top:6cqw;padding-bottom:4cqw}
+.yr .nav{display:grid;grid-template-columns:11cqw auto 11cqw;align-items:center;text-align:center;margin:0 -3cqw 6cqw;font-size:4.4cqw;font-weight:600}.yr .nav button,.yr .device button{width:10cqw;height:10cqw;border-radius:50%;background:var(--fill)}.yr .device{display:flex;align-items:center;gap:3.5cqw;min-height:22cqw;border-bottom:1px solid var(--rule)}.yr .device>svg{width:7cqw;height:7cqw}.yr .device span{flex:1;font-weight:500}.yr .device small{display:block;color:var(--muted);margin-top:1cqw;font-size:3.4cqw}.yr .phone .device{justify-content:flex-start;text-align:left;width:100%;white-space:normal}.yr .foot{margin-top:auto;display:flex;flex-direction:column;gap:1cqw}.yr .foot button,.yr .sheet button{min-height:12cqw}.yr .shade{position:absolute;z-index:3;inset:0;background:#0006;backdrop-filter:blur(4px)}.yr .sheet{position:absolute;bottom:0;left:0;right:0;padding:4cqw 7cqw 7cqw;background:var(--bg);display:flex;flex-direction:column;border-radius:8cqw 8cqw 0 0;z-index:4}.yr .sheet button{justify-content:flex-start;gap:3cqw}.yr .sheet button:last-child{justify-content:center;border-top:1px solid var(--rule);color:var(--muted)}.yr .sim{justify-content:center;margin:22px auto 0;color:#aaaab2;font-size:13px}.yr .sim button{border:1px solid var(--line);border-radius:10px;padding:8px 14px}.yr .sim .ok{background:#eeeef1;color:#141417}
+@media(max-width:850px){.yr .all{grid-template-columns:repeat(3,minmax(270px,1fr));justify-content:start;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 0 16px}.yr .all article{scroll-snap-align:start}.yr .caption span{font-size:11px}.yr .top{gap:16px}.yr .group button{padding:7px 10px}}@media(max-width:590px){.yr .all{grid-template-columns:repeat(3,min(84vw,370px))}.yr .pair{gap:8px}.yr .pair .caption span{display:none}.yr .tools{gap:8px;padding:12px 0}.yr .group button{font-size:12px;padding:6px 9px}.yr .top{padding-bottom:14px}.yr .pair .frame{border-radius:15px}.yr .caption{margin-bottom:8px}.yr .small.all{grid-template-columns:repeat(3,min(84vw,320px))}.yr .brand img{width:54px}.yr .tools .utility{padding:4px}.yr .sim{margin-top:12px}}
+`;
+
+function Art({id}:{id:number}){
+  return <div aria-hidden="true" className="art">
+    <div className="field">
+      {id===0 && <div className="dots"/>}
+      {id===1 && <>
+        {Array.from({length:84},(_,i)=>{const x=(i*97.31+Math.sin(i)*12)%100,y=(i*51.57+Math.cos(i*3)*17)%99;return <i className="star" key={i} style={{left:x+'%',top:y+'%',width:(i%7===1?1.8:1),height:(i%7===1?1.8:1),opacity:Math.max(0,1-Math.abs(y-50)/46)*(.27+i%5*.14)}}/>})}
+        {['one','two','three'].map(key=><div key={key} className={'orbit '+key}><b/></div>)}
+      </>}
+      {id===2 && <><div className="ribbon"/><div className="ribbon second"/></>}
+      {id===3 && Array.from({length:10},(_,i)=><i className="relief" key={i} style={{width:(61+i*6)+'cqw',opacity:(10-i)*.074}}/>)}
+    </div>
+    {id===1 && <div className="ring"/>}
+    {id===2 && <div className="prism"/>}
+    {id===3 ? <div className="stamp"><div className="carve"><div className="portrait"/></div><i className="brass"/></div> : <div className="portrait"/>}
+  </div>
+}
+const Phone = component(({id}:{id:number})=>{
+  const d=designs[id];
+  const devices=page.value==='devices';
+  const home=page.value==='home'||page.value==='options';
+  return <article>
+    <div className="caption"><div><strong>{d.name}</strong><span>{d.note}</span></div>
+      <button aria-label={layout.value==='single'?'并排浏览':'放大'+d.name} onClick={()=>{if(layout.value==='single')layout.value='all';else{focus.value=id;layout.value='single'}}}>{layout.value==='single'?<Columns3 size={15}/>:<Maximize2 size={14}/>}</button>
+    </div>
+    <div className="frame"><section className={'phone v'+id} aria-label={d.name}>
+      {home ? <>
+        <img src={word} alt="Yuri" className="word"/>
+        <Art id={id}/>
+        <div className="copy"><h2>欢迎</h2><p>连接电脑，从这里继续。</p></div>
+        <button className="scan" onClick={scan}><Scan/>扫码登录</button>
+        <button className="more" onClick={()=>page.value='options'}>更多选项</button>
+        {page.value==='options' && <><button className="shade" aria-label="收起" onClick={()=>page.value='home'}/><div className="sheet">
+          <button onClick={()=>page.value='devices'}><Monitor/>设备</button>
+          <button onClick={scan}><Link2/>粘贴登录链接</button>
+          <button onClick={()=>page.value='home'}>取消</button>
+        </div></>}
+      </> : <>
+        <div className="nav"><button aria-label="返回" onClick={()=>page.value=devices?'home':'devices'}><ChevronLeft/></button>{devices?'设备':project.value}</div>
+        {devices ? <>
+          {pending.value && <div className="device"><Monitor/><span>Studio<small>等待批准中</small></span><button aria-label="从本机移除" onClick={()=>pending.value=false}><X/></button></div>}
+          {['MacBook Pro','Mac mini'].map((name,i)=><button className="device" key={name} onClick={()=>enter(name)}>{i?<Monitor/>:<Laptop/>}<span>{name}<small>{i?'已保存':'上次连接的设备'}</small></span><MoreHorizontal/></button>)}
+          <div className="foot"><button onClick={scan}><Scan/>扫码登录</button><button onClick={scan}>粘贴登录链接</button></div>
+        </> : <><div className="device"><Check/><span>已连接<small>{project.value}</small></span></div><div className="foot"><button onClick={reset}>回到欢迎页</button></div></>}
+      </>}
+    </section></div>
+  </article>
+});
+const App = component(()=> <main className="yr bg-background text-foreground"><style>{css}</style><div className="wrap">
+  <div className="top"><div className="brand"><img src={word} alt="Yuri"/><h1>欢迎页设计</h1></div>
+    <div className="group">{(['all','pair','single'] as const).map((key,i)=><button key={key} aria-pressed={layout.value===key} onClick={()=>{if(focus.value===0)focus.value=1;layout.value=key}}>{['三版并排','对照原版','单独看'][i]}</button>)}</div>
+  </div>
+  <div className="tools"><div className="group">{designs.map((d,i)=><button key={i} aria-pressed={layout.value!=='all'&&focus.value===i} onClick={()=>select(i)}><i className="swatch" style={{background:d.color}}/>{d.name}</button>)}</div>
+    <div className="row">{layout.value!=='all' && <><button className="utility" aria-label="上一个" onClick={()=>move(-1)}><ChevronLeft size={16}/></button><button className="utility" aria-label="下一个" onClick={()=>move(1)}><ChevronRight size={16}/></button></>}
+      <div className="group">{['390 × 844','320 × 568'].map((name,i)=><button key={i} aria-pressed={compact.value===!!i} onClick={()=>compact.value=!!i}>{name}</button>)}</div>
+    </div>
+  </div>
+  <div className={'gallery '+layout.value+(compact.value?' small':'')}>{shown.value.map(id=><Phone id={id} key={id}/>)}</div>
+  <div className="sim">{page.value==='home' ? <span>点「扫码登录」预览设备列表，所有方案同步切换。</span> : <>
+    {page.value==='devices' && pending.value && <button className="ok" onClick={()=>{pending.value=false;enter('Studio')}}><Check size={16}/>模拟电脑批准</button>}
+    <button onClick={reset}><RotateCcw size={14}/>重置预览</button>
+  </>}</div>
+</div></main>);
+export default App;

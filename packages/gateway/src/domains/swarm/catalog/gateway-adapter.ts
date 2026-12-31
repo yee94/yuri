@@ -523,6 +523,84 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
         }
       : undefined);
 
+  const renameSession: LocalSessionSource['renameSession'] =
+    deps.upstream || deps.resolveUpstream
+      ? async ({ nativeSessionId, title, runtimeId, directory, signal }) => {
+          if (signal?.aborted) {
+            return { ok: false, status: 499, code: 'aborted', message: 'Upstream rename aborted before dispatch' };
+          }
+          const up = pickUpstream(runtimeId);
+          if (!up) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'upstream_unavailable',
+              message: `No session upstream available for runtime '${runtimeId ?? 'default'}'`,
+            };
+          }
+          const { url, headers } = buildUpstreamUrlAndHeaders(
+            up,
+            `/api/session/${encodeURIComponent(nativeSessionId)}`,
+            directory,
+            { 'content-type': 'application/json' },
+          );
+          let res: Response;
+          try {
+            res = await up.fetch(url, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ title }),
+              signal,
+            });
+          } catch (error) {
+            if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+              return { ok: false, status: 499, code: 'aborted', message: 'Upstream rename aborted' };
+            }
+            return {
+              ok: false,
+              status: 503,
+              code: 'upstream_unreachable',
+              message: error instanceof Error ? error.message : 'Upstream rename transport failed',
+            };
+          }
+          if (res.ok) {
+            return { ok: true };
+          }
+          let detail = `Upstream rename failed with HTTP ${res.status}`;
+          try {
+            const text = await res.text();
+            if (text) {
+              try {
+                const parsed = JSON.parse(text) as { message?: unknown; error?: unknown };
+                if (typeof parsed.message === 'string' && parsed.message) detail = parsed.message;
+                else if (typeof parsed.error === 'string' && parsed.error) detail = parsed.error;
+              } catch {
+                detail = text.slice(0, 200);
+              }
+            }
+          } catch {
+            // ignore response body read errors on error status
+          }
+          if (res.status >= 400 && res.status < 500) {
+            const code =
+              res.status === 404
+                ? 'upstream_not_found'
+                : res.status === 403
+                  ? 'upstream_forbidden'
+                  : res.status === 409
+                    ? 'upstream_conflict'
+                    : 'upstream_rejected';
+            return { ok: false, status: res.status, code, message: detail };
+          }
+          return {
+            ok: false,
+            status: res.status === 503 ? 503 : 502,
+            code: 'upstream_error',
+            message: detail,
+          };
+        }
+      : undefined;
+
   const searchLocal: LocalSessionSource['searchLocal'] = contentSearch
     ? (input) => contentSearch.search(input)
     : undefined;
@@ -530,6 +608,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
   return {
     listSessionsPage,
     getSession,
+    renameSession,
     loadTranscriptPage,
     subscribeSessionEvents,
     subscribeCatalogEvents,

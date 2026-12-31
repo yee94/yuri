@@ -18,6 +18,7 @@ import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { createStore, createTimeout } from './kit';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { NativeActionMenuButton, supportsAnchoredActionMenu, type NativeActionMenuItem } from './native-action-menu';
+import { isSourceDeviceAlreadyInLabel, normalizeSourceDeviceName } from './session-source-device';
 import { NativeShimmerText } from './text-motion';
 
 export type TaskRailAction = { id: 'read' | 'pin' | 'settle' | 'restore'; label: I18nKey; accessibilityLabel?: I18nKey; icon: IconName; disabled?: boolean; fullSwipe?: boolean; destructive?: boolean };
@@ -51,6 +52,7 @@ function TaskRunningStatus(props: { startedAt?: number; observedRunningAt?: numb
 export function ProjectsTaskCard(props: {
   id: string; identity: string; title: string; titleGenerating?: boolean; project?: string; projectIcon?: string; projectColor?: string;
   remoteHostName?: string;
+  sourceDeviceName?: string;
   projectMark?: Parameters<typeof NativeProjectIcon>[0]['project']; branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
@@ -124,6 +126,11 @@ export function ProjectsTaskCard(props: {
   const openMenu = () => { if (props.current) { props.cancelDrag?.(); close(); props.onReveal?.(null); props.onMenu?.(); } };
   const waiting = () => props.indicator === 'question' || props.indicator === 'permission', muted = () => String(token('muted-foreground'));
   const compact = () => props.sidebar === true;
+  const sourceDeviceLabel = () => {
+    const candidate = normalizeSourceDeviceName(props.sourceDeviceName);
+    if (!candidate) return undefined;
+    return isSourceDeviceAlreadyInLabel(props.project, candidate) ? undefined : candidate;
+  };
   return <View {...pan?.panHandlers} panActivation={!pan || !props.current || dragBlocking() ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class={`relative flex-col overflow-hidden ${compact() ? 'rounded-lg' : ''}`} style={compact() ? { marginVertical: 2 } : undefined} testID={`projects-task-row-${props.id}`}
     onTouchStart={e => { fingerX = e.pageX; suppress = false; if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null); }}
     onTouchCancel={() => { if (!claimed && st.offset() !== 0) { close(); props.onReveal?.(null); } }}
@@ -152,7 +159,19 @@ export function ProjectsTaskCard(props: {
           <If when={props.remoteHostName !== undefined}><SidebarTaskHostIcon hostName={props.remoteHostName ?? ''} color={muted()} /></If>
           <If when={compact()}><View class="shrink-0"><NativeProjectIcon project={props.projectMark} size={13} active={props.current} fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={13} color={taskProjectIconColor(props.projectColor)} />} /></View></If>
           <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 7, height: 7, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>
-          <Text class="flex-1 text-muted-foreground" style={{ fontSize: compact() ? 11 : 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>
+          <If when={sourceDeviceLabel()} else={<Text class="flex-1 text-muted-foreground" style={{ fontSize: compact() ? 11 : 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>}>
+            {device => (
+              <View class="flex-1 min-w-0 flex-row items-center" style={{ gap: 4 }}>
+                <Text class="text-muted-foreground" style={{ flexShrink: 1, minWidth: 0, fontSize: compact() ? 11 : 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>
+                <View class="flex-row items-center min-w-0" style={{ gap: 2, flexShrink: 1, maxWidth: '48%' }}>
+                  <If when={props.remoteHostName !== undefined} else={<Icon name="computer" size={compact() ? 10 : 11} color={muted()} style={{ flexShrink: 0 }} />}>
+                    <Text class="text-muted-foreground" style={{ fontSize: compact() ? 10 : 11, lineHeight: 16, opacity: 0.6, flexShrink: 0 }}>·</Text>
+                  </If>
+                  <Text testID={`projects-task-source-device-${props.id}`} class="text-muted-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: compact() ? 10 : 11, lineHeight: 16, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text>
+                </View>
+              </View>
+            )}
+          </If>
           <If when={waiting()} else={<If when={props.indicator === 'running'} else={<Text class="text-muted-foreground" style={meta}>{props.activity}</Text>}><TaskRunningStatus startedAt={props.startedAt} observedRunningAt={props.observedRunningAt} active={props.current} /></If>}>
             <View class="flex-row items-center gap-1" style={{ maxWidth: '55%' }}><Icon name={props.indicator === 'question' ? 'question' : 'shield'} size={12} color={projectsStatusColor('warning')} /><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('warning'), flexShrink: 1 }}>{t(props.indicator === 'question' ? 'sessions.sidebar.session.status.questionRequired' : 'sessions.sidebar.session.status.permissionRequired')}</Text></View>
           </If>

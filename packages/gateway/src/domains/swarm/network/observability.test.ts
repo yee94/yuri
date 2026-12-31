@@ -60,14 +60,18 @@ describe('createObservationBus (T6 observability)', () => {
     expect(bus.snapshot()).toHaveLength(4);
   });
 
-  it('redacts URLs, raw filesystem paths, bearer tokens, and secret credentials from reasons and aliases', () => {
+  it('redacts URLs, raw filesystem paths, bearer tokens, login ticket URIs, and secret credentials from reasons and aliases', () => {
+    const ticketHex = 'd'.repeat(64);
+    const issuerHex = 'a'.repeat(64);
     const dirtyReason =
-      'dial failed for https://secret.internal:8443/v1/chat?token=sk-live-123456 at /Users/alice/private/key.pem with Bearer eyJhbGciOiJIUzI1NiJ9.abc.def';
+      `dial failed for https://secret.internal:8443/v1/chat?token=sk-live-123456 at /Users/alice/private/key.pem with Bearer eyJhbGciOiJIUzI1NiJ9.abc.def and yuri://login?issuer=${issuerHex}&ticket=${ticketHex} ticket=${ticketHex}`;
     const cleaned = sanitizeObservationReason(dirtyReason);
     expect(cleaned).not.toContain('sk-live-123456');
     expect(cleaned).not.toContain('https://secret.internal');
     expect(cleaned).not.toContain('/Users/alice/private/key.pem');
     expect(cleaned).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+    expect(cleaned).not.toContain(ticketHex);
+    expect(cleaned).not.toContain('yuri://login');
 
     const bus = createObservationBus({ maxEvents: 8 });
     bus.emit({

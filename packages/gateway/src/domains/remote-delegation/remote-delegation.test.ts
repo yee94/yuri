@@ -358,6 +358,14 @@ describe('Record-Before-Launch and launchKey idempotency', () => {
     expect(h.remote.prompts).toHaveLength(1);
   });
 
+  it('restricts delegation history to the explicitly requested host set', async () => {
+    const h = await harness();
+    const first = await h.service.delegate({ host: 'remote-1', prompt: 'build it', launchKey: 'host-filter' }, caller);
+    expect(h.service.list({ hostIds: [] })).toEqual([]);
+    expect(h.service.list({ hostIds: ['other'] })).toEqual([]);
+    expect(h.service.list({ hostIds: ['other', 'remote-1'] }).map(row => row.id)).toEqual([first.id]);
+  });
+
   it('marks the record failed (never dangling) when the remote launch fails', async () => {
     const h = await harness();
     h.remote.failCreate = true;

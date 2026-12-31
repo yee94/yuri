@@ -12,6 +12,7 @@ import {
   type GuiWireBranding,
 } from '../ui/src/lib/gui-plugins/chrome-decorations';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
+import type { TandemLogin } from '../ui/src/lib/tandemLogin';
 import type { Theme } from '../ui/src/types/theme';
 import {
   readGuiAppCatalog,
@@ -532,7 +533,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     draftDirectoryExplicit: false,
     draftSourceSessionId: null as string | null,
     draftInitialPrompt: '',
-    pendingPairingLink: '',
+    pendingLoginInvite: null as TandemLogin | null,
     deepLinkReady: false,
     lastSessionDirectory: '',
     lastDraftTarget: null as DesktopLastDraftTarget | null,
@@ -604,7 +605,6 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     servicesTab: 'instance' as DesktopServicesTab,
     addProjectDialogOpen: false,
     addConnectionDialogOpen: false,
-    addDeviceDialogOpen: false,
     setupTourOpen: false,
     firstRunTourActive: false,
     sessionSwitcherOpen: false,
@@ -1220,13 +1220,13 @@ function createWindowActions(win: DesktopWindowState) {
     desktopNavigateCodeBack: bind(desktopNavigateCodeBack),
     desktopNavigateCodeForward: bind(desktopNavigateCodeForward),
     desktopOpenAddConnection: bind(desktopOpenAddConnection),
-    desktopOpenAddDevice: bind(desktopOpenAddDevice),
     desktopOpenAddProject: bind(desktopOpenAddProject),
     desktopOpenBrowserTab: bind(desktopOpenBrowserTab),
     desktopOpenCommandPalette: bind(desktopOpenCommandPalette),
     desktopOpenContextTab: bind(desktopOpenContextTab),
     desktopOpenFileAtLocation: bind(desktopOpenFileAtLocation),
     desktopOpenFileDiff: bind(desktopOpenFileDiff),
+    desktopOpenLoginRedeem: bind(desktopOpenLoginRedeem),
     desktopOpenMainTab: bind(desktopOpenMainTab),
     desktopOpenNewSession: bind(desktopOpenNewSession),
     desktopOpenPluginPage: bind(desktopOpenPluginPage),
@@ -1459,8 +1459,6 @@ export type PlannedDesktopWindowRestore = {
   mainTab?: DesktopMainTab;
   activeChat?: PersistedDesktopWindowChat | null;
   placement?: unknown;
-  needsSshConnect: boolean;
-  sshHostId?: string;
   fallbackApplied: boolean;
 };
 
@@ -1612,47 +1610,15 @@ export function isDesktopWindowSessionRestoring(): boolean {
 export function planDesktopWindowRestore(
   savedEntries: readonly PersistedDesktopWindowEntry[],
   availableConnectionIds: Iterable<string>,
-  savedSshHostIds: Iterable<string> | null = [],
 ): PlannedDesktopWindowRestore[] {
-  const availableList = [...availableConnectionIds].filter(id => typeof id === 'string' && id.trim().length > 0);
+  const availableList = [...availableConnectionIds].filter(id => typeof id === 'string' && id.trim().length > 0 && !id.startsWith('ssh:'));
   const availableSet = new Set(availableList);
-  // An unavailable inventory cannot establish deletion. Keep the saved target for reconnect.
-  const sshHostSet = savedSshHostIds === null ? null : new Set(
-    [...savedSshHostIds].filter(id => typeof id === 'string' && id.trim().length > 0),
-  );
   const fallbackConnectionId = availableSet.has('local') ? 'local' : (availableList[0] ?? 'local');
 
   const normalized = normalizePersistedWindowEntries(savedEntries);
   const planned: PlannedDesktopWindowRestore[] = [];
 
   for (const entry of normalized) {
-    if (entry.connectionId.startsWith('ssh:')) {
-      const sshHostId = entry.connectionId.slice('ssh:'.length).trim();
-      if (sshHostId && (sshHostSet === null || sshHostSet.has(sshHostId) || availableSet.has(entry.connectionId))) {
-        planned.push({
-          windowId: entry.windowId,
-          connectionId: `ssh:${sshHostId}`,
-          ...(entry.mainTab !== undefined ? { mainTab: entry.mainTab } : {}),
-          ...(entry.activeChat !== undefined ? { activeChat: entry.activeChat } : {}),
-          ...(entry.placement !== undefined ? { placement: entry.placement } : {}),
-          needsSshConnect: true,
-          sshHostId,
-          fallbackApplied: false,
-        });
-      } else {
-        planned.push({
-          windowId: entry.windowId,
-          connectionId: fallbackConnectionId,
-          ...(entry.mainTab !== undefined ? { mainTab: entry.mainTab } : {}),
-          activeChat: null,
-          ...(entry.placement !== undefined ? { placement: entry.placement } : {}),
-          needsSshConnect: false,
-          fallbackApplied: true,
-        });
-      }
-      continue;
-    }
-
     if (entry.connectionId === 'local' || availableSet.has(entry.connectionId)) {
       planned.push({
         windowId: entry.windowId,
@@ -1660,7 +1626,6 @@ export function planDesktopWindowRestore(
         ...(entry.mainTab !== undefined ? { mainTab: entry.mainTab } : {}),
         ...(entry.activeChat !== undefined ? { activeChat: entry.activeChat } : {}),
         ...(entry.placement !== undefined ? { placement: entry.placement } : {}),
-        needsSshConnect: false,
         fallbackApplied: false,
       });
     } else {
@@ -1670,7 +1635,6 @@ export function planDesktopWindowRestore(
         ...(entry.mainTab !== undefined ? { mainTab: entry.mainTab } : {}),
         activeChat: null,
         ...(entry.placement !== undefined ? { placement: entry.placement } : {}),
-        needsSshConnect: false,
         fallbackApplied: true,
       });
     }
@@ -1681,7 +1645,6 @@ export function planDesktopWindowRestore(
       {
         windowId: MAIN_WINDOW_ID,
         connectionId: fallbackConnectionId,
-        needsSshConnect: false,
         fallbackApplied: false,
       },
     ];
@@ -2601,7 +2564,7 @@ export function desktopHasOpenModal(): boolean {
     desktopState.shortcutsHelpOpen() ||
     desktopState.addProjectDialogOpen() ||
     desktopState.addConnectionDialogOpen() ||
-    desktopState.addDeviceDialogOpen()
+    desktopState.pendingLoginInvite() !== null
   );
 }
 
@@ -2611,7 +2574,7 @@ const CLOSED_MODALS: Partial<DesktopStateFields> = {
   shortcutsHelpOpen: false,
   addProjectDialogOpen: false,
   addConnectionDialogOpen: false,
-  addDeviceDialogOpen: false,
+  pendingLoginInvite: null,
   sessionSwitcherOpen: false,
   servicesMenuOpen: false,
 };
@@ -2656,14 +2619,12 @@ export function desktopOpenSettings(route: SettingsRoute = { page: 'general' }) 
   });
 }
 
-export function desktopOpenAddDevice() {
+export function desktopOpenLoginRedeem(login: TandemLogin) {
   setDesktopState({
     ...CLOSED_MODALS,
     workStatusOverlayOpen: false,
     promptNavigatorPanelOpen: false,
-    settingsRoute: { page: 'instances' },
-    settingsOpen: true,
-    addDeviceDialogOpen: true,
+    pendingLoginInvite: login,
   });
 }
 
@@ -2727,6 +2688,7 @@ export function desktopResetForHostSwitch() {
     promptNavigatorPanelOpen: false,
     renamingSessionId: null,
     renameDraft: '',
+    pendingLoginInvite: null,
     sidebarEnterRenameTarget: null,
     pendingFocusMessage: null,
     pendingComposerFocus: null,

@@ -12,15 +12,15 @@ Yuri ma natywne aplikacje na iPhone'a i Androida, więc możesz obserwować sesj
 - **iPhone/iPad** — dołącz do [bety TestFlight](https://testflight.apple.com/join/rT1dvHjm)
 - **Android** — pobierz APK z [najnowszego wydania](https://github.com/yee94/yuri/releases/latest)
 
-## Połącz ją ze swoim serwerem
+## Zaloguj się do konta
 
-1. Na komputerze z uruchomionym Yuri otwórz **Settings → Remote Instances → Połącz z tym serwerem** i naciśnij **Dodaj urządzenie**.
-2. Wybierz **Wszędzie** (lub **Tylko sieć domowa**, jeśli będziesz używać telefonu tylko w domu) i naciśnij **Utwórz kod QR**.
-3. W aplikacji mobilnej stuknij **Skanuj kod QR** i skieruj aparat na kod.
+1. Upewnij się, że zaufany katalog, z którego korzystasz, jest już skonfigurowany w aplikacji mobilnej (nie zakłada się domyślnego publicznego katalogu, a kod QR nigdy nie zmienia katalogu).
+2. Na już zalogowanym urządzeniu utwórz jednorazowy kod QR lub link głęboki `yuri://login?issuer=<64-hex>&ticket=<64-hex>` albo użyj logowania ręcznego.
+3. W aplikacji mobilnej zeskanuj kod QR lub otwórz link głęboki, potwierdź monit, aby wysłać oczekującą prośbę, a następnie zatwierdź ją na zalogowanym urządzeniu.
 
-Aplikacja łączy się i zapamiętuje serwer. Kod QR jest jednorazowy, a każde urządzenie dostaje własny, możliwy do unieważnienia token — zobacz [Połącz urządzenie](/pl/connect-devices/), aby dowiedzieć się, dlaczego parowanie jest bezpieczne.
+Bilety nie są zapisywane na dysku i przed zatwierdzeniem nie dają dostępu do zasobów — pełny opis znajdziesz w [Połącz urządzenie](/pl/connect-devices/).
 
-Możesz sparować aplikację z kilkoma serwerami i przełączać się między nimi z listy instancji; aplikacja pokazuje dla każdego z nich, czy jest osiągalny i czy łączysz się przez sieć lokalną, czy przez relay.
+Możesz przełączać przestrzenie robocze z listy instancji; nie kopiuje to projektów między komputerami.
 
 ## PWA (instalacja z przeglądarki)
 
@@ -30,7 +30,7 @@ Wolisz obejść się bez sklepu z aplikacjami? Aplikacja webowa instaluje się p
 - **iPhone/iPad (Safari)** — Udostępnij → **Dodaj do ekranu początkowego**
 - **Android (Chrome)** — menu → **Zainstaluj aplikację** / **Dodaj do ekranu głównego**
 
-Aby dotrzeć do PWA spoza swojej sieci, preferuj [parowanie](/pl/connect-devices/) z [Private Relay](/pl/private-relay/) albo umieść serwer za własnym [reverse proxy](/pl/reverse-proxy/) z silnym [hasłem UI](/pl/security/) — natywne aplikacje załatwiają dostęp poza domem przez relay.
+Aby korzystać z interfejsu webowego spoza własnej sieci, umieść serwer za własnym [reverse proxy](/pl/reverse-proxy/) HTTPS z silnym [hasłem UI](/pl/security/).
 
 ## Ustawienia mobilne
 
@@ -38,6 +38,6 @@ W **Settings → Yuri** kilka opcji dostraja działanie na telefonie i zainstalo
 
 ## Powiązane
 
-- [Połącz urządzenie](/pl/connect-devices/) — parowanie, jednorazowe kody QR i zarządzanie urządzeniami
-- [Private Relay](/pl/private-relay/) — jak działa dostęp „Wszędzie"
+- [Połącz urządzenie](/pl/connect-devices/) — logowanie z potwierdzeniem QR/linku głębokiego, zatwierdzaniem i logowaniem ręcznym
+- [Private Relay](/pl/private-relay/) — szyfrowany end-to-end transport
 - [Bezpieczeństwo](/pl/security/) — zabezpiecz UI przed udostępnieniem

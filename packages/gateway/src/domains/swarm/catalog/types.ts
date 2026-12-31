@@ -267,6 +267,23 @@ export interface LocalSearchHit {
   readonly updatedAt?: number;
 }
 
+export interface RenameNativeSessionInput {
+  readonly nativeSessionId: string;
+  readonly title: string;
+  readonly runtimeId?: string;
+  readonly directory?: string;
+  readonly signal?: AbortSignal;
+}
+
+export type RenameNativeSessionResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      readonly message: string;
+    };
+
 export interface LocalSessionSource {
   readonly listSessionsPage?: (input: {
     readonly runtimeId?: string;
@@ -281,6 +298,7 @@ export interface LocalSessionSource {
     readonly truncated?: boolean;
   }>;
   readonly getSession?: (nativeSessionId: string, runtimeId?: string) => Promise<RawUpstreamSession | null>;
+  readonly renameSession?: (input: RenameNativeSessionInput) => Promise<RenameNativeSessionResult>;
   readonly loadTranscriptPage?: (input: {
     readonly nativeSessionId: string;
     readonly runtimeId?: string;
@@ -382,32 +400,6 @@ export interface CatalogOptions {
   readonly autoSyncOnStart?: boolean;
 }
 
-export interface LegacyMigrationEntry {
-  readonly legacyHubId: string;
-  readonly legacyHostId: string;
-  readonly legacyResourceId: string;
-  readonly resourceKind: 'project' | 'session';
-  readonly verified?: boolean;
-  readonly gatewayId?: string;
-  readonly runtimeId?: string;
-  readonly deviceId?: string;
-  readonly deviceName?: string;
-  readonly nativeWorkspaceId?: string;
-  readonly nativeSessionId?: string;
-  readonly localDirectory?: string;
-  readonly projectName?: string;
-  readonly title?: string;
-  readonly parentNativeSessionId?: string;
-  readonly archivedAt?: number;
-  readonly createdAt?: number;
-  readonly updatedAt?: number;
-  readonly activityUpdatedAt?: number;
-  readonly pinnedAt?: number;
-  readonly readWatermark?: number;
-  readonly contentRevision?: number;
-  readonly metadata?: Record<string, unknown>;
-}
-
 export interface CatalogEnvelope<T = unknown> {
   readonly requestId: string;
   readonly servingInstance: InstanceRef;
@@ -420,6 +412,7 @@ export interface CatalogEnvelope<T = unknown> {
 }
 
 export interface CatalogFeature extends Feature {
+  resolveKnowledgeSource(nativeId: string): { catalogSid: string; catalogProjectId: string } | undefined;
   readonly spaceId: string;
   readonly selfInstance: InstanceRef;
   ready(): Promise<void>;

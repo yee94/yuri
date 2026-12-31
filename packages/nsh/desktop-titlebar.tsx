@@ -54,16 +54,6 @@ import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
 import { createHostUsageQuotaCache, usageHostCacheKey } from './usage-insights-cache';
 import {
-  extractSshErrorCode,
-  formatSshErrorMessage,
-  formatSshUpdateSummary,
-  getSshStatuses,
-  isSshPhaseConnected,
-  retrySshHostUpdate,
-  subscribeSshStatus,
-  type SshHostStatus,
-} from './desktop-ssh-core';
-import {
   desktopInstanceChoices,
   openNewDesktopWindow,
   switchDesktopWindowConnection,
@@ -2088,27 +2078,6 @@ function DesktopServicesPopover(props: {
     borderTopColor: desktopGlassDividerColor(),
   });
 
-  const [sshStatuses, setSshStatuses] = createStore({
-    map: {} as Record<string, SshHostStatus>,
-  });
-  effect(() => {
-    const conn = app.connection();
-    if (conn?.transport !== 'ssh' && !app.connections().some(c => c.transport === 'ssh')) return;
-    untracked(() => {
-      void getSshStatuses()
-        .then(map => {
-          if (alive()) setSshStatuses('map', map);
-        })
-        .catch(() => {});
-    });
-  });
-  cleanup(
-    subscribeSshStatus(status => {
-      if (!alive()) return;
-      setSshStatuses('map', prev => ({ ...prev, [status.id]: status }));
-    }),
-  );
-
   return (
     <View style={{ gap: 10 }}>
       {/* Top Segmented Tab Strip matching Electron SortableTabsStrip active-pill */}
@@ -2167,15 +2136,7 @@ function DesktopServicesPopover(props: {
                 {conn => {
                   const selected = () => app.connection()?.id === conn().id;
                   const label = () => conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label;
-                  const sshHostId = () => conn().sshHostId ?? (conn().id.startsWith('ssh:') ? conn().id.slice(4) : undefined);
-                  const sshStatus = () => {
-                    const sid = sshHostId();
-                    return sid ? sshStatuses.map()[sid] : undefined;
-                  };
-                  const connectionDetail = () => {
-                    const st = sshStatus();
-                    return (st ? formatSshUpdateSummary(st) : '') || conn().url;
-                  };
+                  const connectionDetail = () => conn().url;
                   const connIcon = () =>
                     desktopHostConnectionIcon({
                       isLocal:
@@ -2218,18 +2179,9 @@ function DesktopServicesPopover(props: {
                           if (!selected() || conn().id === 'local') {
                             const target = conn();
                             const targetLabel = label();
-                            const sid = sshHostId();
-                            if (sid && !isSshPhaseConnected(sshStatus()?.phase)) {
-                              desktopShowToast(
-                                t('desktopHostSwitcher.startup.connectingTo', { host: target.label || sid }),
-                                'info',
-                              );
-                            }
                             void switchDesktopWindowConnection(target.id, owner).catch(err => {
                               desktopShowToast(
-                                sid
-                                  ? formatSshErrorMessage(extractSshErrorCode(err))
-                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
+                                t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
                                 'error',
                               );
                             });
@@ -2265,27 +2217,6 @@ function DesktopServicesPopover(props: {
                           <Icon name="check" size={14} color={p().primary} />
                         </If>
                       </Button>
-                      <If when={sshStatus()?.backgroundUpdate?.state === 'failed' && !!sshHostId()}>
-                        <Button
-                          testID={`desktop-services-ssh-retry-${conn().id}`}
-                          accessibilityLabel={t('desktopHostSwitcher.actions.retry')}
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 6,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            ...DESKTOP_BTN_TRANSITION,
-                          }}
-                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                          onPress={() => {
-                            const sid = sshHostId();
-                            if (sid) void retrySshHostUpdate(sid).catch(() => {});
-                          }}
-                        >
-                          <Icon name="refresh" size={13} color={p().error} />
-                        </Button>
-                      </If>
                       <If when={conn().id !== 'local'}>
                         <Button
                           testID={`desktop-services-remote-desktop-${conn().id}`}

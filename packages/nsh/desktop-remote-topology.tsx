@@ -1,6 +1,5 @@
 import { Image } from 'nsh';
 import { desktopColorWithAlpha, desktopPalette, type DesktopPalette } from './desktop-theme';
-import type { PairingTransportMode } from './desktop-device-pairing-core';
 
 export type DesktopConnectionDirection = 'outbound' | 'inbound';
 
@@ -104,76 +103,6 @@ export function DesktopRemoteRoleDiagram(props: {
       fadeDuration={0}
       style={{ width: width(), height: height(), flexShrink: 0 }}
       src={buildDesktopRemoteRoleSvgUri(props.role, desktopPalette())}
-    />
-  );
-}
-
-/**
- * Compact geometric SVG illustrating each pairing connection source card
- * (Internet via E2EE Relay, Same LAN Wi-Fi, or Local computer only).
- */
-export function buildPairingTransportSvgUri(
-  mode: PairingTransportMode,
-  selected: boolean,
-  palette: TopologyPalette,
-): string {
-  const accent = selected ? palette.primary : palette.mutedForeground;
-  const stroke = desktopColorWithAlpha(
-    selected ? palette.foreground : palette.mutedForeground,
-    selected ? 0.88 : 0.65,
-  );
-  const accentStroke = desktopColorWithAlpha(accent, selected ? 0.95 : 0.65);
-  const fill = desktopColorWithAlpha(accent, selected ? (palette.dark ? 0.16 : 0.11) : 0.06);
-
-  const body =
-    mode === 'relay'
-      ? [
-          // Phone (left)
-          `<rect x="3" y="7" width="10" height="16" rx="2.5" fill="${fill}" stroke="${stroke}" stroke-width="1.25"/>`,
-          `<path d="M6.5 19.5h3" stroke="${stroke}" stroke-width="1.1" stroke-linecap="round"/>`,
-          // Encrypted cloud relay (center)
-          `<path d="M16 15h4M36 15h4" stroke="${accentStroke}" stroke-width="1.2" stroke-dasharray="2 2" stroke-linecap="round"/>`,
-          `<path d="M23.5 18.8h9.2a3.3 3.3 0 0 0 .5-6.5 4.4 4.4 0 0 0-8.4-1.2 3.1 3.1 0 0 0-1.3 7.7z" fill="${fill}" stroke="${accentStroke}" stroke-width="1.3" stroke-linejoin="round"/>`,
-          `<circle cx="28" cy="15.5" r="1.4" fill="${accentStroke}"/>`,
-          // Desktop (right)
-          `<rect x="41" y="7" width="13" height="11" rx="2.2" fill="${fill}" stroke="${stroke}" stroke-width="1.25"/>`,
-          `<path d="M45 21.5h5M47.5 18v3.5" stroke="${stroke}" stroke-width="1.2" stroke-linecap="round"/>`,
-        ].join('')
-      : mode === 'lan'
-        ? [
-            // Phone (left)
-            `<rect x="4" y="7" width="10" height="16" rx="2.5" fill="${fill}" stroke="${stroke}" stroke-width="1.25"/>`,
-            `<path d="M7.5 19.5h3" stroke="${stroke}" stroke-width="1.1" stroke-linecap="round"/>`,
-            // Wi-Fi arcs (center)
-            `<path d="M21 12.5a9.8 9.8 0 0 1 14 0" stroke="${accentStroke}" stroke-width="1.3" stroke-linecap="round"/>`,
-            `<path d="M23.8 15.7a6 6 0 0 1 8.4 0" stroke="${accentStroke}" stroke-width="1.3" stroke-linecap="round"/>`,
-            `<circle cx="28" cy="19.5" r="1.6" fill="${accentStroke}"/>`,
-            // Desktop (right)
-            `<rect x="40" y="7" width="13" height="11" rx="2.2" fill="${fill}" stroke="${stroke}" stroke-width="1.25"/>`,
-            `<path d="M44 21.5h5M46.5 18v3.5" stroke="${stroke}" stroke-width="1.2" stroke-linecap="round"/>`,
-          ].join('')
-        : [
-            // Single local desktop with internal loopback arc
-            `<rect x="13" y="4" width="30" height="18" rx="3.5" fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>`,
-            `<path d="M23 26h10M28 22v4" stroke="${stroke}" stroke-width="1.3" stroke-linecap="round"/>`,
-            `<path d="M23.5 13a4.5 4.5 0 1 1 1.6 3.5" stroke="${accentStroke}" stroke-width="1.35" stroke-linecap="round"/>`,
-            `<path d="M21.5 11.8l2 2.2 2.2-1.8" stroke="${accentStroke}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>`,
-          ].join('');
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="30" viewBox="0 0 56 30" fill="none">${body}</svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-}
-
-export function DesktopPairingTransportArtwork(props: {
-  mode: PairingTransportMode;
-  selected: () => boolean;
-}) {
-  return (
-    <Image
-      accessible={false}
-      fadeDuration={0}
-      style={{ width: 52, height: 28, flexShrink: 0 }}
-      src={buildPairingTransportSvgUri(props.mode, props.selected(), desktopPalette())}
     />
   );
 }

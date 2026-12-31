@@ -11,13 +11,14 @@ import { createReadSWR } from './read-swr';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { mergeSearchConversations, searchMessagesFrom, type SearchMessage, type SearchSession } from './projects-search-core';
 import { parseSessionOrderSnapshot } from './session-order';
+import { readSessionSourceDeviceFields } from './session-source-device';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
 type Target = RemoteRuntimeTarget & Readonly<{ scopeGeneration?: string }>;
 export type { RemoteProjectDraftTarget };
 export type RemoteProjectSessionTarget = Target & Readonly<{ projectId: string; remoteProjectId: string; projectDirectory: string; projectPaths: readonly string[]; sessionId: string; directory: string; title: string; updated?: number }>;
 export type RemoteProjectEntry = { project: RemoteProject; host?: RemoteHost; target?: Target; online: boolean; key: string };
-type RemoteSession = { id: string; title: string; directory: string; updated: number; activity: number; created: number; workspaceId: string | null; archived: boolean; archivedAt: number; hasChildren?: boolean; branch?: string; model?: { providerID: string; id: string; variant?: string }; metadata?: Row };
+type RemoteSession = { id: string; title: string; directory: string; updated: number; activity: number; created: number; workspaceId: string | null; archived: boolean; archivedAt: number; hasChildren?: boolean; branch?: string; model?: { providerID: string; id: string; variant?: string }; metadata?: Row; sourceDeviceName?: string };
 type DirectoryPage = { rows: RemoteSession[]; cursor: string | null };
 type RemoteWorktree = { projectDirectory: string; directory: string; path: string; branch: string };
 type Bucket = DirectoryPage & { pages: number; failed: boolean };
@@ -103,7 +104,8 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
       : undefined;
     const rawBranch = (text(record(yuri.worktree).branch) || text(yuri.branch) || text(record(r.metadata).branch)).trim();
     const branch = rawBranch && rawBranch !== 'HEAD' ? rawBranch : undefined;
-    return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined, ...(branch ? { branch } : {}), ...(model ? { model } : {}), ...(rawMetadata ? { metadata: rawMetadata } : {}) }];
+    const { sourceDeviceName } = readSessionSourceDeviceFields(r);
+    return [{ id, title, directory: path, updated, activity: Number(record(yuri.titleRefresh).activityUpdatedAt) || updated, created: Number(time.created) || 0, workspaceId: readSessionWorkspaceId(r), archived, archivedAt, hasChildren: typeof r.hasChildren === 'boolean' ? r.hasChildren : undefined, ...(branch ? { branch } : {}), ...(model ? { model } : {}), ...(rawMetadata ? { metadata: rawMetadata } : {}), ...(sourceDeviceName ? { sourceDeviceName } : {}) }];
   });
   return { rows, cursor: text(record(value.cursor).next) || null };
 }

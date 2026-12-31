@@ -445,7 +445,7 @@ function createAutoTimeout() {
 /**
  * Electron-aligned onboarding ChooserScreen:
  * - Tab 1: Local OpenCode recovery (auto-polling `/health`, manual retry, custom binary picker)
- * - Tab 2: Connect Remote Host (Direct URL / E2EE Relay pairing link)
+ * - Tab 2: Connect Remote Host (SSH / Swarm login link)
  * Also handles local Node.js server failure recovery cleanly.
  */
 export function DesktopOnboardingChooser(props: {

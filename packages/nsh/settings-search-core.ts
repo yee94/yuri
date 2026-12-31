@@ -62,13 +62,13 @@ export function prepareCollectionSearchTarget(page: string, target?: string): { 
 export const settingsSearchItems: readonly SettingsSearchItem[] = [
   ...collectionSearchItems,
   ...toItems([
-    // Swarm (Account, Device Approvals & Permissions, Services & Traffic, Folio Sync, Shared Config)
-    ['swarm', 'swarm.account', 'settings.swarm.account.section', 'swarm tandem account sign in register sign out 账号 登录 注册 退出 蜂群'],
-    ['swarm', 'swarm.devices', 'settings.swarm.devices.section', 'swarm devices approve reject revoke permission fleet access 设备 审批 批准 拒绝 撤销 权限 授权'],
+    // Swarm (Account, Login Invitation, Device Approvals & Permissions, Services & Traffic, Folio Sync, Shared Config)
+    ['swarm', 'swarm.account', 'settings.swarm.account.section', 'swarm tandem connection service address relay 连接信息 服务地址 中继地址 账号ID account sign in sign out login link paste scan 账号 登录 退出 蜂群 扫码 粘贴 登录链接'],
+    ['swarm', 'swarm.invite', 'settings.swarm.login.invite', 'swarm tandem add device invite login qr code link scan ssh deploy 添加 设备 邀请 登录 二维码 扫码 链接 部署'],
+    ['swarm', 'swarm.devices', 'settings.swarm.devices.section', 'swarm devices approve reject revoke permission fleet access nodes update 设备 审批 批准 拒绝 撤销 权限 授权 节点更新 批量更新'],
     ['swarm', 'swarm.services', 'settings.swarm.services.section', 'swarm services traffic routing direct relay latency 服务 流量 选路 直连 中继 延迟'],
     ['swarm', 'swarm.sync', 'settings.swarm.sync.section', 'swarm folio sync scope hosted relay transit 同步 分区 托管 中继 密文'],
     ['swarm', 'swarm.config', 'settings.swarm.config.section', 'swarm yuri.jsonc shared config import opencode 配置 共享配置 导入'],
-    ['swarm', 'swarm.migration', 'settings.swarm.migration.section', 'swarm legacy migration inventory cutover rollback retire pairing relay 旧网络 迁移 盘点 切换 回退 退出旧配对'],
 
     // General (Appearance + Typography & Layout + Chat core)
     ['general', 'appearance.theme-mode', 'settings.yuri.visual.section.colorMode', 'theme dark light system 主题 深色 浅色 外观'],
@@ -99,9 +99,8 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['voice', 'voice.voiceProvider', 'settings.voice.page.field.messageReadAloudButton', 'voice output tts read aloud volcengine 语音 朗读 火山引擎 音色'],
 
     // Connections & Usage
-    ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch ssh 实例 服务器 切换 连接'],
+    ['instances', 'instances.manage', 'mobile.connect.saved.title', 'instance server connection switch 实例 服务器 切换 连接'],
     ['archived-sessions', 'archived-sessions.list', 'settings.page.archivedSessions.title', 'archive restore history 归档 恢复 历史会话'],
-    ['instances', 'instances.add', 'mobile.instances.addTitle', 'add pairing QR link 配对 扫码 链接'],
     ['usage', 'usage.header-menu', 'settings.usage.page.options.showInHeader', 'usage quota header menu visibility 用量 额度 顶栏 显隐', 'settings.usage.page.options.showInHeaderTooltip'],
     ['usage', 'usage.auto-refresh', 'settings.usage.sidebar.field.autoRefresh', 'usage quota auto refresh interval 用量 额度 自动刷新 刷新间隔'],
 

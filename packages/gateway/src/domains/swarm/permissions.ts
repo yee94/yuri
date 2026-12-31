@@ -4,10 +4,9 @@ import { isRecord } from '../../core/values.ts';
 import { httpError } from '../auth/http.ts';
 import { AGENT_HOST_ACCESS_VALUES, type AgentHostAccess } from '../remote-hosts/fleet-types.ts';
 import type { Network } from './contracts.ts';
-import type { SwarmServiceGate } from './migration/runtime-gate.ts';
 import { bindResponse } from './stream.ts';
 
-const services = new Set(['catalog', 'folio', 'session', 'workspace', 'plugin', 'provider', 'worker', 'desktop', 'clipboard', 'usage', 'config', 'knowledge']);
+const services = new Set(['catalog', 'folio', 'session', 'workspace', 'plugin', 'provider', 'worker', 'desktop', 'clipboard', 'usage', 'config', 'knowledge', 'node-update']);
 const fleetOperations = new Map<string, AgentHostAccess>([
   ['profile', 'read-only'], ['delegate', 'delegate'], ['status', 'delegate'], ['cancel', 'delegate'],
   ['read', 'full'], ['write', 'full'], ['edit', 'full'], ['grep', 'full'], ['exec', 'full'],
@@ -29,35 +28,10 @@ export async function openDevicePolicies(directory: string, transport: Network, 
   const save = db.prepare(`INSERT INTO grants(device_id, access, services, revision) VALUES (?, ?, ?, ?)
     ON CONFLICT(device_id) DO UPDATE SET access=excluded.access, services=excluded.services, revision=excluded.revision`);
   let closed = false;
-  let serviceGate: SwarmServiceGate | undefined;
-  let unsubscribeGate: (() => void) | undefined;
   const { self } = transport;
   const leases = new Map<string, Map<string, AbortController>>();
   type Listener = (deviceId: string, previous: DevicePolicy, next: DevicePolicy) => void;
   const listeners = new Set<Listener>();
-
-  function abortServiceKeys(keys: readonly string[]) {
-    if (keys.length === 0) return;
-    for (const prior of leases.values()) {
-      for (const key of keys) {
-        const lease = prior.get(key);
-        if (!lease) continue;
-        prior.delete(key);
-        lease.abort();
-      }
-    }
-  }
-
-  function setServiceGate(gate: SwarmServiceGate | undefined) {
-    unsubscribeGate?.();
-    unsubscribeGate = undefined;
-    serviceGate = gate;
-    if (gate && !closed) {
-      unsubscribeGate = gate.onServiceDisabled((_service, keys) => {
-        abortServiceKeys(keys);
-      });
-    }
-  }
 
   function read(deviceId: string): DevicePolicy {
     const row = lookup.get<{ access: AgentHostAccess; services: string; revision: number }>(deviceId);
@@ -112,22 +86,6 @@ export async function openDevicePolicies(directory: string, transport: Network, 
           return Response.json({ code: 'forbidden' }, { status: 403 });
         }
       } else if (!read(peer.deviceId).allowedServices.includes(key)) return Response.json({ code: 'forbidden' }, { status: 403 });
-      if (serviceGate) {
-        const gateDecision = serviceGate.evaluateSwarmRequest({
-          service: key,
-          method: request.method,
-          pathname: new URL(request.url).pathname,
-        });
-        if (!gateDecision.allowed) {
-          return Response.json(
-            {
-              code: gateDecision.code ?? 'swarm_service_inactive',
-              ...(gateDecision.message ? { message: gateDecision.message } : {}),
-            },
-            { status: gateDecision.status ?? 409 },
-          );
-        }
-      }
       let device = leases.get(peer.deviceId);
       if (!device) {
         device = new Map();
@@ -149,12 +107,9 @@ export async function openDevicePolicies(directory: string, transport: Network, 
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }
-  return { network, read, update, onChange, setServiceGate, close() {
+  return { network, read, update, onChange, close() {
     if (closed) return;
     closed = true;
-    unsubscribeGate?.();
-    unsubscribeGate = undefined;
-    serviceGate = undefined;
     listeners.clear();
     for (const device of leases.values()) for (const lease of device.values()) lease.abort();
     leases.clear();

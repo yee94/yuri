@@ -1,4 +1,5 @@
 import { UsageDashboard, UsageProjectIcon } from './usage-dashboard';
+import { MobileMemory } from './usage-memory-host';
 import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
@@ -544,6 +545,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
               <YearHeatmap cells={() => s.analytics()?.heatmap ?? []} activeDays={() => s.analytics()?.summary.activeDays ?? 0} streak={() => s.analytics()?.summary.currentStreakDays ?? 0} formatCost={formatCost} />
             </View>
           </If>
+          <MobileMemory active={pageActive() && s.segment() === 'overview'} />
         </>)}
 
         {tabPane('limits', 'usage-insights-limits-scroll', () => (wide() ? 14 : 10), (y) => { limitsScrollY = y; }, <>

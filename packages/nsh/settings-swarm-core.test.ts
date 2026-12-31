@@ -1,24 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
+import { settingsSearchItems } from './settings-search-core';
 import {
   buildSwarmProviderSecretEntries,
+  classifySwarmLoginError,
   createSwarmSettingsController,
   diffSharedConfigPatch,
   formatSwarmBytes,
+  formatSwarmLoginLink,
+  formatSwarmLoginRemaining,
+  isSwarmLoginTicketExpired,
   mergeSwarmTrafficSnapshots,
   parseJsoncObject,
   parseSwarmConfigProviders,
   parseSwarmConfigSecrets,
   parseSwarmConfigSnapshot,
+  parseSwarmLoginLink,
   parseSwarmPendingRequests,
   parseSwarmServices,
   parseSwarmStatus,
   parseSwarmSyncStatus,
   parseSwarmTraffic,
+  sanitizeSwarmLoginErrorMessage,
+  shortSwarmIssuerFingerprint,
   SWARM_AUTHORIZABLE_SERVICES,
+  swarmDeviceIcon,
   swarmTabForTarget,
   toggleAllowedServicePreservingExisting,
   type SwarmRequest,
 } from './settings-swarm-core';
+
+it('uses platform and model hints consistently for device, approval and update rows', () => {
+  expect(swarmDeviceIcon('MacBook Air', 'darwin')).toBe('macbook');
+  expect(swarmDeviceIcon('Mac Studio')).toBe('device-studio');
+  expect(swarmDeviceIcon('Mac-mini-373.local')).toBe('device-mini');
+  expect(swarmDeviceIcon('iPad mini', 'ios')).toBe('device-tablet');
+  expect(swarmDeviceIcon('Yuri iOS')).toBe('smartphone');
+  expect(swarmDeviceIcon('Mac Studio', 'android')).toBe('device-android');
+  expect(swarmDeviceIcon('ubuntu-22')).toBe('device-linux');
+  expect(swarmDeviceIcon('Office', 'win32')).toBe('device-windows');
+  expect(swarmDeviceIcon('iMac')).toBe('device-desktop');
+  expect(swarmDeviceIcon()).toBe('server');
+});
 
 function httpError(status: number, message = `HTTP ${status}`) {
   return Object.assign(new Error(message), { status });
@@ -28,6 +50,8 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
   it('parses real /api/yuri/swarm/status with membershipEpoch, workspaceReady, and 11 services including usage/config/knowledge without dropping unknown saved services', () => {
     const parsed = parseSwarmStatus({
       available: true,
+      directoryUrl: 'https://directory.example.test?key=private',
+      relayUrl: 'wss://relay.example.test/stream?token=private',
       connected: true,
       workspaceReady: true,
       accountState: 'active',
@@ -55,6 +79,9 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
     });
 
     expect(parsed.available).toBe(true);
+    expect(parsed.directoryUrl).toBe('https://directory.example.test');
+    expect(parsed.relayUrl).toBe('wss://relay.example.test/stream');
+    expect(parseSwarmStatus({ relayUrl: 'wss://user:password@relay.example.test' }).relayUrl).toBeUndefined();
     expect(parsed.connected).toBe(true);
     expect(parsed.workspaceReady).toBe(true);
     expect(parsed.accountState).toBe('active');
@@ -78,6 +105,7 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
       'usage',
       'config',
       'knowledge',
+      'node-update',
     ]);
 
     // Toggling one service must never drop existing or future saved services
@@ -549,6 +577,9 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
     await controller.refreshAll();
 
     // Derived services from real status.devices when /services returns 404
+    expect(calls.map(c => c.path)).toEqual(['/api/yuri/swarm/status', '/api/yuri/swarm/account/pending']);
+    await controller.refreshSection('services');
+    expect(calls.some(c => c.path.includes('/config'))).toBe(false);
     expect(controller.state().servicesPhase).toBe('ready');
     expect(controller.state().services.map(s => s.service)).toEqual(['folio', 'usage', 'config']);
 
@@ -574,6 +605,7 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
     expect(controller.state().lastSyncTrigger).toMatchObject({ state: 'synced', pushedOps: 2 });
 
     // Save edited yuri.jsonc -> POST /api/yuri/swarm/config/patch with exact changes
+    await controller.refreshSection('config');
     await controller.saveConfig(`{
       "version": 1,
       "providers": { "work": { "baseURL": "http://127.0.0.1:4000", "enabled": true } },
@@ -714,5 +746,157 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
 
     expect(parseSwarmConfigProviders({ providers: [] })).toEqual([]);
     expect(parseSwarmConfigSecrets({ secrets: [] })).toEqual([]);
+  });
+
+  it('preserves pending approvals on transient failure and drops late private data on sign out', async () => {
+    let connected = true;
+    let fail = false;
+    let resolveConfig!: (value: unknown) => void;
+    const request: SwarmRequest = async path => {
+      if (path.endsWith('/signOut')) { connected = false; return {}; }
+      if (path.endsWith('/status')) return { connected, self: connected ? { accountId: 'a' } : undefined };
+      if (path.endsWith('/pending')) {
+        if (fail) throw httpError(503);
+        return { requests: [{ requestId: 'join', deviceIdentity: 'b' }] };
+      }
+      if (path.endsWith('/config')) return new Promise(resolve => { resolveConfig = resolve; });
+      throw httpError(404);
+    };
+    const controller = createSwarmSettingsController({ request, current: () => true });
+    await controller.refreshStatus();
+    fail = true;
+    await controller.refreshStatus();
+    expect(controller.state().pendingRequests).toHaveLength(1);
+    const pending = controller.refreshSection('config');
+    await controller.signOut();
+    resolveConfig({ config: { version: 1 }, status: { state: 'synced' } });
+    await pending;
+    expect(controller.state().pendingRequests).toHaveLength(0);
+    expect(controller.state().config).toBeNull();
+  });
+
+  it('issues zero /api/yuri/swarm/migration/* requests and exposes no swarm migration anchor or controller surface', async () => {
+    const requestedPaths: string[] = [];
+    const request: SwarmRequest = vi.fn(async (path: string) => {
+      requestedPaths.push(path);
+      if (path === '/api/yuri/swarm/status') {
+        return {
+          available: true,
+          connected: true,
+          workspaceReady: true,
+          membershipEpoch: 1,
+          self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-1', instanceId: 'inst-1' },
+          devices: [],
+        };
+      }
+      if (path === '/api/yuri/swarm/account/pending') return { requests: [] };
+      if (path === '/api/yuri/swarm/services') return { services: [] };
+      if (path === '/api/yuri/swarm/traffic') return { entries: [] };
+      if (path === '/api/yuri/swarm/provider/traffic') return { records: [] };
+      if (path === '/api/yuri/swarm/sync/status') return { state: 'idle', scopes: [] };
+      if (path === '/api/yuri/swarm/config') return { config: { version: 1 }, status: { state: 'synced' } };
+      if (path === '/api/yuri/swarm/config/providers') return { providers: [] };
+      if (path === '/api/yuri/swarm/config/secrets') return { secrets: [] };
+      throw httpError(404);
+    });
+
+    const controller = createSwarmSettingsController({ request, current: () => true });
+    await controller.refreshAll();
+
+    expect(requestedPaths.filter(p => p.includes('/migration'))).toEqual([]);
+    expect(swarmTabForTarget('swarm.migration')).toBeNull();
+    expect(swarmTabForTarget('swarm.invite')).toBe('account');
+    expect(swarmTabForTarget('swarm.login')).toBe('account');
+    expect(settingsSearchItems.some(item => item.id === 'swarm.migration')).toBe(false);
+    expect('refreshMigration' in controller).toBe(false);
+    expect('migrationPhase' in controller.state()).toBe(false);
+  });
+
+  it('creates one-time login tickets, validates links strictly, blocks implicit switch when already signed in, and redacts raw tickets from errors', async () => {
+    const issuerId = 'a'.repeat(64);
+    const ticket = 'b'.repeat(64);
+    const link = formatSwarmLoginLink({ issuerId, ticket });
+    expect(link).toBe(`yuri://login?issuer=${issuerId}&ticket=${ticket}`);
+    expect(parseSwarmLoginLink(`  ${link}  `)).toEqual({ issuerId, ticket });
+    expect(parseSwarmLoginLink('yuri://connect?v=2&p=legacy')).toBeNull();
+    expect(parseSwarmLoginLink(`yuri://login?issuer=${issuerId}&ticket=${'B'.repeat(64)}`)).toBeNull();
+    expect(shortSwarmIssuerFingerprint(issuerId)).toBe(`${'a'.repeat(8)}…${'a'.repeat(8)}`);
+    expect(isSwarmLoginTicketExpired({ expiresAt: 1000 }, 1000)).toBe(true);
+    expect(isSwarmLoginTicketExpired({ expiresAt: 61_000 }, 1000)).toBe(false);
+    expect(formatSwarmLoginRemaining(66_000, 1000)).toBe('1:05');
+
+    expect(classifySwarmLoginError({ code: 'already_signed_in', status: 409 })).toBe('already_signed_in');
+    expect(classifySwarmLoginError({ code: 'issuer_mismatch', status: 403 })).toBe('invalid');
+    expect(classifySwarmLoginError({ status: 400 })).toBe('invalid');
+    expect(classifySwarmLoginError({ status: 503 })).toBe('unavailable');
+    expect(sanitizeSwarmLoginErrorMessage(new Error(`Rejected ${link} (${ticket})`))).toBe('Rejected [redacted] ([redacted])');
+
+    // Signed-in controller: creates ticket with exact {} body and refuses redeemLoginTicket BEFORE touching network
+    const signedInCalls: Array<{ path: string; method: string; body?: unknown }> = [];
+    const signedInReq: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      signedInCalls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/status') {
+        return {
+          available: true,
+          connected: true,
+          workspaceReady: true,
+          accountState: 'active',
+          membershipEpoch: 2,
+          self: { issuerId, accountId: 'alice', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-a', instanceId: 'inst-a' },
+          devices: [],
+        };
+      }
+      if (path === '/api/yuri/swarm/account/pending') return { requests: [] };
+      if (path === '/api/yuri/swarm/account/createLoginTicket' && method === 'POST') {
+        return { ticket, issuerId, expiresAt: Date.now() + 120_000 };
+      }
+      throw httpError(404);
+    });
+    const signedInCtrl = createSwarmSettingsController({ request: signedInReq, current: () => true });
+    await signedInCtrl.refreshStatus();
+    const created = await signedInCtrl.createLoginTicket();
+    expect(created).toMatchObject({ ticket, issuerId });
+    expect(signedInCtrl.state().loginTicket).toEqual(created);
+    expect(signedInCalls.find(c => c.path === '/api/yuri/swarm/account/createLoginTicket')?.body).toEqual({});
+
+    await expect(signedInCtrl.redeemLoginTicket({ issuerId, ticket })).rejects.toMatchObject({ code: 'already_signed_in' });
+    expect(signedInCalls.some(c => c.path === '/api/yuri/swarm/account/redeemLoginTicket')).toBe(false);
+    signedInCtrl.clearLoginTicket();
+    expect(signedInCtrl.state().loginTicket).toBeNull();
+
+    // Signed-out controller: redeems login ticket into pending join request (never directly active)
+    const signedOutCalls: Array<{ path: string; method: string; body?: unknown }> = [];
+    const signedOutReq: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      signedOutCalls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/status') {
+        return { available: true, connected: false, workspaceReady: false, accountState: 'signed_out', membershipEpoch: 0, devices: [] };
+      }
+      if (path === '/api/yuri/swarm/account/redeemLoginTicket' && method === 'POST') {
+        return {
+          state: 'pending',
+          accountId: 'alice',
+          networkId: 'net-1',
+          joinRequest: {
+            requestId: 'jr-ticket-1',
+            appId: 'yuri',
+            networkId: 'net-1',
+            deviceIdentity: 'dev-b',
+            displayName: 'Laptop B',
+            expiresAt: Date.now() + 120_000,
+          },
+        };
+      }
+      throw httpError(404);
+    });
+    const signedOutCtrl = createSwarmSettingsController({ request: signedOutReq, current: () => true });
+    await signedOutCtrl.refreshStatus();
+    const redeemed = await signedOutCtrl.redeemLoginTicket({ issuerId, ticket, displayName: 'Laptop B' });
+    expect(redeemed).toMatchObject({ state: 'pending', accountId: 'alice', networkId: 'net-1' });
+    expect(signedOutCtrl.state().pendingJoinRequest?.requestId).toBe('jr-ticket-1');
+    expect(signedOutCalls.find(c => c.path === '/api/yuri/swarm/account/redeemLoginTicket')?.body).toEqual({
+      ticket,
+      issuerId,
+      displayName: 'Laptop B',
+    });
   });
 });

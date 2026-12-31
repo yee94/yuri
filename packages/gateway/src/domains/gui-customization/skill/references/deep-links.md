@@ -24,7 +24,7 @@ Build the URL with `encodeURIComponent` for every id and path. Put paths in the 
 
 `hostId` and `instanceId` are not supported session-link parameters. The standalone `host` route switches to a saved desktop connection; it does not scope a session link. Discovered target fields are for operations that explicitly accept them, not extra URL fields.
 
-Never generate `yuri://connect?...` links yourself. They carry pairing credentials and trigger a user confirmation to import a connection. Do not put tokens, passwords or secrets in any deep link.
+Never generate `yuri://login?...` or legacy `yuri://connect?...` links yourself. Do not put login tickets, tokens, passwords or secrets in any deep link.
 
 ## Opening a conversation
 

@@ -1,20 +1,24 @@
 ---
 title: Trace a connection from client to host
-description: Check the selected machine, saved credential and transport before creating another pairing.
+description: Check the selected machine, trusted directory, approval status and transport before retrying sign-in.
 ---
 
 # Trace a connection from client to host
 
 Check the destination computer first: it must be awake, online and running Yuri. Use its actual local address or desktop window to establish whether the problem exists before the network connection.
 
-## Follow the route that was saved
+## Follow the route that was configured
 
 - **LAN:** the client needs a reachable address and a host listening on that network. A loopback address on the phone points at the phone.
-- **Relay:** check host Relay availability and connectivity. A Relay-only connection cannot rescue an offline host.
-- **SSH:** read the reported stage—authentication, remote setup or forwarding—and inspect that stage rather than repeatedly replacing the pairing code.
+- **Relay:** check host Relay availability and connectivity. A Relay route cannot rescue an offline host.
+- **SSH:** read the reported stage—authentication, remote setup or forwarding—and inspect that stage directly.
 
-## Then check enrollment
+## Then check sign-in and approval
 
-A used or expired code cannot enroll another client. Generate a fresh one on the intended host. A revoked client must pair again; a locally deleted connection may simply need to be imported again with a new pairing.
+- Verify that the matching trusted directory is already configured on the new device. A login QR code or link never configures or overrides the directory or issuer, and no public directory is assumed to be available by default.
+- Only `yuri://login?issuer=<64-hex>&ticket=<64-hex>` links are accepted. Links with duplicate parameters, other schemes/hosts/paths, legacy connection links, or plaintext server addresses are rejected.
+- Login tickets are short-lived, single-use, and invalidated if the issuing device is revoked, signs out, or the membership epoch changes. Issue a fresh ticket on a signed-in device if needed.
+- Confirming a ticket only submits a pending join request. Approve it on an already signed-in device and claim the decision on the new device—or use manual sign-in or recovery with your one-time recovery key.
+- If the device is already signed in to an account, sign out first; scanning a login link will not silently switch accounts. A revoked device must submit a new join request and be approved again.
 
 If the connection succeeds but the expected work is absent, confirm the host identity and project directory. Do not reset the host's data just because another device is looking at a different workspace.

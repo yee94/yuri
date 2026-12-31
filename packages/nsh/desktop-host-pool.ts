@@ -329,7 +329,6 @@ function createDesktopHostPool() {
   let stopEventsListener: (() => void) | undefined;
   let stopDisconnectedListener: (() => void) | undefined;
   let stopVoiceSettingsListener: (() => void) | undefined;
-  let stopSshStatusListener: (() => void) | undefined;
   let stopSystemResumeListener: (() => void) | undefined;
 
   function resolveTargetEntry(envelope: Row): InternalHostEntry | undefined {
@@ -400,42 +399,6 @@ function createDesktopHostPool() {
       invalidateNativeVoiceSettings();
     });
 
-    stopSshStatusListener = host.on('desktop.ssh.status', payload => {
-      const outer = record(payload);
-      const data = outer.status && typeof outer.status === 'object' ? record(outer.status) : outer;
-      const hostId = typeof data.id === 'string' ? data.id.trim() : '';
-      if (!hostId) return;
-      const connId =
-        typeof data.connectionId === 'string' && data.connectionId.trim()
-          ? data.connectionId.trim()
-          : `ssh:${hostId}`;
-      const entry = entries.get(connId);
-      if (!entry || !entry.isActive()) return;
-      if (data.phase === 'error' || data.phase === 'disconnected') {
-        entry.markTransportOffline();
-        return;
-      }
-      const bg = record(data.backgroundUpdate);
-      const upgraded = bg.state === 'succeeded';
-      const reconnectedWhileOffline =
-        data.phase === 'connected' && (!untracked(entry.instance.online) || untracked(entry.instance.authExpired));
-      if (!upgraded && !reconnectedWhileOffline) return;
-      const prevEpoch = untracked(entry.instance.epoch);
-      void native<unknown>('connection.list')
-        .then(snap => {
-          applyPoolSnapshot(snap);
-          const nextEntry = entries.get(connId);
-          if (nextEntry && untracked(nextEntry.instance.epoch) === prevEpoch) {
-            nextEntry.recoverTransport({ force: true });
-          }
-          resumeChatOperations();
-        })
-        .catch(() => {
-          entries.get(connId)?.recoverTransport({ force: true });
-          resumeChatOperations();
-        });
-    });
-
     stopSystemResumeListener = host.on('desktop.system.resume', () => {
       const activeRemoteIds = [...entries.values()]
         .filter(entry => entry.isActive() && entry.connectionId !== 'local')
@@ -472,13 +435,11 @@ function createDesktopHostPool() {
     stopEventsListener?.();
     stopDisconnectedListener?.();
     stopVoiceSettingsListener?.();
-    stopSshStatusListener?.();
     stopSystemResumeListener?.();
     stopEventListener = undefined;
     stopEventsListener = undefined;
     stopDisconnectedListener = undefined;
     stopVoiceSettingsListener = undefined;
-    stopSshStatusListener = undefined;
     stopSystemResumeListener = undefined;
   }
 

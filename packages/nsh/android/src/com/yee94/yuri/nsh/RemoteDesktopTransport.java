@@ -24,30 +24,65 @@ public final class RemoteDesktopTransport {
         public final int status;
         public final Map<String, Object> body;
 
-        Response(int status, Map<String, Object> body) {
+        public Response(int status, Map<String, Object> body) {
             this.status = status;
             this.body = body;
         }
     }
 
+    public interface SocketBackend {
+        Object receive(long timeoutMillis) throws RemoteDesktopFailure, InterruptedException;
+
+        void send(String text) throws RemoteDesktopFailure;
+
+        void close();
+    }
+
+    public interface Backend {
+        boolean isCurrent();
+
+        HostLease.Scope scope();
+
+        Response capability() throws RemoteDesktopFailure;
+
+        Socket open() throws RemoteDesktopFailure;
+    }
+
     public static final class Socket {
         final HostLease.Socket raw;
         final RemoteDesktopInbox inbox;
+        final SocketBackend custom;
 
         Socket(HostLease.Socket raw, RemoteDesktopInbox inbox) {
             this.raw = raw;
             this.inbox = inbox;
+            this.custom = null;
+        }
+
+        public Socket(SocketBackend custom) {
+            this.raw = null;
+            this.inbox = null;
+            this.custom = custom;
         }
 
         public Object receive(long timeoutMillis) throws RemoteDesktopFailure, InterruptedException {
+            if (custom != null) return custom.receive(timeoutMillis);
             return inbox.receive(timeoutMillis);
         }
 
         public void send(String text) throws RemoteDesktopFailure {
+            if (custom != null) {
+                custom.send(text);
+                return;
+            }
             RemoteDesktopTransport.await(raw.sendText(text), 10);
         }
 
         public void close() {
+            if (custom != null) {
+                custom.close();
+                return;
+            }
             inbox.close();
             try {
                 raw.close();
@@ -58,31 +93,44 @@ public final class RemoteDesktopTransport {
     }
 
     private final HostLease lease;
+    private final Backend backend;
 
     RemoteDesktopTransport(HostLease lease) {
         this.lease = lease;
+        this.backend = null;
+    }
+
+    RemoteDesktopTransport(Backend backend) {
+        this.lease = null;
+        this.backend = backend;
     }
 
     public static RemoteDesktopTransport of(HostLease lease) {
         return new RemoteDesktopTransport(lease);
     }
 
+    public static RemoteDesktopTransport ofBackend(Backend backend) {
+        return new RemoteDesktopTransport(backend);
+    }
+
     public boolean isCurrent() {
-        return lease.isCurrent();
+        return backend != null ? backend.isCurrent() : lease.isCurrent();
     }
 
     public HostLease.Scope scope() {
-        return lease.scope();
+        return backend != null ? backend.scope() : lease.scope();
     }
 
     /** Exact GET /api/remote-desktop through the authenticated JSON transport. */
     public Response capability() throws RemoteDesktopFailure {
+        if (backend != null) return backend.capability();
         HostLease.JsonResponse response = await(lease.json("/api/remote-desktop", "GET", null), 10);
         return new Response(response.status, TerminalTransport.map(response.body));
     }
 
     /** Exact /api/remote-desktop/ws; incoming frames stay bounded by the lease and this inbox. */
     public Socket open() throws RemoteDesktopFailure {
+        if (backend != null) return backend.open();
         RemoteDesktopInbox inbox = new RemoteDesktopInbox();
         HostLease.Socket socket = await(lease.openWebSocket("/api/remote-desktop/ws", new HostLease.SocketListener() {
             @Override public void onText(String text) {

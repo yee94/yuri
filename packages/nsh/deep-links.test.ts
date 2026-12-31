@@ -1,12 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildDeepLink } from '../ui/src/apps/deepLinks';
-import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+import { formatTandemLogin } from '../ui/src/lib/tandemLogin';
+import { deepLinkSettingsPage, nativeLoginLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+
+const ISSUER = 'a'.repeat(64);
+const TICKET = 'b'.repeat(64);
 
 describe('NSH external deep links', () => {
   it('accepts the Yuri vocabulary and receive-only aliases', () => {
     for (const scheme of ['yuri', 'openchamber', 'openchambery']) {
       expect(parseNativeDeepLink(`${scheme}://session/ses_1?dir=%2Frepo%20one`)).toEqual({ type: 'session', sessionId: 'ses_1', directory: '/repo one' });
       expect(parseNativeDeepLink(`${scheme}://new?path=%2Frepo&prompt=hello%20world`)).toMatchObject({ type: 'new-session', directory: '/repo', prompt: 'hello world' });
+      if (scheme !== 'yuri') {
+        expect(nativeLoginLink(`${scheme}://login?issuer=${ISSUER}&ticket=${TICKET}`)).toBeNull();
+      }
     }
     expect(parseNativeDeepLink('yuri://project/%2Frepo')).toEqual({ type: 'open-project', directory: '/repo' });
     expect(parseNativeDeepLink('yuri://changes/src/app.ts?staged=true')).toEqual({ type: 'changes', path: 'src/app.ts', staged: true });
@@ -27,11 +34,32 @@ describe('NSH external deep links', () => {
     expect(parseNativeDeepLink(`yuri://new?prompt=${'a'.repeat(16384)}`)).toBeNull();
   });
 
-  it('normalizes legacy pairing links at the native redemption boundary', () => {
-    const pairing = buildDeepLink({ type: 'connect', pairing: { v: 2, pairingId: 'fixture', secret: 'test-only', candidates: [{ type: 'lan', url: 'http://127.0.0.1:3000' }] } });
-    expect(nativePairingLink(pairing.replace('yuri://', 'openchambery://'))).toBe(pairing);
-    expect(nativePairingLink('yuri://connect?v=1&p=old')).toBeUndefined();
-    expect(nativePairingLink('yuri://connect?v=2&p=invalid')).toBeUndefined();
+  it('parses only strict yuri://login links and rejects legacy connect, aliases, duplicates, and plain URLs', () => {
+    const login = { issuerId: ISSUER, ticket: TICKET };
+    const canonical = formatTandemLogin(login);
+    expect(parseNativeDeepLink(canonical)).toEqual({ type: 'login', login });
+    expect(nativeLoginLink(canonical)).toEqual(login);
+    expect(nativeLoginLink(`yuri://login?ticket=${TICKET}&issuer=${ISSUER}`)).toEqual(login);
+    expect(buildDeepLink({ type: 'login', login })).toBe(canonical);
+
+    const rejected = [
+      `yuri-nsh://login?issuer=${ISSUER}&ticket=${TICKET}`,
+      `https://example.invalid/login?issuer=${ISSUER}&ticket=${TICKET}`,
+      `yuri://login/?issuer=${ISSUER}&ticket=${TICKET}`,
+      `yuri://login/extra?issuer=${ISSUER}&ticket=${TICKET}`,
+      `yuri://login?issuer=${ISSUER}&ticket=${TICKET}&directoryUrl=https://evil.example`,
+      `yuri://login?issuer=${ISSUER}&issuer=${ISSUER}&ticket=${TICKET}`,
+      `yuri://login?issuer=${'A'.repeat(64)}&ticket=${TICKET}`,
+      'yuri://connect?v=2&p=fixture',
+      'yuri://connect?v=1&p=old',
+      `yuri://tandem?issuerId=${ISSUER}&directoryUrl=https://evil.example`,
+      `yuri-tandem://join?issuerId=${ISSUER}`,
+      'https://host.example:2606',
+    ];
+    for (const raw of rejected) {
+      expect(nativeLoginLink(raw), raw).toBeNull();
+      expect(parseNativeDeepLink(raw), raw).toBeNull();
+    }
   });
 
   it('resolves unindexed sessions through the captured Host and drops late replies', async () => {

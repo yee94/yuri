@@ -23,6 +23,18 @@ afterEach(async () => {
 });
 
 describe('resolveDirectoryProfile (production directory bootstrap & trust isolation)', () => {
+  it('loads a locally installed profile only when the destination has no configured trust root', async () => {
+    const dataDir = await makeTempDir();
+    const dir = path.join(dataDir,'tandem-deployment');
+    await mkdir(dir);
+    await writeFile(path.join(dir,'profile.json'), JSON.stringify({directoryUrl:'https://directory.example',issuerId:VALID_ISSUER_A}));
+    const options = { dataDir, trustedVendorDir: path.join(dataDir,'vendor'), env:{} };
+    expect(resolveDirectoryProfile(options)).toMatchObject({ok:true,profile:{issuerId:VALID_ISSUER_A,source:'deployment'}});
+    expect(resolveDirectoryProfile({...options,env:{YURI_TANDEM_ISSUER_ID:VALID_ISSUER_B}})).toMatchObject({ok:false});
+    await mkdir(options.trustedVendorDir);
+    await writeFile(path.join(options.trustedVendorDir,'profile.json'), JSON.stringify({directoryUrl:'https://vendor.example',issuerId:VALID_ISSUER_C}));
+    expect(resolveDirectoryProfile(options)).toMatchObject({ok:true,profile:{issuerId:VALID_ISSUER_C}});
+  });
   it('loads directoryUrl/issuerId/relayUrl from trusted packaged vendor/tandem/profile.json when env and explicit profile have no directory fields', async () => {
     const root = await makeTempDir();
     const vendorDir = path.join(root, 'vendor', 'tandem');

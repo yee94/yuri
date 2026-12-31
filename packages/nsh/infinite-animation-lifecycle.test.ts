@@ -439,6 +439,7 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
     const { run, collect } = createRuntime({
       laneCurrent: true,
       './usage-dashboard': { UsageDashboard: 'UsageDashboard' },
+      './usage-memory-host': { MobileMemory: 'MobileMemory' },
       './native-select': { NativeSelect: 'NativeSelect' },
       './usage-dashboard-core': { compactQuotaTitle: () => 'OpenAI', quotaSummaries: () => [], quotaCardWidth: () => '100%', quotaAccountSubtitle: () => ({ identity: '', extra: '' }) },
       './usage-order': { createUsageOrderScroll: () => ({ dragging: () => false }), createUsageOrder: () => ({ Item: ({children}: {children: (handle: null) => Node}) => children(null) }) },

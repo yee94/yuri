@@ -554,4 +554,59 @@ describe('remote desktop v2 session controls, events and extended inputs', () =>
     fx.emit({ type: 'caret', visible: false });
     expect(fx.state().caret).toEqual({ visible: false });
   });
+
+  test('supports Swarm target payload and live target switching via selectTarget without leaking prior owner', () => {
+    const call = vi.fn<RemoteDesktopCall>(async () => true);
+    let listener: ((event: unknown) => void) | undefined;
+    const states: RemoteDesktopState[] = [];
+    const session = createRemoteDesktopSession({
+      scopeKey: 'mobile:1',
+      call,
+      subscribe: next => { listener = next; return () => { listener = undefined; }; },
+      changed: next => states.push(next),
+      preferVideo: true,
+    });
+
+    session.setActive(true);
+    const firstOwner = session.owner()!;
+    expect(call).toHaveBeenCalledWith('remoteDesktop.open', {
+      owner: firstOwner,
+      zoomed: false,
+      preferVideo: true,
+    });
+
+    // Switch to an authorized same-account Swarm target
+    session.selectTarget({
+      hostId: 'swarm:dev-mac:inst-mac',
+      swarmTarget: {
+        deviceId: 'dev-mac',
+        instanceId: 'inst-mac',
+        name: 'Mac Studio',
+        offerId: 'off-1',
+      },
+    });
+    const secondOwner = session.owner()!;
+    expect(secondOwner).not.toBe(firstOwner);
+    expect(call).toHaveBeenCalledWith('remoteDesktop.close', { owner: firstOwner });
+    expect(call).toHaveBeenLastCalledWith('remoteDesktop.open', {
+      owner: secondOwner,
+      zoomed: false,
+      hostId: 'swarm:dev-mac:inst-mac',
+      swarmTarget: {
+        deviceId: 'dev-mac',
+        instanceId: 'inst-mac',
+        name: 'Mac Studio',
+        offerId: 'off-1',
+      },
+      preferVideo: true,
+    });
+
+    // Stale events from previous owner are ignored; new owner events apply cleanly
+    listener?.({ owner: firstOwner, type: 'state', phase: 'closed', code: 'permission_denied' });
+    expect(states.at(-1)?.phase).toBe('connecting');
+    listener?.({ owner: secondOwner, type: 'state', phase: 'live', virtualDisplay: true });
+    expect(states.at(-1)?.phase).toBe('live');
+
+    session.dispose();
+  });
 });

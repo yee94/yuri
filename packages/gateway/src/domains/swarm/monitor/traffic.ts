@@ -58,11 +58,16 @@ export interface TrafficTrackerOptions {
 const DEFAULT_MAX_ENTRIES = 200;
 
 function isInternalControlStream(streamId: string): boolean {
-  return streamId.startsWith('watch:') || streamId.startsWith('lease:');
+  return streamId === 'select' || streamId.startsWith('watch:') || streamId.startsWith('lease:');
 }
 
 function isDialStream(streamId: string): boolean {
   return streamId.startsWith('dial:');
+}
+
+function isNormalCloseReason(reason: string | undefined): boolean {
+  if (!reason) return true;
+  return reason === 'ok' || reason === 'closed';
 }
 
 function finiteNonNegative(value: number | undefined): number | undefined {
@@ -88,19 +93,25 @@ export class TrafficTracker {
     if (event.service) {
       this.observedServices.add(event.service);
     }
-    this.updateServiceHint(event);
 
-    if (isInternalControlStream(event.streamId)) {
+    const isControl = isInternalControlStream(event.streamId);
+    const isDial = isDialStream(event.streamId);
+    const streamId = sanitizeCallId(event.streamId);
+    const existingBefore = isControl ? undefined : this.records.get(streamId);
+    const alreadyFailed = existingBefore?.status === 'failed';
+
+    this.updateServiceHint(event, { isDial, alreadyFailed });
+
+    if (isControl) {
       return;
     }
 
-    const streamId = sanitizeCallId(event.streamId);
     const ts = typeof event.timestamp === 'number' && Number.isFinite(event.timestamp) ? event.timestamp : this.now();
     const service = event.service ? sanitizeOperation(event.service) : undefined;
     const peerId = event.peerAlias ? (sanitizeDeviceLabel(event.peerAlias) ?? '') : '';
     const dialKey = `${service ?? ''}|${peerId}`;
 
-    if (isDialStream(event.streamId) && event.kind === 'selected') {
+    if (isDial && event.kind === 'selected') {
       const rec: InternalTrafficRecord = {
         callId: streamId,
         operation: service ? `${service}.stream` : 'swarm.stream',
@@ -194,19 +205,34 @@ export class TrafficTracker {
     const retransmits = finiteNonNegative(event.retransmits);
     const queueDepth = finiteNonNegative(event.queueDepth);
 
-    if (bizSent !== undefined) rec.bytesSent = bizSent;
-    else if (wireSent !== undefined && rec.bytesSent === undefined) rec.bytesSent = wireSent;
+    if (bizSent !== undefined) {
+      rec.bytesSent = rec.bytesSent !== undefined ? Math.max(rec.bytesSent, bizSent) : bizSent;
+    } else if (wireSent !== undefined && rec.bytesSent === undefined) {
+      rec.bytesSent = wireSent;
+    }
 
-    if (bizRecv !== undefined) rec.bytesReceived = bizRecv;
-    else if (wireRecv !== undefined && rec.bytesReceived === undefined) rec.bytesReceived = wireRecv;
+    if (bizRecv !== undefined) {
+      rec.bytesReceived = rec.bytesReceived !== undefined ? Math.max(rec.bytesReceived, bizRecv) : bizRecv;
+    } else if (wireRecv !== undefined && rec.bytesReceived === undefined) {
+      rec.bytesReceived = wireRecv;
+    }
 
-    if (wireSent !== undefined) rec.wireBytesSent = wireSent;
-    if (wireRecv !== undefined) rec.wireBytesReceived = wireRecv;
-    if (retransmits !== undefined) rec.retransmits = retransmits;
+    if (wireSent !== undefined) {
+      rec.wireBytesSent = rec.wireBytesSent !== undefined ? Math.max(rec.wireBytesSent, wireSent) : wireSent;
+    }
+    if (wireRecv !== undefined) {
+      rec.wireBytesReceived = rec.wireBytesReceived !== undefined ? Math.max(rec.wireBytesReceived, wireRecv) : wireRecv;
+    }
+    if (retransmits !== undefined) {
+      rec.retransmits = rec.retransmits !== undefined ? Math.max(rec.retransmits, retransmits) : retransmits;
+    }
     if (queueDepth !== undefined) rec.queueDepth = queueDepth;
 
     const cleanReason = sanitizeReason(event.reason);
-    if (cleanReason && cleanReason !== 'ok') {
+    const isLifecycleEchoReason =
+      (event.kind === 'ready' && cleanReason === 'ready') ||
+      (event.kind === 'selected' && cleanReason === 'selected');
+    if (cleanReason && !isNormalCloseReason(cleanReason) && !isLifecycleEchoReason && rec.status !== 'failed') {
       rec.reason = cleanReason;
     }
 
@@ -220,18 +246,28 @@ export class TrafficTracker {
         break;
       case 'revoked':
         rec.status = 'failed';
-        rec.endedAt = ts;
-        rec.durationMs = Math.max(0, ts - rec.startedAt);
-        if (!rec.reason) rec.reason = 'revoked';
+        rec.endedAt = rec.endedAt !== undefined ? Math.max(rec.endedAt, ts) : ts;
+        rec.durationMs = Math.max(0, rec.endedAt - rec.startedAt);
+        if (cleanReason && !isNormalCloseReason(cleanReason)) {
+          rec.reason = cleanReason;
+        } else if (!rec.reason) {
+          rec.reason = 'revoked';
+        }
         break;
       case 'closed':
-        rec.endedAt = ts;
-        rec.durationMs = Math.max(0, ts - rec.startedAt);
-        if (!cleanReason || cleanReason === 'ok') {
-          rec.status = 'completed';
+        rec.endedAt = rec.endedAt !== undefined ? Math.max(rec.endedAt, ts) : ts;
+        rec.durationMs = Math.max(0, rec.endedAt - rec.startedAt);
+        if (!isDial && isNormalCloseReason(cleanReason)) {
+          if (rec.status !== 'failed') {
+            rec.status = 'completed';
+          }
         } else {
           rec.status = 'failed';
-          rec.reason = cleanReason;
+          if (cleanReason) {
+            rec.reason = cleanReason;
+          } else if (!rec.reason) {
+            rec.reason = isDial ? 'dial_closed' : 'closed';
+          }
         }
         break;
       default:
@@ -363,7 +399,10 @@ export class TrafficTracker {
     }
   }
 
-  private updateServiceHint(event: NetworkObservationEvent): void {
+  private updateServiceHint(
+    event: NetworkObservationEvent,
+    context: { readonly isDial: boolean; readonly alreadyFailed: boolean },
+  ): void {
     if (!event.service) return;
     const key = event.peerAlias ? `${event.service}|${event.peerAlias}` : `${event.service}|*`;
     const prev = this.serviceHints.get(key);
@@ -379,10 +418,14 @@ export class TrafficTracker {
     let health: SwarmServiceHealth = prev?.health ?? 'unknown';
     switch (event.kind) {
       case 'ready':
-        health = 'healthy';
+        if (!context.alreadyFailed) {
+          health = 'healthy';
+        }
         break;
       case 'route_changed':
-        health = prev?.health === 'unavailable' ? 'degraded' : 'healthy';
+        if (!context.alreadyFailed) {
+          health = prev?.health === 'unavailable' ? 'degraded' : 'healthy';
+        }
         break;
       case 'degraded':
         health = 'degraded';
@@ -392,7 +435,13 @@ export class TrafficTracker {
         health = 'unavailable';
         break;
       case 'closed':
-        health = !reason || reason === 'ok' ? 'healthy' : 'degraded';
+        if (!context.isDial && isNormalCloseReason(reason)) {
+          if (!context.alreadyFailed) {
+            health = 'healthy';
+          }
+        } else {
+          health = 'degraded';
+        }
         break;
       default:
         break;

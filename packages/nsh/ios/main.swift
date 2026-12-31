@@ -76,6 +76,7 @@ import CryptoKit
 @MainActor final class YuriController: UIViewController {
     let surface = NshAppView()
     private var bridge: RuntimeBridge?
+    private var swarmBridge: SwarmNetworkBridge?
     private var attachments: AttachmentBridge?
     private var resources: ResourceBridge?
     private var resourceWebPreview: ResourceWebPreviewBridge?
@@ -97,9 +98,7 @@ import CryptoKit
     private var shutdownTask: Task<Void, Never>?
     private weak var failureView: UIView?
     private var authorizationCacheCleanup: AuthorizationCacheCleanupBridge?
-    private var pendingLink: URL?
-    private var deepLinkReady = false
-    private var visible = false
+    private var deepLinkInbox = DeepLinkInbox()
     private var lastPageOrientations: UIInterfaceOrientationMask?
     private var orientationBeforeLock: UIInterfaceOrientation?
     override func viewDidLoad() {
@@ -111,8 +110,8 @@ import CryptoKit
         surface.handle("deepLink.ready") { [weak self] _, reply in
             reply.resolve(true)
             DispatchQueue.main.async { [weak self] in
-                self?.deepLinkReady = true
-                self?.confirmLinkIfReady()
+                self?.deepLinkInbox.markReady()
+                self?.deliverLinkIfReady()
             }
         }
         DraftStorage.install(on: surface)
@@ -130,6 +129,9 @@ import CryptoKit
         view.addSubview(surface); surface.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([surface.topAnchor.constraint(equalTo: view.topAnchor), surface.bottomAnchor.constraint(equalTo: view.bottomAnchor), surface.leadingAnchor.constraint(equalTo: view.leadingAnchor), surface.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         do {
+            let swarm = SwarmNetworkBridge(app: surface)
+            swarm.setForeground(UIApplication.shared.applicationState != .background)
+            self.swarmBridge = swarm
             bridge = RuntimeBridge(app: surface, store: try ConnectionStore())
             if let bridge {
                 bridge.setForeground(UIApplication.shared.applicationState != .background)
@@ -318,11 +320,26 @@ import CryptoKit
                 self.recognition = recognition
                 let asrDirect = AsrDirectBridge(app: surface, beforeCapture: { [weak speech] in speech?.invalidate() })
                 self.asrDirect = asrDirect
-                let remoteDesktop = RemoteDesktopBridge(app: surface, capture: { [weak bridge] in
-                    guard let bridge else { throw CancellationError() }
-                    return try bridge.remoteDesktopTransport()
-                })
+                let remoteDesktop = RemoteDesktopBridge(
+                    app: surface,
+                    capture: { [weak bridge] in
+                        guard let bridge else { throw CancellationError() }
+                        return try bridge.remoteDesktopTransport()
+                    },
+                    captureSwarm: { [weak swarm] rawTarget in
+                        guard let target = SwarmRemoteDesktopTransport.parseTarget(rawTarget) else {
+                            throw RemoteDesktopBridgeFailure(code: "invalid_message")
+                        }
+                        return try SwarmRemoteDesktopTransport.makeTransport(
+                            target: target,
+                            credentialProvider: { [weak swarm] in swarm?.currentRemoteDesktopCredential() }
+                        )
+                    }
+                )
                 self.remoteDesktop = remoteDesktop
+                swarm.onSessionRetired = { [weak remoteDesktop] in
+                    remoteDesktop?.invalidate()
+                }
                 bridge.onVoiceSettingsChanged = { [weak speech] in
                     speech?.invalidate()
                 }
@@ -449,7 +466,8 @@ import CryptoKit
     }
     private func reloadRuntime(_ overlay: UIView?) {
         guard hostWindow != nil else { return }
-        let link = pendingLink
+        let link = deepLinkInbox.pendingLinkIsLogin ? nil : deepLinkInbox.pendingLink.flatMap(URL.init(string:))
+        deepLinkInbox.clearLogin()
         let shutdown = shutdownTask
         Task { @MainActor [weak self] in
             await shutdown?.value
@@ -474,26 +492,28 @@ import CryptoKit
     @discardableResult func receive(_ url: URL) -> Bool {
         if url.scheme?.lowercased() == "yuri-nsh" { loadViewIfNeeded(); return iosPush?.receiveActivity(url) == true }
         guard let scheme = url.scheme?.lowercased(), ["yuri", "openchamber", "openchambery"].contains(scheme), url.absoluteString.count <= 16384 else { return false }
-        pendingLink = url
-        confirmLinkIfReady()
+        guard deepLinkInbox.receive(url.absoluteString) else { return false }
+        deliverLinkIfReady()
         return true
     }
     override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated); visible = true; confirmLinkIfReady()
+        super.viewDidAppear(animated); deepLinkInbox.setVisible(true); deliverLinkIfReady()
     }
-    override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); visible = false }
-    func suspendResourcePreview() { systemSpeech?.invalidate(); terminal?.setForeground(false); bridge?.setForeground(false); resourceWebPreview?.invalidate(); guiPluginPreview?.invalidate() }
+    override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); deepLinkInbox.setVisible(false) }
+    func suspendResourcePreview() { systemSpeech?.invalidate(); terminal?.setForeground(false); bridge?.setForeground(false); swarmBridge?.setForeground(false); resourceWebPreview?.invalidate(); guiPluginPreview?.invalidate() }
     func resumeRuntime() {
         guard shutdownTask == nil else { return }
-        bridge?.setForeground(true); terminal?.setForeground(true)
+        bridge?.setForeground(true); swarmBridge?.setForeground(true); terminal?.setForeground(true)
         iosPush?.resumeForeground()
         authorizationCacheCleanup?.requestSweep()
         Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
     }
     func shutdown() {
         guard shutdownTask == nil else { return }
+        deepLinkInbox.clearLogin()
         systemSpeech?.invalidate()
         asrDirect?.invalidate()
+        swarmBridge?.shutdown()
         let passkeys = passkeys
         Self.shutdown(bridge: bridge, notifications: notifications, diagnostics: diagnostics, recognition: recognition, terminal: terminal, terminalPage: terminalPage, guiPluginPreview: guiPluginPreview)
         shutdownTask = Task { @MainActor in await passkeys?.close() }
@@ -513,24 +533,9 @@ import CryptoKit
             await passkeys?.close()
         }
     }
-    private func confirmLinkIfReady() {
-        guard visible, deepLinkReady, shutdownTask == nil, presentedViewController == nil, let link = pendingLink else { return }
-        pendingLink = nil
-        guard link.host?.lowercased() == "connect" else {
-            surface.send("navigation.link", ["url": link.absoluteString])
-            return
-        }
-        let alert = UIAlertController(title: "导入配对链接？", message: "请确认链接来自你的 Yuri Host。导入后仍需在连接页点击连接，才会兑换授权。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in self?.confirmNextLink() })
-        alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak self] _ in
-            self?.surface.send("connection.link", ["url": link.absoluteString])
-            self?.confirmNextLink()
-        })
-        present(alert, animated: true)
-    }
-    private func confirmNextLink() {
-        // UIKit finishes dismissing an action's alert after invoking its handler.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.confirmLinkIfReady() }
+    private func deliverLinkIfReady() {
+        guard shutdownTask == nil, let link = deepLinkInbox.takeReady() else { return }
+        surface.send("navigation.link", ["url": link])
     }
     private func scan(_ reply: NshHostReply) {
         guard presentedViewController == nil else { reply.reject("请先关闭当前窗口"); return }

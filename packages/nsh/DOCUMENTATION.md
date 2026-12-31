@@ -4,6 +4,14 @@
 
 ## Ownership
 
+### 蜂群账号与工作空间
+
+欢迎页和设置页共用 `tandemLogin.ts` 解析一次性登录链接，手机首屏直接扫码，登录链接收在更多选项。移动端外部唤起仅预填链接，用户点击登录后提交。提交申请后打开已有设备列表，待审批项只显示状态，其他连接、扫码和返回保持可用。仅在设备列表可见且应用在前台时自动领取审批结果，同一时间只允许一次请求。从本机移除待审批项会停止领取，目录里的申请仍由已登录设备处理。注册与恢复由账号服务处理，登录页不提供注册或恢复表单。签发方必须与已配置的目录相符，兑换后仍需审批。`swarm-account-input.ts` 只处理恢复凭据。恢复凭据另含一次性显示的密钥与注册时的成员代次，不能用于邀请。仅当目录明确拒绝过期代次时才继续恢复，网络结果不确定时停止。账号首页只加载状态与待审批申请，服务与流量、同步、共享配置在打开时分别读取。
+
+桌面通过本机 Gateway 登录 Tandem，移动端由 Swift 和 Android 原生桥持有身份、服务发现与连接。构建时使用 `YURI_TANDEM_BUILD_PROFILE` 指定受信目录及签发方。移动端不修改系统代理、路由和 VPN。全新账号无须预先连接旧 Host。
+
+项目与会话列表复用现有视图。蜂群目录显示经验证的来源设备，打开会话后向写入实例请求正文、发送命令并核对回执。目录服务切换不改变写入实例。已选蜂群时不合并旧配对目录，断线只保留当前授权范围内的缓存。撤权和退出清理可见内容与活动流。设置页管理账号、设备审批、权限、服务与同步，无旧数据盘点步骤。
+
 桌面「用量与套餐」的统计和剩余额度共用窗口底色及 `window.backdrop` 装饰，页面根容器不铺实色背景。
 
 `window.backdrop` 和 `workspace.backdrop` 默认接管聊天背景。插件或主题在槽位声明 `overlay: true` 可叠加装饰，拼豆仍由「对话动态背景」控制。只要另一个槽位接管背景，拼豆就让位。Fluid Glow 作为独立插件使用窗口背景槽位，移除该插件后恢复原有槽位和标题栏遮罩。[Fluid Glow 安装与停用](../../examples/fluid-glow/README.md)
@@ -25,7 +33,7 @@ Windows 桌面端将 `Ctrl+X`（包括映射为 `Mod+X` 的前缀键）优先交
 
 主窗口的关闭按钮与 `Mod+W` 在关闭工作区时共用隐藏逻辑。不能直接调用 `WindowRef.close()` 销毁隐式根窗口，否则再开的副窗口可能只有背景。即使仍有远程窗口，新建工作区也优先重新挂载并显示隐藏的 `main`，后续再分配副窗口。快捷键、文件菜单和 macOS `Menu.setDockMenu` 共用这条路径。点击 Dock 图标时仍优先聚焦已有工作区。只有全部关闭后点击图标才恢复最后关闭的工作区。
 
-恢复 SSH 窗口时，主机清单读取失败、响应缺少清单或原生连接表仍保留该连接时，保留窗口的 SSH 绑定和会话，按原目标重连。只有成功读取的主机清单和连接表均不含目标时，才按已删除主机处理。
+旧 SSH 窗口恢复时清除远程聊天选择，回到可用的本地工作区。
 
 `appearance-colors.ts` resolves shared component colors from the rendering window. Use its `colorScheme()` and `token()` for desktop and shared surfaces, including SVGs, Markdown styles, and overlay content. `DesktopZoomViewport` marks each root with `group/yuri-window-light` or `group/yuri-window-dark`, clips root overflow (`overflow: 'hidden'`), and resets any stray scroll offset back to `(0, 0)`. The desktop build stages the locked SDK under `target/window-appearance` so descendants resolve semantic classes, adaptive syntax colors and `dark:` variants locally, anchored overlays scale their trigger bounds by enclosing scroll zoom (`host.params.scaledOverlayAnchors`), macOS popup panels immediately sync pointer click-through (`follow()`) on open/reposition, `materialize_leaves()` materializes any enclosing macOS cell leaf (`is_cell_leaf()`) before promoting child leaves to `NSView`s so inline views inside bare text leaves never detach their text layer, and macOS `scroll::reveal_with` skips non-scrollable (`scrollable={false}`) scroll ancestors so focusing inputs never scrolls the zoom viewport root off-origin. AppKit views inherit the root's native appearance. Rebuild the host when changing `desktop/window-appearance`. Only the appearance owner reads the system scheme to implement follow-system mode. Mobile and unowned startup surfaces fall back to NSH.
 
@@ -45,7 +53,7 @@ Full application quit freezes the open set before teardown. An update or abrupt 
 
 桌面设置中的 Host 配置由工作区窗口绑定的实例提供，读写均携带该实例的租约。窗口等待租约时，已绑定的请求不会发往应用的默认连接。快捷键配置按 Host 共享，同一 Host 的窗口使用同一份映射，远程 Host 的映射按连接身份隔离。本机快捷键缓存只供本机 Host 启动时使用。保存失败时恢复该 Host 上次显示的映射。
 
-「远程实例」页在本机窗口通过原生连接库管理本机保存的实例和 SSH 主机。远程窗口通过绑定实例的 `/api/hosts/fleet` 显示该 Host 本身及其名下的实例和 SSH 主机，主机资料与已配对设备也使用该窗口的 Host 租约。本机连接库的增删改、导入与连接操作在本机窗口提供。远程当前实例仍可发起与客户端之间的配置同步。
+桌面端统一在「账号与设备」添加设备与管理权限。节点管理按需加载，不在启动、恢复窗口或唤醒时读取 SSH 主机表。
 
 桌面侧栏的运行标记与计时共用 `DesktopWindowRoot` 绑定的 Host 的 `sessionWork`，随窗口切换连接更新。经 Relay 直接打开的实例也走这条路径。嵌入当前实例的远程项目继续使用对应 Host 的项目摘要。
 
@@ -102,10 +110,10 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `native-startup.tsx` / `newauthorization-cache-cleanup-root.tsx` | 正式入口先完成原生授权退休票据对应的历史缓存清理，再单向放行业务根；桌面宿主（`host.params.desktop === true` 或 `nsh/desktop` 可用的 macOS/Windows/Linux）挂载 `YuriDesktopApp`，移动端继续挂载 `YuriNativeApp`；后续失败保持页面并提供显式重试 |
 | `desktop-application.tsx` / `desktop-state.ts` / `desktop-host-pool.ts` / `desktop-window-manager.ts` / `desktop-theme.ts` | PC 桌面端多主窗口与多活实例 Composition Root、窗口级隔离状态（`DesktopWindowStateProvider`）、引用计数多活连接池（`HostRuntimeProvider` / `desktopHostPool`，同 Host 多窗复用 SSE 与 SWR、跨 Host 并发互不干扰）、启动加载设备级聊天偏好（含 `persistChatDraft`）、Quit 冻结快照与失焦/关窗/退出统一刷盘活跃草稿及窗口布局（含右侧工作台已打开的 `file`/`diff`/`context`/`browser`/`chat` 标签页、活跃标签、浏览器地址与按会话隔离的工作区快照，排除内存态 `btw` 并在无标签且未开文件/Git 栏或 Host 切换回退时自动收起避免空白面板）、冷启动多窗口连接恢复（含自动重建 SSH 隧道）、macOS 平台保持驻留（`Application.setQuitMode('platform')`）、主窗口 `closeOnPress: false` 拦截卸载子树并隐藏复用以及 `Application.on('reopen')` 响应 Dock 点击聚焦/最小化直还原/全关后按 `lastClosedWindow` 重开工作区（以 `listOpenDesktopWindowIds` 为权威打开列表）、Electron 主题/几何常量（`carbonfox-light` / `cursor-dark`）、原生应用菜单（含 `Mod+Shift+N` 新建窗口）与窗口作用域快捷键映射。主窗口无可用绑定时启动托管本机服务，远程连接失败页也可主动切换本机。原生连接列表在本机注册或 SSH 恢复后重新包含原绑定时，窗口自动获取新的运行时。 |
 | `desktop-browser-url.ts` / `desktop/src/browser_proxy.rs` / `mobile-loopback-preview-sheet.tsx` | PC 桌面端与移动端本地服务链接交互对齐：聊天、BTW 侧聊与 Markdown 文件预览中点击本地回环 URL（`localhost` / `127.0.0.1` / `0.0.0.0` / `[::1]`）一律在桌面内置浏览器侧边栏（`desktopOpenBrowserTab`）或移动端半幅层内嵌 WebView 预览（`MobileLoopbackPreviewSheet`，复用 `NativeSheet` + `ResourceHTMLView` 的 `kind: 'loopback'` 挂载模式，并在顶栏提供 URL 展示、一键复制 URL、刷新与关闭；iOS/Android `ResourceWebPreviewBridge` 同时为 `resources.web.present` 保留半幅层呈现与复制 URL 动作）打开而非跳转系统浏览器。桌面内置浏览器在本机直连时直接加载；当处于 Relay、SSH、LAN 远程或 Hub 远端主机连接时，经 `desktop.browserProxy.resolve` / `desktop.browserProxy.release` 在客户端创建按需回环 HTTP/WS 反向代理，复用 Host `/api/gui-network/ws`（或 `/api/hosts/:hostId/api/gui-network/ws`）与 E2EE Relay 隧道转发全部路径、Cookie、流式响应与 WebSocket，并将 `Host`/`Origin`/`Referer` 及同源 `Location` 重写且在地址栏回显逻辑地址；切源、关标签或 Host 断开时自动释放监听与隧道租约。 |
-| `desktop-ssh-core.ts` / `desktop-ssh-panel.tsx` | PC 桌面端 SSH 远端主机管理与直连隧道 UI（一行 SSH 命令粘贴解析一键导入与可折叠高级设置、`~/.ssh/config` 导入、主机增删改、当前窗/新窗口连接、远端版本检查与自动升级进度/重试、脱敏日志、配置同步入口；强制直连本地端口转发，严禁未配对走 relay） |
-| `desktop-host-profile-core.ts` / `desktop-host-profile-modal.tsx` | 桌面端从 SSH 面板或设置进入 Fleet 主机配置。通过 `GET /api/hosts/fleet` 查看本机、SSH、Relay、Direct 主机画像，通过 `POST /api/hosts/:hostId/probe` 重新探测硬件，通过 `PATCH /api/hosts/:hostId/metadata` 保存 `alias`、`tags`、`description`、`agentAccess`、`defaultWorkdir` 和 `defaultModel`。 |
-| `desktop-config-sync-core.ts` / `desktop-config-sync.tsx` | PC 桌面端「同步配置到远程 / 从远程拉取配置」双向同步编排与弹窗：在「设置 → 远程实例」的已保存远端实例列表和已连接 SSH 主机卡片上提供「同步配置」入口，支持本地 ↔ 远程方向切换、按项勾选（OpenCode 配置文件/目录、`~/.agents`、供应商凭据、Magpie 配置与授权，凭据与 Magpie 默认不勾选）、差异预览（新增/覆盖与主配置组冲突项删除提示）、自动备份与本地插件剥离，以及同步历史记录；SSH/直连实例走本机 Gateway `/api/yuri/config-sync/remote/:hostId/{inspect,apply}`，Relay 实例走双 Host 租约 + base64 JSON 隧道传输，并在异常时自动 abort；同时恢复 `local-server.mjs` `remoteConnectionsAdapter.setup` 的自动配置推送。 |
-| `desktop-device-pairing-core.ts` / `desktop-device-pairing.tsx` | PC 桌面端「其他设备连接到此服务器」已配对设备列表（待配对取消、在线/离线与平台标签、重命名、撤销与清除已撤销）及对齐 Web/Electron 设计的「添加设备」配对弹窗（三步引导、服务器名称、三列连接来源单选、在家直连优先/外出中继回退开关、可折叠 Relay 高级设置与二维码生成及扫码完成自动关闭） |
+| `desktop-ssh-core.ts` / `settings-swarm-nodes.tsx` | 解析 SSH 命令并一次性部署。桌面端在账号设备列表内通过 Tandem 检查在线设备的版本，给可更新的设备标注「有更新」。标题右侧的「批量更新」只处理当前可更新的实例，逐台核对重启结果。 |
+| `desktop-host-profile-core.ts` / `desktop-host-profile-modal.tsx` | 桌面端从设置进入 Fleet 主机配置。通过 `GET /api/hosts/fleet` 查看本机与蜂群节点 主机画像，通过 `POST /api/hosts/:hostId/probe` 重新探测硬件，通过 `PATCH /api/hosts/:hostId/metadata` 保存 `alias`、`tags`、`description`、`agentAccess`、`defaultWorkdir` 和 `defaultModel`。 |
+| `desktop-config-sync-core.ts` / `desktop-config-sync.tsx` | 已保存实例的显式配置导入与导出。蜂群节点在「账号与设备」单独授权共享配置与凭据，SSH 部署不推送配置。 |
+| `desktop-login-invite.tsx` | 桌面登录链接与确认弹窗。签发、兑换和审批使用 Tandem 账号接口。 |
 | `desktop-shortcut-registry.ts` / `desktop-shortcuts.tsx` / `desktop-abort-escape.ts` / `desktop-quit-shortcut.ts` / `desktop-quit-shortcut-hint.tsx` | PC 桌面端快捷键注册表（与 `packages/ui/src/lib/shortcuts.ts` 同构，含 `new_window` `Mod+Shift+N`、`find_in_conversation` `Mod+F`、焦点会话排序 `move_session_up` / `move_session_down` `Mod+Shift+Up/Down` 及桌面端 GUI 插件全局快捷键——原生支持声明式 `yuri.page.bind` / `Command.page` 与向下兼容老插件 `Command.bind`，经桌面 catalog 上送并接入原生 `keymap.bind`、`shortcutOverrides` 改键/冲突检测、命令面板与帮助面板，按下时纯原生切页或向已挂载前台页派发而不拉起额外隐藏 WebView，支持 `/api/config/settings` `shortcutOverrides` 双向同步、上下文冲突检测、NSH `keymap` 转换）、共享胶囊键帽组件（`DesktopKbd`/`DesktopShortcutKbd`/`DesktopShortcutComboList`）、命令总线、`Ctrl+X` 前导键 HUD、长按主修饰键槽位提示、对齐 Electron 的双击 Esc 3000ms 中止确认与输入框防失焦（首按显示「再按一次 Esc 中止」`chat.statusRow.abortPrompt`，无弹层时消费 Esc 避免 `NSTextView.cancelOperation:` 导致失焦，且局部 Popover/Sheet 打开时通过 `bindDesktopEscapeBlocker` 自动退让），以及 macOS `modifiers.rs` 原生消费纯 `Cmd+Q` 驱动的 2000ms 双击退出确认与顶层居中玻璃提示浮层（`DesktopQuitShortcutHint` / `desktop.quitShortcutHint`，按其他键、切窗、失焦或超时取消，菜单栏/Dock 退出与无可见窗口直退） |
 | `desktop-titlebar.tsx` / `desktop-sidebar.tsx` / `desktop-sidebar-model.ts` / `desktop-sidebar-rows.tsx` / `desktop-session-hover-core.ts` / `desktop-session-hover.tsx` / `desktop-sidebar-drag.ts` / `desktop-sidebar-focus.ts` / `session-order.ts` / `desktop-sidebar-remote.tsx` / `desktop-new-session.tsx` / `desktop-new-session-draft.ts` / `desktop-new-session-transition.ts` / `desktop-draft-target.ts` | 对齐 Electron 的顶栏左控、Windows 窗口控制、48px 会话顶栏（Session Switcher / Context Ring / Open-in-App / Services 弹层含 Magpie 单提供商与单账号手动刷新、窗口标签格式化及单项刷新失败提示 / Per-Window Host 切换与新窗口打开及 SSH 升级提示 / Terminal & Right Workbench 开关）、左侧项目与任务树（通过 `createDesktopRemoteSidebarController` 与 `desktop-sidebar-model.ts` 将本地与 Hub 跨机器远程项目/任务/置顶会话混排进同一个虚拟 `<List>`，项目树视图按 `hubProjectLayout.order` 与 `sortProjectEntries` 统一混排并支持跨本地/远程项目头拖排及对齐 Electron `RemoteHostIndicator` 的无底色内联主机标签与悬停显隐操作栏，任务视图按注意力优先级、活动时间与共享 `__tasks__` / `__pinned__`（`locationSessionKey`）顺序统一混排且任务卡片首行采用 12px `computer` 图标对齐 Electron `RemoteSummaryRow`、展开项目超出默认 5 条的「显示更多」折叠边界时保留进行中运行/待确认与当前查看会话以对齐 Electron `selectVisibleById`、跨桌面与移动多端共用 `projects-order-touch.ts` 的多作用域拖拽排序——鼠标 8pt 激活 / 触屏 350ms 长按、置顶、任务活动列表（`__tasks__`）与本地/远端项目会话均经 `/api/session-folders/order` 持久化及 `yuri:session-order-changed` 多端实时同步（桌面端、移动端 `ProjectsTaskList` / `SessionSwitcher` 与 Web 共享同一份 `__tasks__` 顺序与活动时间戳基线；`createRuntimeEvent` 经 `subscribeRuntimeEvents` 接入桌面多活池归一化的 `global:<connectionId>` 单条与批量 `runtime.events` 事件流）、手动模式下项目头拖拽经 `/api/config/settings` 持久化、聚焦自动定位与近边缘轻推滚动——`Cmd+E` 自动展开侧边栏并切换视图，视图切换及大搜/快捷键等导航定位会话或项目时单次展开折叠祖先项目并扩充可见条数；目标行位于视口内部安全区时保持用户当前点击/滚动位置不动，仅在接近或越过视口上/下边缘（24px 缓冲）或位于虚拟化视口外时向更近一侧边缘平滑轻推露出（不滚回视口居中/1/3 处），尊重 `reduceMotion()` 且不主动打开关闭的 Settled 抽屉；点击置顶行或通过快捷键/外部导航聚焦置顶会话（含本地与远端）优先定位至顶部置顶区而不误跳至下方具体项目或展开折叠项目，仅在主动点击项目树中的对应行时锁定 `project` 作用域、原生右键菜单、会话悬停详情卡（`DesktopSessionHoverCard` 对齐 Electron `SessionHoverDetails`，基于单活协调 `HoverCard` 保证同屏最多仅显示一张卡片不重叠、支持移入卡片选中复制，按窗口缩放与宿主 `host.params.scaledOverlayAnchors` 计算越过侧栏玻璃右缘的安全偏移并在列表滚动/缩放变更/切换视图/点击/右键菜单/重命名/拖拽/快捷键提示时关闭，仅在悬停打开时懒挂载完整标题/相对时间/项目与多路径工作区/分支或 Detached HEAD/完整目录路径/Host 与按目录隔离的权威模型，不发起额外请求）、双击会话打开 Mini Chat 浮动窗口、行内重命名、Settled 抽屉、`SidebarFooter`）与居中 New Session 欢迎页（`Cmd+N` 按 Electron `openNewSessionDraft` 规则继承当前会话项目与精确分支/worktree 目录、保留未注册目录不静默回退无关项目并在首条发送时补齐项目注册；新会话草稿经 `desktop-new-session-draft.ts` 按 Electron `deriveNewSessionDraftID` 分区并复用 `openDraft` 持久化文本与附件，切对话、切分支/worktree 与重启不丢失；从新建对话发送首条消息或直接切入已有会话时，经 `desktop-new-session-transition.ts` 以纯 GPU `translateY`/`opacity`（不缩放 `NSGlassEffectView`）将首条用户消息气泡经 `createNativeSendFlight` 飞升至正文顶部、同时将居中液态玻璃输入框与底缘对齐滑落至常规对话底栏并在 `DesktopChat` 首帧无缝接管） |
 | `desktop-chat.tsx` / `desktop-chat-layout.ts` / `desktop-first-send.ts` / `desktop-session-pool.ts` / `desktop-workbench-pool.ts` / `desktop-scroll-controller.ts` / `desktop-motion.tsx` / `desktop-workbench.tsx` / `desktop-file-preview.ts` / `desktop-terminal-dock.tsx` | 响应式居中对话流（经 `desktop-chat-layout.ts` 对齐 Electron `typography.css` / `index.css`：常规会话列宽 `< 1600px` 上限 `800px`、`>= 1600px` 放宽至 `960px`，宽布局 `1024px` / `1152px`，按 `< 1024px` / `>= 1024px` `clamp(2.5vw)` 与 Host `padding` 密度缩放计算列内边距，右侧内联 `DesktopWorkStatusPanel` 展示时在正文/输入区/浮层避让 `210px` 并保持 `<List>` 滚动条贴靠视口右缘，助理对话保持 `728px`；右对齐用户气泡 + 悬浮延迟挂载 Copy/Fork/Edit/Revert、齐左助理回复、折叠推理/工具行、24px 圆角桌面 Composer 含引用芯片、斜杠命令与 Agent/Model 弹窗；新建会话自动首发经 `desktop-first-send.ts` 持有 `retainFirstSend` 租约，切会话/淘汰暖视图/失焦不中断且支持发送前瞬态中止有限重试与非静默失败提示；每窗口通过 `desktop-session-pool.ts` 保活最近 3 个活跃会话的原生子树，命中热池零重排零重建直接切 `visibility: 'hidden'` + 冻结尺寸并重播 180ms 入场动效，后台会话自动暂停 SSE/4s 轮询/`sessionMetaQuery`/快捷键/布局回调并在切回时走 SWR 复用与 `chatOwners` 置顶；淘汰后由按窗口与连接隔离的 64 条 LRU 行锚点滚动快照无缝兜底；单一跟底控制器在 120Hz 触控板拖动/惯性期间零定时器分配、滚轮突发合并尾触发，拖动开始即释放原生 `follow_end`，跨帧累加向上位移且贴底重吸附阈值收紧至 8px）、右侧圆角内嵌工作台（多标签文档栏经 `desktop-workbench-pool.ts` 按 3 条有界 LRU 保活最近访问的 `diff`/`file` 原生子树并配合 `visibility: 'hidden'` + 冻结尺寸与收起期外层布局保留，切回已打开 Diff 零重排零重新语法高亮；支持原生 `<Editor />` 保存、Markdown 预览与 `Cmd+悬停`/`Cmd+左键`/`F12` 代码定义追踪及多目标候选浮层、窗口级 `Ctrl+-`/`Ctrl+Shift+-` 跳转历史栈；对 `.app`/`.dmg`/`.mp4` 等已知非文本或应用包文件直接零加载展示系统应用打开面板，未知后缀先走 `/api/fs/stat` 判定二进制或目录后免读正文，本机连接经 `desktop.openInApp` / `desktop.revealInFolder` 唤起系统应用或在访达中选中 bundle + 原生 `<DiffView />` + BTW「问一嘴」标签页 + Files 树 + Git/Changes；Git 侧栏与 Diff 标签页在窗口重聚焦、应用恢复、内置终端失焦、面板显露、运行时事件及前台可见聚焦期通过 `?since=<revision>` 静默条件轮询（单处去重、无变更零重绘、外部提交/编辑器保存/侧栏操作自动同步并识别无差异文件）与工作区干净 SVG 插画空态保持一致）以及底部 PTY 终端 Dock（原生 `<Terminal />` + 多标签）；多目录工作区（multiple project）及非 Git 父目录（按就近原则仅向下扫描一层且有界防递归/防环发现的直接子 Git 仓库）的 Git 侧栏经 `desktop-git-workspace.ts` 解析全部绑定或发现的仓库目录，采用类似 VS Code Source Control 的独立折叠固定顶栏分区（`DesktopMultiRepoGitChanges`：折叠仓库顶栏固定停靠、已展开仓库按比例共享可视空间且各自独立滚动与提交，多个有变更仓库同时展开时仅当前聚焦仓库展开完整提交卡片、其余仓库折叠为单行玻璃提交条，单仓库保持原有视图不变）；桌面端输入框变更状态栏与移动端变更半幅层复用同一层非递归子仓库展开契约 |
@@ -155,11 +163,11 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `projects-icon.tsx` | 文件树和任务卡共用项目图片、按原生授权与图标版本隔离的有界内存缓存、读取合并和内置图标回退 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
 | `session-catalog.ts` | 根 session-index 的逐目录展示采用、失败/待处理保留、完整性判定，以及跨桌面与移动端共享的零序列化结构共享（`stabilizeSessions` / `sameJsonValue` / `applySessionLiveEvent`）；不拥有 transport 或通知授权 |
-| `desktop/src/ssh.rs` | 桌面 SSH 通过隧道使用托管密码换取设备凭据时请求 `managedSsh`，由仅监听回环地址的 `ssh-remote` 网关签发可撤销、无固定期限的凭据。手输密码沿用原期限。重建隧道时优先复用有效凭据，旧凭据失效后可通过已授权的 SSH 通道重新获取托管密码。 |
+| `desktop/src/ssh.rs` / `desktop/src/enroll.cjs` | 仅以受信 SSH 身份安装并启动目标，核对目录中的申请、设备和实例后审批。票据经标准输入传递，不保存 SSH 主机、不转发端口。 |
 | `assistants*.ts*` | Bot 联系人、真实设置集合、详情、渠道配置与清空历史确认 |
 | `assistants-workspace.tsx` / `assistants-bubble.tsx` / `assistants-presentation.ts` | Bot 目录/对话的静态线稿壁纸、主题面板、头像名称入口、联系人正文和卡片共用的气泡轮廓及正文时间；不拥有传输、排序或滚动 |
 | `desktop-views.tsx` | 桌面助理目录随桌面入口加载，只有打开助理标签页才挂载。联系人正文与普通对话复用同一个按需加载的聊天组件。 |
-| `desktop/src/store.rs` | 持久化本机连接的身份与选择。每次启动由托管服务就绪后重新注册本机连接并发放租约，窗口恢复可以在注册前保留本机工作区绑定。首次加载时从旧版 Electron 设置一次性导入 `desktopHosts` 中的 Relay 与直连机器，不覆盖已有连接、不改变当前选择；SSH 机器由 `ssh.rs` 从 `desktopSshInstances` 导入。 |
+| `desktop/src/store.rs` | 持久化当前客户端保存的连接身份与选择。托管服务就绪后重新注册本机连接并发放租约，窗口恢复可以在注册前保留本机工作区绑定。历史连接文件保持原样，旧 SSH 主机不进入连接池。启动与重连均不从旧版 Electron 或 CLI 导入机器和凭据。 |
 | `desktop-window-manager.ts` | 桌面实例选择始终提供 Local，包括直接恢复远程工作区、本机服务尚未注册时。选择 Local 时按需启动托管本机服务，注册成功后才切换当前窗口。启动失败会保留当前工作区，可以重试。普通新建窗口默认连接 Local；从实例条目打开新窗口时连接所选实例。打开或恢复本机副窗口时，由该窗口启动并显示本机服务状态。恢复远程绑定时，启动页持续显示目标实例的连接进度，直至该实例就绪、超时或 SSH 连接明确失败。 |
 | `schedules*.ts*` | 定时任务目录、详情、opaque 游标历史和隔离写入。`projectId === ''` 为全局任务。脚本运行、跳过折叠、运行详情及插件依赖提示由移动端与桌面端共用。脚本编辑器按 Host 复用 `/api/yuri/scripts/api` 的 SWR 快照，原生补全按命名空间查询已编译目录。旧 Host 返回的会话形态仅显示详情。 |
 | `settings*.ts*` | 设置目录及各自拥有的表单/集合；导航由 application 装配 |
@@ -237,7 +245,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 NSH 将 Tailwind 间距单位设为 4.24pt/dp。显式布局和 Projects 首页在 Android 使用 `sqrt(padding / 100)`，iOS 再乘 1.06。设置卡片间距、行内纵向留白、共用图标和应用自绘控件使用较大的移动基线。安全区和实测 inset 由各页面继续消费。iOS 宿主从启动设定 1.06 倍字号与行高，Android 使用 `Configuration.fontScale × 1.02` 并响应系统配置变化。两端切换 Host 时保持各自的宿主倍率，Host 字号百分比仍由语义字号消费。
 | `transcript-body*.ts*` | 原始 content 顺序、真实 head/tail 的 assistant 行投影、Activity 与内部 process 工具两层折叠 |
 | `ios/ConnectionStore.swift` / `ios/connection-editor.swift` | 原子 Keychain 连接存储、原授权退休与精确 transport tuple -> opaque UUID 映射；旧记录原子补齐后才公开 transportID，损坏/写失败不发布临时身份 |
-| `ios/RuntimeBridge.swift` | 同源请求、配对、凭据、事件流与连接生命周期 |
+| `ios/RuntimeBridge.swift` | 同源请求、账号登录、凭据、事件流与连接生命周期 |
 | `ios/SessionMessageStream.swift` / `ios/SessionMessageStreamDirect.swift` | Chat 唯一事件流的 WS/SSE attempts、真实 wire/游标/ready barrier，以及专用 URLSession WS；捕获、凭据、共享 Relay 和 registry 仍归 RuntimeBridge |
 | `ios/AuthorizationCacheCleanup.swift` / `ios/AuthorizationCacheCleanupBridge.swift` | 从原生 durable pending 签发 root owner/ticket，核验 history 清理完成；最终退休 ACK 仍由 RuntimeBridge 组合所有 owner 后提交 |
 | `ios/RelayTunnel.swift` | P-256 / HKDF / AES-GCM 与 Relay HTTP/SSE/WebSocket 多路复用 |
@@ -393,8 +401,8 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 首页的实例入口切换整个已保存连接，提交时核对当前页面仍有效且目标仍可用。Remote Project 通过 `/api/hosts` 发现，未启用 Hub 的 Host 返回 `supported: false`。远程草稿、会话、模型目录、文件和 Changes 携带 Hub、目标 Host、实例及作用域代际，由 iOS 与 Android 原生桥验证后通过 Hub 转发。会话目录与文件夹、置顶、未读使用同一目标身份。远程工作区创建使用目标 Host 自己的工作区 ID。远程首条消息在中断后重新打开草稿时沿用已创建会话和输入 ID，再通过回执确认投递。远程回合的 Changes 卡片向目标 Host 读取 diff，内存缓存按该目标和授权代际分区。
 - 有已注册 Remote Project 的页面在可操作时与远程会话共享同一条认证 Hub 事件流。Host 状态及会话、工作树变更通过事件标记目录过期，再从 `/api/hosts` 和目标目录读回权威状态。无远程项目时无需打开聚合流。最后一个使用方离开时释放事件流。
 - 「关闭项目」经当前 Hub 删除 Remote Project 引用。目标 Host 离线时也可操作，确认和写入绑定同一 Hub 连接租约。
-- 本地、SSH 和远程项目的 `/btw`、选区「问一嘴」与追问共用侧聊逻辑。生成请求、文件链接和回环地址跟随源会话。桌面侧聊按窗口、Hub、目标 Host、实例与会话隔离。同一远端实例重新授权时保留草稿与历史，取消旧请求，后续提问使用新授权。主会话运行期间可独立提问，侧聊接纳后才清空命令正文。
-- 本地、SSH 和远程项目的会话正文与工具输出共用原生图片渲染。Markdown 图片和 HTML `<img>` 都交给 `NativeAttachmentCard`，图库按正文顺序收录，代码示例除外。远程会话的图片按会话目录解析，缩略图、图库和保存均绑定目标 Host。项目外生成的图片以文件所在目录请求，由目标 Host 对具体文件执行 `stat` 和 `raw` 授权。桌面缩略图缓存按 Hub 租约、目标实例、作用域代际和路径隔离。音视频仍限于项目目录。
+- 本地和远程项目的 `/btw`、选区「问一嘴」与追问共用侧聊逻辑。生成请求、文件链接和回环地址跟随源会话。桌面侧聊按窗口、Hub、目标 Host、实例与会话隔离。同一远端实例重新授权时保留草稿与历史，取消旧请求，后续提问使用新授权。主会话运行期间可独立提问，侧聊接纳后才清空命令正文。
+- 本地和远程项目的会话正文与工具输出共用原生图片渲染。Markdown 图片和 HTML `<img>` 都交给 `NativeAttachmentCard`，图库按正文顺序收录，代码示例除外。远程会话的图片按会话目录解析，缩略图、图库和保存均绑定目标 Host。项目外生成的图片以文件所在目录请求，由目标 Host 对具体文件执行 `stat` 和 `raw` 授权。桌面缩略图缓存按 Hub 租约、目标实例、作用域代际和路径隔离。音视频仍限于项目目录。
 - 桌面命令面板与移动大搜共用远程目录。项目按名称、路径、工作区成员和主机名匹配。会话标题与正文按在线实例并行查询，首屏满时按已关联目录补查，再按项目归属过滤。打开结果前校验目标实例，正文命中携带消息 ID，项目命中进入对应远程草稿。
 - 远程草稿和对话使用所属 Host 的听写与朗读设置。配置读取和插件票据按 Hub 租约、目标实例和作用域代际隔离。原生录音和播放留在当前设备，火山和插件直连票据经目标 Host 签发，OpenAI 兼容听写使用目标 Host 的文件转写接口。远程朗读调速只改变本次播放器，不写入 Hub 设置。
 - 「多项目」暂存的目录与名称绑定当前机器，切换机器会重置暂存。远程工作区至少选一个目录并填写名称才能提交，主目录按首次暂存的顺序确定。已有远程工作区在所属机器编辑路径和主目录，目录列表独立滚动，取消和保存固定在面板底部。当前 Host 的本地工作区支持零目录创建。
@@ -609,7 +617,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - 设置中的项目页直接由 `SettingsProjectsPage` 所有唯一 `NavPage` 与 dirty 返回保护，不外套第二个导航页。其它 Settings 收到真实顶层 route active，并传给 Voice 模型 manager；覆盖页/后台停止状态轮询，恢复只重读，不重放已确认的下载或删除。
 - 设置路由携带打开动作捕获的实际目录；Chat、项目、工作树及搜索进入的二、三级设置持续继承同一上下文，不猜首项目或最近目录。搜索中的设置首页使用独立原生导航页且不重复内容标题；全局 Tab 没有上下文时保留全局语义。归档预览携带该条会话自己的目录；恢复走 Host `PUT /api/yuri/sessions/:id/archive`、`archivedAt:0` 并验证返回身份/目录/归档状态。写入确认或结果未知后读取失败只重新读取，不盲目重放恢复。
 - 连接列表的重命名/编辑通过独立原生导航页打开；成功的元数据保存只替换 `app.connections`，不写当前 transport authority，不触发重连。跨 origin/Relay 的改变必须显式重新授权，提交携带原 ID/version；仅原生返回 `runtimeInvalidated:true` 才重建当前 Host。编辑器与重新授权共用系统导航，不保留已失效的旧 version 表单。
-- 客户端 OTA 版本来自签名客户端包。远端 SSH Host 的当前版本来自 Host，升级优先采用 Host 自身的计划。旧版托管 Host 缺少更新接口时，npm/Bun 安装按 `@yuriai/web` 的发布渠道选版本，便携安装按远端架构选择同时具备 Linux 归档和校验文件的 GitHub Release。远端首次启动使用对应安装方式的稳定发行版本。
+- 客户端 OTA 版本来自签名客户端包。节点自行选择更新渠道、校验版本和安装计划。重启后重新核对节点身份和版本。
 - NSH 桌面的 Host 更新由本机 Gateway 管理计划与持久任务，经桌面私有消息通道调用 `desktop-host-update.ts`。更新器与桌面本地更新共用签名源、下载和重启机制。完整桌面安装以原生壳版本核验，OTA 以运行包的版本、构建号和试运行结果核验。手机和其他已授权客户端继续使用 `/api/system/update`。
 - 远程 Host 检查和下载安装包时，以已安装的原生壳版本判断是否有升级。运行中的同版本 OTA 不会遮住仍需安装的新版原生壳。失败任务在原渠道重新检查，可用计划需再次确认，历史任务的目标版本不显示为本次更新目标。
 - 远程更新弹窗在确认后按任务版本和渠道读取更新日志，OTA 兼查专用发布标签。当前页面保留已确认计划的日志作为后备。仅同一 Host、同一任务的连续下载快照保留已知最高百分比，首次收到有效进度前显示不确定进度。
@@ -762,14 +770,14 @@ iOS 的 GUI 插件资源读取仍是每个读取者独占一条配对 Relay 通�
 
 队列取消未获权威确认前，不允许将编辑项重新发送。草稿恢复失败与写入失败分开重试，保留当前输入。Git status 失败不等于干净仓库；展开刷新失败保留前次列表，关闭时不构造每文件行。
 
-原生凭据只存于当前设备 Keychain。与移动 Web 一致，添加远程实例只接受配对链接/配对码（桌面端另支持 SSH），不提供按服务器地址直连；主动扫码读到配对码后立即发起连接。已保存的直连实例仍可切换，Host 要求密码时显示密码输入；粘贴链接仍需用户提交。首次启动收到配对深链时直接兑换，已有连接上的外部配对深链进入欢迎页的链接弹层确认。HTTP redirect 不转发 Authorization。配对兑换的一次性 secret 不写普通 Storage、日志或仓库。
+登录链接只在内存中等待确认，取消或失效后清理。审批前不开放业务资源，移动端通过 Tandem 访问授权节点。
 
 ## 完整验收范围与当前缺口
 
 | 能力 | 当前实现方向 |
 | --- | --- |
 | 四主 Tab、原生导航、深浅色、多语言 | NSH 原生控件 |
-| 连接与配对 | 原生网络、Keychain、相机 |
+| 连接与登录 | 原生网络、Keychain、相机 |
 | 项目/会话、真实历史、消息、队列与停止 | 现有 Host/OpenCode 2 协议 |
 | 模型/Agent、权限与问答 | 原生选择和交互控件 |
 | Bot、计划任务 | 独立 contact 协议、原生编辑器 |

@@ -8,6 +8,11 @@ export type SwarmNetworkErrorCode =
   | 'unsupported'
   | 'vpn_prohibited'
   | 'not_signed_in'
+  | 'already_signed_in'
+  | 'issuer_mismatch'
+  | 'invalid_ticket'
+  | 'ticket_expired'
+  | 'ticket_used'
   | 'pending_approval'
   | 'rejected'
   | 'membership_expired'
@@ -73,6 +78,34 @@ export function normalizeSdkError(error: unknown, fallbackCode: SwarmNetworkErro
   });
 }
 
+const LOGIN_URI_PATTERN = /\byuri:\/\/[^\s"'<>]+/gi;
+const TICKET_KV_PATTERN = /\bticket\s*[=:]\s*[^\s,;'"&}]+/gi;
+
+export function redactLoginTicketText(value: string, secretTicket?: string): string {
+  let out = value
+    .replace(LOGIN_URI_PATTERN, '[redacted-login-uri]')
+    .replace(TICKET_KV_PATTERN, 'ticket=[redacted]');
+  if (secretTicket && secretTicket.length >= 8) {
+    const escaped = secretTicket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), '[redacted-ticket]');
+  }
+  return out;
+}
+
+export function normalizeLoginTicketError(
+  error: unknown,
+  options: { readonly secretTicket?: string; readonly fallbackCode?: SwarmNetworkErrorCode } = {},
+): SwarmNetworkError {
+  const rawCode = isSwarmNetworkError(error) ? error.code : extractErrorCode(error);
+  const normalized = normalizeSdkError(error, options.fallbackCode ?? 'protocol_error');
+  const code: SwarmNetworkErrorCode = rawCode === 'expired' ? 'ticket_expired' : normalized.code;
+  return new SwarmNetworkError({
+    code,
+    message: redactLoginTicketText(normalized.message, options.secretTicket),
+    ...(normalized.latestEpoch !== undefined ? { latestEpoch: normalized.latestEpoch } : {}),
+  });
+}
+
 function mapRawCodeToErrorCode(code: string | undefined): SwarmNetworkErrorCode | null {
   switch (code) {
     case 'sdk_unavailable':
@@ -82,6 +115,11 @@ function mapRawCodeToErrorCode(code: string | undefined): SwarmNetworkErrorCode 
     case 'unsupported':
     case 'vpn_prohibited':
     case 'not_signed_in':
+    case 'already_signed_in':
+    case 'issuer_mismatch':
+    case 'invalid_ticket':
+    case 'ticket_expired':
+    case 'ticket_used':
     case 'pending_approval':
     case 'rejected':
     case 'membership_expired':
@@ -100,6 +138,12 @@ function mapRawCodeToErrorCode(code: string | undefined): SwarmNetworkErrorCode 
     case 'closed':
     case 'protocol_error':
       return code;
+    case 'invalid_arg':
+      return 'invalid_argument';
+    case 'would_block':
+      return 'unavailable';
+    case 'internal':
+      return 'protocol_error';
     case 'transport_failed_before_dispatch':
       return 'transportFailedBeforeDispatch';
     case 'expired':
@@ -112,6 +156,7 @@ function mapRawCodeToErrorCode(code: string | undefined): SwarmNetworkErrorCode 
 export function swarmErrorHttpStatus(code: SwarmNetworkErrorCode): number {
   switch (code) {
     case 'invalid_argument':
+    case 'invalid_ticket':
     case 'invalid_service':
     case 'invalid_profile':
     case 'vpn_prohibited':
@@ -120,13 +165,18 @@ export function swarmErrorHttpStatus(code: SwarmNetworkErrorCode): number {
     case 'membership_expired':
       return 401;
     case 'denied':
+    case 'issuer_mismatch':
     case 'revoked':
     case 'rejected':
       return 403;
     case 'stale_membership':
     case 'stale_offer':
     case 'pending_approval':
+    case 'already_signed_in':
+    case 'ticket_used':
       return 409;
+    case 'ticket_expired':
+      return 410;
     case 'cancelled':
       return 499;
     case 'sdk_unavailable':

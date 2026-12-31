@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
-import { rawSessionV2ToBuiltinInfo } from '../../core/legacy-migration.ts';
+import { rawSessionV2ToBuiltinInfo } from './opencode-session-row.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { isRecord } from '../../core/values.ts';
 import type { BuiltinCatalog, BuiltinMessage, BuiltinSessionInfo } from './builtin-engine.ts';

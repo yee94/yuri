@@ -43,7 +43,6 @@ Response    = (requestId, servingInstance, revision?, coverage?, data | error)
 | 组织状态 | `collectionId, resourceId, field` | 排序按位置与真实活动更新，重连不改变顺序。已读取同一历史上的最高已读位置，显式标未读独立保存。任务视图归档与项目归档分离 |
 | 分区状态 | `scope, actor` 与 `scope, actor, seq` | F2 同一事务提交操作、投影、向量和待发项。拒绝跨分区的虚假统一确认 |
 | 命令回执 | `sid, commandId` 或 `projectId, createId` | 保存目标、请求摘要、原生输入 ID、代次、受理状态和最终回执。重试不能修改原命令 |
-| 迁移映射 | `legacyHubId, legacyHostId, legacyResourceId` | 保留旧入口到已核实资源的映射，不能用于授权。未核实时只读保留 |
 
 新增目录投影与 [最近会话索引](../../../packages/gateway/src/domains/sessions/session-index.ts#L259) 分离。初始从权威来源逐目录分页，先返回最近和置顶，后台补齐历史、归档和可见子会话。沿用可见性过滤。用扫描开始位置接续实时变更，逐项核对修订。页失败、重复游标或上游截断只标记该范围不完整。只有显式删除或同一切点的完整枚举才能清理。关闭一个入口不删除源数据。
 

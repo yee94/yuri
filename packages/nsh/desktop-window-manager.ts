@@ -25,7 +25,6 @@ import {
   type PlannedDesktopWindowRestore,
 } from './desktop-state';
 import { desktopHostPool, type HostPoolConnectionSnapshot } from './desktop-host-pool';
-import { connectSshHost, listSshHosts } from './desktop-ssh-core';
 
 const MAIN_WINDOW_ID = 'main';
 
@@ -271,17 +270,7 @@ export async function switchDesktopWindowConnection(
       select: resolvedWindowId === MAIN_WINDOW_ID,
     }, { timeout: 0 });
   } else if (id.startsWith('ssh:')) {
-    const sshHostId = id.slice('ssh:'.length).trim();
-    if (sshHostId) {
-      const sshRes = await connectSshHost(sshHostId, {
-        select: false,
-        reuseIfConnected: true,
-        timeoutMs: 120_000,
-      });
-      if (sshRes.snapshot) {
-        desktopHostPool.syncConnections(sshRes.snapshot as HostPoolConnectionSnapshot);
-      }
-    }
+    throw new Error('host_unavailable');
   }
 
   let snapshot: HostPoolConnectionSnapshot | null = null;
@@ -378,14 +367,12 @@ export function focusAnyOpenDesktopWindow(): string | null {
 
 export type DesktopRestoreExecutionResult = {
   plan: PlannedDesktopWindowRestore[];
-  sshReconnectErrors: Record<string, string>;
 };
 
 /**
  * Restores all persisted main windows and their bound connections after a full Quit + relaunch.
  * - Normal saved connections (`local` / `direct` / `relay`) activate concurrently.
- * - Persisted `ssh:<hostId>` bindings automatically rebuild their SSH tunnel (with non-blocking remote
- *   version check & auto-upgrade handled by the Rust SSH manager) without blocking other windows.
+ * - Retired SSH windows never reactivate a saved tunnel or reuse remote chat state.
  */
 export async function restoreDesktopWindowSessionOnStartup(options: {
   ensureLocalReady: (forceSelect: boolean) => Promise<void>;
@@ -393,18 +380,15 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
 }): Promise<DesktopRestoreExecutionResult> {
   unfreezeDesktopWindowSession();
   setDesktopWindowSessionRestoring(true);
-  const sshReconnectErrors: Record<string, string> = {};
 
   try {
-    const [savedEntries, rawSnapshot, sshListResult] = await Promise.all([
+    const [savedEntries, rawSnapshot] = await Promise.all([
       readPersistedDesktopWindowSession(),
       syncHostPoolFromNative(),
-      listSshHosts().catch(() => null),
     ]);
 
-    const connections = rawSnapshot?.connections ?? untracked(app.connections);
+    const connections = (rawSnapshot?.connections ?? untracked(app.connections)).filter(c => !c.id.startsWith('ssh:') && !c.sshHostId);
     const availableConnectionIds = new Set(connections.map(c => c.id));
-    const savedSshHostIds = rawSnapshot && sshListResult ? sshListResult.hosts.map(h => h.id) : null;
 
     // If there is no prior multi-window session yet, preserve legacy single-window startup semantics.
     if (savedEntries.length === 0) {
@@ -428,19 +412,15 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
           {
             windowId: MAIN_WINDOW_ID,
             connectionId: untracked(mainWin.boundConnectionId) ?? 'local',
-            needsSshConnect: false,
             fallbackApplied: false,
           },
         ],
-        sshReconnectErrors,
       };
     }
 
-    const plan = planDesktopWindowRestore(savedEntries, availableConnectionIds, savedSshHostIds);
+    const plan = planDesktopWindowRestore(savedEntries, availableConnectionIds);
     const main = plan[0]!;
     const connectRemotePrimary = options.connectRemotePrimary;
-    const sshItems = plan.filter(item => item.needsSshConnect && item.sshHostId);
-    const uniqueSshHostIds = [...new Set(sshItems.map(item => item.sshHostId!))];
 
     // 1. Apply window states and open all restored windows immediately (so each window binds its host cleanly).
     const secondaryIds: string[] = [];
@@ -475,39 +455,13 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
       }
     }
     secondaryWindowIdsSignal.set(secondaryIds);
-    // The full set is known. A window can close while SSH is still connecting.
+    // The full set is known. A window can close during restoration.
     setDesktopWindowSessionRestoring(false);
 
-    // 2. Boot local server (if needed) and rebuild SSH tunnels in parallel without blocking unrelated windows.
+    // 2. Boot local server (if needed) without blocking unrelated windows.
     const tasks: Array<Promise<unknown>> = [];
     if (main.connectionId === 'local') {
       tasks.push(options.ensureLocalReady(true));
-    } else if (connectRemotePrimary && main.sshHostId) {
-      const sshHost = sshListResult?.hosts.find(host => host.id === main.sshHostId);
-      const connection = connections.find(c => c.id === main.connectionId) ?? {
-        id: main.connectionId,
-        label: sshHost?.label || sshHost?.host || main.sshHostId,
-        url: '',
-        transport: 'ssh' as const,
-        sshHostId: main.sshHostId,
-        lastUsedAt: 0,
-      };
-      tasks.push(connectRemotePrimary(connection));
-    }
-
-    for (const sshHostId of uniqueSshHostIds) {
-      if (connectRemotePrimary && sshHostId === main.sshHostId) continue;
-      tasks.push(
-        connectSshHost(sshHostId, { select: false })
-          .then(res => {
-            if (res.snapshot) {
-              desktopHostPool.syncConnections(res.snapshot as HostPoolConnectionSnapshot);
-            }
-          })
-          .catch(err => {
-            sshReconnectErrors[sshHostId] = err instanceof Error ? err.message : String(err);
-          }),
-      );
     }
 
     // Activate any already-saved non-local, non-ssh connections concurrently.
@@ -544,7 +498,7 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
       void rt.refresh().catch(() => {});
     }
 
-    return { plan, sshReconnectErrors };
+    return { plan };
   } finally {
     setDesktopWindowSessionRestoring(false);
     void persistDesktopWindowSession();

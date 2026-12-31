@@ -72,7 +72,8 @@ import Foundation
         expect(.pairingRequired) { try records.validateReplacement(id: direct.id, version: "legacy", input: ["token": otherToken]) }
         expect(.pairingRequired) { try records.validateReplacement(id: b.id, version: "legacy", input: ["token": UUID().uuidString]) }
         try records.validateReplacement(id: direct.id, version: "legacy", input: ["token": UUID().uuidString])
-        try records.validateReplacement(id: b.id, version: "legacy", input: ["pairingLink": "synthetic-explicit-pairing"])
+        expect(.invalid) { try records.validateReplacement(id: b.id, version: "legacy", input: ["pairingLink": "synthetic-explicit-pairing"]) }
+        try records.validateReplacement(id: b.id, version: "legacy", input: ["password": "synthetic-explicit-password"])
         let candidate = SavedConnection(id: "discarded", label: "Replacement", url: URL(string: "https://replacement.example.invalid")!, token: UUID().uuidString, lastUsedAt: 999)
         let replaced = try records.replacing(id: direct.id, version: "legacy", candidate: candidate)
         let selectedReplacement = try ConnectionEditorRecords(connections: [direct], selected: direct.id).replacing(id: direct.id, version: "legacy", candidate: candidate)

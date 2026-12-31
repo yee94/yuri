@@ -9,6 +9,8 @@ import {
   FolioSyncTransport,
 } from './sync-protocol.ts';
 import {
+  FOLIO_ABI_MAJOR,
+  FOLIO_ABI_MINOR,
   FOLIO_CONTRACT_ID,
   FOLIO_STATUS,
   FolioAbiError,
@@ -84,18 +86,20 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     (await loadFolioEngine({
       folioLibPath: options.folioLibPath,
       folioSdkPath: options.folioSdkPath,
-      requireReplication: true,
     }));
 
   if (
     engine.info.contract !== FOLIO_CONTRACT_ID ||
+    engine.info.abiMajor !== FOLIO_ABI_MAJOR ||
+    engine.info.abiMinor < FOLIO_ABI_MINOR ||
     !engine.info.hasDeltaTx ||
+    !engine.info.hasCheckpointStream ||
     !engine.info.hasReplication ||
     !engine.info.hasNativeAuth ||
     !engine.auth
   ) {
     throw new FolioAbiError(
-      `Folio engine '${engine.info.mode}' (${engine.info.contract}) lacks required folio.replication/1 delta or Ed25519 signing bindings; refusing silent downgrade`,
+      `Folio engine '${engine.info.mode}' (${engine.info.contract}, ABI ${engine.info.abiMajor}.${engine.info.abiMinor}) lacks required folio.replication/1 ABI 1.1 incremental, checkpoint, or Ed25519 signing bindings; refusing silent downgrade`,
       FOLIO_STATUS.ERR_UNSUPPORTED,
     );
   }
@@ -128,6 +132,25 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
   let closed = false;
   let paused = Boolean(options.paused);
   let batchSeq = 0;
+  let globalMutationVersion = 0;
+  const scopeMutationVersions = new Map<string, number>();
+
+  function bumpMutationVersion(scope: string): void {
+    globalMutationVersion += 1;
+    scopeMutationVersions.set(scope, globalMutationVersion);
+  }
+
+  function getMutationVersion(targetScopes?: readonly string[]): number {
+    if (!targetScopes || targetScopes.length === 0) {
+      return globalMutationVersion;
+    }
+    let maxVersion = 0;
+    for (const s of targetScopes) {
+      const v = scopeMutationVersions.get(s) ?? 0;
+      if (v > maxVersion) maxVersion = v;
+    }
+    return maxVersion;
+  }
 
   function hydrateScopeFromState(state: FolioState, openNativeHandle: boolean): ScopeRuntime {
     const vector = new Map<string, number>();
@@ -351,6 +374,10 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
       }
     }
 
+    if (candidate.accepted.length > 0 || candidate.changed.length > 0) {
+      bumpMutationVersion(scope);
+    }
+
     const changedKeys = candidate.changed.map((c) => c.key);
     notifyListeners(scope, changedKeys);
     return candidate;
@@ -372,9 +399,10 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
   }
 
   const scheduledScopes = new Set<string>();
+  let scheduledFullAntiEntropy = false;
   let scheduledTimer: ReturnType<typeof setTimeout> | null = null;
   let periodicTimer: ReturnType<typeof setInterval> | null = null;
-  let activeSyncPromise: Promise<unknown> | null = null;
+  const activeBackgroundSyncs = new Set<Promise<unknown>>();
 
   function notifySyncListeners(summary: SyncSummary): void {
     if (closed) return;
@@ -398,40 +426,50 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     onSyncCompleted: notifySyncListeners,
     listScopes,
     getScopeVector: vector,
+    getMutationVersion,
     applyRemoteEnvelopes,
   });
   transport.publish();
 
-  function triggerScheduledSync(fullAntiEntropy = false): void {
+  function trackBackgroundSync(run: Promise<unknown>): void {
+    activeBackgroundSyncs.add(run);
+    run.finally(() => {
+      activeBackgroundSyncs.delete(run);
+    });
+  }
+
+  function triggerScheduledSync(fullAntiEntropy = false, retryCount = 0): void {
     if (closed || paused) return;
+    if (fullAntiEntropy) {
+      scheduledFullAntiEntropy = true;
+    }
     if (scheduledTimer !== null) return;
     scheduledTimer = setTimeout(() => {
       scheduledTimer = null;
       if (closed || paused) return;
+      const runFull = scheduledFullAntiEntropy;
+      scheduledFullAntiEntropy = false;
       const toPush = [...scheduledScopes];
       scheduledScopes.clear();
       const run = (async () => {
-        if (fullAntiEntropy || toPush.length === 0) {
-          try {
-            await transport.syncAllPeers();
-          } catch {
-            // Background sync is best-effort; durable outbox retains pending envelopes
+        try {
+          const summary =
+            runFull || toPush.length === 0
+              ? await transport.syncAllPeers()
+              : await transport.syncAllPeers({ scopes: toPush });
+          // If an in-flight background push was interrupted by policy invalidation, schedule a follow-up pass
+          // under the latest policy (unauthorized peers skip cleanly with zero packets; still-authorized scopes converge).
+          if (!closed && !paused && retryCount < 2 && summary.results.some((r) => r.aborted === true)) {
+            if (!runFull) {
+              for (const s of toPush) scheduledScopes.add(s);
+            }
+            triggerScheduledSync(runFull, retryCount + 1);
           }
-          return;
-        }
-        for (const s of toPush) {
-          if (closed || paused) break;
-          try {
-            await transport.syncAllPeers({ scopes: [s] });
-          } catch {
-            // Background sync is best-effort; durable outbox retains pending envelopes
-          }
+        } catch {
+          // Background sync is best-effort; durable outbox retains pending envelopes
         }
       })();
-      activeSyncPromise = run;
-      run.finally(() => {
-        if (activeSyncPromise === run) activeSyncPromise = null;
-      });
+      trackBackgroundSync(run);
     }, 0);
     scheduledTimer.unref?.();
   }
@@ -446,14 +484,11 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
   const syncIntervalMs = options.syncIntervalMs ?? 5000;
   if (syncIntervalMs > 0) {
     periodicTimer = setInterval(() => {
-      if (closed || paused || activeSyncPromise) return;
+      if (closed || paused || activeBackgroundSyncs.size > 0 || transport.hasActiveSync()) return;
       const run = transport.syncAllPeers().catch(() => {
         // Periodic anti-entropy ignores transient peer failures
       });
-      activeSyncPromise = run;
-      run.finally(() => {
-        if (activeSyncPromise === run) activeSyncPromise = null;
-      });
+      trackBackgroundSync(run);
     }, syncIntervalMs);
     periodicTimer.unref?.();
   }
@@ -749,6 +784,7 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
       }
 
       const changedKeys = [...changedKeySet].sort();
+      bumpMutationVersion(scope);
       notifyListeners(scope, changedKeys);
 
       return {
@@ -781,6 +817,7 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     listeners.clear();
     syncListeners.clear();
     scheduledScopes.clear();
+    scheduledFullAntiEntropy = false;
     if (scheduledTimer !== null) {
       clearTimeout(scheduledTimer);
       scheduledTimer = null;
@@ -791,9 +828,9 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     }
     transport.close();
 
-    if (activeSyncPromise) {
-      await activeSyncPromise.catch(() => {});
-      activeSyncPromise = null;
+    if (activeBackgroundSyncs.size > 0) {
+      await Promise.allSettled([...activeBackgroundSyncs]);
+      activeBackgroundSyncs.clear();
     }
 
     const pendingQueues = [...scopes.values()].map((rt) => rt.queue.catch(() => {}));

@@ -48,7 +48,7 @@ describe.skipIf(!HAS_REAL_SDK)(
     it('binds grants to real Tandem-verified X25519 device keys, delivers over real Tandem transport, blocks unapproved device C, and purges on revoke', async () => {
       const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH).href)) as {
         TandemDirectoryServer: {
-          start(opts: { host: string; port: number }): Promise<{
+          start(opts: { allowSelfRegistration?: boolean; host: string; port: number }): Promise<{
             directoryUrl: string;
             relayUrl: string;
             issuerId: string;
@@ -57,7 +57,7 @@ describe.skipIf(!HAS_REAL_SDK)(
         };
       };
 
-      const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+      const server = await sdkMod.TandemDirectoryServer.start({ allowSelfRegistration: true, host: '127.0.0.1', port: 0 });
       const dirA = await makeTempDir('yuri-real-grant-a-');
       const dirB = await makeTempDir('yuri-real-grant-b-');
       const dirC = await makeTempDir('yuri-real-grant-c-');
@@ -286,7 +286,7 @@ describe.skipIf(!HAS_REAL_SDK)(
     it('supports offline approval -> restart with persisted X25519 key -> Tandem pull sync, and offline revocation purge on reconnect', async () => {
       const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH).href)) as {
         TandemDirectoryServer: {
-          start(opts: { host: string; port: number }): Promise<{
+          start(opts: { allowSelfRegistration?: boolean; host: string; port: number }): Promise<{
             directoryUrl: string;
             relayUrl: string;
             issuerId: string;
@@ -295,7 +295,7 @@ describe.skipIf(!HAS_REAL_SDK)(
         };
       };
 
-      const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+      const server = await sdkMod.TandemDirectoryServer.start({ allowSelfRegistration: true, host: '127.0.0.1', port: 0 });
       const dirA = await makeTempDir('yuri-real-offline-a-');
       const dirB = await makeTempDir('yuri-real-offline-b-');
 

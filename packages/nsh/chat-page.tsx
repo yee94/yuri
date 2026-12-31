@@ -102,6 +102,8 @@ import { createNextPrompt } from './chat-next-prompt';
 import { createSessionReplyMotion, replyMotionTrackStart, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './session-switcher';
 import { app, createChat, epoch, report, reportOwnedError, run } from './state';
+import { isSwarmRemoteTarget } from './swarm-catalog-client';
+import { createMobileSwarmChat, createMobileSwarmPageOperations } from './mobile-swarm-chat';
 import { createStreamingHeightFloor } from './streaming-height-floor';
 import { createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageActions } from './transcript-actions';
 import { applyComposerPasteFromChange } from './composer-clipboard';
@@ -140,7 +142,10 @@ export function Chat(props: ChatPageProps) {
   const headerBackVisible = () => !embedded || detailBackVisible((sidePane ? sideNav : detailNav).routes().length);
   const ComposerColumn = detailColumnFrame(embedded);
   const columnInset = () => embedded ? detailColumnInset(paneSize().width, !session) : 0;
-  const operations = createPageOperations(isRouteOnTop, props.target.remote), current = operations.displayCurrent;
+  const swarmSession = session && typeof isSwarmRemoteTarget === 'function' && isSwarmRemoteTarget(props.target.remote);
+  const operations = swarmSession && typeof createMobileSwarmPageOperations === 'function'
+    ? createMobileSwarmPageOperations(isRouteOnTop)
+    : createPageOperations(isRouteOnTop, props.target.remote), current = operations.displayCurrent;
   const [pageUi, setPageUi] = createStore({
     toast: null as ToastMessage | null, editorFocused: false, focusedAnswers: 0, contactComposing: false,
     openingEditor: Boolean(embedded && props.route.firstSend?.focus === true), forkStage: null as NativeForkStage | null, syncHintVisible: false, focusState: null as Readonly<NativeHistoryFocusState> | null,
@@ -163,7 +168,7 @@ export function Chat(props: ChatPageProps) {
   let dispatch!: ChatDispatchController, voice!: ChatVoiceController, replyMotion!: ReturnType<typeof createSessionReplyMotion>;
   let turnHandle: ChatTurnHandleController | undefined;
 
-  const chat = createChat(props.target, {
+  const chat = (swarmSession && typeof createMobileSwarmChat === 'function' ? createMobileSwarmChat : createChat)(props.target, {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
     includeReasoning: nativeAppearance.showReasoningTraces,
@@ -213,10 +218,11 @@ export function Chat(props: ChatPageProps) {
     if (!liveChat()) return;
     openChildChat(scopedChatTarget(target), { fromSide: sidePane });
   };
+  const swarmHistoryKey = swarmSession ? chat.historyActionStorageKey : null;
   const history = createNativeTranscriptHistory({
     chat, target: props.target, current, operation: operations.operation,
-    key: remote ? JSON.stringify([epoch(), ...mode.remoteIdentityParts, props.target.directory, props.target.id]) : `${epoch()}:${props.target.kind}:${props.target.directory}:${props.target.id}`,
-    storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, props.target.directory, props.target.kind, props.target.id])),
+    key: swarmHistoryKey ?? (remote ? JSON.stringify([epoch(), ...mode.remoteIdentityParts, props.target.directory, props.target.id]) : `${epoch()}:${props.target.kind}:${props.target.directory}:${props.target.id}`),
+    storageKey: swarmHistoryKey ? encodeURIComponent(swarmHistoryKey) : encodeURIComponent(JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, props.target.directory, props.target.kind, props.target.id])),
     onOpenChat: target => { if (liveChat()) openChat(scopedChatTarget(target), { forked: true }); },
     onForkStage: s => setPageUi('forkStage', s), onFocusComposer: () => { if (canEditDraft() && !wideLayout()) editCompactDraft(); }, onNotify: m => { if (operations.current()) setPageUi('toast', m); },
   });
@@ -243,11 +249,11 @@ export function Chat(props: ChatPageProps) {
     return nativeTurnHeaderMessage(row, { active: row.isLastTurn && (chat.busy() || row.turn?.completionDisposition === 'active'), composer: chosen, session: chosen, agent: text(sel.agent) || undefined });
   };
   const uncertainGoal = () => { const p = chat.pendingSend(); return !!(p?.uncertain && p.command?.name === 'goal'); };
-  const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
+  const goalEnabled = () => session && !swarmSession && nativeAppearance.current()?.sessionGoalEnabled === true;
   const permissionAutoAccept = createSessionPermissionAutoAccept({
     sessionID: () => (session ? props.target.id : ''),
     directory: () => props.target.directory,
-    active: () => session && statusCurrent() && !readOnlyPrompt(),
+    active: () => session && !swarmSession && statusCurrent() && !readOnlyPrompt(),
     agentID: () => text(headerSelection().agent) || undefined,
     sessionRow: () => headerSelection(),
     remote: props.target.remote,
@@ -652,7 +658,9 @@ export function Chat(props: ChatPageProps) {
   const syncHintSmoother = createChatSyncHintSmoother(v => setPageUi('syncHintVisible', v));
   cleanup(() => syncHintSmoother.cancel());
   effect(() => {
-    const raw = shouldShowChatSyncHint({ session, remote, active: statusCurrent(), operationReady: operations.current(), online: app.online?.() ?? true, streamState: chat.streamState(), loading: chat.loading(), hasTranscript: hasTranscript(), messageReadError: chat.messageReadError(), activityFailed: chat.activityMaterialization?.hasFailed?.() === true, authExpired: app.authExpired?.() ?? false, relayAuthFailed: app.relayAuthFailed?.() ?? false });
+    const raw = swarmSession && readOnlyPrompt()
+      ? false
+      : shouldShowChatSyncHint({ session, remote, active: statusCurrent(), operationReady: operations.current(), online: app.online?.() ?? true, streamState: chat.streamState(), loading: chat.loading(), hasTranscript: hasTranscript(), messageReadError: chat.messageReadError(), activityFailed: chat.activityMaterialization?.hasFailed?.() === true, authExpired: app.authExpired?.() ?? false, relayAuthFailed: app.relayAuthFailed?.() ?? false });
     untracked(() => syncHintSmoother.setRaw(raw));
   });
   const reconnectingOrOffline = () => session && !(app.authExpired?.() ?? false) && !(app.relayAuthFailed?.() ?? false) && (!operations.current() || (!remote && !(app.online?.() ?? true)) || chat.streamState() === 'connecting' || chat.streamState() === 'disconnected');
@@ -700,19 +708,19 @@ export function Chat(props: ChatPageProps) {
   const headerOptions = (action: ChatHeaderOption) => { if (!sessionSheet.modal()) void run(() => openOptions(action)); };
   const headerCurrent = () => operations.current() && chat.active() && !sessionSheet.modal() && !infoModal();
   const headerProject = () => props.target.remoteProject?.project ?? sessionProject(), headerTitle = () => chat.title().trim() || t('mobile.sessions.untitled');
-  const headerSubtitle = () => { if (pageUi.syncHintVisible()) return t('mobile.chat.syncingMessages'); const project = headerProject()?.name || nameOf(props.target.directory.replace(/\\/g, '/')), host = props.target.remoteProject?.hostLabel; return host && project ? `${host}/${project}` : project; };
+  const headerSubtitle = () => { if (pageUi.syncHintVisible() && !(swarmSession && readOnlyPrompt())) return t('mobile.chat.syncingMessages'); const project = headerProject()?.name || nameOf(props.target.directory.replace(/\\/g, '/')), host = props.target.remoteProject?.hostLabel; return host && project ? `${host}/${project}` : project; };
   const headerDisplay = createChatHeaderDisplay({
     target: props.target, current: statusCurrent, operation: operations.operation, busy: chat.busy,
     historyReady: () => chat.messagesResolved() || chat.historySeedShown(),
     messagePage: () => chat.messagesResolved() || chat.historySeedShown() ? { data: chat.messages().slice(-20).reverse().flatMap(r => r.contextRaw ? [r.contextRaw] : []) } : undefined,
   });
-  const backgroundWork = session ? createChatBackgroundWork({
+  const backgroundWork = session && !swarmSession ? createChatBackgroundWork({
     target: props.target, current: statusCurrent, operation: operations.operation, sessionWork: chat.sessionWork, messages: chat.visibleMessages,
     historyReady: () => chat.messagesResolved() || chat.historySeedShown(), busy: chat.busy,
   }) : undefined;
   const contextRatio = () => chatHeaderContextRatio(headerDisplay.metadata());
   const openSessionInfo = () => { if (headerCurrent() && !overlays.voiceOverlayVisible()) { overlays.closeTransientPanels(); overlays.sessionInfo.set('open'); } };
-  const canOpenBtw = () => session && !readOnlyPrompt() && !!overlays.btw()?.owner.isCurrent();
+  const canOpenBtw = () => session && !swarmSession && !readOnlyPrompt() && !!overlays.btw()?.owner.isCurrent();
   const headerSidebarToggle = () => embedded && !sidePane && !headerBackVisible()
     ? <ChatHeaderSidebarToggle open={!leftSidebarHidden() && sideNav.routes().length === 0} disabled={!headerCurrent()} onPress={toggleWideSidebar} />
     : undefined;
@@ -898,8 +906,9 @@ export function Chat(props: ChatPageProps) {
             messages={chat.messages()}
             modelName={turnModelName}
             busy={chat.busy()}
-            onStop={voice.stopReply}
-            onOpenSettings={() => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'chat', target: 'chat.subagent-read-only-banner' } }); }}
+            offline={swarmSession}
+            onStop={swarmSession ? undefined : voice.stopReply}
+            onOpenSettings={swarmSession ? undefined : () => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'chat', target: 'chat.subagent-read-only-banner' } }); }}
             accessories={<>
               <history.Indicator />
               <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded onOpenChat={openSubagentTarget} /></If>
@@ -978,7 +987,7 @@ export function Chat(props: ChatPageProps) {
               <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded={scroll.chromeState().dock === 0} onOpenChat={openSubagentTarget} /></If>
               <If when={session || !remote}>
                 <View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={sessionGlass ? { ...nativeDensity().chat.status, paddingVertical: 0 } : nativeDensity().chat.status}>
-                  <View class="flex-1 min-w-0"><NativeComposerChanges remote={props.target.remote} directory={props.target.directory} workspaceDirectories={workspaceDirectories()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'changes'} onExpandedChange={o => overlays.statusPopovers.changes(o)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(p, line, dir) => { overlays.statusPopovers.close(); void run(async () => openChatFile(p, dir ?? props.target.directory, line)); }} /></View>
+                  <View class="flex-1 min-w-0"><NativeComposerChanges remote={props.target.remote} directory={props.target.directory} workspaceDirectories={workspaceDirectories()} active={chat.active() && !swarmSession} expanded={overlays.statusPopovers.opened() === 'changes'} onExpandedChange={o => overlays.statusPopovers.changes(o)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(p, line, dir) => { overlays.statusPopovers.close(); void run(async () => openChatFile(p, dir ?? props.target.directory, line)); }} /></View>
                   <NativeComposerTasks todos={chat.tasks()} liveWorking={chat.busy()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'tasks'} onExpandedChange={o => overlays.statusPopovers.tasks(o)} />
                 </View>
               </If>
@@ -994,9 +1003,9 @@ export function Chat(props: ChatPageProps) {
                onExitShellMode={() => dispatch.inputMode.set('normal')}
                hasResizeHandle
                resizeHandle={<If when={editorExpanded()}><NativeComposerResizeHandle active={canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly()} fullscreen={overlays.fullscreenComposer()} top={mode.headerBottom()} restingTop={Math.max(mode.headerBottom(), windowSize().height - scroll.composerHeight() + overlays.composerAccessoriesHeight())} onDrag={v => overlays.composerDragTop.set(v)} onSnap={v => overlays.fullscreenComposer.set(v)} /></If>}
-               leadingActions={<><If when={session && !readOnlyPrompt()}><PermissionAutoAcceptToggle testID="composer-permission-auto-accept" controller={permissionAutoAccept} disabled={readOnlyPrompt()} onToggleError={() => showChatError('chat.chatInput.toast.togglePermissionAutoAcceptFailed')} /></If><If when={goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}><View class="flex-row items-center gap-1"><NativeGoalChip owner={chat.goal} enabled={goalEnabled()} /><NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} /></View></If></>}
+               leadingActions={<><If when={session && !swarmSession && !readOnlyPrompt()}><PermissionAutoAcceptToggle testID="composer-permission-auto-accept" controller={permissionAutoAccept} disabled={readOnlyPrompt()} onToggleError={() => showChatError('chat.chatInput.toast.togglePermissionAutoAcceptFailed')} /></If><If when={goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}><View class="flex-row items-center gap-1"><NativeGoalChip owner={chat.goal} enabled={goalEnabled()} /><NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} /></View></If></>}
                accessories={<><NativeConversationQuoteChips quotes={dispatch.displayedQuotes()} listRef={dispatch.bindComposerQuoteStrip} disabled={chat.sending()} onRemove={idx => { if (!chat.sending()) { const targetQuote = dispatch.displayedQuotes()[idx]; const realIdx = targetQuote !== undefined ? conversationQuotes().indexOf(targetQuote) : -1; if (realIdx >= 0) conversationQuotes.set(conversationQuotes().filter((_, p) => p !== realIdx)); } }} />{renderAttachmentStrip(liveChat)}</>}>
-               <If when={session}><NativeComposerSelection target={props.target} active={chat.active()} open={overlays.modelPicker()} onOpenChange={setComposerSelectionPicker} onDismissing={restoreModelKeyboard} onClosed={restoreModelKeyboard} onOpenProviders={remote ? undefined : () => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }} onNotify={m => setPageUi('toast', m)} onModelWrite={p => { pendingModelWrite = p; }} onSelection={a => { headerSelection.set(a); if (!remote && liveChat()) botCreationContext.update(props.target.directory, selectedModelFrom(a), text(a.agent) || undefined); }} /></If>
+               <If when={session}><NativeComposerSelection target={props.target} active={chat.active() && !swarmSession} open={overlays.modelPicker()} onOpenChange={setComposerSelectionPicker} onDismissing={restoreModelKeyboard} onClosed={restoreModelKeyboard} onOpenProviders={remote ? undefined : () => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }} onNotify={m => setPageUi('toast', m)} onModelWrite={p => { pendingModelWrite = p; }} onSelection={a => { headerSelection.set(a); if (!remote && liveChat()) botCreationContext.update(props.target.directory, selectedModelFrom(a), text(a.agent) || undefined); }} /></If>
               <NativeComposerSend filledWhenDisabled active={statusCurrent()} dictation={wideLayout() ? undefined : expandedComposerDictation} dictationTouch={wideLayout() ? undefined : renderVoiceTouch('composer-voice-hold-mic', voice.pressDictation, platform.os === 'android' ? { top: 2, bottom: 2, right: 5 } : { left: 3, right: 5 })} dictationID="send-dictation" inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </NativeSessionComposer>
             <If when={!!dispatch.referenceKeyboard.commandTrigger() && !!suggestionsAnchor()}>{renderSuggestionOverlay('composer-command-panel', <NativeCommandSuggestions scope={chat.referenceScope} keyboard={dispatch.referenceKeyboard} commands={chat.commands()} loadCommands={chat.loadCommands} context={dispatch.commandContext()} maxHeight={suggestionMaxHeight()} />)}</If>

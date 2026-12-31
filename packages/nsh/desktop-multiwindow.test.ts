@@ -413,7 +413,7 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
 
     // Step 4: Plan restore when local + relay-1 are saved connections and devbox is a saved SSH host
     // (SSH tunnel is disconnected after restart so 'ssh:devbox' is NOT yet in availableConnectionIds).
-    const plan = planDesktopWindowRestore(saved, ['local', 'relay-1'], ['devbox']);
+    const plan = planDesktopWindowRestore(saved, ['local', 'relay-1']);
     expect(plan).toHaveLength(3);
 
     expect(plan[0]).toEqual({
@@ -427,7 +427,6 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
         directory: '/Users/dev/yuri',
       },
       placement: { x: 100, y: 80, width: 1280, height: 800 },
-      needsSshConnect: false,
       fallbackApplied: false,
     });
 
@@ -443,31 +442,19 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
         remote: { hubId: 'hub-1', hostId: 'host-2', instanceId: 'inst-3', scopeGeneration: 'gen-9' },
       },
       placement: { x: 240, y: 120, width: 1180, height: 760 },
-      needsSshConnect: false,
       fallbackApplied: false,
     });
 
     expect(plan[2]).toEqual({
-      windowId: 'main-3',
-      connectionId: 'ssh:devbox',
-      mainTab: 'assistant',
-      activeChat: {
-        kind: 'assistant',
-        id: 'bot-devbox',
-        title: 'Devbox Assistant',
-        directory: '/home/dev/work',
-      },
-      placement: { x: 380, y: 160, width: 1100, height: 740 },
-      needsSshConnect: true,
-      sshHostId: 'devbox',
-      fallbackApplied: false,
+      windowId: 'main-3', connectionId: 'local', mainTab: 'assistant', activeChat: null,
+      placement: { x: 380, y: 160, width: 1100, height: 740 }, fallbackApplied: true,
     });
   });
 
   it('keeps the saved local workspace while the managed server starts', () => {
     const activeChat = { kind: 'session' as const, id: 'ses-local', title: 'Local chat', directory: '/workspace/local' };
     expect(planDesktopWindowRestore([{ windowId: 'main', connectionId: 'local', activeChat }], ['relay-alive'])).toEqual([
-      { windowId: 'main', connectionId: 'local', activeChat, needsSshConnect: false, fallbackApplied: false },
+      { windowId: 'main', connectionId: 'local', activeChat, fallbackApplied: false },
     ]);
   });
 
@@ -495,7 +482,6 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
         },
       ],
       ['local', 'relay-alive'],
-      ['other-ssh'],
     );
 
     expect(plan).toHaveLength(2);
@@ -506,7 +492,6 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
       mainTab: 'schedule',
       activeChat: null,
       placement: { x: 10, y: 10 },
-      needsSshConnect: false,
       fallbackApplied: true,
     });
     // 'main-2' also falls back safely to 'local'
@@ -516,7 +501,6 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
       mainTab: 'chat',
       activeChat: null,
       placement: { x: 50, y: 50 },
-      needsSshConnect: false,
       fallbackApplied: true,
     });
 
@@ -524,25 +508,22 @@ describe('Multi-window session persistence, quit-freeze protection, and restart 
     const noMainPlan = planDesktopWindowRestore(
       [{ windowId: 'win-only', connectionId: 'relay-alive', mainTab: 'usage' }],
       ['relay-alive'],
-      [],
     );
     expect(noMainPlan).toEqual([
       {
         windowId: 'main',
         connectionId: 'relay-alive',
         mainTab: 'usage',
-        needsSshConnect: false,
         fallbackApplied: false,
       },
     ]);
 
     // Empty saved entries still produce a single default 'main' window
-    const emptyPlan = planDesktopWindowRestore([], ['relay-only'], []);
+    const emptyPlan = planDesktopWindowRestore([], ['relay-only']);
     expect(emptyPlan).toEqual([
       {
         windowId: 'main',
         connectionId: 'relay-only',
-        needsSshConnect: false,
         fallbackApplied: false,
       },
     ]);

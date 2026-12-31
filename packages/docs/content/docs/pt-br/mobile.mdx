@@ -12,15 +12,15 @@ O Yuri tem apps nativos para iPhone e Android, então você pode acompanhar sess
 - **iPhone/iPad** — participe do [beta no TestFlight](https://testflight.apple.com/join/rT1dvHjm)
 - **Android** — baixe o APK da [versão mais recente](https://github.com/yee94/yuri/releases/latest)
 
-## Conectar ao seu servidor
+## Entrar na sua conta
 
-1. No computador que executa o Yuri, abra **Settings → Remote Instances → Conectar a este servidor** e pressione **Adicionar um dispositivo**.
-2. Escolha **Em qualquer lugar** (ou **Somente rede doméstica** se você só vai usar o celular em casa) e pressione **Criar código QR**.
-3. No app móvel, toque em **Ler código QR** e aponte a câmera para ele.
+1. Certifique-se de que o diretório confiável que você usa já está configurado no app móvel (nenhum diretório público é presumido por padrão e o QR code nunca altera seu diretório).
+2. Em um dispositivo já conectado, emita um QR code de uso único ou deep link `yuri://login?issuer=<64-hex>&ticket=<64-hex>`, ou use o login manual.
+3. No app móvel, escaneie o QR code ou abra o deep link, confirme o aviso para enviar uma solicitação pendente e aprove-a no dispositivo já conectado.
 
-O app conecta e memoriza o servidor. O código QR é de uso único e cada dispositivo recebe o próprio token revogável — veja [Conectar um Dispositivo](/pt-br/connect-devices/) para saber como o pareamento se mantém seguro.
+Tickets não são gravados em disco nem concedem recursos antes da aprovação — veja [Conectar um Dispositivo](/pt-br/connect-devices/) para o fluxo completo.
 
-Você pode parear o app com vários servidores e alternar entre eles pela lista de instâncias; para cada um, o app mostra se ele está alcançável e se você está conectado pela rede local ou pelo relay.
+Você pode alternar entre workspaces pela lista de instâncias; isso não copia projetos entre computadores.
 
 ## PWA (instalação pelo navegador)
 
@@ -30,7 +30,7 @@ Prefere dispensar loja de apps? O app web instala direto do navegador:
 - **iPhone/iPad (Safari)** — Compartilhar → **Adicionar à Tela de Início**
 - **Android (Chrome)** — menu → **Instalar app** / **Adicionar à tela inicial**
 
-Para alcançar o PWA de fora da sua rede, prefira [emparelhar](/pt-br/connect-devices/) com o [Private Relay](/pt-br/private-relay/), ou coloque o servidor atrás do seu próprio [proxy reverso](/pt-br/reverse-proxy/) com uma [senha de UI](/pt-br/security/) forte — os apps nativos cuidam do acesso fora de casa via relay.
+Para acessar a interface web de fora da sua rede, coloque o servidor atrás do seu próprio [proxy reverso](/pt-br/reverse-proxy/) HTTPS com uma [senha de UI](/pt-br/security/) forte.
 
 ## Configurações de celular
 
@@ -38,6 +38,6 @@ Em **Settings → Yuri**, algumas opções ajustam a experiência móvel e insta
 
 ## Relacionado
 
-- [Conectar um Dispositivo](/pt-br/connect-devices/) — pareamento, códigos QR de uso único e gerenciamento de dispositivos
-- [Private Relay](/pt-br/private-relay/) — como funciona o acesso "Em qualquer lugar"
+- [Conectar um Dispositivo](/pt-br/connect-devices/) — login com confirmação por QR/deep link, aprovação e login manual
+- [Private Relay](/pt-br/private-relay/) — transporte criptografado de ponta a ponta
 - [Segurança](/pt-br/security/) — proteja a UI antes de expô-la

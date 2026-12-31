@@ -537,20 +537,27 @@ final class ProbeProtocol: URLProtocol {
             return count
         }
         bridge.stop()
-        let pairingStarted = Date()
-        _ = try await call("connection.connect", ["pairingLink": CommandLine.arguments[2]])
-        let pairingElapsed = Date().timeIntervalSince(pairingStarted)
-        try require(pairingElapsed < 4.0, "Relay pairing waited too long on blackholed LAN candidate: \\(pairingElapsed)s")
+        try await rejected("connection.connect", ["pairingLink": CommandLine.arguments[2]])
+        try require(store.saved == 1, "rejected legacy pairing mutated saved connections")
+        try require(try await relayUpgradeCount() == 0, "rejected legacy pairing dialed Relay")
+        let relayConfig = try JSONSerialization.jsonObject(with: Data(CommandLine.arguments[3].utf8)) as! [String: Any]
+        let savedRelay = RelayConfiguration(
+            relayUrl: relayConfig["relayUrl"] as! String,
+            serverId: relayConfig["serverId"] as! String,
+            hostEncPubJwk: relayConfig["hostEncPubJwk"] as! [String: String]
+        )
+        try store.save(url: URL(string: "https://relay.invalid")!, token: CommandLine.arguments[4], label: "Relay fixture", relay: savedRelay)
         let relayID = store.selected!.id
+        _ = try await call("connection.select", ["id": relayID])
         let preservedRecords = try JSONDecoder().decode(ConnectionEditorRecords.self, from: store.persisted)
-        try require(preservedRecords.connections.count == 2 && preservedRecords.connections.contains { $0.id == savedID } && preservedRecords.selected == relayID, "Relay pairing discarded the saved direct connection")
+        try require(preservedRecords.connections.count == 2 && preservedRecords.connections.contains { $0.id == savedID } && preservedRecords.selected == relayID, "Saved Relay connection discarded the saved direct connection")
         try require(store.selected?.relay?.serverId == "native_fixture", "relay metadata not persisted")
         try require(store.selected?.publicValue["transport"] as? String == "relay", "relay metadata missing transport")
         let persistedRelay = try JSONDecoder().decode(SavedConnection.self, from: JSONEncoder().encode(store.selected!))
         try require(persistedRelay.relay == store.selected?.relay, "relay trust anchor did not round-trip")
         let relayFile = try await call("runtime.request", ["path": "/api/fs/read?path=fixture"]) as? [String: Any]
         try require(relayFile?["body"] as? String == "native fixture 文本", "relay file text failed")
-        try require(try await relayUpgradeCount() == 1, "Relay pairing tunnel was not adopted for subsequent runtime requests")
+        try require(try await relayUpgradeCount() == 1, "Saved Relay tunnel was not reused for subsequent runtime requests")
         try await verifyRemote("relay")
         let relayUploadScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
         _ = try await bridge.uploadStagedAttachment(relayUploadScope, nil, Data("relay attachment".utf8), "附件 #.txt", "text/plain")
@@ -603,15 +610,16 @@ final class ProbeProtocol: URLProtocol {
         let reconnected = try await call("runtime.request", ["path": "/api/config/settings"]) as? [String: Any]
         try require((reconnected?["body"] as? [String: Any])?["authorized"] as? Bool == true, "relay reconnect failed")
         bridge.stop()
-        print("Native bridge passed: direct and Relay auth, remote targets and scope generations, stale scopes, attachments, SSE, authorized media ranges, resource limits and redirects; Relay pairing fallback, one-time redemption, trusted HTTPS discovery and anonymous reachability")
+        print("Native bridge passed: direct and saved Relay auth, remote targets and scope generations, stale scopes, attachments, SSE, authorized media ranges, resource limits and redirects; legacy pairing rejected, trusted HTTPS discovery and anonymous reachability")
     }
 }
 `);
   await run('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary, path.join(root, 'ios/PasskeyPolicy.swift'), path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/AttachmentUploadPolicy.swift'), path.join(root, 'ios/AttachmentReceiptJournal.swift'), path.join(root, 'ios/VoiceRecognitionCore.swift'), path.join(root, 'ios/VoiceRecognitionRuntime.swift'), path.join(root, 'ios/VolcengineTTS.swift'), path.join(root, 'ios/RuntimeBridge.swift'), path.join(root, 'ios/SessionMessageStream.swift'), path.join(root, 'ios/SessionMessageStreamDirect.swift'), path.join(root, 'ios/connection-editor.swift'), path.join(root, 'ios/ResourceWebPreviewBridge.swift'), path.join(root, 'ios/GuiPluginPreviewBridge.swift'), path.join(root, 'ios/GuiPluginDeviceBridge.swift'), path.join(root, 'ios/GuiPluginResourceResolver.swift'), path.join(root, 'ios/GuiPluginRuntime.swift'), path.join(root, 'ios/GuiNetworkWire.swift'), path.join(root, 'ios/GuiNetworkGateway.swift'), path.join(root, 'ios/GuiNetworkLease.swift'), path.join(root, 'ios/RelayTunnel.swift'), path.join(root, 'ios/TerminalBridge.swift'), path.join(root, 'ios/TerminalTransport.swift'), path.join(temporary, 'StoreFixture.swift'), path.join(temporary, 'Check.swift'), '-o', path.join(temporary, 'check')]);
-  await run(path.join(temporary, 'check'), [`http://127.0.0.1:${server.address().port}`, relayLink]);
+  const savedRelayJson = JSON.stringify({ relayUrl: `ws://127.0.0.1:${wire.port}`, serverId: 'native_fixture', hostEncPubJwk: keys.publicJwk });
+  await run(path.join(temporary, 'check'), [`http://127.0.0.1:${server.address().port}`, relayLink, savedRelayJson, credential]);
   if (!passwordIssued) throw new Error('Password endpoint did not receive required client-token issuance fields');
   if (directAttachments !== 2 || remoteAttachments !== 2) throw new Error('Attachment upload did not satisfy direct/Relay target and integrity contracts');
-  if (redemptions !== 1) throw new Error(`Pairing must redeem once; observed ${redemptions}`);
+  if (redemptions !== 0) throw new Error(`Legacy pairing redeem must never be called; observed ${redemptions}`);
 } finally {
   wire.stop(true);
   for (const socket of sockets) socket.destroy();

@@ -275,6 +275,16 @@ async function restartCommand(options, serveCommand) {
     }
 
     let runningInstances = await discoverLifecycleInstances(options);
+    // A password-protected daemon can be invisible to the unauthenticated probe.
+    // Only the updating parent can identify its own registry entry for this restart.
+    const updatingPid = Number(process.env.YURI_UPDATING_PID);
+    if (Number.isSafeInteger(updatingPid) && updatingPid > 0) {
+      delete process.env.YURI_UPDATING_PID;
+      if (!options.explicitPort || process.ppid !== updatingPid) throw new Error('update_owner_changed');
+      const instance = runningInstances[0] ?? await discoverUnconfirmedRegistryInstanceOnPort(options.port, options);
+      if (instance?.pid !== updatingPid || instance.launchMode !== 'daemon') throw new Error('update_owner_changed');
+      runningInstances = [instance];
+    }
     if (runningInstances.length === 0) {
       if (isJsonMode(options)) {
         printJson({ restartedCount: 0, results: restarted });

@@ -85,6 +85,7 @@ export interface HostExecRequestInput {
 }
 
 export interface DelegationListFilter {
+  readonly hostIds?: readonly string[];
   readonly parentKind?: DelegationParentKind;
   readonly parentId?: string;
   readonly hostId?: string;

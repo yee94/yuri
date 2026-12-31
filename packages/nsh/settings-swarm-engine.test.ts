@@ -5,8 +5,40 @@ import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const EXTRA_CAPS = ['swarm.fixture.mode', 'swarm.fixture.calls'];
+const FIXTURE_RECOVERY_BUNDLE =
+  'YR1:alice:net-personal:1:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const FIXTURE_INVITE = `yuri://login?issuer=${'a'.repeat(64)}&ticket=${'c'.repeat(64)}`;
 
-test('mobile SettingsSwarm runs register + one-time recovery key, pending approval, usage/config/knowledge permissions, traffic detail, sync, and YQ config import end to end', () => {
+test('desktop checks node versions and waits for each restart before updating the next available node', () => {
+  const result = runSettingsEngineFixture(root,'settings-swarm-fixture.tsx','tests/settings-swarm-host.js',[
+    'await app.setViewport(1180, 900);',
+    'await app.press("id:swarm-fixture-open-wide");',
+    'await app.waitFor("id:settings-swarm-auth-invite");',
+    `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(FIXTURE_INVITE)});`,
+    'await app.press("id:settings-swarm-auth-submit");',
+    'await app.waitFor("id:settings-swarm-device-dev-self");',
+    'await app.waitFor("id:swarm-update-tag-dev-desk");',
+    'await app.waitFor("id:swarm-update-tag-dev-linux");',
+    'expect(app.shows("id:swarm-tab-updates")).toBe(false);',
+    'expect(app.shows("id:swarm-check")).toBe(false);',
+    'expect(app.shows("id:swarm-update-tag-dev-self")).toBe(false);',
+    'expect(app.shows("id:swarm-update-tag-dev-offline")).toBe(false);',
+    'expect(app.shows("id:swarm-update-tag-dev-current")).toBe(false);',
+    'expect(app.texts().filter(t => t === "Update available")).toHaveLength(2);',
+    'await app.press("id:swarm-update");',
+    'await app.waitFor("id:swarm-update", { state: "gone" });',
+    'expect(app.shows("id:swarm-update-tag-dev-desk")).toBe(false);',
+    'expect(app.shows("id:swarm-update-tag-dev-linux")).toBe(false);',
+    'expect(app.shows("id:settings-swarm-device-dev-self")).toBe(true);',
+    'await app.press("id:swarm-fixture-audit");',
+    'await app.waitUntil(() => app.texts().some(t => t.includes("/nodes/update")));',
+    'const rows = JSON.parse(app.texts().find(t => t.includes("/nodes/update"))).calls.filter(c=>c.path.includes("/nodes/")).map(c=>[c.path.split("/").pop(),c.body.targets.length,c.body.targets[0].deviceId]);',
+    'expect(rows).toEqual([["check",3,"dev-desk"],["update",1,"dev-desk"],["check",1,"dev-desk"],["update",1,"dev-linux"],["check",1,"dev-linux"]]);',
+  ],60_000,EXTRA_CAPS,'macos');
+  expect(result.status,result.stdout + result.stderr).toBe(0);
+},75_000);
+
+test('SettingsSwarm single-page account & devices flow, invite/recovery isolation, on-demand secondary views, and honest sync state', () => {
   const result = runSettingsEngineFixture(
     root,
     'settings-swarm-fixture.tsx',
@@ -15,39 +47,69 @@ test('mobile SettingsSwarm runs register + one-time recovery key, pending approv
       'await app.setViewport(390, 844);',
       'await app.waitFor("id:settings-nav-swarm");',
       'await app.press("id:settings-nav-swarm");',
-      'await app.waitFor("id:settings-swarm-auth-account-id");',
-      // Verify invalid accountCredential input is gone and optional device name is collapsed by default
-      'expect(app.shows("id:settings-swarm-auth-credential")).toBe(false);',
-      'expect(app.shows("id:settings-swarm-auth-device-name")).toBe(false);',
 
-      // Validation error when submitting empty accountId
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+      'expect(app.shows("id:settings-swarm-auth-mode-register")).toBe(false);',
+      `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(FIXTURE_RECOVERY_BUNDLE)});`,
       'await app.press("id:settings-swarm-auth-submit");',
-      'await app.waitFor("text:Enter an account ID.");',
-
-      // Switch to register -> creates account and shows one-time recovery key
-      'await app.press("id:settings-swarm-auth-mode-register");',
-      'await app.type("id:settings-swarm-auth-account-id", "alice");',
+      'await app.waitFor("text:This login link is invalid or has expired.");',
+      'await app.clear("id:settings-swarm-auth-invite");',
+      `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(FIXTURE_INVITE)});`,
       'await app.press("id:settings-swarm-auth-submit");',
-      'await app.waitFor("id:settings-swarm-recovery-key-value");',
-      'expect(app.texts().join("\\n")).toContain("rk_once_fixture_999");',
-      'await app.press("id:settings-swarm-recovery-copy-key");',
-      'await app.waitUntil(() => app.clipboard() === "rk_once_fixture_999");',
-      'await app.press("id:settings-swarm-recovery-confirm");',
-      'await app.waitFor("id:settings-swarm-recovery-key-value", { state: "gone" });',
+      'await app.waitFor("id:settings-swarm-join-pending-card");',
+      'expect(app.shows("id:settings-swarm-claim-decision")).toBe(false);',
 
-      // Account summary & pending approval loaded via GET /account/pending
+      // Signed-in main page: concise account row + Copy invite, no raw internal IDs, no raw service list
       'await app.waitFor("id:settings-swarm-account-summary");',
-      'await app.waitFor("text:net-personal");',
-      'await app.waitFor("id:settings-swarm-pending-jr-phone-1");',
+      'await app.waitFor("id:settings-swarm-invite-create");',
+      'const mainTexts = app.texts().join("\\n");',
+      'expect(mainTexts).toContain("alice");',
+      'expect(mainTexts).toContain("https://tandem.example.test");',
+      'expect(mainTexts).toContain("wss://relay.example.test/v1/relay/service-v1");',
+      'expect(app.texts()).not.toContain("Add device");',
+      'expect(mainTexts).not.toContain("net-personal");',
+      'expect(mainTexts).not.toContain("dev-self");',
+      'expect(mainTexts).not.toContain("inst-self");',
+      'expect(mainTexts).not.toContain("jr-phone-1");',
+      'expect(mainTexts).not.toContain("issuer-tandem");',
+      'expect(mainTexts).not.toContain("future-service");',
 
-      // Approve pending device (sends joinRequestId + expectedEpoch)
+      // On-demand loading: entering Account & Devices has NOT fetched services/traffic/sync/config yet
+      'await app.press("id:swarm-fixture-audit");',
+      'await app.waitUntil(() => app.texts().some(t => t.includes("/api/yuri/swarm/account/pending")));',
+      'const initialAudit = app.texts().find(t => t.includes("/api/yuri/swarm/status")) || "";',
+      'expect(initialAudit).not.toContain("/api/yuri/swarm/services");',
+      'expect(initialAudit).not.toContain("/api/yuri/swarm/traffic");',
+      'expect(initialAudit).not.toContain("/api/yuri/swarm/sync/status");',
+      'expect(initialAudit).not.toContain("/api/yuri/swarm/config");',
+
+      // Approve pending device shown by display name only
+      'await app.waitFor("id:settings-swarm-pending-jr-phone-1");',
       'await app.press("id:settings-swarm-approve-jr-phone-1");',
       'await app.waitFor("id:settings-swarm-pending-jr-phone-1", { state: "gone" });',
       'await app.waitFor("id:settings-swarm-device-dev-phone");',
 
+      // Signed-in login invitation: create one-time QR, copy yuri://login link, expire -> copy disabled, refresh -> new ticket
+      'await app.press("id:swarm-fixture-short-ttl");',
+      'await app.waitFor("id:settings-swarm-invite-create");',
+      'await app.press("id:settings-swarm-invite-create");',
+      'await app.waitFor("id:settings-swarm-invite-qr");',
+      'await app.press("id:settings-swarm-invite-copy");',
+      'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer="));',
+      'const firstLoginLink = app.clipboard();',
+      'await app.waitFor("id:settings-swarm-invite-expired");',
+      'expect(app.enabled("id:settings-swarm-invite-copy")).toBe(false);',
+      'await app.press("id:swarm-fixture-long-ttl");',
+      'await app.press("id:settings-swarm-invite-refresh");',
+      'await app.waitFor("id:settings-swarm-invite-qr");',
+      'await app.press("id:settings-swarm-invite-copy");',
+      'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer=") && app.clipboard() !== firstLoginLink);',
+
       // Expand Studio Desktop: clipboard is disabled until desktop is granted; turning desktop off also clears clipboard
+      // Expand Studio Desktop: no Policy vN text, clipboard depends on desktop, preserves unknown service tokens
       'await app.press("id:settings-swarm-device-expand-dev-desk");',
       'await app.waitFor("id:settings-swarm-service-dev-desk-clipboard");',
+      'expect(app.texts().join("\\n")).not.toContain("Policy v");',
       'expect(app.accessibility("id:settings-swarm-service-dev-desk-clipboard").disabled).toBe(true);',
       'await app.press("id:settings-swarm-service-dev-desk-desktop");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-service-dev-desk-desktop").checked === "true");',
@@ -57,77 +119,46 @@ test('mobile SettingsSwarm runs register + one-time recovery key, pending approv
       'await app.press("id:settings-swarm-service-dev-desk-desktop");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-service-dev-desk-desktop").checked === "false" && app.accessibility("id:settings-swarm-service-dev-desk-clipboard").checked === "false");',
 
-      // Toggle usage + config + knowledge without dropping existing future-service
-      'await app.waitFor("id:settings-swarm-service-dev-desk-usage");',
-      'await app.waitFor("id:settings-swarm-service-dev-desk-config");',
-      'await app.waitFor("id:settings-swarm-service-dev-desk-knowledge");',
       'await app.press("id:settings-swarm-service-dev-desk-usage");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-service-dev-desk-usage").checked === "true");',
       'await app.press("id:settings-swarm-service-dev-desk-config");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-service-dev-desk-config").checked === "true");',
       'await app.press("id:settings-swarm-service-dev-desk-knowledge");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-service-dev-desk-knowledge").checked === "true");',
-      'await app.waitFor("text:Policy v7");',
 
-      // Legacy migration stays quietly collapsed when unused; expand and run full inventory -> cutover -> rollback -> two-step retire
-      'await app.waitFor("id:settings-swarm-migration-collapsed");',
-      'expect(app.shows("id:settings-swarm-migration-inventory")).toBe(false);',
-      'await app.press("id:settings-swarm-migration-toggle");',
-      'await app.waitFor("id:settings-swarm-migration-inventory");',
-      // First inventory returns partial failure -> must NOT show success toast, must show retry button
-      'await app.press("id:settings-swarm-migration-inventory");',
-      'await app.waitFor("id:settings-swarm-migration-inventory-retry");',
-      'expect(app.texts().join("\\n")).not.toContain("Legacy inventory scanned");',
-      'await app.press("id:settings-swarm-migration-inventory-retry");',
-      'await app.waitFor("text:Legacy inventory scanned");',
-      'await app.press("id:settings-swarm-migration-enroll");',
-      'await app.waitFor("id:settings-swarm-migration-enroll-summary");',
-      'await app.press("id:settings-swarm-migration-baseline");',
-      'await app.waitFor("id:settings-swarm-migration-baseline-summary");',
-      'await app.press("id:settings-swarm-migration-import-preview");',
-      'await app.press("id:settings-swarm-migration-import-config");',
-      'await app.waitFor("text:Migration import completed");',
-      'await app.press("id:settings-swarm-migration-preflight");',
-      'await app.waitFor("text:Preflight ready");',
-      // Per-service cutover & rollback require explicit dialog confirmation
-      'app.onDialog(d => d.buttons[1]);',
-      'const dialogsBeforeCutover = app.dialogs().length;',
-      'await app.press("id:settings-swarm-migration-cutover-catalog");',
-      'await app.waitFor("id:settings-swarm-migration-rollback-catalog");',
-      'expect(app.dialogs().length).toBe(dialogsBeforeCutover + 1);',
-      'await app.press("id:settings-swarm-migration-rollback-catalog");',
-      'await app.waitFor("id:settings-swarm-migration-cutover-catalog");',
-      'expect(app.dialogs().length).toBe(dialogsBeforeCutover + 2);',
-      // Final retire requires both explicit checkbox acknowledgement AND destructive confirmation dialog
-      'expect(app.accessibility("id:settings-swarm-migration-retire-submit").disabled).toBe(true);',
-      'await app.press("id:settings-swarm-migration-retire-ack");',
-      'await app.waitUntil(() => app.accessibility("id:settings-swarm-migration-retire-submit").disabled !== true);',
-      'await app.press("id:settings-swarm-migration-retire-submit");',
-      'await app.waitFor("text:Legacy pairing retired");',
-      'expect(app.dialogs().length).toBe(dialogsBeforeCutover + 3);',
-
-      // Switch to Services & Traffic tab (monitor /services + merged /traffic & /provider/traffic detail)
+      // Secondary view: Services & Traffic (on-demand refreshSection("services")) + back to account
       'await app.press("id:settings-swarm-tab-services");',
+      'await app.waitFor("id:settings-swarm-tab-account");',
       'await app.waitFor("id:settings-swarm-offer-provider-dev-desk");',
-      'expect(app.texts().join("\\n")).toContain("r5");',
+      'expect(app.texts()).not.toContain("provider");',
       'await app.waitFor("id:settings-swarm-traffic-row-call-1");',
       'await app.press("id:settings-swarm-traffic-row-call-1");',
       'await app.waitFor("id:settings-swarm-traffic-detail-call-1");',
       'expect(app.texts().join("\\n")).toContain("First byte: 140 ms");',
-      'expect(app.texts().join("\\n")).toContain("providerId: work");',
-      'expect(app.texts().join("\\n")).toContain("httpStatus: 200");',
+      'await app.press("id:settings-swarm-tab-account");',
+      'await app.waitFor("id:settings-swarm-account-summary");',
 
-      // Switch to Sync tab: toggle independent relay transit off and trigger sync
+      // Secondary view: Sync (honest error/incomplete state: never shows Up to date or raw error code)
       'await app.press("id:settings-swarm-tab-sync");',
+      'await app.waitFor("id:settings-swarm-sync-now");',
+      'await app.waitFor("id:settings-swarm-scope-config");',
+      'const syncErrorTexts = app.texts().join("\\n");',
+      'expect(syncErrorTexts).not.toContain("Up to date");',
+      'expect(syncErrorTexts).not.toContain("E_SYNC_PEER_UNREACHABLE");',
       'await app.waitFor("id:settings-swarm-sync-relay-transit-off");',
       'await app.press("id:settings-swarm-sync-relay-transit-off");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-sync-relay-transit-off").checked === "true");',
       'await app.press("id:settings-swarm-sync-now");',
-      'await app.waitFor("id:settings-swarm-scope-catalog");',
+      'await app.waitFor("text:Up to date");',
+      'await app.press("id:settings-swarm-tab-account");',
+      'await app.waitFor("id:settings-swarm-account-summary");',
 
-      // Switch to Config tab: reconcile disk file, store & grant Provider secret without exposing plaintext, and apply OpenCode import
+      // Secondary view: Shared Config (JSONC editor hidden until settings-swarm-config-edit is pressed)
       'await app.press("id:settings-swarm-tab-config");',
-      'await app.waitFor("id:settings-swarm-config-reconcile");',
+      'await app.waitFor("id:settings-swarm-config-edit");',
+      'expect(app.shows("id:settings-swarm-config-editor")).toBe(false);',
+      'await app.press("id:settings-swarm-config-edit");',
+      'await app.waitFor("id:settings-swarm-config-editor");',
       'await app.press("id:settings-swarm-config-reconcile");',
       'await app.waitFor("id:settings-swarm-secret-provider-work");',
       'expect(app.accessibility("id:settings-swarm-secret-grant-provider-work-dev-desk").disabled).toBe(true);',
@@ -140,18 +171,26 @@ test('mobile SettingsSwarm runs register + one-time recovery key, pending approv
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-secret-grant-provider-work-dev-desk").checked === "true");',
       'await app.press("id:settings-swarm-secret-grant-provider-work-dev-desk");',
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-secret-grant-provider-work-dev-desk").checked === "false");',
-      'await app.waitFor("id:settings-swarm-config-import-preview");',
       'await app.press("id:settings-swarm-config-import-preview");',
       'await app.waitFor("id:settings-swarm-import-item-native:provider:work");',
       'await app.press("id:settings-swarm-config-import-apply");',
+      'await app.press("id:settings-swarm-tab-account");',
+      'await app.waitFor("id:settings-swarm-sign-out");',
+
+      'app.onDialog(d => d.buttons[1]);',
+      'await app.press("id:settings-swarm-sign-out");',
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+      'expect(app.value("id:settings-swarm-auth-invite")).toBe("");',
 
       // Verify exact API calls recorded by Host
       'await app.press("id:swarm-fixture-audit");',
-      'await app.waitUntil(() => app.texts().some(t => t.includes("/api/yuri/swarm/config/native-import/apply")));',
+      'await app.waitUntil(() => app.texts().some(t => t.includes("/api/yuri/swarm/account/claimDecision")));',
       'const audit = app.texts().find(t => t.includes("/api/yuri/swarm/permissions")) || "";',
-      'expect(audit).toContain("/api/yuri/swarm/account/register");',
+      'expect(audit).not.toContain("/api/yuri/swarm/account/register");',
+      'expect(audit).toContain("/api/yuri/swarm/account/redeemLoginTicket");',
+      'expect(audit).not.toContain("/api/yuri/swarm/account/recover");',
       'expect(audit).toContain("\\"joinRequestId\\":\\"jr-phone-1\\"");',
-      'expect(audit).toContain("\\"expectedEpoch\\":1");',
+      'expect(audit).toContain("\\"expectedEpoch\\":2");',
       'expect(audit).toContain("\\"future-service\\"");',
       'expect(audit).toContain("\\"usage\\"");',
       'expect(audit).toContain("\\"config\\"");',
@@ -165,11 +204,7 @@ test('mobile SettingsSwarm runs register + one-time recovery key, pending approv
       'expect(audit).toContain("/api/yuri/swarm/config/secrets/grants");',
       'expect(audit).toContain("\\"action\\":\\"revoke\\"");',
       'expect(audit).toContain("/api/yuri/swarm/config/native-import/apply");',
-      'expect(audit).toContain("/api/yuri/swarm/migration/inventory");',
-      'expect(audit).toContain("/api/yuri/swarm/migration/cutover");',
-      'expect(audit).toContain("/api/yuri/swarm/migration/rollback");',
-      'expect(audit).toContain("/api/yuri/swarm/migration/retire");',
-      'expect(audit).toContain("\\"ownerConfirmed\\":true");',
+      'expect(audit).not.toContain("/api/yuri/swarm/migration");',
     ],
     60_000,
     EXTRA_CAPS,
@@ -179,7 +214,7 @@ test('mobile SettingsSwarm runs register + one-time recovery key, pending approv
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
-test('wide/desktop viewport renders Swarm settings and degrades honestly when backend returns unavailable', () => {
+test('wide/desktop viewport renders clean unavailable state without empty secondary entries', () => {
   const result = runSettingsEngineFixture(
     root,
     'settings-swarm-fixture.tsx',
@@ -190,16 +225,50 @@ test('wide/desktop viewport renders Swarm settings and degrades honestly when ba
       'await app.press("id:swarm-fixture-open-wide");',
       'await app.waitFor("id:wide-settings-nav-swarm");',
       'await app.waitFor("text:Unavailable");',
-      'await app.waitFor("text:Swarm disabled");',
-      'await app.press("id:settings-swarm-tab-services");',
-      'await app.waitFor("text:Published Services");',
-      'expect(app.shows("id:settings-swarm-offer-provider-dev-desk")).toBe(false);',
-      'await app.press("id:settings-swarm-tab-sync");',
-      'await app.waitFor("text:Folio Sync");',
-      'expect(app.shows("id:settings-swarm-sync-now")).toBe(false);',
-      'await app.press("id:settings-swarm-tab-config");',
-      'await app.waitFor("text:Shared Workspace Config");',
-      'expect(app.shows("id:settings-swarm-config-editor")).toBe(false);',
+      'expect(app.texts()).not.toContain("Swarm disabled");',
+      'expect(app.shows("id:settings-swarm-tab-services")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-tab-sync")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-tab-config")).toBe(false);',
+    ],
+    60_000,
+    EXTRA_CAPS,
+    'macos',
+  );
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
+test('signed-out SettingsSwarm validates pasted login link, submits once without an intermediate dialog, and enters pending approval flow', () => {
+  const validLoginLink = `yuri://login?issuer=${'a'.repeat(64)}&ticket=${'c'.repeat(64)}`;
+  const result = runSettingsEngineFixture(
+    root,
+    'settings-swarm-fixture.tsx',
+    'tests/settings-swarm-host.js',
+    [
+      'await app.setViewport(1180, 820);',
+      'await app.press("id:swarm-fixture-open-wide");',
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+
+      // Rejects legacy yuri://connect link cleanly without calling redeemLoginTicket
+      'await app.type("id:settings-swarm-auth-invite", "yuri://connect?v=2&p=legacy");',
+      'await app.press("id:settings-swarm-auth-submit");',
+      'await app.waitFor("text:This login link is invalid or has expired.");',
+      'expect(app.shows("id:settings-swarm-login-confirm-card")).toBe(false);',
+
+      // Verify ZERO redeemLoginTicket requests after invalid input
+      'await app.press("id:swarm-fixture-audit");',
+      'await app.waitUntil(() => app.texts().some(t => t.includes("/api/yuri/swarm/status")));',
+      'const beforeAudit = app.texts().find(t => t.includes("/api/yuri/swarm/status")) || "";',
+      'expect(beforeAudit).not.toContain("/api/yuri/swarm/account/redeemLoginTicket");',
+
+      // Valid yuri://login link goes directly to approval on submit
+      'await app.clear("id:settings-swarm-auth-invite");',
+      `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(validLoginLink)});`,
+      'await app.press("id:settings-swarm-auth-submit");',
+      'await app.waitFor("id:settings-swarm-join-pending-card");',
+      'expect(app.shows("text:jr-ticket-join")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-claim-decision")).toBe(false);',
+      'await app.waitFor("id:settings-swarm-account-summary");',
     ],
     60_000,
     EXTRA_CAPS,

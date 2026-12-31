@@ -4,7 +4,6 @@ import { trimTrailingSlashes } from '../../../core/values.ts';
 import type { Replica } from '../contracts.ts';
 import { forkSourceID, isVisibleSession } from '../../sessions/session-index.ts';
 import type { CatalogStore } from './store.ts';
-import { stableId } from './store.ts';
 import type {
   CatalogChangeNotification,
   CatalogLocationRow,
@@ -12,7 +11,6 @@ import type {
   CatalogSessionRow,
   CatalogSourceEvent,
   InstanceRef,
-  LegacyMigrationEntry,
   LocalProjectInput,
   LocalSessionSource,
   RawUpstreamSession,
@@ -451,6 +449,7 @@ export async function syncLocalAuthority(input: {
               instance,
               sourceDeviceName: deviceName,
               workspaceRef: rawDir,
+              preserveExistingName: true,
             });
             binding = { projectId: reg.project.projectId, locationId: reg.location.locationId };
             dirToProject.set(rawDir, binding);
@@ -641,7 +640,7 @@ export async function ingestLocalSourceEvent(input: {
     const nextTitle = typeof props.title === 'string' ? props.title : undefined;
     if (sid && nextTitle !== undefined) {
       const renamed = store.renameSession(sid, nextTitle);
-      if (renamed.ok && renamed.session) {
+      if (renamed.ok && renamed.changed && renamed.session) {
         await onSessionChanged?.(renamed.session);
       }
       return;
@@ -659,6 +658,7 @@ export async function ingestLocalSourceEvent(input: {
       instance,
       sourceDeviceName: deviceName,
       workspaceRef: rawDir,
+      preserveExistingName: true,
     });
     if (projReg.changed) await onProjectChanged?.(projReg.project);
 
@@ -679,27 +679,65 @@ export async function ingestLocalSourceEvent(input: {
     const forkSourceSid = forkNative ? store.findSidByNativeSessionId(forkNative) ?? forkNative : undefined;
 
     const ts = event.timestamp || now();
+    const nextProjectId = projReg.project.projectId;
+    const nextLocationId = projReg.location.locationId;
+    const nextParentSid = parentSid ?? existing?.parentSid;
+    const nextForkSourceSid = forkSourceSid ?? existing?.forkSourceSid;
+    const isStaleSessionUpdated =
+      Boolean(existing) &&
+      type === 'session.updated' &&
+      typeof raw.time?.updated === 'number' &&
+      raw.time.updated < existing!.updatedAt &&
+      !(typeof raw.contentRevision === 'number' && raw.contentRevision > existing!.contentRevision);
+    const nextTitle =
+      !isStaleSessionUpdated && typeof raw.title === 'string'
+        ? raw.title
+        : (existing?.title ?? '');
+    const nextArchivedAt =
+      raw.time !== undefined
+        ? (typeof raw.time.archived === 'number' ? raw.time.archived : 0)
+        : (existing?.archivedAt ?? 0);
+    const nextLastSettledTurn = raw.lastSettledTurn ?? existing?.lastSettledTurn;
+    const nextContentRevision =
+      typeof raw.contentRevision === 'number'
+        ? Math.max(raw.contentRevision, existing?.contentRevision ?? 0)
+        : (existing?.contentRevision ?? 1);
+    const nextSourceDeviceName = deviceName ?? existing?.sourceDeviceName;
+
+    // Skip metadata-only session.updated churn with zero catalog-visible business diff (prevents write amplification & spurious reorder)
+    if (existing) {
+      const hasBusinessDiff =
+        existing.projectId !== nextProjectId ||
+        existing.locationId !== nextLocationId ||
+        (existing.parentSid ?? undefined) !== (nextParentSid ?? undefined) ||
+        (existing.forkSourceSid ?? undefined) !== (nextForkSourceSid ?? undefined) ||
+        existing.title !== nextTitle ||
+        existing.archivedAt !== nextArchivedAt ||
+        (existing.lastSettledTurn ?? undefined) !== (nextLastSettledTurn ?? undefined) ||
+        existing.contentRevision !== nextContentRevision ||
+        (existing.sourceDeviceName ?? undefined) !== (nextSourceDeviceName ?? undefined);
+      if (!hasBusinessDiff) return;
+    }
+
     const createdAt = raw.time?.created ?? existing?.createdAt ?? ts;
     const updatedAt = Math.max(raw.time?.updated ?? ts, existing?.updatedAt ?? 0);
-    const activityUpdatedAt = Math.max(updatedAt, existing?.activityUpdatedAt ?? 0);
+    // Preserve existing activityUpdatedAt on non-activity metadata updates (rename/archive/move never reorder catalog)
+    const activityUpdatedAt = existing ? existing.activityUpdatedAt : updatedAt;
     const up = store.upsertSessionLink({
       sid: map.sid,
-      projectId: projReg.project.projectId,
-      locationId: projReg.location.locationId,
-      parentSid,
-      forkSourceSid,
-      title: typeof raw.title === 'string' ? raw.title : existing?.title ?? '',
-      sourceDeviceName: deviceName,
+      projectId: nextProjectId,
+      locationId: nextLocationId,
+      parentSid: nextParentSid,
+      forkSourceSid: nextForkSourceSid,
+      title: nextTitle,
+      sourceDeviceName: nextSourceDeviceName,
       writer: { ...instance, epoch: existing?.writer.epoch ?? 1 },
-      contentRevision:
-        typeof raw.contentRevision === 'number'
-          ? Math.max(raw.contentRevision, existing?.contentRevision ?? 0)
-          : Math.max((existing?.contentRevision ?? 0) + (existing ? 1 : 0), 1),
-      lastSettledTurn: raw.lastSettledTurn,
+      contentRevision: nextContentRevision,
+      lastSettledTurn: nextLastSettledTurn,
       activityUpdatedAt,
       createdAt,
       updatedAt,
-      archivedAt: raw.time?.archived ?? existing?.archivedAt ?? 0,
+      archivedAt: nextArchivedAt,
     });
     if (up.accepted && up.changed) {
       await onSessionChanged?.(up.session);
@@ -770,158 +808,4 @@ export async function ingestLocalSourceEvent(input: {
       await onSessionChanged?.(up.session);
     }
   }
-}
-
-export function migrateLegacyEntries(input: {
-  readonly store: CatalogStore;
-  readonly entries: readonly LegacyMigrationEntry[];
-  readonly now: () => number;
-}): {
-  readonly migrated: number;
-  readonly deduplicated: number;
-  readonly readOnlyUnverified: number;
-  readonly rejected: number;
-} {
-  const { store, entries, now } = input;
-  let migrated = 0;
-  let deduplicated = 0;
-  let readOnlyUnverified = 0;
-  let rejected = 0;
-
-  for (const entry of entries) {
-    if (!entry.legacyHubId || !entry.legacyHostId || !entry.legacyResourceId) {
-      rejected += 1;
-      continue;
-    }
-
-    const isVerified =
-      entry.verified === true &&
-      Boolean(entry.gatewayId) &&
-      Boolean(entry.deviceId);
-
-    const ts = now();
-
-    if (!isVerified) {
-      // Unverified legacy entry: keep read-only, never merge across unknown origins, never use for grants
-      const synthGateway = `unverified:${entry.legacyHubId}:${entry.legacyHostId}`;
-      const synthDevice = `unverified:${entry.legacyHostId}`;
-      const synthRuntime = entry.runtimeId ?? 'legacy';
-      const workspaceRef = entry.localDirectory || `legacy://${entry.legacyHostId}/${entry.legacyResourceId}`;
-      const { project, location } = store.registerProjectAndLocation({
-        name: entry.projectName || 'Legacy Project',
-        instance: { deviceId: synthDevice, gatewayId: synthGateway, runtimeId: synthRuntime },
-        sourceDeviceName: entry.deviceName,
-        workspaceRef,
-      });
-
-      let targetResourceId = project.projectId;
-      if (entry.resourceKind === 'session') {
-        const sid = stableId('sid_legacy', [
-          store.spaceId,
-          entry.legacyHubId,
-          entry.legacyHostId,
-          entry.legacyResourceId,
-        ]);
-        const existing = store.getSession(sid, true);
-        store.upsertSessionLink({
-          sid,
-          projectId: project.projectId,
-          locationId: location.locationId,
-          title: entry.title ?? 'Legacy Session',
-          sourceDeviceName: entry.deviceName,
-          writer: { deviceId: synthDevice, gatewayId: synthGateway, runtimeId: synthRuntime, epoch: 1 },
-          contentRevision: entry.contentRevision ?? 1,
-          activityUpdatedAt: entry.activityUpdatedAt ?? entry.updatedAt ?? ts,
-          createdAt: entry.createdAt ?? ts,
-          updatedAt: entry.updatedAt ?? ts,
-          archivedAt: entry.archivedAt ?? 0,
-          readOnly: true,
-        });
-        if (existing) deduplicated += 1;
-        targetResourceId = sid;
-      }
-
-      store.recordLegacyMigration({
-        legacyHubId: entry.legacyHubId,
-        legacyHostId: entry.legacyHostId,
-        legacyResourceId: entry.legacyResourceId,
-        resourceKind: entry.resourceKind,
-        targetResourceId,
-        verified: false,
-        readOnly: true,
-        metadata: { ...entry.metadata, unverified: true },
-      });
-      readOnlyUnverified += 1;
-      migrated += 1;
-      continue;
-    }
-
-    // Verified entry: deduplicate by authoritative (gatewayId, runtimeId, nativeWorkspaceId, nativeSessionId)
-    const gatewayId = entry.gatewayId!;
-    const runtimeId = entry.runtimeId ?? 'default';
-    const deviceId = entry.deviceId!;
-    const workspaceRef = normalizeDir(entry.localDirectory) || entry.nativeWorkspaceId || entry.legacyResourceId;
-    const nativeWorkspaceId = entry.nativeWorkspaceId || workspaceRef;
-
-    const projReg = store.registerProjectAndLocation({
-      name: entry.projectName || path.basename(workspaceRef) || workspaceRef,
-      instance: { deviceId, gatewayId, runtimeId },
-      sourceDeviceName: entry.deviceName,
-      workspaceRef,
-    });
-
-    let targetResourceId = projReg.project.projectId;
-    if (entry.resourceKind === 'session') {
-      const nativeSessionId = entry.nativeSessionId || entry.legacyResourceId;
-      const source = store.resolveOrCreateSourceMap({
-        gatewayId,
-        runtimeId,
-        nativeWorkspaceId,
-        nativeSessionId,
-        localDirectory: entry.localDirectory ?? '',
-      });
-      if (!source.created) {
-        deduplicated += 1;
-      }
-      const existing = store.getSession(source.map.sid, true);
-      store.upsertSessionLink({
-        sid: source.map.sid,
-        projectId: projReg.project.projectId,
-        locationId: projReg.location.locationId,
-        title: entry.title ?? existing?.title ?? '',
-        sourceDeviceName: entry.deviceName ?? existing?.sourceDeviceName,
-        writer: {
-          deviceId,
-          gatewayId,
-          runtimeId,
-          epoch: existing?.writer.epoch ?? 1,
-        },
-        contentRevision: Math.max(entry.contentRevision ?? 1, existing?.contentRevision ?? 0),
-        activityUpdatedAt: Math.max(entry.activityUpdatedAt ?? entry.updatedAt ?? ts, existing?.activityUpdatedAt ?? 0),
-        createdAt: existing?.createdAt ?? entry.createdAt ?? ts,
-        updatedAt: Math.max(entry.updatedAt ?? ts, existing?.updatedAt ?? 0),
-        archivedAt: entry.archivedAt ?? existing?.archivedAt ?? 0,
-        readOnly: false,
-      });
-      targetResourceId = source.map.sid;
-    } else if (!projReg.created) {
-      deduplicated += 1;
-    }
-
-    store.recordLegacyMigration({
-      legacyHubId: entry.legacyHubId,
-      legacyHostId: entry.legacyHostId,
-      legacyResourceId: entry.legacyResourceId,
-      resourceKind: entry.resourceKind,
-      targetResourceId,
-      verified: true,
-      verifiedGatewayId: gatewayId,
-      verifiedRuntimeId: runtimeId,
-      readOnly: false,
-      metadata: entry.metadata,
-    });
-    migrated += 1;
-  }
-
-  return { migrated, deduplicated, readOnlyUnverified, rejected };
 }

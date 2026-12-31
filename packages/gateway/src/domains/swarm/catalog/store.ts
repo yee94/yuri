@@ -187,23 +187,6 @@ CREATE TABLE IF NOT EXISTS catalog_handover (
   PRIMARY KEY (space_id, sid, writer_epoch)
 );
 
-CREATE TABLE IF NOT EXISTS catalog_legacy_migration (
-  space_id TEXT NOT NULL,
-  legacy_hub_id TEXT NOT NULL,
-  legacy_host_id TEXT NOT NULL,
-  legacy_resource_id TEXT NOT NULL,
-  resource_kind TEXT NOT NULL,
-  target_resource_id TEXT NOT NULL,
-  verified INTEGER NOT NULL DEFAULT 0,
-  verified_gateway_id TEXT,
-  verified_runtime_id TEXT,
-  read_only INTEGER NOT NULL DEFAULT 1,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (space_id, legacy_hub_id, legacy_host_id, legacy_resource_id)
-);
-
 CREATE TABLE IF NOT EXISTS catalog_session_replica (
   space_id TEXT NOT NULL,
   sid TEXT NOT NULL,
@@ -506,24 +489,44 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     });
   };
 
+  const inspectSessionForRename = (
+    sid: string,
+  ):
+    | { readonly status: 'not_found' }
+    | { readonly status: 'deleted' }
+    | { readonly status: 'read_only'; readonly session: CatalogSessionRow }
+    | { readonly status: 'ok'; readonly session: CatalogSessionRow } => {
+    const row = db
+      .prepare('SELECT * FROM catalog_session_link WHERE space_id = ? AND sid = ?')
+      .get<Parameters<typeof projectSessionRow>[0] & { deleted_at: number | null; read_only: number }>(spaceId, sid);
+    if (!row) return { status: 'not_found' };
+    if (row.deleted_at !== null) return { status: 'deleted' };
+    const session = projectSessionRow(row);
+    if (row.read_only) return { status: 'read_only', session };
+    return { status: 'ok', session };
+  };
+
   const renameSession = (
     sid: string,
     title: string,
-  ): { readonly ok: boolean; readonly code?: string; readonly session?: CatalogSessionRow } => {
+  ): { readonly ok: boolean; readonly code?: string; readonly session?: CatalogSessionRow; readonly changed?: boolean } => {
     return db.transaction(() => {
       const row = db
-        .prepare('SELECT * FROM catalog_session_link WHERE space_id = ? AND sid = ?')
-        .get<{ deleted_at: number | null; read_only: number; content_revision: number }>(spaceId, sid);
+        .prepare('SELECT title, deleted_at, read_only, content_revision FROM catalog_session_link WHERE space_id = ? AND sid = ?')
+        .get<{ title: string; deleted_at: number | null; read_only: number; content_revision: number }>(spaceId, sid);
       if (!row) return { ok: false, code: 'not_found' };
       if (row.deleted_at !== null) return { ok: false, code: 'session_deleted' };
       if (row.read_only) return { ok: false, code: 'read_only_session' };
+      if (row.title === title) {
+        return { ok: true, session: getSession(sid, true)!, changed: false };
+      }
       db.prepare(
         `UPDATE catalog_session_link
          SET title = ?, updated_at = ?, content_revision = content_revision + 1
          WHERE space_id = ? AND sid = ?`,
       ).run(title, now(), spaceId, sid);
       bumpCatalogRevision();
-      return { ok: true, session: getSession(sid, true)! };
+      return { ok: true, session: getSession(sid, true)!, changed: true };
     });
   };
 
@@ -549,59 +552,6 @@ export function createCatalogStore(options: CatalogStoreOptions) {
         bumpCatalogRevision();
       }
       return { deleted: true, partitionScope: row.partition_scope };
-    });
-  };
-
-  const recordLegacyMigration = (input: {
-    readonly legacyHubId: string;
-    readonly legacyHostId: string;
-    readonly legacyResourceId: string;
-    readonly resourceKind: 'project' | 'session';
-    readonly targetResourceId: string;
-    readonly verified: boolean;
-    readonly verifiedGatewayId?: string;
-    readonly verifiedRuntimeId?: string;
-    readonly readOnly: boolean;
-    readonly metadata?: Record<string, unknown>;
-  }): { readonly alreadyMapped: boolean } => {
-    return db.transaction(() => {
-      const existing = db
-        .prepare(
-          `SELECT target_resource_id FROM catalog_legacy_migration
-           WHERE space_id = ? AND legacy_hub_id = ? AND legacy_host_id = ? AND legacy_resource_id = ?`,
-        )
-        .get<{ target_resource_id: string }>(spaceId, input.legacyHubId, input.legacyHostId, input.legacyResourceId);
-      const ts = now();
-      db.prepare(
-        `INSERT INTO catalog_legacy_migration(
-           space_id, legacy_hub_id, legacy_host_id, legacy_resource_id, resource_kind,
-           target_resource_id, verified, verified_gateway_id, verified_runtime_id,
-           read_only, metadata_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(space_id, legacy_hub_id, legacy_host_id, legacy_resource_id) DO UPDATE SET
-           target_resource_id = excluded.target_resource_id,
-           verified = excluded.verified,
-           verified_gateway_id = excluded.verified_gateway_id,
-           verified_runtime_id = excluded.verified_runtime_id,
-           read_only = excluded.read_only,
-           metadata_json = excluded.metadata_json,
-           updated_at = excluded.updated_at`,
-      ).run(
-        spaceId,
-        input.legacyHubId,
-        input.legacyHostId,
-        input.legacyResourceId,
-        input.resourceKind,
-        input.targetResourceId,
-        input.verified ? 1 : 0,
-        input.verifiedGatewayId ?? null,
-        input.verifiedRuntimeId ?? null,
-        input.readOnly ? 1 : 0,
-        JSON.stringify(input.metadata ?? {}),
-        ts,
-        ts,
-      );
-      return { alreadyMapped: Boolean(existing) };
     });
   };
 
@@ -691,6 +641,7 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     readonly workspaceRef: string;
     readonly checkoutRef?: string;
     readonly label?: string;
+    readonly preserveExistingName?: boolean;
   }): {
     readonly project: CatalogProjectRow;
     readonly location: CatalogLocationRow;
@@ -779,7 +730,7 @@ export function createCatalogStore(options: CatalogStoreOptions) {
         ).run(spaceId, projectId, input.name, input.iconRef ?? null, input.color ?? null, ts, ts);
         changed = true;
       } else {
-        const nextName = input.name || existingProj.name;
+        const nextName = input.preserveExistingName && existingProj.name ? existingProj.name : (input.name || existingProj.name);
         const nextIcon = input.iconRef !== undefined ? input.iconRef : existingProj.icon_ref;
         const nextColor = input.color !== undefined ? input.color : existingProj.color;
         if (
@@ -1887,10 +1838,10 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     listPartialDirectories,
     getProject,
     renameProject,
+    inspectSessionForRename,
     renameSession,
     hideSession,
     deleteSession,
-    recordLegacyMigration,
     registerProjectAndLocation,
     resolveOrCreateSourceMap,
     getSourceMapBySid,

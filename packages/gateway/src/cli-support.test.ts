@@ -123,3 +123,16 @@ test('an idle download is cancelled before extraction', async () => {
   await expect(install(50)).rejects.toMatchObject({ name: 'TimeoutError' });
   expect(extract).not.toHaveBeenCalled();
 });
+
+test('does not export legacy device pairing or connect-url helpers while keeping serve/network helpers', async () => {
+  const mod = await import('./cli-support.ts') as Record<string, unknown>;
+  expect(mod.createClientPairingRuntime).toBeUndefined();
+  expect(mod.createRemoteClientAuthRuntime).toBeUndefined();
+  expect(mod.createRelayIdentityRuntime).toBeUndefined();
+  expect(mod.bytesToBase64Url).toBeUndefined();
+  expect(typeof mod.resolveEffectiveRelayUrl).toBe('function');
+  expect(typeof mod.canonicalizeRelayUrl).toBe('function');
+  expect(typeof mod.assertSafeBindHost).toBe('function');
+  expect(typeof mod.isLoopbackBindHost).toBe('function');
+  expect(typeof mod.isNetworkExposedBindHost).toBe('function');
+});

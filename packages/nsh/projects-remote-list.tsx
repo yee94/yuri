@@ -38,10 +38,17 @@ import { SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, Settings
 import { settingsProjectColors, settingsProjectIcons } from './settings-projects-core';
 import { ProjectWorkspaceFields } from './settings-projects-workspace';
 import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-workspace-core';
-import { app, epoch, prefetchSessionHistory, subscribeRemoteSessionActivity } from './state';
+import { app, epoch, prefetchSessionHistory, subscribeRemoteSessionActivity, swarmStatus } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { buildSessionReorderMutation, orderScopedSessions, remoteOrderScopeKey } from './session-order';
+import {
+  resolveSessionListSourceDeviceLabel,
+  resolveVerifiedSourceDeviceName,
+} from './session-source-device';
+import { isSwarmRemoteTarget } from './swarm-catalog-client';
+import { isMobileSwarmSelected } from './mobile-swarm-home';
+import { createMobileSwarmCatalogController } from './mobile-swarm-controller';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import { NativeShimmerText } from './text-motion';
@@ -49,12 +56,17 @@ import { createDebouncedCallback, createRuntimeEvent, createScopeLane, createSto
 
 const dimensions = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding, platform.os));
 const muted = () => String(token('muted-foreground')), dark = () => colorScheme() === 'dark';
-const sameTarget = (a: RemoteRuntimeTarget | undefined, b: RemoteRuntimeTarget) => !!a && a.hubId === b.hubId && a.hostId === b.hostId && a.instanceId === b.instanceId && a.scopeGeneration === b.scopeGeneration;
+const sameTarget = (a: RemoteRuntimeTarget | undefined, b: RemoteRuntimeTarget) =>
+  !!a &&
+  a.hubId === b.hubId &&
+  a.hostId === b.hostId &&
+  a.instanceId === b.instanceId &&
+  ((isSwarmRemoteTarget(a) && isSwarmRemoteTarget(b)) || a.scopeGeneration === b.scopeGeneration);
 const cancelAction = () => ({ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' as const });
 const showSheet = (title: string, actions: Array<{ id: string; label: string; role?: 'destructive' | 'cancel' }>) => showNativeActionSheet({ title, items: actions.filter(a => a.role !== 'cancel').map(a => ({ id: a.id, label: a.label, role: a.role === 'destructive' ? 'destructive' : 'default' })) });
 const confirmAction = (title: string, description: string, id: string, label: string) => showNativeConfirm({ title, description, actions: [cancelAction(), { id, label, role: 'destructive' }] });
 
-export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {
+function createLegacyRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {
   const lane = createScopeLane({ active, ...(options?.requireLifecycleActive !== undefined ? { requireLifecycleActive: options.requireLifecycleActive } : {}) }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
   let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, stopCacheSub: (() => void) | undefined, observedScopeKey = '', observedHub: string | undefined;
   let activeCacheScope: string | null = null, activeCacheLease: string | null = null, hydrating = false;
@@ -310,7 +322,62 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   };
 }
 
-export type RemoteList = ReturnType<typeof createRemoteProjectsList>;
+export type RemoteList = ReturnType<typeof createLegacyRemoteProjectsList> & {
+  mutateSwarm?: (payload: Record<string, unknown>) => Promise<boolean>;
+  swarmOnly?: () => boolean;
+  swarmOffline?: () => boolean;
+};
+
+/**
+ * Exclusive catalog dispatcher:
+ * - When Swarm mode is selected (online OR same-account authorized offline), routes 100% of reads
+ *   and actions exclusively to the authenticated Swarm catalog controller, keeping the legacy
+ *   `/api/hosts` lane completely inactive (zero legacy requests, zero mixing, zero fallback).
+ * - When Swarm is NOT selected, preserves the standalone non-Swarm local / SSH remote list as-is.
+ */
+export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }): RemoteList {
+  const swarmSelected = () => isMobileSwarmSelected(typeof swarmStatus === 'function' ? swarmStatus() : null);
+  const legacy = createLegacyRemoteProjectsList(() => active() && !swarmSelected(), archived, options);
+  const swarm = createMobileSwarmCatalogController({ active: () => active() && swarmSelected(), archived });
+
+  const entries = computed(() => (swarmSelected() ? swarm.entries() : legacy.entries()));
+  const orderedEntries = computed(() => (swarmSelected() ? swarm.orderedEntries() : legacy.orderedEntries()));
+  const taskRows = computed(() => (swarmSelected() ? swarm.taskRows() : legacy.taskRows()));
+  const layout = computed(() => (swarmSelected() ? null : legacy.layout()));
+
+  return {
+    entries,
+    orderedEntries,
+    orderProjects: ps => (swarmSelected() ? ps : legacy.orderProjects(ps)),
+    layout,
+    layoutError: legacy.layoutError,
+    taskRows,
+    state: key => (swarmSelected() ? swarm.state(key) : legacy.state(key)),
+    capture: target => (swarmSelected() || isSwarmRemoteTarget(target) ? swarm.list.capture(target) : legacy.capture(target)),
+    current: () => (swarmSelected() ? swarm.current() : legacy.current()),
+    promote: activity => (swarmSelected() ? Promise.resolve() : legacy.promote(activity)),
+    serverManagedOrder: () => (swarmSelected() ? false : legacy.serverManagedOrder()),
+    collapsed: projectId => (swarmSelected() ? swarm.collapsed(projectId) : legacy.collapsed(projectId)),
+    canOrder: () => (swarmSelected() ? false : legacy.canOrder()),
+    saveOrder: order => (swarmSelected() ? false : legacy.saveOrder(order)),
+    setCollapsed: (projectId, next) => (swarmSelected() ? swarm.setCollapsed(projectId, next) : legacy.setCollapsed(projectId, next)),
+    refresh: force => (swarmSelected() ? swarm.refresh(force) : legacy.refresh(force)),
+    more: (key, directory) => (swarmSelected() ? Promise.resolve() : legacy.more(key, directory)),
+    worktree: (key, directory) => (swarmSelected() ? undefined : legacy.worktree(key, directory)),
+    checkout: (key, directory) => (swarmSelected() ? undefined : legacy.checkout(key, directory)),
+    draft: (key, directory) => (swarmSelected() ? swarm.draft(key, directory) : legacy.draft(key, directory)),
+    search: (term, signal) => (swarmSelected() ? Promise.resolve([]) : legacy.search(term, signal)),
+    searchProjects: term => (swarmSelected() ? [] : legacy.searchProjects(term)),
+    searchCurrent: row => (swarmSelected() ? Boolean(swarm.draft(row.key)) : legacy.searchCurrent(row)),
+    ready: () => (swarmSelected() ? swarm.ready() : legacy.ready()),
+    open: (key, row) => (swarmSelected() ? swarm.open(key, row) : legacy.open(key, row)),
+    reconnect: entry => (swarmSelected() || isSwarmRemoteTarget(entry.target) ? swarm.refresh(true) : legacy.reconnect(entry)),
+    captureProjectClose: entry => (swarmSelected() || isSwarmRemoteTarget(entry.target) ? async () => {} : legacy.captureProjectClose(entry)),
+    mutateSwarm: swarm.mutateSwarm,
+    swarmOnly: swarmSelected,
+    swarmOffline: swarm.offline,
+  };
+}
 type Folders = NonNullable<RemoteHostSummaries['folders']>;
 type Folder = Folders['foldersMap'][string][number];
 export type RemoteProjectNavigation = { onOpenRemoteSession: (target: RemoteProjectSessionTarget, draft?: RemoteProjectDraftTarget) => void; onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void; onRemoteFiles?: (draft: RemoteProjectDraftTarget) => void; onRemoteChanges?: (draft: RemoteProjectDraftTarget) => void };
@@ -409,7 +476,7 @@ export function RemoteProjectCard(props: {
   const draggedTitle = computed(() => treeRows().find(n => n.key === ui.draggedKey())?.row?.title || t('mobile.sessions.untitled'));
   const dragRows = computed(() => treeRows().filter(n => !!n.row)), dragIDs = computed(() => dragRows().map(n => n.key)), dragPos = computed(() => new Map(dragIDs().map((k, i) => [k, i])));
   const dragRuns = computed(() => { let run = 0, prev: ReturnType<typeof treeRows>[number] | undefined; const runs = new Map<string, number>(); for (const n of treeRows()) { if (!prev?.row || !n.row || n.directory !== prev.directory || n.folderID !== prev.folderID) run++; if (n.row) runs.set(n.key, run); prev = n; } return runs; });
-  const dragCurrent = () => props.list.current() && state().online && expanded() && !ui.pending() && !ui.selection();
+  const dragCurrent = () => !isSwarmRemoteTarget(props.entry.target) && props.list.current() && state().online && expanded() && !ui.pending() && !ui.selection();
   const drag = props.scroll && createProjectsSessionDrag({
     holdMovePx: 4,
     ids: dragIDs, geometry, scroll: props.scroll.drag, generation: epoch, current: () => dragCurrent() && !!dragTarget && sameTarget(props.entry.target, dragTarget),
@@ -425,9 +492,17 @@ export function RemoteProjectCard(props: {
   });
   cleanup(() => { unregisterDrag?.(); drag?.dispose(); geometry.clear(); });
 
+  const isSwarmProject = () => isSwarmRemoteTarget(props.entry.target);
+  const isSwarmOffline = () => isSwarmProject() && (!state().online || props.entry.host?.state === 'offline' || props.list.swarmOffline?.() === true);
   const label = () => project().label || nameOf(project().path.replace(/\\/g, '/')), hostLabel = () => props.entry.host?.name ?? project().hostId;
-  const status = () => { const rs = project().remoteState, h = props.entry.host; return rs === 'remote-removed' ? t('remoteProjects.remote-removed') : rs === 'host-unavailable' || !h || h.available === false || (h.state === 'connected' && !props.entry.target) ? t('remoteProjects.host-unavailable') : h.state === 'connected' && !state().online ? t('remoteProjects.unknown') : t(`remoteProjects.state.${h.state}`); };
-  const footer = () => { const s = state(), n = s.rows.length; return [hostLabel(), status(), !s.complete && !n ? '' : (n === 1 ? t('mobile.sessions.project.sessionsSingle') : t('mobile.sessions.project.sessionsPlural', { count: n })) + (s.complete ? '' : '+')].filter(Boolean).join(' · '); };
+  const status = () => {
+    if (isSwarmProject()) {
+      return isSwarmOffline() ? t('remoteProjects.state.offline') : '';
+    }
+    const rs = project().remoteState, h = props.entry.host;
+    return rs === 'remote-removed' ? t('remoteProjects.remote-removed') : rs === 'host-unavailable' || !h || h.available === false || (h.state === 'connected' && !props.entry.target) ? t('remoteProjects.host-unavailable') : h.state === 'connected' && !state().online ? t('remoteProjects.unknown') : t(`remoteProjects.state.${h.state}`);
+  };
+  const footer = () => { const s = state(), n = s.rows.length; return [hostLabel(), status(), !s.complete && !n ? '' : (n === 1 ? t('mobile.sessions.project.sessionsSingle') : t('mobile.sessions.project.sessionsPlural', { count: n })) + (s.complete || isSwarmOffline() ? '' : '+')].filter(Boolean).join(' · '); };
 
   async function write(target: RemoteRuntimeTarget, work: (op: ReturnType<RemoteList['capture']>) => Promise<unknown>) {
     if (ui.pending() || !props.list.current()) return;
@@ -475,7 +550,14 @@ export function RemoteProjectCard(props: {
   const runGuarded = async (work: () => Promise<void>, errorKey: Parameters<typeof t>[0] = 'common.unavailable') => { setUi({ pending: true, notice: null }); try { await work(); } catch { if (props.list.current()) setUi('notice', { kind: 'error', title: t(errorKey) }); } finally { setUi('pending', false); } };
 
   const buildProjectMenuItemsList = (): NativeActionMenuItem[] => {
-    const draft = props.list.draft(props.entry.key), trees = draft ? state().paths.filter(dir => props.list.worktree(props.entry.key, dir)) : [];
+    const draft = props.list.draft(props.entry.key);
+    if (isSwarmRemoteTarget(props.entry.target)) {
+      return [
+        ...(draft && props.onNewRemoteSession ? [{ id: 'new-session', label: t('sessions.sidebar.project.actions.newSession'), icon: 'chat-new' as const }] : []),
+        { id: 'sync', label: t('sessions.sidebar.project.actions.syncSessions'), icon: 'refresh' as const },
+      ];
+    }
+    const trees = draft ? state().paths.filter(dir => props.list.worktree(props.entry.key, dir)) : [];
     return [
       ...(draft && props.onNewRemoteSession ? [{ id: 'new-session', label: t('sessions.sidebar.project.actions.newSession'), icon: 'chat-new' as const }, { id: 'worktree', label: t('sessions.sidebar.project.actions.newWorktree'), icon: 'git-branch' as const }] : []),
       ...(trees.length ? [{ id: 'worktrees', label: t('mobile.projectEdit.worktreesTitle'), icon: 'node-tree' as const }] : []), ...(draft ? [{ id: 'folder', label: t('remoteProjects.newFolder'), icon: 'folder-add' as const }] : []),
@@ -531,6 +613,28 @@ export function RemoteProjectCard(props: {
   const toggleSelected = (r: Parameters<RemoteList['open']>[1]) => { const k = sessionKey(r), next = new Set(ui.selection()); if (next.has(k)) next.delete(k); else next.add(k); setUi('selection', next); };
   function runTaskAction(row: SessionRow, action: TaskRailAction['id'], target = props.list.open(props.entry.key, row)) {
     if (!target || ui.pending()) return;
+    if (isSwarmRemoteTarget(target)) {
+      const att = unread(row.id);
+      void runGuarded(async () => {
+        if (action === 'pin') {
+          const ok = await props.list.mutateSwarm?.({ action: 'setPinned', sid: target.sessionId, pinned: !pinned().has(row.id), pinnedAt: Date.now() });
+          if (!ok) throw new Error('Swarm catalog mutate failed');
+        } else if (action === 'read') {
+          if (att?.unreadCount) {
+            const ok1 = await props.list.mutateSwarm?.({ action: 'setManualUnread', sid: target.sessionId, unread: false });
+            const ok2 = await props.list.mutateSwarm?.({ action: 'setReadWatermark', sid: target.sessionId, watermark: Date.now() });
+            if (!ok1 && !ok2) throw new Error('Swarm catalog mutate failed');
+          } else {
+            const ok = await props.list.mutateSwarm?.({ action: 'setManualUnread', sid: target.sessionId, unread: true });
+            if (!ok) throw new Error('Swarm catalog mutate failed');
+          }
+        } else {
+          const ok = await props.list.mutateSwarm?.({ action: 'setTaskArchive', sid: target.sessionId, archivedAt: row.archived ? 0 : Date.now() });
+          if (!ok) throw new Error('Swarm catalog mutate failed');
+        }
+      });
+      return;
+    }
     const sid = encodeURIComponent(target.sessionId), att = unread(row.id);
     if (action === 'pin') void mutate(target, `/api/yuri/session-index/session/${sid}/pin`, pinned().has(row.id) ? 'DELETE' : 'POST');
     else if (action === 'read') void mutate(target, `/api/yuri/session-unread/${sid}`, 'PUT', { unread: !att?.unreadCount, expectedRevision: att?.revision ?? 0 });
@@ -561,6 +665,12 @@ export function RemoteProjectCard(props: {
   }
   const buildSessionMenuItemsList = (row: SessionRow, resolve = () => props.list.open(props.entry.key, row)): NativeActionMenuItem[] => {
     const target = resolve();
+    if (isSwarmRemoteTarget(target ?? props.entry.target)) {
+      return [
+        ...(!row.archived ? [{ id: 'pin', label: t(pinned().has(row.id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin'), icon: pinned().has(row.id) ? ('unpin' as const) : ('pushpin' as const) }, { id: 'unread', label: t(unread(row.id)?.unreadCount ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread'), icon: unread(row.id)?.unreadCount ? ('mail-open' as const) : ('mail' as const) }] : []),
+        { id: 'archive', label: t(row.archived ? 'sessions.sidebar.session.menu.unsettle' : 'sessions.sidebar.bulkActions.archive'), icon: row.archived ? ('undo-2' as const) : ('archive' as const), ...(row.archived ? {} : { separated: true }) },
+      ];
+    }
     const candidates = folders(target?.directory ?? row.directory);
     return [
       { id: 'rename', label: t('sessions.sidebar.session.menu.rename'), icon: 'edit' as const },
@@ -612,14 +722,21 @@ export function RemoteProjectCard(props: {
   function openTarget(target: RemoteProjectSessionTarget) {
     const draft = props.list.draft(props.entry.key, target.directory); if (!draft || !sameTarget(draft.remote, target)) return;
     Haptics.impact('light');
-    const att = unread(target.sessionId); if (att?.unreadCount) void props.list.capture(target).request(`/api/yuri/session-unread/${encodeURIComponent(target.sessionId)}`, 'PUT', { unread: false, expectedRevision: att.revision }).catch(() => {});
+    const att = unread(target.sessionId);
+    if (att?.unreadCount) {
+      if (isSwarmRemoteTarget(target)) {
+        void props.list.mutateSwarm?.({ action: 'setManualUnread', sid: target.sessionId, unread: false }).catch(() => {});
+        void props.list.mutateSwarm?.({ action: 'setReadWatermark', sid: target.sessionId, watermark: Date.now() }).catch(() => {});
+      }
+      else void props.list.capture(target).request(`/api/yuri/session-unread/${encodeURIComponent(target.sessionId)}`, 'PUT', { unread: false, expectedRevision: att.revision }).catch(() => {});
+    }
     props.onOpenRemoteSession(target, draft);
   }
   const openSession = (r: Parameters<RemoteList['open']>[1]) => { const target = props.list.open(props.entry.key, r); if (target) openTarget(target); };
   const prefetchRemoteRow = (r: Parameters<RemoteList['open']>[1]) => {
     if (typeof prefetchSessionHistory !== 'function') return;
     const target = props.list.open(props.entry.key, r);
-    if (!target) return;
+    if (!target || isSwarmRemoteTarget(target)) return;
     prefetchSessionHistory({
       kind: 'session',
       id: target.sessionId,
@@ -663,7 +780,7 @@ export function RemoteProjectCard(props: {
             onTouchStart={() => { suppressToggle = false; }} onLongPress={() => { suppressToggle = true; void openProjectMenu(); }} onPress={() => { if (suppressToggle) { suppressToggle = false; return; } toggle(); }}
             accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={e => { if (e.actionName === 'activate') toggle(); }} activeStyle={mobilePressActiveStyle('header')} style={{ minHeight: dimensions().headerHeight, padding: dimensions().headerInset, gap: dimensions().headerGap, borderRadius: projectHomeGeometry.radius, ...mobilePressTransition('header') }}>
             <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), ...(iconBg() ? { backgroundColor: iconBg() } : {}), width: dimensions().icon, height: dimensions().icon }}><NativeProjectIcon project={mark()} active={state().online && props.list.current()} size={24} fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={dimensions().glyph} color={taskProjectIconColor(project().color ?? undefined)} />} /></View>
-            <View class="min-w-0 flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{label()}</Text><View class="min-w-0 flex-row items-center gap-1"><Icon name="computer" size={12} color={muted()} /><Text class="min-w-0 shrink text-muted-foreground" style={{ ...projectHomeGeometry.meta, numberOfLines: 1 }}>{footer()}</Text></View></View>
+            <View class="min-w-0 flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{label()}</Text><View class="min-w-0 flex-row items-center gap-1"><Icon name="computer" size={12} color={muted()} /><Text testID={`projects-remote-meta-${project().id}`} class="min-w-0 shrink text-muted-foreground" style={{ ...projectHomeGeometry.meta, numberOfLines: 1 }}>{footer()}</Text></View></View>
             <View style={projectChevronStyle(expanded() || !!ui.selection(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={projectHomeGeometry.chevron} color={muted()} /></View>
           </View>
           <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={16} color={muted()} /></Button></If>
@@ -681,7 +798,7 @@ export function RemoteProjectCard(props: {
             <Text class={state().online ? 'font-medium text-foreground' : 'font-medium text-muted-foreground'} style={{ flexShrink: 1, maxWidth: '60%', fontSize: 13, lineHeight: 17, numberOfLines: 1 }}>{label()}</Text>
             <View class="flex-row items-center min-w-0" style={{ gap: 2, flexShrink: 1 }}>
               <Icon name="computer" size={11} color={muted()} style={{ flexShrink: 0 }} />
-              <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, numberOfLines: 1, flexShrink: 1 }}>{hostLabel()}</Text>
+              <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, numberOfLines: 1, flexShrink: 1 }}>{isSwarmOffline() ? `${hostLabel()} · ${t('remoteProjects.state.offline')}` : hostLabel()}</Text>
             </View>
           </View>
           <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-md items-center justify-center" style={{ width: 24, height: 24, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={14} color={muted()} /></Button></If>
@@ -704,6 +821,19 @@ export function RemoteProjectCard(props: {
               const row = () => node().row!, title = () => row().title.trim() || t('mobile.sessions.untitled'), folder = () => node().folder!;
               const titleGenerating = createSessionTitleGeneratingSignal(() => node().row?.metadata);
               const branch = computed(() => { state(); const w = props.list.worktree(props.entry.key, node().directory); return w ? formatWorktreeFooterLabel({ ...w, label: '' }) : null; });
+              const rowSourceDevice = computed(() => {
+                const r = node().row;
+                if (!r) return undefined;
+                const isSshHost = props.entry.host?.source === 'ssh';
+                const containerHostName = resolveVerifiedSourceDeviceName({ remoteHostName: hostLabel(), isSshHost });
+                return resolveSessionListSourceDeviceLabel({
+                  sourceDeviceName: r.sourceDeviceName,
+                  remoteHostName: hostLabel(),
+                  isRemote: true,
+                  isSshHost,
+                  context: { containerHostName },
+                });
+              });
               const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true, inset = () => (sidebarMode() ? 22 : dimensions().headerInset) + 12 * Math.min(6, node().depth);
               const rowActive = () => !ui.selection() && (wideSelected(row()) || isCurrentSession(row()));
               return <SessionListAnimatedRow controller={treeMotion} itemKey={() => animated().key} exiting={() => animated().exiting}>
@@ -713,14 +843,24 @@ export function RemoteProjectCard(props: {
                     <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : rowActive() }} accessibilityLabel={title()} disabled={!state().online} activeStyle={mobilePressActiveStyle('row')} onPressDown={() => { if (!drag?.claimed(node().key) && !ui.selection() && state().online) prefetchRemoteRow(row()); }} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) { Haptics.impact('light'); toggleSelected(row()); } } else openSession(row()); }} style={sidebarMode() ? { minHeight: branch() ? 42 : 32, paddingLeft: projectsSidebarRowInset + 12 * Math.min(6, node().depth), paddingRight: 4, paddingVertical: 4, gap: 6, ...mobilePressTransition('row') } : { minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth), ...mobilePressTransition('row') }}>
                       <If when={ui.selection()?.has(sessionKey(row()))} else={sidebarMode() ? null : <ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
                       <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
-                        <If when={sidebarMode()} else={<NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount || rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, color: token('foreground') }} current={props.list.current} />}>
+                        <If when={sidebarMode()} else={
+                          <View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale }}>
+                            <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount || rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, flexShrink: 1, color: token('foreground') }} current={props.list.current} />
+                            <If when={!branch() ? rowSourceDevice() : undefined}>
+                              {device => <View class="flex-row items-center min-w-0" style={{ gap: 2 * nativeDensity().scale, flexShrink: 1, maxWidth: '38%' }}><Icon name="computer" size={10 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} /><Text testID={`projects-remote-session-source-device-${project().id}-${row().id}`} class="min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.sessionMeta, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text></View>}
+                            </If>
+                          </View>
+                        }>
                           <View class="flex-row items-center min-w-0" style={{ gap: 6 }}>
                             <If when={!running(row().id) && !!unread(row().id)?.unreadCount}><ProjectsSidebarUnreadDot sessionID={row().id} /></If>
                             <If when={!running(row().id) && pinned().has(row().id)}><Icon name="pushpin" size={12} color={muted()} /></If>
                             <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ fontSize: 13, lineHeight: 17, numberOfLines: 1, flexShrink: 1, color: token('foreground') }} current={props.list.current} />
+                            <If when={!branch() ? rowSourceDevice() : undefined}>
+                              {device => <View class="flex-row items-center min-w-0" style={{ gap: 2, flexShrink: 1, maxWidth: '38%' }}><Icon name="computer" size={10} color={muted()} style={{ flexShrink: 0 }} /><Text testID={`projects-remote-session-source-device-${project().id}-${row().id}`} class="min-w-0 text-muted-foreground" style={{ fontSize: 10, lineHeight: 14, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text></View>}
+                            </If>
                           </View>
                         </If>
-                        <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text></View></If>
+                        <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text><If when={rowSourceDevice()}>{device => <View class="flex-row items-center min-w-0" style={{ gap: 2 * nativeDensity().scale, flexShrink: 1, maxWidth: '42%' }}><Icon name="computer" size={10 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} /><Text testID={`projects-remote-session-source-device-${project().id}-${row().id}`} class="min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text></View>}</If></View></If>
                       </View>
                       <If when={sidebarMode()} else={<If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>}><ProjectsSidebarTrailingStatus sessionID={row().id} active={props.list.current()} time={row().updated > 0 ? formatRelativeShort(row().updated) : ''} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} /></If>
                     </Button>
@@ -772,6 +912,7 @@ export function RemoteProjectCard(props: {
         ]);
         const rowCorners = () => { const c = projectHomeGeometry.groupRadius - 1; return { borderTopLeftRadius: props.first ? c : 0, borderTopRightRadius: props.first ? c : 0, borderBottomLeftRadius: props.divider ? 0 : c, borderBottomRightRadius: props.divider ? 0 : c }; };
         const pinnedActive = () => wideSelected(row());
+        const resolvedSourceDevice = () => resolveVerifiedSourceDeviceName({ sourceDeviceName: row().sourceDeviceName, remoteHostName: hostLabel(), isSshHost: props.entry.host?.source === 'ssh' });
         if (props.compact) return <View class={sidebarMode() ? 'overflow-hidden rounded-lg' : 'overflow-hidden'} style={sidebarMode() ? { marginVertical: 1 } : rowCorners()}>
           <View class={`flex-row items-center ${sidebarMode() && pinnedActive() ? 'bg-accent' : 'bg-transparent'}`} style={{ minHeight: sidebarMode() ? 42 : dimensions().rowHeight }}>
             <View class="min-w-0 flex-1" {...(props.taskDrag?.dragHandlers ?? {})}>
@@ -784,7 +925,7 @@ export function RemoteProjectCard(props: {
                     <If when={sidebarMode()}><Icon name="pushpin" size={12} color={muted()} style={{ flexShrink: 0 }} /></If>
                     <NativeShimmerText active={titleGenerating()} text={row().title.trim() || t('mobile.sessions.untitled')} class={`text-foreground ${(sidebarMode() ? pinnedActive() : hasUnread() || pinnedActive()) ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, flexShrink: 1, color: token('foreground'), ...(sidebarMode() ? { fontSize: 13, lineHeight: 17 } : projectHomeGeometry.sessionTitle) }} current={() => state().online} />
                   </View>
-                  <ProjectsPinnedSubtitle sessionID={row().id} projectLabel={label()} checkout={pinnedCheckout()} />
+                  <ProjectsPinnedSubtitle sessionID={row().id} projectLabel={label()} checkout={pinnedCheckout()} sourceDeviceName={resolvedSourceDevice()} />
                 </View>
                 <If when={sidebarMode()} else={<If when={(row().activity || row().updated) > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().activity || row().updated)}</Text></If>}><ProjectsSidebarTrailingStatus sessionID={row().id} active={props.list.current()} time={(row().activity || row().updated) > 0 ? formatRelativeShort(row().activity || row().updated) : ''} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} /></If>
               </Button>
@@ -795,7 +936,7 @@ export function RemoteProjectCard(props: {
           </View>
           <If when={!sidebarMode() && !!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
         </View>;
-        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} remoteHostName={hostLabel()} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
+        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={label()} remoteHostName={hostLabel()} sourceDeviceName={resolvedSourceDevice()} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />

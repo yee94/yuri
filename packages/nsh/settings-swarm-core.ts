@@ -1,3 +1,9 @@
+import {
+  formatTandemLogin,
+  parseTandemLogin,
+  type TandemLogin,
+} from '../ui/src/lib/tandemLogin';
+import type { IconName } from '../ui/src/components/icon/icons';
 import { isAgentHostAccess, type AgentHostAccess } from './desktop-host-profile-core';
 import { text, type Row } from './model';
 import {
@@ -7,33 +13,8 @@ import {
   type SettingsRequest,
   type SettingsRequestLane,
 } from './settings-protocol';
-import {
-  extractMigrationFailureMessage,
-  parseSwarmMigrationBaselineReport,
-  parseSwarmMigrationCutoverResult,
-  parseSwarmMigrationEnrollReport,
-  parseSwarmMigrationImportPreview,
-  parseSwarmMigrationImportReport,
-  parseSwarmMigrationInventory,
-  parseSwarmMigrationPreflight,
-  parseSwarmMigrationRetireResult,
-  parseSwarmMigrationStatus,
-  type SwarmCutoverService,
-  type SwarmInventoryScope,
-  type SwarmMigrationBaselineReport,
-  type SwarmMigrationCutoverResult,
-  type SwarmMigrationEnrollReport,
-  type SwarmMigrationEntryMode,
-  type SwarmMigrationImportCategory,
-  type SwarmMigrationImportPreview,
-  type SwarmMigrationImportReport,
-  type SwarmMigrationInventory,
-  type SwarmMigrationPreflight,
-  type SwarmMigrationRetireResult,
-  type SwarmMigrationStatus,
-} from './settings-swarm-migration-core';
 
-export * from './settings-swarm-migration-core';
+import { recoverSwarmAccount } from './swarm-account-input';
 
 export type SwarmRequest = SettingsRequest;
 export type SwarmTab = 'account' | 'services' | 'sync' | 'config';
@@ -41,7 +22,7 @@ export type SwarmSectionPhase = 'idle' | 'loading' | 'ready' | 'unavailable' | '
 
 /**
  * Matches packages/gateway/src/domains/swarm/permissions.ts:
- * catalog, folio, session, workspace, plugin, provider, worker, desktop, clipboard, usage, config, knowledge.
+ * catalog, folio, session, workspace, plugin, provider, worker, desktop, clipboard, usage, config, knowledge, node-update.
  */
 export const SWARM_AUTHORIZABLE_SERVICES = [
   'catalog',
@@ -56,6 +37,7 @@ export const SWARM_AUTHORIZABLE_SERVICES = [
   'usage',
   'config',
   'knowledge',
+  'node-update',
 ] as const;
 
 export type SwarmAuthorizedService = (typeof SWARM_AUTHORIZABLE_SERVICES)[number];
@@ -77,6 +59,25 @@ export type SwarmAccountInfo = {
   readonly displayName?: string;
   readonly issuerUrl?: string;
 };
+
+export function swarmDeviceIcon(name = '', platform = ''): IconName {
+  const host = name.toLowerCase();
+  const os = platform.trim().toLowerCase();
+  if (os === 'android') return 'device-android';
+  if (os === 'ios' || os === 'ipados') return os === 'ipados' || host.includes('ipad') ? 'device-tablet' : 'smartphone';
+  if (os === 'windows' || os === 'win32') return 'device-windows';
+  if (os === 'linux') return 'device-linux';
+  if (/ipad|tablet/.test(host)) return 'device-tablet';
+  if (/iphone|\bios\b/.test(host)) return 'smartphone';
+  if (host.includes('android')) return 'device-android';
+  if (/linux|ubuntu|debian|fedora|centos/.test(host)) return 'device-linux';
+  if (/windows|\bwin(10|11|32)?\b/.test(host)) return 'device-windows';
+  if (/mac[ -]?mini|\bnuc\b/.test(host)) return 'device-mini';
+  if (/mac[ -]?(studio|pro)|\btower\b/.test(host)) return 'device-studio';
+  if (/imac|desktop|display/.test(host)) return 'device-desktop';
+  if (/macbook|laptop|notebook/.test(host) || os === 'darwin' || os === 'macos') return 'macbook';
+  return 'server';
+}
 
 export type SwarmDevice = {
   readonly deviceId: string;
@@ -137,6 +138,27 @@ export type SwarmSignInResult = {
   readonly joinRequest?: SwarmPendingRequest;
 };
 
+export type SwarmLoginTicket = Readonly<{
+  readonly ticket: string;
+  readonly expiresAt: number;
+  readonly issuerId: string;
+}>;
+
+export type SwarmRedeemLoginTicketInput = Readonly<{
+  readonly ticket: string;
+  readonly issuerId: string;
+  readonly displayName?: string;
+}>;
+
+export type SwarmRedeemLoginTicketResult = Readonly<{
+  readonly state: SwarmAccountState;
+  readonly accountId?: string;
+  readonly networkId?: string;
+  readonly self?: SwarmIdentity;
+  readonly membershipEpoch?: number;
+  readonly joinRequest?: SwarmPendingRequest;
+}>;
+
 export type SwarmClaimDecisionResult = {
   readonly state: SwarmAccountState;
   readonly self?: SwarmIdentity;
@@ -154,6 +176,8 @@ export type SwarmRecoverInput = {
 export type SwarmStatus = {
   readonly available: boolean;
   readonly connected: boolean;
+  readonly directoryUrl?: string;
+  readonly relayUrl?: string;
   readonly workspaceReady: boolean;
   readonly accountState: SwarmAccountState;
   readonly membershipEpoch: number;
@@ -339,6 +363,7 @@ export type SwarmSettingsState = {
   readonly statusError: string;
   readonly pendingRequests: readonly SwarmPendingRequest[];
   readonly recoveryCredentials: SwarmRecoveryCredentials | null;
+  readonly loginTicket: SwarmLoginTicket | null;
   readonly pendingJoinRequest: SwarmPendingRequest | null;
   readonly lastSignInOutcome: 'rejected' | 'expired' | null;
   readonly servicesPhase: SwarmSectionPhase;
@@ -354,14 +379,6 @@ export type SwarmSettingsState = {
   readonly configSecrets: readonly SwarmSecretMetadata[];
   readonly importPhase: SwarmSectionPhase;
   readonly importPreview: SwarmImportPreview | null;
-  readonly migrationPhase: SwarmSectionPhase;
-  readonly migration: SwarmMigrationStatus | null;
-  readonly migrationImportPreview: SwarmMigrationImportPreview | null;
-  readonly migrationPreflight: SwarmMigrationPreflight | null;
-  readonly lastMigrationEnroll: SwarmMigrationEnrollReport | null;
-  readonly lastMigrationBaseline: SwarmMigrationBaselineReport | null;
-  readonly lastMigrationImport: SwarmMigrationImportReport | null;
-  readonly lastMigrationRetire: SwarmMigrationRetireResult | null;
   readonly busyAction: string | null;
 };
 
@@ -642,6 +659,11 @@ export function extractSwarmErrorMessage(error: unknown): string {
   );
 }
 
+function displayEndpoint(value: unknown): string | undefined {
+  const address = optString(value)?.split(/[?#]/, 1)[0];
+  return address && /^(?:https?|wss?):\/\/[^@\s/\\]+(?:\/[^\s\\]*)?$/i.test(address) ? address : undefined;
+}
+
 export function parseSwarmStatus(value: unknown): SwarmStatus {
   const raw = settingsObject(value);
   const available = raw.available !== false;
@@ -681,7 +703,7 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
     const policyRevision = optNumber(item.policyRevision);
     devices.push({
       deviceId,
-      name: optString(item.name) ?? deviceId,
+      name: item.name === deviceId ? '' : optString(item.name) ?? '',
       online: item.online === true,
       services: stringList(item.services),
       access: isAgentHostAccess(rawAccess) ? rawAccess : 'off',
@@ -699,6 +721,8 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
     available,
     connected,
     workspaceReady,
+    directoryUrl: displayEndpoint(raw.directoryUrl),
+    relayUrl: displayEndpoint(raw.relayUrl),
     accountState,
     membershipEpoch,
     pendingCount,
@@ -1165,9 +1189,74 @@ export function formatSwarmBytes(bytes: number | undefined): string {
   return `${(mb / 1024).toFixed(1)} GB`;
 }
 
+export function parseSwarmLoginLink(raw: string): TandemLogin | null {
+  return parseTandemLogin(raw.trim());
+}
+
+export function formatSwarmLoginLink(ticket: Pick<SwarmLoginTicket, 'issuerId' | 'ticket'>): string {
+  return formatTandemLogin({ issuerId: ticket.issuerId, ticket: ticket.ticket });
+}
+
+export function isSwarmLoginTicketExpired(
+  ticket: Pick<SwarmLoginTicket, 'expiresAt'> | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!ticket || !Number.isFinite(ticket.expiresAt)) return true;
+  return ticket.expiresAt <= now;
+}
+
+export function formatSwarmLoginRemaining(expiresAt: number, now = Date.now()): string {
+  const remainingSec = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  const minutes = Math.floor(remainingSec / 60);
+  const seconds = remainingSec % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function shortSwarmIssuerFingerprint(issuerId: string): string {
+  const clean = issuerId.trim();
+  if (clean.length <= 16) return clean;
+  return `${clean.slice(0, 8)}…${clean.slice(-8)}`;
+}
+
+export type SwarmLoginErrorKind = 'already_signed_in' | 'invalid' | 'unavailable' | 'other';
+
+export function classifySwarmLoginError(error: unknown): SwarmLoginErrorKind {
+  const row = asRecord(error);
+  const nested = asRecord(row.error);
+  const code = (optString(nested.code) ?? optString(row.code) ?? '').toLowerCase();
+  const status = optNumber(row.status);
+  if (code === 'already_signed_in') return 'already_signed_in';
+  if (
+    code === 'issuer_mismatch' ||
+    code === 'invalid_argument' ||
+    code === 'denied' ||
+    code === 'ticket_invalid' ||
+    code === 'ticket_expired' ||
+    code === 'expired' ||
+    status === 400 ||
+    status === 403 ||
+    status === 410
+  ) {
+    return 'invalid';
+  }
+  if (isSwarmUnavailableError(error) || code === 'unsupported') return 'unavailable';
+  return 'other';
+}
+
+export function sanitizeSwarmLoginErrorMessage(error: unknown): string {
+  const msg = extractSwarmErrorMessage(error);
+  if (!msg) return '';
+  return msg
+    .replace(/yuri:\/\/login\?[^\s'"]+/gi, '[redacted]')
+    .replace(/\b[0-9a-f]{64}\b/gi, '[redacted]')
+    .trim();
+}
+
 export function swarmTabForTarget(target?: string): SwarmTab | null {
   if (!target) return null;
-  if (target === 'swarm.account' || target === 'swarm.devices' || target === 'swarm.migration') return 'account';
+  if (target === 'swarm.account' || target === 'swarm.devices' || target === 'swarm.invite' || target === 'swarm.login') {
+    return 'account';
+  }
   if (target === 'swarm.services' || target === 'swarm.traffic') return 'services';
   if (target === 'swarm.sync') return 'sync';
   if (target === 'swarm.config') return 'config';
@@ -1186,6 +1275,7 @@ function initialSwarmState(): SwarmSettingsState {
     statusError: '',
     pendingRequests: [],
     recoveryCredentials: null,
+    loginTicket: null,
     pendingJoinRequest: null,
     lastSignInOutcome: null,
     servicesPhase: 'idle',
@@ -1201,14 +1291,6 @@ function initialSwarmState(): SwarmSettingsState {
     configSecrets: [],
     importPhase: 'idle',
     importPreview: null,
-    migrationPhase: 'idle',
-    migration: null,
-    migrationImportPreview: null,
-    migrationPreflight: null,
-    lastMigrationEnroll: null,
-    lastMigrationBaseline: null,
-    lastMigrationImport: null,
-    lastMigrationRetire: null,
     busyAction: null,
   };
 }
@@ -1217,6 +1299,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
   const transport = createSettingsLaneOwner(deps.request, deps.current);
   let state: SwarmSettingsState = initialSwarmState();
   let changed = deps.changed;
+  let owner: SwarmControllerDeps | null = deps;
   let disposed = false;
 
   const emit = (patch: Partial<SwarmSettingsState>) => {
@@ -1241,8 +1324,8 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
       if (!lane.current()) return;
       emit({ pendingRequests: parseSwarmPendingRequests(raw) });
     } catch {
-      if (!lane.current()) return;
-      emit({ pendingRequests: [] });
+      // A failed refresh does not resolve the previous approvals.
+      return;
     }
   }
 
@@ -1262,7 +1345,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
         if (!lane.current()) return;
         return refreshStatus(attempt + 1);
       }
-      if (isSwarmUnavailableError(error)) {
+      if (!state.status && isSwarmUnavailableError(error)) {
         emit({ statusPhase: 'unavailable', status: null, statusError: '', pendingRequests: [] });
       } else {
         emit({
@@ -1272,13 +1355,21 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
       }
       return;
     }
+    const previous = state.status?.self;
+    const switched = previous && (!parsed.connected || previous.accountId !== parsed.self?.accountId ||
+      previous.networkId !== parsed.self?.networkId || previous.issuerId !== parsed.self?.issuerId ||
+      previous.deviceId !== parsed.self?.deviceId || previous.instanceId !== parsed.self?.instanceId || previous.appId !== parsed.self?.appId);
+    if (switched) transport.replaceLane(owner);
     emit({
+      ...(switched ? initialSwarmState() : {}),
+      ...(state.status?.membershipEpoch !== parsed.membershipEpoch ? { loginTicket: null } : {}),
       statusPhase: parsed.available ? 'ready' : 'unavailable',
       status: parsed,
       statusError: parsed.available ? '' : (parsed.reason ?? ''),
-      ...(parsed.connected ? { pendingJoinRequest: null, lastSignInOutcome: null } : {}),
+      ...(parsed.connected ? { pendingJoinRequest: null, lastSignInOutcome: null } : { loginTicket: null }),
     });
-    await refreshPendingRequests(lane, parsed.connected);
+    const current = switched ? captureLane() : lane;
+    if (current) await refreshPendingRequests(current, parsed.connected);
   }
 
   async function refreshServices() {
@@ -1405,33 +1496,15 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     }
   }
 
-  async function refreshMigration() {
-    const lane = captureLane();
-    if (!lane) return;
-    emit({ migrationPhase: 'loading' });
-    try {
-      const raw = await lane.request('/api/yuri/swarm/migration/status');
-      if (!lane.current()) return;
-      emit({ migrationPhase: 'ready', migration: parseSwarmMigrationStatus(raw) });
-    } catch (error) {
-      if (!lane.current()) return;
-      emit({
-        migrationPhase: isSwarmUnavailableError(error) ? 'unavailable' : 'error',
-        migration: null,
-      });
-    }
+  async function refreshSection(tab: SwarmTab) {
+    if (tab === 'account') return refreshStatus();
+    if (!state.status?.connected) return;
+    if (tab === 'config') return refreshConfig();
+    if (tab === 'sync') return refreshSync();
+    await Promise.all([refreshServices(), refreshTraffic()]);
   }
 
-  async function refreshAll() {
-    await refreshStatus();
-    await Promise.allSettled([
-      refreshServices(),
-      refreshTraffic(),
-      refreshSync(),
-      refreshConfig(),
-      refreshMigration(),
-    ]);
-  }
+  const refreshAll = refreshStatus;
 
   async function withAction<T>(actionId: string, work: (lane: SettingsRequestLane) => Promise<T>): Promise<T> {
     if (state.busyAction) throw new Error('ACTION_IN_PROGRESS');
@@ -1572,12 +1645,85 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     if (input.displayName?.trim()) body.displayName = input.displayName.trim();
 
     await withAction('account:recover', async lane => {
-      await lane.request('/api/yuri/swarm/account/recover', 'POST', body);
+      await recoverSwarmAccount(input.expectedEpoch, expectedEpoch =>
+        lane.request('/api/yuri/swarm/account/recover', 'POST', { ...body, expectedEpoch }));
       if (lane.current()) {
         emit({ pendingJoinRequest: null, lastSignInOutcome: null });
       }
     });
     await refreshAll();
+  }
+
+  async function createLoginTicket(): Promise<SwarmLoginTicket> {
+    return await withAction('account:createLoginTicket', async lane => {
+      const raw = settingsObject(await lane.request('/api/yuri/swarm/account/createLoginTicket', 'POST', {}));
+      const ticket = optString(raw.ticket) ?? '';
+      const issuerId = optString(raw.issuerId) ?? '';
+      const expiresAt = optNumber(raw.expiresAt);
+      if (!ticket || !issuerId || expiresAt === undefined || expiresAt <= 0) {
+        throw Object.assign(new Error('INVALID_LOGIN_TICKET_RESPONSE'), { code: 'invalid_argument' });
+      }
+      // Validate canonical format without echoing the ticket on failure.
+      try {
+        formatTandemLogin({ issuerId, ticket });
+      } catch {
+        throw Object.assign(new Error('INVALID_LOGIN_TICKET_RESPONSE'), { code: 'invalid_argument' });
+      }
+      const next: SwarmLoginTicket = { ticket, expiresAt, issuerId };
+      if (lane.current()) {
+        emit({ loginTicket: next });
+      }
+      return next;
+    });
+  }
+
+  function clearLoginTicket() {
+    emit({ loginTicket: null });
+  }
+
+  async function redeemLoginTicket(input: SwarmRedeemLoginTicketInput): Promise<SwarmRedeemLoginTicketResult> {
+    const ticket = input.ticket.trim();
+    const issuerId = input.issuerId.trim();
+    let canonical: TandemLogin | null = null;
+    try {
+      canonical = parseTandemLogin(formatTandemLogin({ issuerId, ticket }));
+    } catch {
+      canonical = null;
+    }
+    if (!canonical) {
+      throw Object.assign(new Error('INVALID_LOGIN_LINK'), { code: 'invalid_argument', status: 400 });
+    }
+    if (state.status?.connected || state.status?.self || state.status?.accountState === 'active') {
+      throw Object.assign(new Error('ALREADY_SIGNED_IN'), { code: 'already_signed_in', status: 409 });
+    }
+    const body: Record<string, unknown> = {
+      ticket: canonical.ticket,
+      issuerId: canonical.issuerId,
+    };
+    if (input.displayName?.trim()) body.displayName = input.displayName.trim();
+
+    const result = await withAction('account:redeemLoginTicket', async lane => {
+      const raw = settingsObject(await lane.request('/api/yuri/swarm/account/redeemLoginTicket', 'POST', body));
+      const rawState = text(raw.state);
+      const nextState: SwarmAccountState = VALID_ACCOUNT_STATES.has(rawState)
+        ? (rawState as SwarmAccountState)
+        : 'pending';
+      const joinRequest = parseJoinRequest(raw.joinRequest);
+      const self = parseIdentity(raw.self);
+      const membershipEpoch = optNumber(raw.membershipEpoch);
+      const accountId = optString(raw.accountId) ?? self?.accountId;
+      const networkId = optString(raw.networkId) ?? joinRequest?.networkId ?? self?.networkId;
+      if (lane.current()) {
+        if (nextState === 'pending' && joinRequest) {
+          emit({ pendingJoinRequest: joinRequest, lastSignInOutcome: null });
+        } else if (nextState === 'rejected' || nextState === 'expired') {
+          emit({ pendingJoinRequest: null, lastSignInOutcome: nextState });
+        }
+      }
+      return { state: nextState, accountId, networkId, self, membershipEpoch, joinRequest };
+    });
+    await refreshStatus();
+    return result;
   }
 
   async function signOut(confirmRecoveryOrTransfer = true) {
@@ -1586,13 +1732,8 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
         confirmRecoveryOrTransfer,
       });
       if (lane.current()) {
-        emit({
-          recoveryCredentials: null,
-          pendingJoinRequest: null,
-          lastSignInOutcome: null,
-          pendingRequests: [],
-          lastSyncTrigger: null,
-        });
+        transport.replaceLane(owner);
+        emit(initialSwarmState());
       }
     });
     await refreshAll();
@@ -1607,6 +1748,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
           expectedEpoch,
           ...(allowedServices ? { allowedServices: [...allowedServices] } : {}),
         });
+        if (lane.current()) clearLoginTicket();
       });
       await refreshAll();
     } catch (error) {
@@ -1625,6 +1767,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
           joinRequestId,
           expectedEpoch,
         });
+        if (lane.current()) clearLoginTicket();
       });
       await refreshStatus();
     } catch (error) {
@@ -1643,6 +1786,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
           targetDeviceId,
           expectedEpoch,
         });
+        if (lane.current()) clearLoginTicket();
       });
       await refreshAll();
     } catch (error) {
@@ -1850,196 +1994,20 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     await Promise.allSettled([refreshConfig(), loadImportPreview()]);
   }
 
-  async function runMigrationInventory(scopes?: readonly SwarmInventoryScope[]): Promise<SwarmMigrationInventory> {
-    const result = await withAction('migration:inventory', async lane => {
-      const raw = await lane.request(
-        '/api/yuri/swarm/migration/inventory',
-        'POST',
-        scopes?.length ? { scopes: [...scopes] } : {},
-      );
-      const parsed = parseSwarmMigrationInventory(raw);
-      if (!parsed) throw new Error('Invalid migration inventory response');
-      return parsed;
-    });
-    await refreshMigration();
-    return result;
-  }
-
-  async function runMigrationEnroll(retryFrozen = false): Promise<SwarmMigrationEnrollReport> {
-    const result = await withAction('migration:enroll', async lane => {
-      const raw = await lane.request(
-        '/api/yuri/swarm/migration/enroll',
-        'POST',
-        retryFrozen ? { retryFrozen: true } : {},
-      );
-      const parsed = parseSwarmMigrationEnrollReport(raw);
-      if (lane.current()) emit({ lastMigrationEnroll: parsed });
-      return parsed;
-    });
-    await refreshMigration();
-    return result;
-  }
-
-  async function runMigrationBaseline(resume = true): Promise<SwarmMigrationBaselineReport> {
-    const result = await withAction('migration:baseline', async lane => {
-      const raw = await lane.request('/api/yuri/swarm/migration/baseline', 'POST', { resume });
-      const parsed = parseSwarmMigrationBaselineReport(raw);
-      if (lane.current()) emit({ lastMigrationBaseline: parsed });
-      return parsed;
-    });
-    await refreshMigration();
-    return result;
-  }
-
-  async function loadMigrationImportPreview(): Promise<SwarmMigrationImportPreview> {
-    return withAction('migration:import:preview', async lane => {
-      const raw = await lane.request('/api/yuri/swarm/migration/import/preview');
-      const parsed = parseSwarmMigrationImportPreview(raw);
-      if (lane.current()) emit({ migrationImportPreview: parsed });
-      return parsed;
-    });
-  }
-
-  async function runMigrationImport(input: {
-    readonly category: SwarmMigrationImportCategory;
-    readonly itemIds?: readonly string[];
-  }): Promise<SwarmMigrationImportReport> {
-    const operationId = nextOperationId(`mig-${input.category}`);
-    try {
-      const result = await withAction(`migration:import:${input.category}`, async lane => {
-        const raw = await lane.request('/api/yuri/swarm/migration/import', 'POST', {
-          category: input.category,
-          operationId,
-          ...(input.itemIds?.length ? { itemIds: [...input.itemIds] } : {}),
-        });
-        const parsed = parseSwarmMigrationImportReport(raw);
-        if (lane.current()) emit({ lastMigrationImport: parsed });
-        if (!parsed.ok) {
-          throw new Error(parsed.error || `Migration import ${parsed.status}`);
-        }
-        return parsed;
-      });
-      await Promise.allSettled([refreshMigration(), refreshConfig()]);
-      return result;
-    } catch (error) {
-      await refreshMigration();
-      throw error;
-    }
-  }
-
-  async function runMigrationPreflight(service?: SwarmCutoverService): Promise<SwarmMigrationPreflight> {
-    const query = service ? `?service=${encodeURIComponent(service)}` : '';
-    return withAction(service ? `migration:preflight:${service}` : 'migration:preflight', async lane => {
-      const raw = await lane.request(`/api/yuri/swarm/migration/preflight${query}`);
-      const parsed = parseSwarmMigrationPreflight(raw);
-      if (lane.current()) emit({ migrationPreflight: parsed });
-      return parsed;
-    });
-  }
-
-  async function cutoverMigrationService(
-    service: SwarmCutoverService,
-    input: {
-      readonly ownerConfirmed: boolean;
-      readonly expectedGeneration?: number;
-      readonly phase?: 'read' | 'write' | 'both';
-      readonly entryMode?: SwarmMigrationEntryMode;
-    },
-  ): Promise<SwarmMigrationCutoverResult> {
-    if (input.ownerConfirmed !== true) throw new Error('OWNER_CONFIRMATION_REQUIRED');
-    try {
-      const result = await withAction(`migration:cutover:${service}`, async lane => {
-        const body: Record<string, unknown> = {
-          service,
-          phase: input.phase ?? 'both',
-          ownerConfirmed: true,
-        };
-        if (typeof input.expectedGeneration === 'number') body.expectedGeneration = input.expectedGeneration;
-        if (input.entryMode === 'official' || input.entryMode === 'self_hosted') body.entryMode = input.entryMode;
-        const raw = await lane.request('/api/yuri/swarm/migration/cutover', 'POST', body);
-        const parsed = parseSwarmMigrationCutoverResult(raw, service);
-        if (parsed.preflight && lane.current()) emit({ migrationPreflight: parsed.preflight });
-        if (!parsed.ok) {
-          throw new Error(parsed.message || parsed.code || 'Cutover rejected');
-        }
-        return parsed;
-      });
-      await refreshMigration();
-      return result;
-    } catch (error) {
-      await refreshMigration();
-      throw new Error(extractMigrationFailureMessage(error, 'Cutover failed'));
-    }
-  }
-
-  async function rollbackMigrationService(
-    service: SwarmCutoverService,
-    input: {
-      readonly ownerConfirmed: boolean;
-      readonly expectedGeneration?: number;
-    },
-  ): Promise<SwarmMigrationCutoverResult> {
-    if (input.ownerConfirmed !== true) throw new Error('OWNER_CONFIRMATION_REQUIRED');
-    try {
-      const result = await withAction(`migration:rollback:${service}`, async lane => {
-        const body: Record<string, unknown> = {
-          service,
-          ownerConfirmed: true,
-        };
-        if (typeof input.expectedGeneration === 'number') body.expectedGeneration = input.expectedGeneration;
-        const raw = await lane.request('/api/yuri/swarm/migration/rollback', 'POST', body);
-        const parsed = parseSwarmMigrationCutoverResult(raw, service);
-        if (!parsed.ok) {
-          throw new Error(parsed.message || parsed.code || 'Rollback rejected');
-        }
-        return parsed;
-      });
-      await refreshMigration();
-      return result;
-    } catch (error) {
-      await refreshMigration();
-      throw new Error(extractMigrationFailureMessage(error, 'Rollback failed'));
-    }
-  }
-
-  async function retireLegacyNetwork(input: {
-    readonly ownerConfirmed: boolean;
-    readonly requireManualHostSwitch?: boolean;
-  }): Promise<SwarmMigrationRetireResult> {
-    if (input.ownerConfirmed !== true) throw new Error('OWNER_CONFIRMATION_REQUIRED');
-    try {
-      const result = await withAction('migration:retire', async lane => {
-        const body: Record<string, unknown> = { ownerConfirmed: true };
-        if (typeof input.requireManualHostSwitch === 'boolean') {
-          body.requireManualHostSwitch = input.requireManualHostSwitch;
-        }
-        const raw = await lane.request('/api/yuri/swarm/migration/retire', 'POST', body);
-        const parsed = parseSwarmMigrationRetireResult(raw);
-        if (!parsed.ok) {
-          throw new Error(parsed.message || parsed.code || 'Legacy retirement rejected');
-        }
-        if (lane.current()) emit({ lastMigrationRetire: parsed });
-        return parsed;
-      });
-      await Promise.allSettled([refreshMigration(), refreshStatus()]);
-      return result;
-    } catch (error) {
-      await refreshMigration();
-      throw new Error(extractMigrationFailureMessage(error, 'Legacy retirement failed'));
-    }
-  }
-
   return {
     state: () => state,
+    refreshSection,
     refreshAll,
     refreshStatus,
     refreshServices,
     refreshTraffic,
     refreshSync,
     refreshConfig,
-    refreshMigration,
     register,
     acknowledgeRecoveryCredentials,
+    createLoginTicket,
+    clearLoginTicket,
+    redeemLoginTicket,
     signIn,
     claimDecision,
     clearPendingJoinRequest,
@@ -2058,16 +2026,8 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     setSecretDeviceGrant,
     loadImportPreview,
     applyImport,
-    runMigrationInventory,
-    runMigrationEnroll,
-    runMigrationBaseline,
-    loadMigrationImportPreview,
-    runMigrationImport,
-    runMigrationPreflight,
-    cutoverMigrationService,
-    rollbackMigrationService,
-    retireLegacyNetwork,
     replaceLane(next: SwarmControllerDeps | null) {
+      owner = next;
       if (next) {
         changed = next.changed;
         transport.replaceLane({ request: next.request, current: next.current });

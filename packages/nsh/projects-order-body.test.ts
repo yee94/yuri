@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as touchOwner from './projects-order-touch';
 import { nativeLayoutDensity } from './native-density';
+import { normalizeSourceDeviceName } from './session-source-device';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
 const parsed = ts.createSourceFile('projects.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -48,6 +49,8 @@ function mount(scope: string, options: { anchoredMenu?: boolean; initialCurrent?
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
     showNativeActionSheet: vi.fn(async () => ({ action: null })),
     supportsAnchoredActionMenu: () => options.anchoredMenu === true,
+    normalizeSourceDeviceName, ProjectsSidebarUnreadDot: 'ProjectsSidebarUnreadDot',
+    mutedIcon: () => '#888888', ProjectsSidebarTrailingStatus: 'ProjectsSidebarTrailingStatus',
     NativeActionMenuButton: 'NativeActionMenuButton', ProjectsRenameSheet: 'ProjectsRenameSheet', ProjectsPinnedSubtitle: 'ProjectsPinnedSubtitle',
     buildSessionMenuItems: (opts: { onTogglePin?: () => void }) => [{ id: 'pin', labelKey: 'pin', icon: 'pushpin', onClick: opts.onTogglePin ?? (() => {}) }],
     toActionMenuItems: (items: Array<{ id: string; labelKey: string; icon?: string }>) => items.map(i => ({ id: i.id, label: i.labelKey, icon: i.icon })),

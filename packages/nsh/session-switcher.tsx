@@ -4,19 +4,29 @@ import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { createTimeout } from './kit';
-import type { ChatTarget, Project } from './model';
-import { app } from './state';
+import type { ChatTarget, Project, Session } from './model';
+import { app, swarmStatus } from './state';
 import { createProjectsController, createProjectsScroll, ProjectsTaskList, type TaskListViewport } from './projects';
+import type { SessionSourceDisplayContext } from './session-source-device';
 import { OuterHeaderAction } from './outer-header';
 import { createSessionSwitcherSelection, isSessionSwitcherTarget } from './session-switcher-actions';
 import { createRemoteProjectsList, RemoteProjectCard } from './projects-remote-list';
 import type { RemoteProjectDraftTarget, RemoteProjectSessionTarget } from './projects-remote-catalog';
+import { isSwarmRemoteTarget } from './swarm-catalog-client';
+import { isMobileSwarmSelected } from './mobile-swarm-home';
 
-interface SessionSwitcherActions { onOpenChat: (target: ChatTarget) => void; onNewSession?: (project?: Project, directory?: string, remote?: RemoteProjectDraftTarget) => void }
+interface SessionSwitcherActions {
+  onOpenChat: (target: ChatTarget) => void;
+  onNewSession?: (project?: Project, directory?: string, remote?: RemoteProjectDraftTarget) => void;
+  sourceDeviceContext?: () => SessionSourceDisplayContext | undefined;
+  verifiedDeviceNames?: () => ReadonlyMap<string, string> | null | undefined;
+  resolveSourceDeviceName?: (session: Session) => string | undefined;
+}
 interface NativeSessionSwitcherProps extends SessionSwitcherActions { currentTarget?: ChatTarget; active: boolean; /** Pop this route only, never popToRoot/replace the retained Chat. */ onClose: () => void }
 
 function useSwitcherController(active: () => boolean) {
-  const controller = createProjectsController(active, true);
+  const swarmSelected = () => isMobileSwarmSelected(typeof swarmStatus === 'function' ? swarmStatus() : null);
+  const controller = createProjectsController(() => active() && !swarmSelected(), true);
   effect(() => { if (controller.current()) untracked(() => { void controller.refresh(false); }); });
   return controller;
 }
@@ -91,8 +101,9 @@ export function NativeSessionSwitcherSheet(props: SessionSwitcherActions & { she
 }
 
 function SessionSwitcherTasks(props: SessionSwitcherActions & { controller: ReturnType<typeof createProjectsController>; currentTarget?: ChatTarget; active: boolean; close: (next?: () => void) => void; sheet?: boolean }) {
-  const { controller } = props, current = () => props.active && controller.current();
+  const { controller } = props;
   const remote = createRemoteProjectsList(() => props.active), scroll = createProjectsScroll(), viewport: TaskListViewport = { measure: scroll.measure };
+  const current = () => props.active && (controller.current() || remote.current());
   const select = createSessionSwitcherSelection({ currentTarget: props.currentTarget, current, close: props.close, openChat: props.onOpenChat });
   const remoteActive = () => props.currentTarget?.kind === 'session' && props.currentTarget.remote ? { id: props.currentTarget.id, directory: props.currentTarget.directory, remote: props.currentTarget.remote } : undefined;
   const newRemote = (draft: RemoteProjectDraftTarget) => { if (current()) props.close(() => props.onNewSession?.(draft.project, draft.directory, draft)); };
@@ -101,8 +112,21 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & { controller: Retu
     if (!current()) return;
     const src = props.currentTarget;
     if (src?.remote) {
-      const entry = remote.entries().find(({ target, project }) => target?.hubId === src.remote?.hubId && target?.hostId === src.remote?.hostId && target?.instanceId === src.remote?.instanceId && target?.scopeGeneration === src.remote?.scopeGeneration && project.remoteProjectId === src.remoteProject?.project.id);
+      const swarmSrc = isSwarmRemoteTarget(src.remote);
+      const entry = remote.entries().find(({ target, project }) =>
+        target?.hubId === src.remote?.hubId &&
+        target?.hostId === src.remote?.hostId &&
+        target?.instanceId === src.remote?.instanceId &&
+        (swarmSrc || target?.scopeGeneration === src.remote?.scopeGeneration) &&
+        (!src.remoteProject?.project.id || project.remoteProjectId === src.remoteProject.project.id || project.id === src.remoteProject.project.id),
+      );
       const draft = entry && remote.draft(entry.key, src.directory);
+      if (draft) newRemote(draft);
+      return;
+    }
+    if (remote.swarmOnly?.()) {
+      const firstEntry = remote.orderedEntries()[0];
+      const draft = firstEntry && remote.draft(firstEntry.key);
       if (draft) newRemote(draft);
       return;
     }
@@ -117,7 +141,7 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & { controller: Retu
     </View>
     <Scroll testID="session-switcher-tasks" class="flex-1" ref={scroll.ref} onScroll={e => { scroll.onScroll(e); viewport.onScroll?.(e); }} onScrollDragStart={scroll.onScrollDragStart} onTouchStartCapture={scroll.onTouchStartCapture} scrollEventThrottle={16} scrollable={!scroll.dragging()} contentStyle={{ paddingBottom: safeArea().bottom + 12 }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout}>
-        <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport} scroll={scroll} hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
+        <If when={remote.swarmOnly?.() !== true}><ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport} scroll={scroll} hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} sourceDeviceContext={props.sourceDeviceContext} verifiedDeviceNames={props.verifiedDeviceNames} resolveSourceDeviceName={props.resolveSourceDeviceName} /></If>
         <Each of={remote.orderedEntries()} key={e => e.key}>{entry => <RemoteProjectCard entry={entry()} list={remote} scroll={scroll} activeSession={remoteActive()} onNewRemoteSession={props.onNewSession ? newRemote : undefined} onOpenRemoteSession={(target: RemoteProjectSessionTarget, remoteProject?: RemoteProjectDraftTarget) => { if (remoteProject) select({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target, remoteProject }); }} />}</Each>
       </View>
     </Scroll>

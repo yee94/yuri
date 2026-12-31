@@ -42,18 +42,17 @@ Command modules implement user-facing commands and preserve output contracts acr
   - Implements `yuri startup`.
   - Handles startup subcommand dispatch and presentation around the lower-level startup service helpers.
 
-- `commands-connect-url.js`
-  - Implements `yuri connect-url`.
-  - Finds or starts a local instance and prints the browser/connect URL according to the selected output mode.
-  - Emits a **pairing v2** link (`yuri://connect?v=2&p=<base64url>`): it creates a one-time pairing session in the shared store (`client-pairing-sessions.json`) and encodes the pairing id + secret + transport candidates. The client redeems the secret over whichever candidate connects first (`/api/client-auth/pairing/redeem`). No standalone token is embedded — the QR itself is the single-use credential.
-  - The default form advertises the resolved server URL as a direct (lan/tunnel) candidate and folds in a relay candidate when the host relay is enabled, so one link works on-LAN and off-network.
-  - `--relay` includes the relay transport candidate and calls `/api/yuri/relay/enable` on the running instance so the host relay socket starts immediately before sharing the link. The relay endpoint follows the stored setting / `YURI_RELAY_URL` / the default.
+- `commands-login-invite.js`
+  - Implements `yuri login-invite`.
+  - Targets an already-running local CLI/web Yuri instance (never auto-starts a server and never mints legacy pairing sessions or host QR payloads).
+  - Calls `POST /api/yuri/swarm/account/createLoginTicket` using existing local owner authentication (loopback without bearer/relay headers, or existing `/auth/session` UI password cookie). Refuses desktop-managed ports without bypassing desktop owner auth.
+  - Validates the returned `issuerId` and `ticket` (64 lowercase hex chars each) and `expiresAt`, then outputs `yuri://login?issuer=<issuerId>&ticket=<ticket>` in human, `--quiet`, or `--json` mode (with optional `--qr` terminal QR rendering in human mode only). Never persists tickets to disk or logs.
 
 - `commands-update.js`
   - Implements `yuri update`.
   - Loads the package-manager helper, performs update flow, and coordinates restart behavior after updates.
-  - Self-contained Linux releases are not npm-owned: reject `yuri update` before any daemon shutdown or package-manager probing and point to the bundled release installer. SSH-managed portable Hosts align through desktop reconnect.
-  - HTTP/Relay-initiated exact-version updates instead use the detached Host helper in `packages/gateway/src/domains/ops/host-update.ts`; never invoke this command inside the serving process to update itself.
+  - Self-contained Linux releases are not npm-owned: reject `yuri update` before any daemon shutdown or package-manager probing and point to the bundled release installer. A deployed portable daemon uses its bundled installer through the authorized Tandem node update service.
+  - Host updates use the operation journal in `packages/gateway/src/domains/ops/host-update.ts` and the detached restart in `cli-update.ts`; never invoke this command inside the serving process to update itself.
 
 ## Shared Helper Modules
 
@@ -78,7 +77,7 @@ These modules hold reusable, non-presentational logic for commands.
   - HTTP helpers for health checks, shutdown requests, JSON API calls, and system info fetches.
 
 - `cli-network.js`
-  - Host resolution, URL building, LAN detection, unsafe browser port validation, and UI password/network exposure checks.
+  - Host resolution, URL building, unsafe browser port validation, and UI password/network exposure checks.
 
 - `cli-ports.js`
   - Port availability checks and available-port resolution.

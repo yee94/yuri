@@ -167,25 +167,9 @@ function readJsonSafe(filePath) {
   }
 }
 
-function isSelfLoopbackUrl(rawUrl, selfPort) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim() || !selfPort) return false;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    const host = parsed.hostname.toLowerCase();
-    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
-      return false;
-    }
-    const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
-    return port === selfPort;
-  } catch {
-    return false;
-  }
-}
-
 function createHostRpcChannel() {
   let seq = 0;
   const pending = new Map();
-  const activeStreams = new Map();
   const hostChangeListeners = new Set();
   const remoteDesktopStateListeners = new Set();
   let remoteDesktopState = {
@@ -232,25 +216,6 @@ function createHostRpcChannel() {
       }
       return;
     }
-    if (msg.type === 'relayStreamChunk' && typeof msg.id === 'string') {
-      const stream = activeStreams.get(msg.id);
-      if (stream && typeof msg.chunk === 'string' && msg.chunk.length > 0) {
-        try {
-          stream.onChunk(Buffer.from(msg.chunk, 'base64'));
-        } catch {
-          // Ignore enqueue after close.
-        }
-      }
-      return;
-    }
-    if (msg.type === 'relayStreamEnd' && typeof msg.id === 'string') {
-      const stream = activeStreams.get(msg.id);
-      if (stream) {
-        activeStreams.delete(msg.id);
-        stream.onEnd();
-      }
-      return;
-    }
     if (msg.type === 'rpcProgress' && typeof msg.id === 'string') {
       pending.get(msg.id)?.onProgress?.(msg.progress);
       return;
@@ -281,112 +246,6 @@ function createHostRpcChannel() {
       emitEvent({ type: 'rpc', id, method, ...payload });
     });
 
-  const openStream = async (method, payload, signal, timeoutMs = 15_000) => {
-    const id = `rstream-${++seq}-${Date.now()}`;
-    let closed = false;
-    let streamController = null;
-    const buffered = [];
-    let ended = false;
-
-    const closeRemote = () => {
-      if (closed) return;
-      closed = true;
-      activeStreams.delete(id);
-      emitEvent({ type: 'rpc', id, streamId: id, method: 'relayStreamClose' });
-    };
-
-    const onAbort = () => {
-      closeRemote();
-      if (streamController) {
-        try {
-          streamController.close();
-        } catch {
-          // Ignore already closed controller.
-        }
-        streamController = null;
-      }
-    };
-
-    activeStreams.set(id, {
-      onChunk(bytes) {
-        if (closed) return;
-        if (streamController) {
-          streamController.enqueue(new Uint8Array(bytes));
-        } else {
-          buffered.push(new Uint8Array(bytes));
-        }
-      },
-      onEnd() {
-        ended = true;
-        if (streamController) {
-          try {
-            streamController.close();
-          } catch {
-            // Ignore already closed controller.
-          }
-          streamController = null;
-        }
-      },
-    });
-
-    if (signal?.aborted) {
-      closeRemote();
-      signal.throwIfAborted();
-    }
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    try {
-      const result = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
-        }, timeoutMs);
-        pending.set(id, { resolve, reject, timer });
-        emitEvent({ type: 'rpc', id, method, ...payload });
-      });
-
-      const status = typeof result.status === 'number' ? result.status : 503;
-      const contentType = typeof result.contentType === 'string' && result.contentType ? result.contentType : 'text/event-stream';
-      if (status < 200 || status >= 300) {
-        closeRemote();
-        signal?.removeEventListener('abort', onAbort);
-        return new Response(null, { status, headers: { 'content-type': contentType } });
-      }
-
-      const body = new ReadableStream({
-        start(controller) {
-          streamController = controller;
-          for (const chunk of buffered.splice(0)) {
-            controller.enqueue(chunk);
-          }
-          if (ended || closed) {
-            try {
-              controller.close();
-            } catch {
-              // Ignore already closed controller.
-            }
-            streamController = null;
-          }
-        },
-        cancel() {
-          signal?.removeEventListener('abort', onAbort);
-          closeRemote();
-        },
-      });
-      return new Response(body, {
-        status,
-        headers: {
-          'content-type': contentType,
-          'cache-control': 'no-store',
-        },
-      });
-    } catch (err) {
-      signal?.removeEventListener('abort', onAbort);
-      closeRemote();
-      throw err;
-    }
-  };
-
   const subscribeHostsChanged = (listener) => {
     if (typeof listener !== 'function') return () => {};
     hostChangeListeners.add(listener);
@@ -411,16 +270,11 @@ function createHostRpcChannel() {
       clearTimeout(entry.timer);
       entry.reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
     }
-    for (const [id, stream] of activeStreams) {
-      activeStreams.delete(id);
-      stream.onEnd();
-    }
   };
 
   return {
     handleMessage,
     call,
-    openStream,
     subscribeHostsChanged,
     getRemoteDesktopState,
     subscribeRemoteDesktopState,
@@ -620,375 +474,14 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
   };
 }
 
-export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
-  const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
-  const connectionsPath = path.join(appDataDir, 'connections.json');
-  const jsonFileCache = new Map();
-
-  const readJsonCached = (filePath) => {
-    try {
-      const stat = fs.statSync(filePath);
-      const cached = jsonFileCache.get(filePath);
-      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-        return cached.data;
-      }
-      const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      jsonFileCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
-      return data;
-    } catch {
-      jsonFileCache.delete(filePath);
-      return null;
-    }
-  };
-
-  const readSshHosts = () => {
-    const data = readJsonCached(sshHostsPath);
-    return Array.isArray(data?.hosts) ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim()) : [];
-  };
-
-  const readConnections = () => {
-    const data = readJsonCached(connectionsPath);
-    const list = Array.isArray(data?.connections) ? data.connections : [];
-    const selfPort = getSelfPort();
-    return list.filter((conn) => {
-      if (!conn || typeof conn !== 'object') return false;
-      const id = typeof conn.id === 'string' ? conn.id.trim() : '';
-      if (!id || id === 'local') return false;
-      if (typeof conn.sshHostId === 'string' && conn.sshHostId.trim()) return false;
-      if (conn.relay != null) return typeof conn.relay === 'object';
-      const url = typeof conn.url === 'string' ? conn.url.trim() : '';
-      if (!/^https?:\/\//i.test(url)) return false;
-      if (isSelfLoopbackUrl(url, selfPort)) return false;
-      return true;
-    });
-  };
-
+export function createNshDesktopRemoteHostsAdapter({ rpc }) {
   return {
     subscribe: rpc.subscribeHostsChanged,
     async listHosts() {
-      const hosts = [];
-      const seen = new Set();
-      for (const ssh of readSshHosts()) {
-        const id = ssh.id.trim();
-        if (seen.has(id)) continue;
-        seen.add(id);
-        hosts.push({
-          id,
-          name: (typeof ssh.label === 'string' && ssh.label.trim()) || (typeof ssh.host === 'string' && ssh.host.trim()) || id,
-          source: 'ssh',
-          host: typeof ssh.host === 'string' ? ssh.host : '',
-          ...(typeof ssh.user === 'string' && ssh.user ? { user: ssh.user } : {}),
-          ...(typeof ssh.port === 'number' ? { port: ssh.port } : {}),
-          ...(typeof ssh.remotePort === 'number' ? { remotePort: ssh.remotePort } : {}),
-          ...(typeof ssh.identityFile === 'string' && ssh.identityFile ? { identityFile: ssh.identityFile } : {}),
-          ...(typeof ssh.proxyJump === 'string' && ssh.proxyJump ? { proxyJump: ssh.proxyJump } : {}),
-        });
-      }
-      for (const conn of readConnections()) {
-        const id = conn.id.trim();
-        if (seen.has(id)) continue;
-        seen.add(id);
-        if (conn.relay) {
-          hosts.push({ id, name: (typeof conn.label === 'string' && conn.label.trim()) || id, source: 'relay',
-            revision: JSON.stringify([conn.relay.serverId, conn.transportId, conn.authorizationId]) });
-          continue;
-        }
-        hosts.push({
-          id,
-          name: (typeof conn.label === 'string' && conn.label.trim()) || conn.url.trim(),
-          source: 'direct',
-          baseUrl: conn.url.trim(),
-          ...(typeof conn.token === 'string' && conn.token.trim() ? { token: conn.token.trim() } : {}),
-        });
-      }
-      return hosts;
+      return [];
     },
-    async prepareHost(hostId) {
-      const id = typeof hostId === 'string' ? hostId.trim() : '';
-      if (!id) throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 404 });
-      const sshHost = readSshHosts().find((entry) => entry.id.trim() === id);
-      if (sshHost) {
-        const result = await rpc.call('prepareSshHost', { hostId: id }, 30_000);
-        const baseUrl = typeof result?.baseUrl === 'string' ? result.baseUrl.trim() : '';
-        if (!baseUrl) {
-          throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 });
-        }
-        const token = typeof result?.token === 'string' ? result.token.trim() : '';
-        return { baseUrl, ...(token ? { token } : {}) };
-      }
-      const direct = readConnections().find((entry) => entry.id.trim() === id);
-      if (direct?.relay) {
-        // The virtual origin is never dialled. Rust resolves the saved pairing on every request.
-        const baseUrl = 'https://relay.invalid';
-        const { transportId, authorizationId, relay: { serverId } } = direct;
-        return { baseUrl, dial() { throw new Error('relay_task_http_only'); }, async fetch(target, init) {
-          const request = new Request(target, init);
-          const url = new URL(request.url);
-          if (url.origin !== baseUrl || !url.pathname.startsWith('/api/') || !serverId) throw new Error('invalid_relay_target');
-          if (request.method === 'GET' && (url.pathname === '/api/event' || url.pathname === '/api/yuri/events') && typeof rpc.openStream === 'function') {
-            return rpc.openStream('relayStreamOpen', {
-              hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search, verb: 'GET',
-            }, request.signal, 15_000);
-          }
-          const body = request.body ? Buffer.from(await request.arrayBuffer()).toString('base64') : null;
-          const headers = {};
-          for (const name of ['x-yuri-mime', 'x-yuri-content-length', 'x-yuri-sha256', 'x-yuri-filename', 'x-yuri-message-projection']) {
-            const value = request.headers.get(name);
-            if (value) headers[name] = value;
-          }
-          request.signal.throwIfAborted();
-          const generating = request.method === 'POST' && /^\/api\/session\/[^/]+\/generate$/.test(url.pathname);
-          const result = await rpc.call('relayRequest', {
-            hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search,
-            verb: request.method, contentType: request.headers.get('content-type'), body,
-            ...(Object.keys(headers).length ? { headers } : {}),
-          }, generating ? null : request.method === 'GET' ? 15_000 : 300_000);
-          request.signal.throwIfAborted();
-          return new Response(result.body ? Buffer.from(result.body, 'base64') : null, {
-            status: result.status, headers: { 'content-type': result.contentType || 'application/json' },
-          });
-        } };
-      }
-      if (direct) {
-        const token = typeof direct.token === 'string' ? direct.token.trim() : '';
-        return { baseUrl: direct.url.trim(), ...(token ? { token } : {}) };
-      }
+    async prepareHost() {
       throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 404 });
-    },
-  };
-}
-
-function formatSshDestination(ssh) {
-  const host = typeof ssh?.host === 'string' ? ssh.host.trim() : '';
-  if (!host) return undefined;
-  const user = typeof ssh?.user === 'string' ? ssh.user.trim() : '';
-  return user ? `${user}@${host}` : host;
-}
-
-export function createNshDesktopRemoteConnectionsAdapter({
-  appDataDir,
-  getLocalHost,
-  rpc,
-  fetchImpl = fetch,
-}) {
-  const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
-  const work = new Map();
-
-  const readSshHosts = () => {
-    const data = readJsonSafe(sshHostsPath);
-    return Array.isArray(data?.hosts)
-      ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim())
-      : [];
-  };
-
-  const snapshot = (ssh) => {
-    const id = ssh.id.trim();
-    const job = work.get(id);
-    const nickname = typeof ssh.label === 'string' && ssh.label.trim() ? ssh.label.trim() : undefined;
-    const destination = formatSshDestination(ssh);
-    return {
-      id,
-      phase: job?.phase ?? 'idle',
-      running: job?.running === true,
-      ...(nickname ? { nickname } : {}),
-      ...(destination ? { destination } : {}),
-      ...(job?.errorCode ? { errorCode: job.errorCode } : {}),
-      ...(job?.sync ? { sync: job.sync } : {}),
-      warnings: job?.warnings ? [...job.warnings] : [],
-      ...(job?.error ? { error: job.error } : {}),
-    };
-  };
-
-  const requestHost = async (host, route, body) => {
-    const response = await fetchImpl(new URL(route, host.apiUrl), {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-      headers: {
-        'content-type': 'application/json',
-        Authorization: `Bearer ${host.clientToken}`,
-      },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) {
-      throw Object.assign(new Error('host_operation_failed'), {
-        code: 'host_operation_failed',
-        status: response.status,
-      });
-    }
-    return response.json();
-  };
-
-  const resolveRemoteSshHost = async (id) => {
-    const ssh = readSshHosts().find((entry) => entry.id.trim() === id);
-    if (!ssh) {
-      throw Object.assign(new Error('instance_not_found'), {
-        code: 'instance_not_found',
-        status: 404,
-      });
-    }
-    const result = await rpc.call('prepareSshHost', { hostId: id }, 30_000);
-    const apiUrl = typeof result?.baseUrl === 'string' ? result.baseUrl.trim() : '';
-    const clientToken = typeof result?.token === 'string' ? result.token.trim() : '';
-    if (!apiUrl || !clientToken) {
-      throw Object.assign(new Error('instance_not_ready'), {
-        code: 'instance_not_ready',
-        status: 503,
-      });
-    }
-    return { apiUrl, clientToken };
-  };
-
-  return {
-    async list() {
-      const seen = new Set();
-      const instances = [];
-      for (const ssh of readSshHosts()) {
-        const id = ssh.id.trim();
-        if (seen.has(id)) continue;
-        seen.add(id);
-        instances.push(snapshot(ssh));
-      }
-      return { instances };
-    },
-    async setup(input = {}) {
-      const id = typeof input?.id === 'string' ? input.id.trim() : '';
-      if (!id) {
-        throw Object.assign(new Error('ssh_provisioning_unsupported'), {
-          code: 'unsupported',
-          status: 501,
-          reason: 'NSH desktop does not support automated SSH host creation or provisioning via local RPC; add the SSH host in Settings -> Remote Instances first.',
-        });
-      }
-      const ssh = readSshHosts().find((entry) => entry.id.trim() === id);
-      if (!ssh) {
-        throw Object.assign(new Error('instance_not_found'), {
-          code: 'instance_not_found',
-          status: 404,
-        });
-      }
-      if (work.get(id)?.running) return snapshot(ssh);
-      const job = { running: true, phase: 'connecting', warnings: [] };
-      work.set(id, job);
-      void (async () => {
-        try {
-          const result = await rpc.call('prepareSshHost', { hostId: id }, 30_000);
-          const baseUrl = typeof result?.baseUrl === 'string' ? result.baseUrl.trim() : '';
-          if (!baseUrl) {
-            throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 });
-          }
-          job.phase = 'ready';
-          const localHost = typeof getLocalHost === 'function' ? getLocalHost() : null;
-          if (!localHost?.apiUrl || !localHost?.clientToken) {
-            job.sync = 'not_started';
-            job.warnings.push('config_sync_local_unavailable');
-            return;
-          }
-          try {
-            const inspected = await requestHost(
-              localHost,
-              `/api/yuri/config-sync/remote/${encodeURIComponent(id)}/inspect`,
-              { direction: 'push', instanceId: `ssh:${id}` },
-            );
-            const inv = inspected?.sourceInventory && typeof inspected.sourceInventory === 'object'
-              ? inspected.sourceInventory
-              : {};
-            const files = Array.isArray(inv.files)
-              ? inv.files.map((item) => (typeof item?.path === 'string' ? item.path : '')).filter(Boolean)
-              : [];
-            const directories = Array.isArray(inv.directories)
-              ? inv.directories.map((item) => (typeof item?.path === 'string' ? item.path : '')).filter(Boolean)
-              : [];
-            const agentsRoot = Boolean(inv.agentsRoot);
-            const hasMagpie = Boolean(inv.magpie);
-            const hasCreds = Boolean(inv.providerCredentials);
-            if (files.length === 0 && directories.length === 0 && !agentsRoot && !hasMagpie && !hasCreds) {
-              job.sync = 'skipped';
-            } else {
-              await requestHost(
-                localHost,
-                `/api/yuri/config-sync/remote/${encodeURIComponent(id)}/apply`,
-                {
-                  direction: 'push',
-                  instanceId: `ssh:${id}`,
-                  selections: {
-                    files,
-                    directories,
-                    agentsRoot,
-                    providerCredentials: !hasMagpie && hasCreds,
-                    magpie: hasMagpie,
-                  },
-                },
-              );
-              job.sync = 'complete';
-            }
-          } catch (syncErr) {
-            job.sync = 'failed';
-            const syncCode = typeof syncErr?.code === 'string' && syncErr.code ? syncErr.code : 'config_sync_failed';
-            job.warnings.push(syncCode);
-          }
-        } catch (err) {
-          job.phase = 'error';
-          job.error = 'ssh_connection_failed';
-          if (typeof err?.code === 'string' && err.code) {
-            job.errorCode = err.code;
-          }
-        } finally {
-          job.running = false;
-        }
-      })();
-      return snapshot(ssh);
-    },
-    async pair(input = {}) {
-      const id = typeof input?.id === 'string' ? input.id.trim() : '';
-      let host;
-      if (id) {
-        host = await resolveRemoteSshHost(id);
-      } else {
-        host = typeof getLocalHost === 'function' ? getLocalHost() : null;
-        if (!host?.apiUrl || !host?.clientToken) {
-          throw Object.assign(new Error('host_unavailable'), {
-            code: 'host_unavailable',
-            status: 503,
-          });
-        }
-      }
-      const relayUrl = typeof input?.relayUrl === 'string' && input.relayUrl.trim() ? input.relayUrl.trim() : undefined;
-      const label = typeof input?.label === 'string' && input.label.trim() ? input.label.trim() : undefined;
-      const result = await requestHost(host, '/api/client-auth/pairing/sessions', {
-        includeRelay: true,
-        includeDirect: false,
-        ...(relayUrl ? { relayUrl } : {}),
-        ...(label ? { label } : {}),
-      });
-      const pairing = result?.pairing;
-      const server = result?.server;
-      if (
-        !pairing?.id ||
-        !pairing.secret ||
-        !pairing.expiresAt ||
-        !Array.isArray(server?.candidates) ||
-        !server.candidates.some((row) => row?.type === 'relay')
-      ) {
-        throw Object.assign(new Error('pairing_unavailable'), {
-          code: 'pairing_unavailable',
-          status: 503,
-        });
-      }
-      const payload = {
-        v: 2,
-        pairingId: pairing.id,
-        secret: pairing.secret,
-        label: server.label,
-        fingerprint: pairing.fingerprint,
-        expiresAt: pairing.expiresAt,
-        candidates: server.candidates,
-      };
-      return {
-        url: `yuri://connect?v=2&p=${Buffer.from(JSON.stringify(payload)).toString('base64url')}`,
-        expiresAt: pairing.expiresAt,
-        fingerprint: pairing.fingerprint,
-      };
     },
   };
 }
@@ -1111,19 +604,6 @@ async function main() {
   });
 
   let localClientToken = existingToken;
-  const remoteConnectionsAdapter = createNshDesktopRemoteConnectionsAdapter({
-    appDataDir,
-    getLocalHost: () => {
-      const port = boundPort;
-      if (!port || !localClientToken) return null;
-      return {
-        apiUrl: `http://${LOOPBACK_HOST}:${port}`,
-        clientToken: localClientToken,
-      };
-    },
-    rpc,
-  });
-
   const remoteDesktopAdapter = createNshDesktopRemoteDesktopAdapter({ rpc });
 
   const devMode =
@@ -1140,7 +620,6 @@ async function main() {
     exitOnShutdown: false,
     apiOnly: true,
     remoteHostsAdapter,
-    remoteConnectionsAdapter,
     remoteDesktopAdapter,
     onDesktopNotification: (payload) => {
       emitEvent({ type: 'notification', payload });

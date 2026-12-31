@@ -1,5 +1,3 @@
-import dgram from 'dgram';
-import os from 'os';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
 import {
   getUnauthenticatedLanErrorMessage,
@@ -70,42 +68,6 @@ function buildLocalUrl(port, endpoint = '', hostOverride) {
   return `http://${host}:${port}${pathPart}`;
 }
 
-async function detectLanIPv4Address() {
-  const ip = await new Promise((resolve) => {
-    const socket = dgram.createSocket('udp4');
-    const finish = (value) => {
-      try { socket.close(); } catch {}
-      resolve(value);
-    };
-    socket.once('error', () => finish(null));
-    try {
-      socket.connect(80, '8.8.8.8', (error) => {
-        if (error) return finish(null);
-        try {
-          const addr = socket.address();
-          finish(addr && typeof addr.address === 'string' ? addr.address : null);
-        } catch {
-          finish(null);
-        }
-      });
-    } catch {
-      finish(null);
-    }
-  });
-
-  if (ip && ip !== '0.0.0.0' && !ip.startsWith('127.')) return ip;
-
-  for (const entries of Object.values(os.networkInterfaces() || {})) {
-    for (const entry of entries || []) {
-      if (entry.family === 'IPv4' && !entry.internal && entry.address) {
-        return entry.address;
-      }
-    }
-  }
-  return null;
-}
-
-
 function formatUnsafePortWarning(port) {
   return `Port ${port} is browser-unsafe (ERR_UNSAFE_PORT) and is not supported for Yuri UI at ${buildLocalUrl(port, '/')}.`;
 }
@@ -147,7 +109,6 @@ export {
   formatHostForUrl,
   isUnsafeBrowserPort,
   buildLocalUrl,
-  detectLanIPv4Address,
   assertSafeBrowserPort,
   hasUiPasswordConfigured,
   assertAuthenticatedNetworkExposure,

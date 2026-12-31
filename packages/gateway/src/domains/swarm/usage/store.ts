@@ -6,7 +6,6 @@ import type {
   LedgerManifest,
   ListCallsQuery,
   LocalCallRecord,
-  ReconciliationItem,
   TurnRecord,
   UsageBucketRecord,
 } from './types.ts';
@@ -126,59 +125,6 @@ const SCHEMA = `
     errors INTEGER NOT NULL DEFAULT 0,
     unresolved INTEGER NOT NULL DEFAULT 0
   );
-
-  CREATE TABLE IF NOT EXISTS swarm_usage_legacy_imported (
-    source_id TEXT NOT NULL,
-    record_id TEXT NOT NULL,
-    imported_at INTEGER NOT NULL,
-    PRIMARY KEY (source_id, record_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS swarm_usage_legacy_claims (
-    source_id TEXT PRIMARY KEY,
-    importer_ledger_id TEXT NOT NULL,
-    cutover_ts INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    imported_count INTEGER NOT NULL DEFAULT 0,
-    skipped_managed_count INTEGER NOT NULL DEFAULT 0,
-    conflict_count INTEGER NOT NULL DEFAULT 0,
-    revision INTEGER NOT NULL DEFAULT 1,
-    updated_at INTEGER NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS swarm_usage_legacy_sources (
-    db_path TEXT PRIMARY KEY,
-    source_id TEXT NOT NULL,
-    cutover_ts INTEGER NOT NULL,
-    completed_at INTEGER NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS swarm_usage_reconciliation (
-    id TEXT PRIMARY KEY,
-    source_id TEXT NOT NULL,
-    bucket_key TEXT NOT NULL,
-    interval_start_utc INTEGER NOT NULL,
-    interval_end_utc INTEGER NOT NULL,
-    project_id TEXT NOT NULL DEFAULT '',
-    provider TEXT NOT NULL,
-    model TEXT NOT NULL,
-    agent TEXT NOT NULL DEFAULT 'default',
-    purpose TEXT NOT NULL DEFAULT 'chat',
-    currency TEXT NOT NULL DEFAULT 'USD',
-    price_version TEXT NOT NULL DEFAULT 'v1',
-    input_tokens INTEGER NOT NULL DEFAULT 0,
-    output_tokens INTEGER NOT NULL DEFAULT 0,
-    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_micros INTEGER NOT NULL DEFAULT 0,
-    calls INTEGER NOT NULL DEFAULT 0,
-    errors INTEGER NOT NULL DEFAULT 0,
-    reason TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending_review',
-    created_at INTEGER NOT NULL,
-    resolved_at INTEGER
-  );
 `;
 
 type Row = Record<string, unknown>;
@@ -274,47 +220,6 @@ function rowToManifest(row: Row): LedgerManifest {
     priceVersion: String(row.price_version),
     exchangeRateVersion: String(row.exchange_rate_version),
   };
-}
-
-function rowToReconciliation(row: Row): ReconciliationItem {
-  return {
-    id: String(row.id),
-    sourceId: String(row.source_id),
-    bucketKey: String(row.bucket_key),
-    intervalStartUtc: Number(row.interval_start_utc),
-    intervalEndUtc: Number(row.interval_end_utc),
-    projectId: String(row.project_id),
-    provider: String(row.provider),
-    model: String(row.model),
-    agent: String(row.agent),
-    purpose: String(row.purpose),
-    currency: String(row.currency),
-    priceVersion: String(row.price_version),
-    inputTokens: Number(row.input_tokens),
-    outputTokens: Number(row.output_tokens),
-    reasoningTokens: Number(row.reasoning_tokens),
-    cacheReadTokens: Number(row.cache_read_tokens),
-    cacheWriteTokens: Number(row.cache_write_tokens),
-    costMicros: Number(row.cost_micros),
-    calls: Number(row.calls),
-    errors: Number(row.errors),
-    reason: String(row.reason),
-    status: String(row.status) as ReconciliationItem['status'],
-    createdAt: Number(row.created_at),
-    resolvedAt: row.resolved_at == null ? null : Number(row.resolved_at),
-  };
-}
-
-export interface LegacyClaimRecord {
-  sourceId: string;
-  importerLedgerId: string;
-  cutoverTs: number;
-  status: string;
-  importedCount: number;
-  skippedManagedCount: number;
-  conflictCount: number;
-  revision: number;
-  updatedAt: number;
 }
 
 export async function createUsageLedgerStore(dbPath: string) {
@@ -771,38 +676,6 @@ export async function createUsageLedgerStore(dbPath: string) {
       .map(rowToCall);
   };
 
-  const hasManagedReceipt = (msg: { msgId?: string; sessionId?: string; providerRequestId?: string }): boolean => {
-    if (msg.providerRequestId) {
-      const hit = db
-        .prepare(
-          `SELECT 1 FROM swarm_usage_calls
-           WHERE provider_request_id = ? AND status IN ('settled', 'unresolved')
-             AND request_id NOT LIKE 'legacy:%' AND purpose != 'handoff_tombstone'
-           LIMIT 1`,
-        )
-        .get(msg.providerRequestId);
-      if (hit) return true;
-    }
-    if (msg.msgId) {
-      const hitByReq = db
-        .prepare(
-          `SELECT 1 FROM swarm_usage_calls
-           WHERE (request_id = ? OR turn_id = ?) AND status IN ('settled', 'unresolved')
-             AND request_id NOT LIKE 'legacy:%' AND purpose != 'handoff_tombstone'
-           LIMIT 1`,
-        )
-        .get(msg.msgId, msg.msgId);
-      if (hitByReq) return true;
-      if (msg.sessionId) {
-        const hitTurn = db
-          .prepare(`SELECT 1 FROM swarm_usage_turns WHERE sid = ? AND turn_id = ? AND purpose != 'legacy_import' LIMIT 1`)
-          .get(msg.sessionId, msg.msgId);
-        if (hitTurn) return true;
-      }
-    }
-    return false;
-  };
-
   const listDedupeKeys = (ledgerId: string): { requestKeys: string[]; providerRequestIds: string[] } => {
     const reqRows = db
       .prepare('SELECT request_id, attempt_id FROM swarm_usage_calls WHERE ledger_id = ?')
@@ -847,143 +720,6 @@ export async function createUsageLedgerStore(dbPath: string) {
     });
   };
 
-  const hasLegacyRecord = (sourceId: string, recordId: string): boolean => {
-    return Boolean(
-      db.prepare('SELECT 1 FROM swarm_usage_legacy_imported WHERE source_id = ? AND record_id = ? LIMIT 1').get(sourceId, recordId),
-    );
-  };
-
-  const rememberLegacyRecord = (sourceId: string, recordId: string, importedAt: number): boolean => {
-    const res = db
-      .prepare('INSERT OR IGNORE INTO swarm_usage_legacy_imported (source_id, record_id, imported_at) VALUES (?, ?, ?)')
-      .run(sourceId, recordId, importedAt);
-    return res.changes > 0;
-  };
-
-  const getLegacyClaim = (sourceId: string): LegacyClaimRecord | null => {
-    const row = db.prepare('SELECT * FROM swarm_usage_legacy_claims WHERE source_id = ?').get<Row>(sourceId);
-    if (!row) return null;
-    return {
-      sourceId: String(row.source_id),
-      importerLedgerId: String(row.importer_ledger_id),
-      cutoverTs: Number(row.cutover_ts),
-      status: String(row.status),
-      importedCount: Number(row.imported_count),
-      skippedManagedCount: Number(row.skipped_managed_count),
-      conflictCount: Number(row.conflict_count),
-      revision: Number(row.revision),
-      updatedAt: Number(row.updated_at),
-    };
-  };
-
-  const upsertLegacyClaim = (claim: LegacyClaimRecord): boolean => {
-    const existing = getLegacyClaim(claim.sourceId);
-    if (existing && existing.revision > claim.revision) return false;
-    db.prepare(
-      `INSERT INTO swarm_usage_legacy_claims (
-        source_id, importer_ledger_id, cutover_ts, status, imported_count, skipped_managed_count, conflict_count, revision, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(source_id) DO UPDATE SET
-        importer_ledger_id = excluded.importer_ledger_id,
-        cutover_ts = excluded.cutover_ts,
-        status = excluded.status,
-        imported_count = excluded.imported_count,
-        skipped_managed_count = excluded.skipped_managed_count,
-        conflict_count = excluded.conflict_count,
-        revision = excluded.revision,
-        updated_at = excluded.updated_at`,
-    ).run(
-      claim.sourceId,
-      claim.importerLedgerId,
-      claim.cutoverTs,
-      claim.status,
-      claim.importedCount,
-      claim.skippedManagedCount,
-      claim.conflictCount,
-      claim.revision,
-      claim.updatedAt,
-    );
-    return true;
-  };
-
-  const markLegacySourceMigrated = (dbPath: string, sourceId: string, cutoverTs: number, completedAt: number): void => {
-    db.prepare(
-      `INSERT INTO swarm_usage_legacy_sources (db_path, source_id, cutover_ts, completed_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(db_path) DO UPDATE SET
-         source_id = excluded.source_id,
-         cutover_ts = excluded.cutover_ts,
-         completed_at = excluded.completed_at`,
-    ).run(dbPath, sourceId, cutoverTs, completedAt);
-  };
-
-  const isLegacySourceMigrated = (dbPath: string): boolean => {
-    return Boolean(db.prepare('SELECT 1 FROM swarm_usage_legacy_sources WHERE db_path = ? LIMIT 1').get(dbPath));
-  };
-
-  const insertReconciliation = (item: ReconciliationItem): boolean => {
-    const res = db
-      .prepare(
-        `INSERT OR IGNORE INTO swarm_usage_reconciliation (
-          id, source_id, bucket_key, interval_start_utc, interval_end_utc,
-          project_id, provider, model, agent, purpose, currency, price_version,
-          input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
-          cost_micros, calls, errors, reason, status, created_at, resolved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        item.id,
-        item.sourceId,
-        item.bucketKey,
-        item.intervalStartUtc,
-        item.intervalEndUtc,
-        item.projectId,
-        item.provider,
-        item.model,
-        item.agent,
-        item.purpose,
-        item.currency,
-        item.priceVersion,
-        item.inputTokens,
-        item.outputTokens,
-        item.reasoningTokens,
-        item.cacheReadTokens,
-        item.cacheWriteTokens,
-        item.costMicros,
-        item.calls,
-        item.errors,
-        item.reason,
-        item.status,
-        item.createdAt,
-        item.resolvedAt,
-      );
-    return res.changes > 0;
-  };
-
-  const getReconciliation = (id: string): ReconciliationItem | null => {
-    const row = db.prepare('SELECT * FROM swarm_usage_reconciliation WHERE id = ?').get<Row>(id);
-    return row ? rowToReconciliation(row) : null;
-  };
-
-  const listReconciliation = (status?: ReconciliationItem['status']): ReconciliationItem[] => {
-    const rows = status
-      ? db.prepare('SELECT * FROM swarm_usage_reconciliation WHERE status = ? ORDER BY created_at ASC').all<Row>(status)
-      : db.prepare('SELECT * FROM swarm_usage_reconciliation ORDER BY created_at ASC').all<Row>();
-    return rows.map(rowToReconciliation);
-  };
-
-  const updateReconciliationStatus = (id: string, status: 'accepted' | 'discarded', resolvedAt: number): ReconciliationItem => {
-    db.prepare('UPDATE swarm_usage_reconciliation SET status = ?, resolved_at = ? WHERE id = ?').run(status, resolvedAt, id);
-    const updated = getReconciliation(id);
-    if (!updated) throw new Error(`Reconciliation item not found: ${id}`);
-    return updated;
-  };
-
-  const countPendingReconciliation = (): number => {
-    const row = db.prepare(`SELECT COUNT(*) AS c FROM swarm_usage_reconciliation WHERE status = 'pending_review'`).get<{ c: number }>();
-    return Number(row?.c ?? 0);
-  };
-
   return {
     db,
     getMeta,
@@ -1004,20 +740,8 @@ export async function createUsageLedgerStore(dbPath: string) {
     getManifest,
     listManifests,
     listCalls,
-    hasManagedReceipt,
     listDedupeKeys,
     seedDedupeTombstones,
-    hasLegacyRecord,
-    rememberLegacyRecord,
-    getLegacyClaim,
-    upsertLegacyClaim,
-    markLegacySourceMigrated,
-    isLegacySourceMigrated,
-    insertReconciliation,
-    getReconciliation,
-    listReconciliation,
-    updateReconciliationStatus,
-    countPendingReconciliation,
     close() {
       db.close();
     },

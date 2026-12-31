@@ -2,15 +2,60 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Identity, Network } from '../contracts.ts';
-import { FOLIO_STATUS, FolioError, createReplica } from './index.ts';
+import { FOLIO_STATUS, FolioError, createReplica, defaultFolioLibraryFilename } from './index.ts';
 
-const ENV_FOLIO_LIB = process.env.YURI_FOLIO_LIB_PATH;
-const ENV_FOLIO_SDK = process.env.YURI_FOLIO_SDK_PATH;
-const HAS_NATIVE_FOLIO = Boolean(
-  (ENV_FOLIO_LIB && existsSync(ENV_FOLIO_LIB)) || (ENV_FOLIO_SDK && existsSync(ENV_FOLIO_SDK)),
-);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RELEASE_PLATFORM_KEY = `${
+  process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : process.platform
+}-${process.arch}`;
+const EVIDENCE_FOLIO_ROOT = path.resolve(HERE, '../../../../../../../evidence/folio-release/unpacked');
+
+function resolveCheckpointTestLibPath(): string | null {
+  if (process.env.YURI_FOLIO_LIB_PATH !== undefined) {
+    return process.env.YURI_FOLIO_LIB_PATH && existsSync(process.env.YURI_FOLIO_LIB_PATH)
+      ? path.resolve(process.env.YURI_FOLIO_LIB_PATH)
+      : null;
+  }
+  const filename = defaultFolioLibraryFilename();
+  const platformKey = `${process.platform}-${process.arch}`;
+  const candidates = [
+    process.env.FOLIO_LIB_PATH,
+    path.resolve(HERE, '../../../../native', platformKey, filename),
+    path.resolve(EVIDENCE_FOLIO_ROOT, RELEASE_PLATFORM_KEY, 'lib', filename),
+  ];
+  for (const c of candidates) {
+    if (c && existsSync(c)) return path.resolve(c);
+  }
+  return null;
+}
+
+function resolveCheckpointTestSdkPath(): string | null {
+  if (process.env.YURI_FOLIO_SDK_PATH !== undefined) {
+    return process.env.YURI_FOLIO_SDK_PATH && existsSync(process.env.YURI_FOLIO_SDK_PATH)
+      ? path.resolve(process.env.YURI_FOLIO_SDK_PATH)
+      : null;
+  }
+  const candidates = [
+    process.env.FOLIO_SDK_PATH,
+    path.resolve(HERE, '../../../../vendor/folio/replication.mjs'),
+    path.resolve(EVIDENCE_FOLIO_ROOT, 'sdk/replication.ts'),
+  ];
+  for (const c of candidates) {
+    if (c && existsSync(c)) return path.resolve(c);
+  }
+  return null;
+}
+
+const TEST_FOLIO_LIB = resolveCheckpointTestLibPath();
+const TEST_FOLIO_SDK = resolveCheckpointTestSdkPath();
+const HAS_NATIVE_FOLIO = TEST_FOLIO_LIB !== null;
+const FOLIO_OPTS = {
+  ...(TEST_FOLIO_LIB ? { folioLibPath: TEST_FOLIO_LIB } : {}),
+  ...(TEST_FOLIO_SDK ? { folioSdkPath: TEST_FOLIO_SDK } : {}),
+};
 
 const tempDirs: string[] = [];
 async function makeTempDir(): Promise<string> {
@@ -51,11 +96,13 @@ describe.skipIf(!HAS_NATIVE_FOLIO)('swarm replica F5 checkpoint incremental inte
       network: makeOfflineNetwork('a'),
       dataDir: dirA,
       syncIntervalMs: 0,
+      ...FOLIO_OPTS,
     });
     const repB = await createReplica({
       network: makeOfflineNetwork('b'),
       dataDir: dirB,
       syncIntervalMs: 0,
+      ...FOLIO_OPTS,
     });
 
     try {
@@ -85,6 +132,7 @@ describe.skipIf(!HAS_NATIVE_FOLIO)('swarm replica F5 checkpoint incremental inte
       network: makeOfflineNetwork('b'),
       dataDir: dirB,
       syncIntervalMs: 0,
+      ...FOLIO_OPTS,
     });
     try {
       expect(repBReopened.get('catalog', 'project/1')).toEqual([JSON.stringify({ title: 'Billing' })]);
@@ -103,11 +151,13 @@ describe.skipIf(!HAS_NATIVE_FOLIO)('swarm replica F5 checkpoint incremental inte
       network: makeOfflineNetwork('a'),
       dataDir: dirA,
       syncIntervalMs: 0,
+      ...FOLIO_OPTS,
     });
     const repB = await createReplica({
       network: makeOfflineNetwork('b'),
       dataDir: dirB,
       syncIntervalMs: 0,
+      ...FOLIO_OPTS,
     });
 
     try {

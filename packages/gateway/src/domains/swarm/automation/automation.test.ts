@@ -170,6 +170,37 @@ afterEach(() => {
 });
 
 describe('Y7 Slice 1: recoverable event consumption, dedup, range merge, and filtering', () => {
+  it('shares one memory switch, leaves other consumers alone and never replays disabled turns', async () => {
+    const mesh = new TestMesh();
+    const self = makeIdentity('memory-1');
+    const caller = { principal: self, signal: new AbortController().signal };
+    const turns: SettledTurnSnapshot[] = [];
+    const make = (id: string) => createAutomation({ network: mesh.createNetwork(makeIdentity(id)), replica: mesh.createReplica(id), dataDir: makeTempDir() }, {
+      autoRecover: false, autoDispatch: false,
+      sourceData: {
+        getSettledTurnState: async (_, turnId) => turns.find(t => t.turnId === turnId) ?? null,
+        listSettledTurns: async () => turns,
+        readInputFragment: async () => { throw new Error('unexpected extraction'); },
+      },
+    });
+    const a = make('memory-1'), b = make('memory-2');
+    await Promise.all([a.ready, b.ready]);
+    const url = 'http://localhost/api/yuri/swarm/automation/knowledge/policy';
+    const toggle = (enabled: boolean) => a.handle(new Request(url, { method: 'POST', body: JSON.stringify({ enabled }) }), caller);
+    try {
+      expect((await toggle(false)).status).toBe(200);
+      expect(await (await b.handle(new Request(url), caller)).json()).toMatchObject({ enabled: false });
+      const jobs = await b.backfill({ sid: 's', projectId: 'p', consumers: ['matter','summary','memory','suggestion','notification'], turnRange: { from: 't', to: 't', fromOrder: 1, toOrder: 1 }, inputRevision: 'r', purpose: 'test' });
+      expect(jobs.map(j => j.consumer)).toEqual(['suggestion','notification']);
+      turns.push({ sid: 'paused', projectId: 'p', persisted: true, turnId: 'before', turnOrder: 1, observedAt: 1, inputRevision: 'r1', messageIds: [] });
+      await toggle(true);
+      expect(await (await b.handle(new Request(url), caller)).json()).toMatchObject({ enabled: true });
+      turns.push({ ...turns[0]!, sid: 'resumed', turnId: 'after', observedAt: Date.now()+1 });
+      await b.reconcileAndRecover();
+      expect((await b.listJobs({ sid: 'paused' })).map(j => j.consumer).sort()).toEqual(['notification','suggestion']);
+      expect((await b.listJobs({ sid: 'resumed' })).map(j => j.consumer).sort()).toEqual(['matter','memory','notification','suggestion','summary']);
+    } finally { await a.close(); await b.close(); }
+  });
   it('verifies persisted turn state before enqueuing jobs and advances per-consumer cursors independently', async () => {
     const mesh = new TestMesh();
     const bus = new TestEventBus();
@@ -842,6 +873,7 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
           canAccessAgent: (principal, _scope, agentKey) =>
             principal.instanceId === 'inst-k-host' || agentKey !== 'opencode/architect',
         },
+        resolveKnowledgeSource: sid => sid === 'ses-sec' ? { catalogSid: 'catalog-sec', catalogProjectId: 'catalog-project' } : undefined,
         consumers: ['memory'],
       },
     );
@@ -860,6 +892,19 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
     const hostList = await host.knowledge.list(callerHost);
     expect(hostList.items.some((i) => i.id === 'mem-shared-1')).toBe(true);
     expect(hostList.items.some((i) => i.id === 'mem-private-only')).toBe(false);
+    const page = () => new Request('http://local/api/yuri/swarm/automation/knowledge/timeline?type=all&sid=catalog-sec&projectId=catalog-project');
+    expect(await (await host.handle(page(), callerHost)).json()).toMatchObject({ total: 2 });
+    expect(await (await host.handle(page(), callerRestricted)).json()).toMatchObject({ total: 0, projects: [], agents: [] });
+    const getOne = (offset: number) => host.handle(new Request(`${page().url}&limit=1&offset=${offset}`), callerHost).then(r => r.json());
+    const first = await getOne(0), second = await getOne(1);
+    expect(first.items).toHaveLength(1);
+    expect(second.items).toHaveLength(1);
+    expect([first.items[0].entityType, second.items[0].entityType].sort()).toEqual(['memory', 'summary']);
+    const deniedEdit = await host.knowledge.mutate(callerRestricted, {
+      entityType: 'memory', id: 'mem-shared-1', origin: 'human', operationId: 'denied-edit', expectedRevision: 1,
+      patch: { scope: 'account', agentKey: 'other', body: 'Not authorized' },
+    });
+    expect(deniedEdit).toMatchObject({ applied: false, rejectedReason: 'forbidden' });
     // List returns short index only (no body field)
     expect('body' in (hostList.items[0] as unknown as Record<string, unknown>)).toBe(false);
 
@@ -916,7 +961,7 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
         status: 'in_progress',
         lockedFields: ['status'],
         links: [
-          { sid: 'ses-1', turnId: 't1' },
+          { sid: 'ses-1', turnId: 't1', catalogSid: 'catalog-one', catalogProjectId: 'catalog-proj' },
           { sid: 'ses-1', turnId: 't1' },
           { sid: 'ses-2', turnId: 't1' },
         ],
@@ -924,6 +969,7 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
     });
     expect(createdMatter.applied).toBe(true);
     expect(createdMatter.revision).toBe(1);
+    expect((await nodeA.knowledge.list(callerA, { sid: 'catalog-one' })).items).toHaveLength(1);
 
     // Idempotent duplicate operationId returns cached outcome without bumping revision
     const dupMatter = await nodeA.knowledge.mutate(callerA, {
@@ -1133,131 +1179,17 @@ describe('Y8 Slice 3: shared memory, matters, summaries, S13 locking/forgetting/
   });
 });
 
-describe('Y7+Y8 Slice 4: Runmark one-way import, HTTP API surface, worker offline staging & real CanonicalEventBus integration', () => {
-  it('imports Runmark data one-way with idempotency, forgotten-barrier protection, conflict queue, no tool history copy, and zero auto-job retrigger', async () => {
-    const mesh = new TestMesh();
-    const idHost = makeIdentity('inst-rm-1', 'dev-rm', 'acc-1');
-    const caller: Caller = { principal: idHost, signal: new AbortController().signal };
-
-    const host = createAutomation(
-      { network: mesh.createNetwork(idHost), replica: mesh.createReplica('inst-rm-1'), dataDir: makeTempDir() },
-      {
-        worker: { enabled: false },
-        sourceData: {
-          getSettledTurnState: async () => null,
-          listSettledTurns: async () => [],
-          readInputFragment: async () => null,
-          verifyProjectExists: async (projectId) => projectId === 'proj-1',
-        },
-      },
-    );
-    await host.ready;
-
-    // Pre-create one existing memory (to trigger dedup conflict) and one forgotten memory (must never resurrect)
-    await host.knowledge.mutate(caller, {
-      entityType: 'memory',
-      id: 'mem-existing',
-      operationId: 'op-pre-1',
-      expectedRevision: 0,
-      origin: 'human',
-      patch: { scope: 'proj-1', kind: 'rule', body: 'Existing authoritative memory', sources: [] },
-    });
-    await host.knowledge.mutate(caller, {
-      entityType: 'memory',
-      id: 'mem-forgotten',
-      operationId: 'op-pre-2',
-      expectedRevision: 0,
-      origin: 'human',
-      patch: {
-        scope: 'proj-1',
-        kind: 'rule',
-        body: 'To be forgotten',
-        sources: [{ sid: 'ses-old', messageId: 'm-old', inputRevision: 'r-old' }],
-      },
-    });
-    await host.knowledge.forget(caller, { id: 'mem-forgotten', operationId: 'op-pre-forget' });
-
-    const payload = {
-      sourceSystem: 'runmark-v1',
-      watermark: 'wm-2026-12-31',
-      items: [
-        {
-          sourceRecordId: 'rm-1',
-          entityType: 'memory' as const,
-          targetId: 'mem-imported-1',
-          scope: 'proj-1',
-          kind: 'fact',
-          body: 'Imported user preference',
-          sources: [{ sid: 'ses-rm', messageId: 'm-rm-1', inputRevision: 'r1' }],
-          toolHistory: [{ tool: 'bash', output: 'should NOT be copied' }],
-        },
-        {
-          sourceRecordId: 'rm-2',
-          entityType: 'memory' as const,
-          targetId: 'mem-forgotten',
-          scope: 'proj-1',
-          kind: 'rule',
-          body: 'Attempt to resurrect forgotten memory from Runmark',
-          sources: [{ sid: 'ses-old', messageId: 'm-old', inputRevision: 'r-old' }],
-        },
-        {
-          sourceRecordId: 'rm-3',
-          entityType: 'memory' as const,
-          targetId: 'mem-existing',
-          scope: 'proj-1',
-          kind: 'rule',
-          body: 'Conflicting Runmark body for existing ID',
-        },
-        {
-          sourceRecordId: 'rm-4',
-          entityType: 'matter' as const,
-          targetId: 'mat-imported-1',
-          projectId: 'proj-1',
-          title: 'Imported milestone',
-          progress: '50% done',
-          status: 'in_progress' as const,
-          links: [{ sid: 'ses-rm', turnId: 't1' }],
-        },
-        {
-          sourceRecordId: 'rm-5',
-          entityType: 'matter' as const,
-          targetId: 'mat-unknown-proj',
-          projectId: 'proj-nonexistent',
-          title: 'Missing project item',
-          progress: 'n/a',
-          status: 'open' as const,
-        },
-      ],
-    };
-
-    const report1 = await host.knowledge.importRunmark(caller, payload);
-    expect(report1.imported).toBe(2);
-    expect(report1.skippedForgotten).toBe(1);
-    expect(report1.conflicts.length).toBe(2);
-    expect(report1.toolHistoryCopied).toBe(false);
-    // Must not start a second automatic extraction pipeline
-    expect(await host.listJobs()).toHaveLength(0);
-
-    // Repeating exact import is strictly idempotent with zero side effects
-    const report2 = await host.knowledge.importRunmark(caller, payload);
-    expect(report2.imported).toBe(0);
-    expect(report2.skippedDuplicates).toBeGreaterThanOrEqual(2);
-
-    const conflicts = await host.knowledge.listImportConflicts();
-    expect(conflicts.length).toBe(2);
-
-    await host.close();
-  });
-
-  it('serves all local UI HTTP endpoints under /api/yuri/swarm/automation/* with auth checks', async () => {
+describe('Y7+Y8 Slice 4: HTTP API surface, worker offline staging & real CanonicalEventBus integration', () => {
+  it('serves all local UI HTTP endpoints under /api/yuri/swarm/automation/* with auth checks and exposes no legacy Runmark import routes or tables', async () => {
     const mesh = new TestMesh();
     const idHost = makeIdentity('inst-http', 'dev-http', 'acc-1');
     const idForeign = makeIdentity('inst-foreign', 'dev-x', 'acc-other');
     const caller: Caller = { principal: idHost, signal: new AbortController().signal };
     const foreignCaller: Caller = { principal: idForeign, signal: new AbortController().signal };
 
+    const dataDir = makeTempDir();
     const host = createAutomation(
-      { network: mesh.createNetwork(idHost), replica: mesh.createReplica('inst-http'), dataDir: makeTempDir() },
+      { network: mesh.createNetwork(idHost), replica: mesh.createReplica('inst-http'), dataDir },
       { worker: { enabled: false } },
     );
     await host.ready;
@@ -1326,11 +1258,20 @@ describe('Y7+Y8 Slice 4: Runmark one-way import, HTTP API surface, worker offlin
     const searchJson = (await searchRes.json()) as { count: number };
     expect(searchJson.count).toBe(1);
 
+    const timeline = (query: string) => host.handle(new Request(`http://localhost/api/yuri/swarm/automation/knowledge/timeline?type=memory&${query}`), caller).then(res => res.json());
+    expect(await timeline('q=verified&projectId=proj-1')).toMatchObject({ items: [{ id: 'mem-http-1', preview: 'HTTP API verified end-to-end' }], total: 1 });
+    expect(await timeline('projectId=other')).toMatchObject({ items: [], total: 0 });
+
     const readRes = await host.handle(
       new Request('http://localhost/api/yuri/swarm/automation/knowledge/memory/mem-http-1'),
       caller,
     );
     expect(readRes.status).toBe(200);
+
+    const staleForget = await host.handle(new Request('http://localhost/api/yuri/swarm/automation/knowledge/memory/mem-http-1/forget', {
+      method: 'POST', body: JSON.stringify({ operationId: 'stale-forget', expectedRevision: 0 }),
+    }), caller);
+    expect(staleForget.status).toBe(409);
 
     const forgetRes = await host.handle(
       new Request('http://localhost/api/yuri/swarm/automation/knowledge/memory/mem-http-1/forget', {
@@ -1342,6 +1283,10 @@ describe('Y7+Y8 Slice 4: Runmark one-way import, HTTP API surface, worker offlin
     );
     expect(forgetRes.status).toBe(200);
     const forgetJson = (await forgetRes.json()) as { forgottenRevision: number };
+    expect(await timeline('')).toMatchObject({ items: [] });
+    const removed = await timeline('status=forgotten');
+    expect(removed).toMatchObject({ items: [{ revision: forgetJson.forgottenRevision, status: 'forgotten' }] });
+    expect(JSON.stringify(removed)).not.toContain('HTTP API');
 
     const restoreRes = await host.handle(
       new Request('http://localhost/api/yuri/swarm/automation/knowledge/memory/mem-http-1/restore', {
@@ -1360,7 +1305,38 @@ describe('Y7+Y8 Slice 4: Runmark one-way import, HTTP API surface, worker offlin
     const notFound = await host.handle(new Request('http://localhost/api/yuri/swarm/automation/unknown-path'), caller);
     expect(notFound.status).toBe(404);
 
+    // Legacy Runmark migration routes and APIs must not exist in clean automation architecture
+    const legacyImportPost = await host.handle(
+      new Request('http://localhost/api/yuri/swarm/automation/import/runmark', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sourceSystem: 'runmark-v1', watermark: 'w1', items: [] }),
+      }),
+      caller,
+    );
+    expect(legacyImportPost.status).toBe(404);
+
+    const legacyImportConflicts = await host.handle(
+      new Request('http://localhost/api/yuri/swarm/automation/import/runmark/conflicts'),
+      caller,
+    );
+    expect(legacyImportConflicts.status).toBe(404);
+    expect('importRunmark' in (host.knowledge as unknown as Record<string, unknown>)).toBe(false);
+    expect('listImportConflicts' in (host.knowledge as unknown as Record<string, unknown>)).toBe(false);
+
     await host.close();
+
+    // Verify legacy Runmark import tables are not created in SQLite schema
+    const { openSqliteDb } = await import('../../../core/sqlite.ts');
+    const db = await openSqliteDb(path.join(dataDir, 'swarm-automation.sqlite'), { readonly: true });
+    try {
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'runmark%'")
+        .all<{ name: string }>();
+      expect(tables).toHaveLength(0);
+    } finally {
+      db.close();
+    }
   });
 
   it('stages computed result on worker when source disconnects mid-flight and commits cleanly once source reconnects', async () => {

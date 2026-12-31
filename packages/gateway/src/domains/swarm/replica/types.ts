@@ -1,11 +1,11 @@
 import type { Identity, Mutation, Network, Offer, Replica } from '../contracts.ts';
 
 export const FOLIO_CONTRACT_ID = 'folio.replication/1' as const;
-export const FOLIO_LEGACY_CONTRACT_ID = 'folio.core/1' as const;
 export const FOLIO_SERVICE_NAME = 'folio' as const;
 export const FOLIO_SYNC_ORIGIN = 'https://folio.swarm.internal' as const;
 
 export const FOLIO_ABI_MAJOR = 1;
+export const FOLIO_ABI_MINOR = 1;
 
 export const FOLIO_CAPS = {
   JSON_REDUCE: 1n << 0n,
@@ -14,9 +14,8 @@ export const FOLIO_CAPS = {
   DELTA_TX: 1n << 3n,
   CHECKPOINT_STREAM: 1n << 4n,
   REPLICATION: 1n << 5n,
-  REQUIRED_V1: (1n << 0n) | (1n << 1n) | (1n << 2n),
   REQUIRED_REPLICATION:
-    (1n << 0n) | (1n << 1n) | (1n << 2n) | (1n << 3n) | (1n << 5n),
+    (1n << 0n) | (1n << 1n) | (1n << 2n) | (1n << 3n) | (1n << 4n) | (1n << 5n),
 } as const;
 
 /** Exact status codes matching Folio/core/folio.h (ABI v1.1). */
@@ -257,11 +256,10 @@ export interface FolioScopeHandle {
 }
 
 export interface FolioEngineInfo {
-  readonly contract: typeof FOLIO_CONTRACT_ID | typeof FOLIO_LEGACY_CONTRACT_ID;
+  readonly contract: typeof FOLIO_CONTRACT_ID;
   readonly mode:
     | 'folio-sdk-replication'
     | 'native-ffi-v1.1-replication'
-    | 'native-ffi-v1-legacy'
     | 'custom-adapter';
   readonly abiMajor: number;
   readonly abiMinor: number;

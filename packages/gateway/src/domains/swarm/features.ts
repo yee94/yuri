@@ -14,12 +14,12 @@ import { openSqliteDb } from '../../core/sqlite.ts';
 import { createMonitor } from './monitor/index.ts';
 import type { NetworkService } from './network/index.ts';
 import { createDesktop } from './desktop/index.ts';
-import { createMigration, type MigrationOptions } from './migration/index.ts';
+import { createNodes, type NodeUpdater } from './nodes.ts';
 
 export interface FeatureBindings {
+  nodeUpdater?: NodeUpdater;
   accounts?: NetworkService;
   remoteDesktop?: Parameters<typeof createDesktop>[1];
-  migration?: MigrationOptions;
   setConfig?: (config: ReturnType<typeof createConfig> | null) => void;
   catalog?: CatalogOptions;
   pluginHost?: YuriPluginHostService;
@@ -44,14 +44,8 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
   }
   try {
     const { accounts } = bindings;
-    const migrationGate = bindings.migration?.runtimeGate;
-    if (migrationGate) {
-      policies.setServiceGate(migrationGate);
-      resources.push(() => policies.setServiceGate(undefined));
-    }
     const replica = await createReplica({ network, dataDir, paused: !!accounts, authorizePeer: (peer, scope) => {
       if (signal.aborted) return false;
-      if (migrationGate && !migrationGate.isReplicaScopeAllowed(scope)) return false;
       const allowed = policies.read(peer.deviceId).allowedServices;
       if (!allowed.includes('folio')) return false;
       if (scope === 'usage') return allowed.includes('usage');
@@ -83,6 +77,11 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     }));
     signal.throwIfAborted();
     const context = { network, dataDir, replica };
+    if (bindings.nodeUpdater) {
+      const nodes = createNodes(network, bindings.nodeUpdater);
+      routes.set('nodes', nodes);
+      resources.push(() => nodes.close());
+    }
     if (bindings.remoteDesktop) {
       const desktop = createDesktop(network, bindings.remoteDesktop, {
         authorizeClipboard: peer => {
@@ -100,7 +99,10 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
         desktop.setClipboardPermission(deviceId, next.allowedServices.includes('desktop') && next.allowedServices.includes('clipboard'));
       }));
     }
-    const catalog = createCatalog(context, bindings.catalog);
+    const catalog = createCatalog(context, {
+      ...bindings.catalog,
+      gatewayId: bindings.catalog?.gatewayId ?? network.self.instanceId,
+    });
     resources.push(() => catalog.close());
     await catalog.ready();
     routes.set('catalog', catalog);
@@ -114,25 +116,22 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     const provider = createProvider(context, { config, usage });
     resources.push(() => provider.close());
     routes.set('provider', provider);
-    const automation = createGatewayAutomation(context, { ...bindings.automation, usage });
+    const automation = createGatewayAutomation(context, { ...bindings.automation, usage, resolveKnowledgeSource: catalog.resolveKnowledgeSource });
     resources.push(() => automation.close());
     await automation.ready;
     routes.set('automation', automation);
-    if (accounts) {
-      const migration = createMigration(context, {
-        ...bindings.migration, catalog, config, usage, automation, accounts,
-        listVerifiedDevices: async () => {
-          const status = await accounts.status();
-          signal.throwIfAborted();
-          if (!status.connected || status.reason === 'offline_direct' || status.self?.networkId !== network.self.networkId ||
-            status.self?.accountId !== network.self.accountId) throw new Error('Verified device directory unavailable');
-          return status.devices.filter(device => !device.pending);
-        },
-      });
-      resources.push(() => migration.close());
-      await migration.ready();
-      routes.set('migration', migration);
-    }
+    resources.push(network.publish('knowledge', { version: 1 }, async (request, caller) => {
+      const path = new URL(request.url).pathname;
+      if (signal.aborted || !policies.read(caller.principal.deviceId).allowedServices.includes('knowledge')) {
+        return Response.json({ error: 'forbidden' }, { status: 403 });
+      }
+      const prefix = '/api/yuri/swarm/automation/knowledge/';
+      const sub = path.slice(prefix.length);
+      const allowed = request.method === 'GET' ? /^(policy|timeline|(matter|memory|summary)\/[^/]+)$/
+        : request.method === 'POST' ? /^(policy|mutate|memory\/[^/]+\/(forget|restore))$/ : null;
+      if (!path.startsWith(prefix) || !allowed?.test(sub)) return Response.json({ error: 'not_found' }, { status: 404 });
+      return automation.handle(request, caller);
+    }));
     const db = await openSqliteDb(path.join(dataDir, 'fleet.sqlite'));
     resources.push(() => db.close());
     const fleet = createFleet(network, { ...bindings.fleet, db });

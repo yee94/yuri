@@ -12,56 +12,56 @@
       "contract": "tandem.network/1",
       "abiMajor": 1,
       "releaseStatus": "locked",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "repository": "yee94/tandem",
       "bundle": {
-        "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-macos-arm64.tar.gz",
-        "sha256": "f08a45fc467f446ae7ff1157f6d7f46dce5d99f13efc19af667006e959a99f68",
+        "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-macos-arm64.tar.gz",
+        "sha256": "99b2e552b6419167359d566c44df6f170795e36d3f1cc5fee44e3dbd267301fe",
         "format": "tar.gz",
         "entry": "Tandem-SDK-macos-arm64/sdk/network.ts"
       },
       "native": {
         "darwin-arm64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-macos-arm64.tar.gz",
-          "sha256": "f08a45fc467f446ae7ff1157f6d7f46dce5d99f13efc19af667006e959a99f68",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-macos-arm64.tar.gz",
+          "sha256": "99b2e552b6419167359d566c44df6f170795e36d3f1cc5fee44e3dbd267301fe",
           "format": "tar.gz",
           "entry": "Tandem-SDK-macos-arm64/build/libtandem_sdk.dylib"
         },
         "darwin-x64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-macos-x86_64.tar.gz",
-          "sha256": "a44ce6b6542259b45e2c2e9b57ab7ba34f2176553f5e57515a08574eebe5784b",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-macos-x86_64.tar.gz",
+          "sha256": "f8605aa305a5bc2dc7edb5493de49f95c0f3a76d462a8b5f3bb88b6a576d627e",
           "format": "tar.gz",
           "entry": "Tandem-SDK-macos-x86_64/build/libtandem_sdk.dylib"
         },
         "linux-x64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-linux-x86_64.tar.gz",
-          "sha256": "7feda5934863b8c6445e000bcb41308343abd6fec98cdf8bc2336a662c904ec4",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-linux-x86_64.tar.gz",
+          "sha256": "64f76e719ebb7d34bf720c53c6824706b2853bd2e83f7354d5e10f2431992b1f",
           "format": "tar.gz",
           "entry": "Tandem-SDK-linux-x86_64/build/libtandem_sdk.so"
         },
         "linux-arm64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-linux-arm64.tar.gz",
-          "sha256": "7d803a69024aeaae748bc18a44f958098e9c6520636ff50611166a7af1f02359",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-linux-arm64.tar.gz",
+          "sha256": "2611ee91ec28445c7e84ea2df155e9f9bcd0554b7d51b92334d691cbee91639d",
           "format": "tar.gz",
           "entry": "Tandem-SDK-linux-arm64/build/libtandem_sdk.so"
         },
         "win32-x64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-windows-x64.tar.gz",
-          "sha256": "30a76472c4eb775e480861cfe83f40c7a95bfaa31374a43e68cfb1ff8749a677",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-windows-x64.tar.gz",
+          "sha256": "2c4bfaaf7cd6e80122bf58d4f7ab1834a49aa9cdda6fc470ab7d0cd8c9fa9797",
           "format": "tar.gz",
           "entry": "Tandem-SDK-windows-x64/build/tandem_sdk.dll"
         }
       },
       "mobile": {
         "ios": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-ios-arm64.tar.gz",
-          "sha256": "082b96e1f95967e4ccf65227d795f410f15b5c7f7071f85439721404d9cc29cf",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-ios-arm64.tar.gz",
+          "sha256": "bed4b2f8095fc93d308aa25ffdc12cebe6d8edf2f46850ee2e0f1b241fc72736",
           "format": "tar.gz",
           "entry": "Tandem-SDK-ios-arm64/include/tandem.h"
         },
         "android": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-android-arm64.tar.gz",
-          "sha256": "87b9446cb5d4fdbebe0225d3844ae28d80c095c6b37dd57f56de475a1e710c6f",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-android-arm64.tar.gz",
+          "sha256": "6e1b60f9c074a8217a817f815b95267a5dc8da1ebeea1dd73095c18370f2112b",
           "format": "tar.gz",
           "entry": "Tandem-SDK-android-arm64/include/tandem.h"
         }

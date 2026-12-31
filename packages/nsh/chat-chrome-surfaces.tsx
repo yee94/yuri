@@ -45,6 +45,7 @@ export function NativeReadOnlyPromptBanner(props: {
   modelName: (identity: Pick<Message, 'modelID' | 'providerID'>) => string;
   onHeight: (height: number) => void;
   busy?: boolean;
+  offline?: boolean;
   onStop?: () => void;
   onOpenSettings?: () => void;
   accessories?: JSX.Element;
@@ -61,19 +62,19 @@ export function NativeReadOnlyPromptBanner(props: {
     <View testID="read-only-prompt-scrim" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: scrim() }} />
     <View style={{ ...outer(), paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)', pointerEvents: 'box-none' }}>
       <If when={!!props.accessories}><View class="flex-col" style={{ pointerEvents: 'box-none' }}>{props.accessories}</View></If>
-      <View testID="read-only-prompt-card" style={{ ...material(), paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, gap: 8 }}>
+      <View testID="read-only-prompt-card" style={{ ...material(), paddingHorizontal: 14, paddingTop: 12, paddingBottom: props.offline ? 12 : 10, gap: 8 }}>
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-            <Icon name="lock" size={13} color={String(token('muted-foreground'))} />
-            <Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 18, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{t('chat.container.readOnlySubagentPromptBanner')}</Text>
+            <Icon name={props.offline ? 'cloud-off' : 'lock'} size={13} color={String(token('muted-foreground'))} />
+            <Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 18, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{t(props.offline ? 'remoteProjects.state.offline' : 'chat.container.readOnlySubagentPromptBanner')}</Text>
           </View>
-          <If when={!!props.onOpenSettings}>
+          <If when={!props.offline && !!props.onOpenSettings}>
             <Button testID="read-only-prompt-open-settings" accessibilityLabel={t('settings.yuri.visual.field.allowPromptingSubagentSessions')} class="shrink-0 items-center justify-center rounded-full" style={{ width: 28, height: 28 }} onPress={() => props.onOpenSettings?.()}>
               <Icon name="settings-3" size={15} color={String(token('muted-foreground'))} />
             </Button>
           </If>
         </View>
-        <If when={!!agent() || !!model() || !!(props.busy && props.onStop)}>
+        <If when={!props.offline && (!!agent() || !!model() || !!(props.busy && props.onStop))}>
           <View class="flex-row items-center justify-between gap-3" style={{ minHeight: 28 }}>
             <If when={!!agent()} else={<View class="flex-1" />}>
               <View accessible accessibilityLabel={`${t('chat.leaderKey.action.agent')}: ${agent()}`} class="min-w-0 flex-row items-center gap-1.5" style={{ flexShrink: 1 }}>

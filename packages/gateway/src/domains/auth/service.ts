@@ -1,17 +1,16 @@
 import { guard } from 'radashi';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { Context, Effect, Layer } from 'effect';
 import { jwtVerify, SignJWT } from 'jose';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
 import { errorToHttpResponse } from '../../core/errors.ts';
 import { isAllowedWsPath, isSsePath, RouteTier, type GatewayMiddleware, type GatewayRouter, type RouteContext } from '../../core/router.ts';
-import { createPairingStore, createRemoteClientStore, isClientActive, type PublicClient } from './client-auth.ts';
-import { httpError, optionalString, readBody, route } from './http.ts';
+import { createRemoteClientStore, isClientActive, type PublicClient } from './client-auth.ts';
+import { httpError, readBody, route } from './http.ts';
 import { createPasskeys } from './passkeys.ts';
-import { isNetworkExposedBindHost, isRequestOriginAllowed, isSecureRequest, requestOrigin, assertSafeBindHost } from './security.ts';
+import { isNetworkExposedBindHost, isRequestOriginAllowed, isSecureRequest, assertSafeBindHost } from './security.ts';
 import { createSettingsFile } from './settings-file.ts';
 
 export * from './security.ts';
@@ -30,8 +29,6 @@ const RELAY_HEADER = 'x-yuri-relay-connection';
 export type AuthInfo = NonNullable<RouteContext['auth']> & { readonly sessionToken?: string };
 
 export interface AuthRelayHooks {
-  readonly getPairingCandidate?: (input: { ensureEnabled: boolean; relayUrl?: string }) => Promise<Record<string, unknown> | null>;
-  readonly getPairingCandidates?: () => Promise<Array<Record<string, unknown>>>;
   readonly getStatus?: () => Promise<Record<string, unknown>>;
   readonly reconcile?: () => Promise<void>;
   readonly getServerId?: () => Promise<string | null>;
@@ -46,11 +43,8 @@ export interface AuthSecurityOptions {
   readonly getClientIp?: (request: Request) => string | null;
   /** Read the client address from `X-Forwarded-For`. Only safe behind a reverse proxy that appends it. */
   readonly trustProxy?: boolean;
-  readonly pairingTtlMs?: number;
   readonly version?: string;
   readonly getHealthSnapshot?: () => Record<string, unknown>;
-  readonly getServerLabel?: () => string;
-  readonly getDirectCandidateUrls?: (request: Request) => string[];
 }
 
 const readCookie = (request: Request, name: string): string | null => {
@@ -150,11 +144,9 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
   const singleUse = options.urlTokenSingleUse !== false;
   const settings = createSettingsFile(config);
   const clients = createRemoteClientStore(path.join(config.dataDir, 'remote-clients.json'));
-  const pairing = createPairingStore(path.join(config.dataDir, 'client-pairing-sessions.json'), clients, options.pairingTtlMs);
   const urlTokens = new Map<string, { sessionToken: string; clientId?: string; expiresAt: number }>();
   const loginLimiter = createRateLimiter(Number(process.env.YURI_RATE_LIMIT_MAX_ATTEMPTS) || 10);
   const noIpLimiter = createRateLimiter(Number(process.env.YURI_RATE_LIMIT_NO_IP_MAX_ATTEMPTS) || 3);
-  const redeemLimiter = createRateLimiter(10);
   const presence = new Map<string, number>();
   let relayHooks: AuthRelayHooks = {};
 
@@ -268,7 +260,7 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
       }
     }
     const client = await authenticateBearer(request);
-    if (client) return clientInfo(client, client.authMethod === 'pairing' ? 'pairing' : 'bearer');
+    if (client) return clientInfo(client, 'bearer');
     if (!enabled && !requireClientAuth) {
       return {
         authenticated: true,
@@ -279,23 +271,9 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
     return null;
   };
 
-  /** Relay traffic is admitted only for a live pairing credential that was issued for relay use. */
-  const authorizeRelayRequest = async (request: Request): Promise<boolean> => {
-    const { pathname } = new URL(request.url);
-    if (request.method === 'GET' && pathname === '/health' && !request.headers.has('upgrade')) return true;
-    // Pairing redeems its one-time secret before a client credential exists.
-    if (request.method === 'POST' && pathname === '/api/client-auth/pairing/redeem') return true;
-    try {
-      // Peek only: the loopback request that follows is the one that spends the token.
-      const url = await useUrlToken(request, false);
-      const client = url ? url.client : await authenticateBearer(request);
-      return Boolean(
-        client && client.usesRelay === true && client.authMethod === 'pairing' && client.pairingId && isClientActive(client),
-      );
-    } catch {
-      return false;
-    }
-  };
+  // Legacy relay credentials cannot authorize business traffic after Tandem enrollment.
+  const authorizeRelayRequest = async (request: Request): Promise<boolean> =>
+    request.method === 'GET' && new URL(request.url).pathname === '/health' && !request.headers.has('upgrade');
 
   const authorizeUpgrade = async (
     request: Request,
@@ -340,7 +318,6 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
     options,
     settings,
     clients,
-    pairing,
     passkeys: () => passkeys,
     assertSafeBindHost: () => assertSafeBindHost(config),
     verifyPassword,
@@ -355,7 +332,6 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
     ensureSessionToken,
     loginLimiter,
     noIpLimiter,
-    redeemLimiter,
     trackPresence,
     connectedClientIds: () => new Set(presence.keys()),
     setRelayHooks: (hooks: AuthRelayHooks) => void (relayHooks = hooks),
@@ -409,9 +385,6 @@ export const AuthSecurityServiceLive = (options: AuthSecurityOptions = {}) =>
     }),
   );
 
-const isPublicPath = (method: string, pathname: string) =>
-  method === 'POST' && pathname === '/api/client-auth/pairing/redeem';
-
 /**
  * Gates `/api/*`. `/auth/*` and `/health` enforce their own rules, and static assets are public.
  * `allow` lets a domain with a stricter capability check (preview proxy) admit a request itself.
@@ -427,7 +400,7 @@ export function createAuthMiddleware(
     const pathname = ctx.url.pathname.toLowerCase();
     const guarded = pathname === '/api' || pathname.startsWith('/api/');
     const method = ctx.request.method.toUpperCase();
-    if (!guarded || method === 'OPTIONS' || isPublicPath(method, ctx.url.pathname)) return next(ctx);
+    if (!guarded || method === 'OPTIONS') return next(ctx);
     const internalAuth = options.authenticateInternal?.(ctx);
     if (internalAuth) return next({ ...ctx, auth: internalAuth });
     if (options.allow?.(ctx)) return next(ctx);
@@ -469,7 +442,6 @@ export function registerAuthRoutes(
   const { options } = service;
   const serverId = async () => (await service.relayHooks().getServerId?.().catch(() => null)) ?? null;
   const reconcileRelay = () => void service.relayHooks().reconcile?.().catch(() => {});
-  const serverLabel = () => options.getServerLabel?.() ?? os.hostname();
   const UNKNOWN_PEER = 'unknown-peer';
   // The last `X-Forwarded-For` hop is the one the trusted proxy wrote; earlier ones are caller-controlled.
   const clientIp = (request: Request) =>
@@ -502,18 +474,9 @@ export function registerAuthRoutes(
 
   const issueClientToken = async (request: Request, body: Record<string, unknown>, authMethod: string, ttlMs: number) => {
     if (body.issueClientToken !== true) return {};
-    // managedSsh requests device persistence. Authority comes from password sign-in
-    // on the loopback-only SSH host, never from the client label or flag alone.
-    const managedDesktop = service.config.runtime === 'ssh-remote'
-      && !isNetworkExposedBindHost(service.config.host)
-      && !request.headers.has(RELAY_HEADER)
-      && authMethod === 'password'
-      && body.clientKind === 'desktop'
-      && body.trustDevice === true
-      && body.managedSsh === true;
     const result = await service.clients.createClient({
       label: body.clientLabel,
-      expiresAt: managedDesktop ? null : new Date(Date.now() + ttlMs).toISOString(),
+      expiresAt: new Date(Date.now() + ttlMs).toISOString(),
       clientKind: body.clientKind,
       dedupeKey: body.dedupeKey,
       authMethod,
@@ -607,7 +570,9 @@ export function registerAuthRoutes(
   }), tier);
 
   // Client management. URL tokens never authorize these routes.
-  const operator = (client: PublicClient | null) => client?.clientKind === 'desktop-local' || client?.clientKind === 'desktop';
+  const operator = (client: PublicClient | null) =>
+    !client?.usesRelay
+    && (client?.clientKind === 'desktop-local' || (client?.clientKind === 'desktop' && client.authMethod === 'password'));
   const managed = (
     handler: (ctx: RouteContext, actor: PublicClient | null) => Promise<Response>,
     input: { operatorOnly?: boolean } = {},
@@ -616,7 +581,9 @@ export function registerAuthRoutes(
       const auth = await service.authenticate(ctx.request, { allowUrlToken: false });
       if (!auth) throw httpError(401, 'UI authentication required');
       const actor = auth.clientId ? await service.clients.get(auth.clientId) : null;
-      if (input.operatorOnly && auth.clientId && !operator(actor)) throw httpError(403, 'Operator access required');
+      if (input.operatorOnly && (ctx.headers.has(RELAY_HEADER) || (auth.clientId && !operator(actor)))) {
+        throw httpError(403, 'Operator access required');
+      }
       return handler(ctx, actor);
     });
   const assertSelfOrOperator = (actor: PublicClient | null, id: string, message: string) => {
@@ -631,11 +598,6 @@ export function registerAuthRoutes(
       currentClientId: actor?.id ?? null,
     });
   }), tier);
-  router.post('/api/client-auth/clients', managed(async ({ request }) => {
-    const body = await readBody(request);
-    const result = await service.clients.createClient({ label: body.label, clientKind: body.clientKind, dedupeKey: body.dedupeKey });
-    return Response.json(result, { status: 201, headers: NO_STORE });
-  }, { operatorOnly: true }), tier);
   router.patch('/api/client-auth/clients/:id', managed(async ({ request, params }, actor) => {
     assertSelfOrOperator(actor, params.id!, 'Client tokens can only rename themselves');
     const client = await service.clients.rename(params.id!, (await readBody(request)).label);
@@ -656,95 +618,11 @@ export function registerAuthRoutes(
     return Response.json(result);
   }, { operatorOnly: true }), tier);
 
-  router.get('/api/client-auth/pairing/transports', managed(async ({ request }) => {
-    const directUrls = options.getDirectCandidateUrls?.(request) ?? [];
-    const relayStatus = await service.relayHooks().getStatus?.().catch(() => null);
-    const relayAvailable = relayStatus?.hostAllowed === true;
-    const payload: Record<string, unknown> = {
-      local: requestOrigin(request),
-      lan: directUrls[0] ?? null,
-      relayAvailable,
-      serverName: os.hostname(),
-    };
-    if (relayAvailable && relayStatus) {
-      if (typeof relayStatus.relayUrl === 'string') payload.relayUrl = relayStatus.relayUrl;
-      if (Array.isArray(relayStatus.relayUrls)) payload.relayUrls = relayStatus.relayUrls;
-      if (Array.isArray(relayStatus.endpoints)) payload.relayEndpoints = relayStatus.endpoints;
-      if (typeof relayStatus.relayUrlLocked === 'boolean') payload.relayUrlLocked = relayStatus.relayUrlLocked;
-    }
-    return Response.json(payload, { headers: NO_STORE });
-  }, { operatorOnly: true }), tier);
-  router.post('/api/client-auth/pairing/sessions', managed(async ({ request }, actor) => {
-    const body = await readBody(request);
-    let relayUrl: string | undefined;
-    if (body.relayUrl !== undefined) {
-      const value = optionalString(body.relayUrl);
-      if (!value || !/^wss?:\/\//i.test(value)) throw httpError(400, 'Relay URL must use ws:// or wss://');
-      relayUrl = value;
-    }
-    const candidates: Array<Record<string, unknown>> = [];
-    if (body.includeDirect !== false) {
-      const direct = optionalString(body.serverUrl) ?? requestOrigin(request);
-      candidates.push({ type: direct.startsWith('https:') ? 'tunnel' : 'lan', url: direct, priority: 10 });
-    }
-    if (body.includeRelay !== false) {
-      try {
-        const candidate = await service.relayHooks().getPairingCandidate?.({ ensureEnabled: body.includeRelay === true, relayUrl });
-        if (candidate) candidates.push(candidate);
-      } catch (error) {
-        // A relay failure must not break direct pairing.
-        if (relayUrl || body.includeDirect === false) throw error;
-      }
-    }
-    const relay = candidates.find((candidate) => candidate.type === 'relay');
-    const result = await service.pairing.create({
-      label: body.label,
-      allowedClientKinds: body.allowedClientKinds,
-      createdByClientId: actor?.id,
-      usesRelay: Boolean(relay),
-      relayUrl: relay?.relayUrl,
-    });
-    reconcileRelay();
-    return Response.json({ ...result, server: { label: serverLabel(), candidates } }, { status: 201, headers: NO_STORE });
-  }, { operatorOnly: true }), tier);
-  router.get('/api/client-auth/pairing/sessions', managed(async () =>
-    Response.json({ pending: await service.pairing.listPending() }, { headers: NO_STORE }), { operatorOnly: true }), tier);
-  router.delete('/api/client-auth/pairing/sessions/:id', managed(async ({ params }) => {
-    const result = await service.pairing.cancel(params.id!);
-    if (!result.cancelled) throw httpError(404, 'Pairing session not found');
-    reconcileRelay();
-    return Response.json(result);
-  }, { operatorOnly: true }), tier);
-  router.get('/api/client-auth/connection/candidates', managed(async ({ request }) => {
-    const candidates: Array<Record<string, unknown>> = (options.getDirectCandidateUrls?.(request) ?? [])
-      .map((url) => ({ type: 'lan', url, priority: 10 }));
-    candidates.push(...((await service.relayHooks().getPairingCandidates?.().catch(() => [])) ?? []));
-    const id = await serverId();
-    return Response.json({ label: serverLabel(), ...(id ? { serverId: id } : {}), candidates }, { headers: NO_STORE });
-  }), tier);
-
-  router.post('/api/client-auth/pairing/redeem', route(async ({ request }) => {
-    const key = clientIp(request);
-    const retryAfter = service.redeemLimiter.check(key);
-    if (retryAfter) {
-      return Response.json(
-        { error: 'Invalid or expired pairing session' },
-        { status: 429, headers: { 'Retry-After': String(retryAfter) } },
-      );
-    }
-    const body = await readBody(request);
-    service.redeemLimiter.fail(key);
-    const result = await service.pairing.redeem({ ...body, viaRelay: request.headers.has(RELAY_HEADER) });
-    service.redeemLimiter.clear(key);
-    reconcileRelay();
-    return Response.json(
-      {
-        ok: true,
-        server: { label: serverLabel(), url: requestOrigin(request), fingerprint: result.pairing.fingerprint },
-        client: result.client,
-        clientToken: result.token,
-      },
-      { headers: NO_STORE },
-    );
-  }), tier);
+  // Legacy device pairing & direct client-mint routes are removed; keep explicit 404 tombstones
+  // above RUNTIME_FALLBACK so they are never forwarded to upstream OpenCode.
+  const removedRoute = route(() => Response.json({ error: 'Not found', code: 'NOT_FOUND' }, { status: 404, headers: NO_STORE }));
+  router.post('/api/client-auth/clients', removedRoute, tier);
+  router.all('/api/client-auth/pairing', removedRoute, tier);
+  router.all('/api/client-auth/pairing/*', removedRoute, tier);
+  router.all('/api/client-auth/connection/candidates', removedRoute, tier);
 }

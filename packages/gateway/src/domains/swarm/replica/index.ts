@@ -6,9 +6,9 @@ export {
 } from './auth.ts';
 export {
   FOLIO_ABI_MAJOR,
+  FOLIO_ABI_MINOR,
   FOLIO_CAPS,
   FOLIO_CONTRACT_ID,
-  FOLIO_LEGACY_CONTRACT_ID,
   FOLIO_STATUS,
   FolioAbiError,
   FolioError,

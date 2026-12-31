@@ -3,7 +3,6 @@ import type { AutomationFeature, AutomationOptions, SwarmContext } from './contr
 import { createAutomationEngine } from './engine.ts';
 import { createAutomationHttpHandler } from './http.ts';
 import { createKnowledgeModule, type KnowledgeModule } from './knowledge.ts';
-import { runRunmarkImport } from './runmark-import.ts';
 
 export * from './contracts.ts';
 export {
@@ -37,11 +36,6 @@ export function createAutomation(
         ensureReady: deps.ensureReady,
         flushOutbox: deps.flushOutbox,
         cancelJobsForSessionSources: deps.cancelJobsForSessionSources,
-        importRunmarkImpl: (store, caller, payload, helpers) =>
-          runRunmarkImport(store, caller, payload, {
-            ...helpers,
-            sourceData: options?.sourceData,
-          }),
       });
       return knowledgeModule.api;
     },

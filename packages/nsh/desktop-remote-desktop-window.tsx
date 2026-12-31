@@ -55,16 +55,24 @@ import {
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
+import {
+  buildSwarmRemoteDesktopOpenPayload,
+  listSwarmDesktopTargets,
+  type SwarmDesktopOpenTarget,
+  type SwarmDesktopTarget,
+} from './swarm-desktop';
 
 export type DesktopRemoteDesktopTarget = {
   hostId: string;
   label?: string;
+  swarmTarget?: SwarmDesktopOpenTarget;
 };
 
 type DesktopRemoteDesktopEntry = {
   windowId: string;
   hostId: string;
   label: string;
+  swarmTarget?: SwarmDesktopOpenTarget;
 };
 
 const openWindows = signal<readonly DesktopRemoteDesktopEntry[]>([]);
@@ -158,16 +166,29 @@ export function openDesktopRemoteDesktopWindow(target: DesktopRemoteDesktopTarge
   const label = target.label?.trim() || hostId;
   const existing = untracked(openWindows).find(item => item.windowId === windowId);
   if (existing) {
-    if (existing.label !== label) {
+    if (existing.label !== label || existing.swarmTarget !== target.swarmTarget) {
       openWindows.set(
-        untracked(openWindows).map(item => (item.windowId === windowId ? { ...item, label } : item)),
+        untracked(openWindows).map(item =>
+          item.windowId === windowId ? { ...item, label, swarmTarget: target.swarmTarget ?? item.swarmTarget } : item,
+        ),
       );
     }
     Window.get(windowId)?.show();
     Window.get(windowId)?.focus();
     return;
   }
-  openWindows.set([...untracked(openWindows), { windowId, hostId, label }]);
+  openWindows.set([
+    ...untracked(openWindows),
+    { windowId, hostId, label, ...(target.swarmTarget ? { swarmTarget: target.swarmTarget } : {}) },
+  ]);
+}
+
+export function openSwarmRemoteDesktopWindow(target: SwarmDesktopTarget): void {
+  openDesktopRemoteDesktopWindow({
+    hostId: target.hostId,
+    label: target.name,
+    swarmTarget: buildSwarmRemoteDesktopOpenPayload(target),
+  });
 }
 
 export function closeDesktopRemoteDesktopWindow(hostId: string): void {
@@ -207,6 +228,8 @@ export function DesktopRemoteDesktopWindowBody(props: {
     caretAnchor: undefined as DesktopImeAnchor | undefined,
     clickAnchor: undefined as DesktopImeAnchor | undefined,
     lockedIme: undefined as { caret?: DesktopImeAnchor; click?: DesktopImeAnchor } | undefined,
+    swarmTargets: [] as readonly SwarmDesktopTarget[],
+    devicePickerOpen: false,
   });
 
   let imeRef: ViewRef | null = null;
@@ -244,6 +267,7 @@ export function DesktopRemoteDesktopWindowBody(props: {
   const session = createRemoteDesktopSession({
     scopeKey: `pc-viewer:${props.entry.hostId}`,
     hostId: props.entry.hostId,
+    ...(props.entry.swarmTarget ? { swarmTarget: props.entry.swarmTarget } : {}),
     call: native,
     subscribe: listener => host.on('remoteDesktop.event', listener),
     preferVideo: true,
@@ -313,10 +337,18 @@ export function DesktopRemoteDesktopWindowBody(props: {
     }, 300);
   };
 
+  const refreshSwarmTargets = () => {
+    void listSwarmDesktopTargets({ mode: 'gateway' }).then(res => {
+      if (!alive()) return;
+      setUi('swarmTargets', res.targets);
+    }).catch(() => {});
+  };
+
   effect(() => {
     const active = lifecycle() !== 'background';
     untracked(() => {
       session.setActive(active);
+      if (active) refreshSwarmTargets();
     });
   });
 
@@ -807,9 +839,98 @@ export function DesktopRemoteDesktopWindowBody(props: {
                 </Button>
               </If>
             </If>
+            <If when={ui.swarmTargets().some(item => item.hostId !== props.entry.hostId)}>
+              <View testID="desktop-remote-desktop-status-devices" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 6, maxWidth: 420 }}>
+                <Each of={ui.swarmTargets().filter(item => item.hostId !== props.entry.hostId)} key={item => item.hostId}>
+                  {target => (
+                    <Button
+                      testID={`desktop-remote-desktop-status-device-${target().deviceId}`}
+                      desktop={{ windowDrag: false }}
+                      style={{
+                        minHeight: 32,
+                        paddingHorizontal: 12,
+                        borderRadius: 999,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                        borderWidth: 0.5,
+                        borderColor: 'rgba(255, 255, 255, 0.18)',
+                      }}
+                      hoverStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.20)' }}
+                      onPress={() => openSwarmRemoteDesktopWindow(target())}
+                    >
+                      <Icon name="computer" size={13} color="#FFFFFF" />
+                      <Text style={{ fontSize: 12, fontWeight: '500', color: '#FFFFFF' }}>{target().name}</Text>
+                    </Button>
+                  )}
+                </Each>
+              </View>
+            </If>
           </View>
         </If>
       </View>
+
+      <If when={ui.devicePickerOpen() && ui.swarmTargets().length > 0}>
+        <View
+          testID="desktop-remote-desktop-device-picker"
+          style={{
+            position: 'absolute',
+            top: 0,
+            bottom: 0,
+            right: 64,
+            justifyContent: 'center',
+            alignItems: 'flex-end',
+            pointerEvents: 'box-none',
+          }}
+        >
+          <View
+            style={{
+              ...desktopGlassPopoverStyle(12),
+              minWidth: 200,
+              maxWidth: 280,
+              padding: 6,
+              gap: 2,
+            }}
+          >
+            <Each of={ui.swarmTargets()} key={item => item.hostId}>
+              {target => {
+                const isCurrent = () => target().hostId === props.entry.hostId;
+                return (
+                  <Button
+                    testID={`desktop-remote-desktop-picker-device-${target().deviceId}`}
+                    style={{
+                      minHeight: 32,
+                      paddingHorizontal: 10,
+                      borderRadius: 8,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      backgroundColor: isCurrent() ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                    }}
+                    hoverStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.16)' }}
+                    onPress={() => {
+                      setUi('devicePickerOpen', false);
+                      if (!isCurrent()) openSwarmRemoteDesktopWindow(target());
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                      <Icon name="computer" size={14} color={desktopPalette().foreground} />
+                      <Text class="truncate" style={{ fontSize: 12.5, fontWeight: '500', color: desktopPalette().foreground }}>
+                        {target().name}
+                      </Text>
+                    </View>
+                    <If when={isCurrent()}>
+                      <Icon name="check" size={13} color={desktopPalette().primary} />
+                    </If>
+                  </Button>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+      </If>
 
       {/* Side-docked Liquid Glass floating controls (mirrors mobile collapsible capsule; zero OS studio bar) */}
       <View
@@ -950,6 +1071,24 @@ export function DesktopRemoteDesktopWindowBody(props: {
                 }}
               />
             </View>
+
+            {/* Authorized same-account Swarm desktop devices */}
+            <If when={ui.swarmTargets().length > 0}>
+              <Button
+                testID="desktop-remote-desktop-devices"
+                accessibilityLabel={t('remoteDesktop.title')}
+                tooltip={renderSideTooltip(t('remoteDesktop.title'))}
+                selected={ui.devicePickerOpen()}
+                style={sideButtonStyle(ui.devicePickerOpen())}
+                hoverStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.16)' }}
+                onPress={() => {
+                  refreshSwarmTargets();
+                  setUi('devicePickerOpen', !ui.devicePickerOpen());
+                }}
+              >
+                <Icon name="computer" size={16} color="#FFFFFF" />
+              </Button>
+            </If>
 
             {/* Quality cycle (A / HD / SD) */}
             <If when={live()}>

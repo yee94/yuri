@@ -144,9 +144,7 @@ async function bootGateway(extra: Parameters<typeof startGatewayServer>[0] = {})
   const client = await srv.auth.clients.createClient({
     label: 'Mobile GUI fixture',
     clientKind: 'mobile',
-    authMethod: 'pairing',
-    pairingId: 'gui-fixture',
-    usesRelay: true,
+    authMethod: 'password',
   });
   const tokenRes = await fetch(`${origin}/auth/url-token`, {
     method: 'POST',
@@ -379,7 +377,7 @@ describe('/api/gui-network/ws', () => {
       engine,
       connectionId: 'gui-network-relay-test',
       getLocalPort: () => port,
-      authorizeRequest: srv.auth.authorizeRelayRequest,
+      authorizeRequest: async request => new URL(request.url).searchParams.get('yuri_url_token') === token,
       getBufferedAmount: () => 0,
       sendFrame: (frame, immediate) => {
         immediateFlags.push(Boolean(immediate));

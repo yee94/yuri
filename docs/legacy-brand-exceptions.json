@@ -83,16 +83,6 @@
     },
     {
       "kind": "content",
-      "path": "packages/nsh/deep-links.test.ts",
-      "line": "    expect(nativePairingLink(pairing.replace('yuri://', 'openchambery://'))).toBe(pairing);",
-      "count": 1,
-      "category": "legacy-deep-link-test",
-      "reason": "Verify the legacy scheme is normalized without changing the pairing payload",
-      "owner": "NSH runtime owner",
-      "exitCondition": "Retire with historical deep-link support"
-    },
-    {
-      "kind": "content",
       "path": "packages/ui/src/lib/messages/inlineMessageLinks.ts",
       "line": "    const prefix = [SKILL_LINK_PREFIX, '#openchamber-skill:'].find((candidate) => href?.startsWith(candidate));",
       "count": 1,
@@ -150,26 +140,6 @@
       "reason": "Verify legacy deep-link parsing through the unified parser",
       "owner": "Shared UI owner",
       "exitCondition": "Remove with legacy scheme parsing"
-    },
-    {
-      "kind": "content",
-      "path": "packages/ui/src/lib/connectionPayload.ts",
-      "line": "  if (question === -1 || !/^(?:yuri|openchamber|openchambery):\\/\\/connect\\/?$/i.test(trimmed.slice(0, question))) return null;",
-      "count": 1,
-      "category": "migration-read",
-      "reason": "Parse legacy pairing schemes while retaining existing Host identity and one-time-token checks",
-      "owner": "Shared UI owner",
-      "exitCondition": "Remove after the supported old pairing-link window closes"
-    },
-    {
-      "kind": "content",
-      "path": "packages/ui/src/lib/connectionPayload.ts",
-      "line": "    if (['yuri:', 'openchamber:', 'openchambery:'].includes(url.protocol) && url.hostname === 'connect') {",
-      "count": 1,
-      "category": "migration-read",
-      "reason": "Parse legacy pairing schemes while retaining existing Host identity and one-time-token checks",
-      "owner": "Shared UI owner",
-      "exitCondition": "Remove after the supported old pairing-link window closes"
     },
     {
       "kind": "content",

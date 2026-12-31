@@ -1,4 +1,5 @@
 import { UsageDashboard, UsageProjectIcon } from './usage-dashboard';
+import { DesktopMemory } from './usage-memory-host';
 import { createUsageOrderScroll } from './usage-order';
 import { UsageQuotaGrid } from './usage-quota-grid';
 import { lowQuotaPercent } from './settings-usage-core';
@@ -1325,8 +1326,8 @@ function AppleActivityHeatmap(props: {
   );
 }
 
-export function DesktopUsageView() {
-  const { desktopCurrentDirectory, desktopOpenSettings, desktopState } = useDesktopWindowActions();
+export function DesktopUsageView(props: { catalog: import('./desktop-swarm-controller').DesktopSwarmCatalogController }) {
+  const { desktopCurrentDirectory, desktopOpenSettings, desktopState, desktopOpenSession } = useDesktopWindowActions();
   const lane = createScopeLane({ requireLifecycleActive: false });
   const pageActive = createActive();
   const initialOp = lane.lane();
@@ -1922,6 +1923,9 @@ export function DesktopUsageView() {
                   />
                 </View>
               </If>
+              <Each of={props.catalog?.authenticated() && lane.lane() ? [props.catalog.accountScopeKey()] : []} key={id => id}>
+                {id => <DesktopMemory catalog={props.catalog} account={id()} send={lane.lane()!.request} active={pageActive() && lane.current()} onOpen={desktopOpenSession} />}
+              </Each>
             </View>
           </If>
 

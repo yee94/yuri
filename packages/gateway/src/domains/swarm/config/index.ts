@@ -201,13 +201,15 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
   let inLocalCommit = 0;
   let fileWatcher: fs.FSWatcher | null = null;
   let directFileWatcher: fs.FSWatcher | null = null;
+  let usingRecursiveDirWatch = false;
   let watchPollTimer: ReturnType<typeof setInterval> | null = null;
   let verifyReplacement: ReturnType<typeof setTimeout> | undefined;
   let watchedFileId: string | null = null;
   let lastStatSignature: string | null = null;
   let reconcileInFlight: Promise<FileReconcileResult> | null = null;
   let reconcileRerunTrigger: 'manual' | 'watch' | 'startup' | null = null;
-  let attachDirectFileWatcher: (force?: boolean) => void = () => {};
+  let attachDirectFileWatcher: (force?: boolean, opts?: { readonly verifyAfterAttach?: boolean }) => void = () => {};
+  let scheduleVerifyReplacement: () => void = () => {};
   let onBindingGrantsRevoked: (grants: readonly SecretGrantRecord[]) => void = () => {};
   let closed = false;
 
@@ -559,12 +561,7 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
       appliedRevision = nextRev;
       lastStatSignature = readStatSnapshot(configPath)?.signature ?? null;
       attachDirectFileWatcher(false);
-      if (!closed && options.watchFile !== false) {
-        // macOS can coalesce an editor write with our own rename before the new watch is active.
-        clearTimeout(verifyReplacement);
-        verifyReplacement = setTimeout(checkWatchedFile, 100);
-        verifyReplacement.unref?.();
-      }
+      scheduleVerifyReplacement();
       return true;
     } catch {
       meta = { ...meta, pendingRebuild: true, updatedAt: now() };
@@ -971,11 +968,7 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
         appliedRevision = desiredRevision;
         lastStatSignature = readStatSnapshot(configPath)?.signature ?? null;
         attachDirectFileWatcher(false);
-        if (!closed && options.watchFile !== false) {
-          clearTimeout(verifyReplacement);
-          verifyReplacement = setTimeout(checkWatchedFile, 100);
-          verifyReplacement.unref?.();
-        }
+        scheduleVerifyReplacement();
       } catch {
         meta = { ...meta, pendingRebuild: true, updatedAt: now() };
         try {
@@ -999,8 +992,10 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     if (closed || role !== 'full') {
       return { ok: true, changed: false, revision: desiredRevision, pendingRebuild: false };
     }
+    const statBeforeRead = readStatSnapshot(configPath);
     const read = readYuriJsoncFile(configPath);
-    lastStatSignature = readStatSnapshot(configPath)?.signature ?? null;
+    const statAtRead = readStatSnapshot(configPath) ?? statBeforeRead;
+    lastStatSignature = statAtRead?.signature ?? null;
     if (!read.ok) {
       lastError = read.error;
       attachDirectFileWatcher(false);
@@ -1021,7 +1016,7 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
       return { ok: true, changed: false, revision: desiredRevision, pendingRebuild: meta.pendingRebuild };
     }
 
-    attachDirectFileWatcher(false);
+    attachDirectFileWatcher(false, { verifyAfterAttach: trigger !== 'startup' });
 
     // Same digest as last self-write: disk has no external edits.
     if (meta.lastWrittenDigest && read.digest === meta.lastWrittenDigest) {
@@ -1045,7 +1040,7 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
         updatedAt: now(),
       };
       writePersistedMeta(metaPath, meta);
-      lastStatSignature = readStatSnapshot(configPath)?.signature ?? null;
+      lastStatSignature = statAtRead?.signature ?? null;
       lastError = undefined;
       return { ok: true, changed: false, revision: desiredRevision, pendingRebuild: false };
     }
@@ -1069,8 +1064,22 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
       updatedAt: now(),
     };
     writePersistedMeta(metaPath, meta);
-    lastStatSignature = readStatSnapshot(configPath)?.signature ?? null;
+    // Record the stat of the reconciled bytes (never the post-await stat) and rerun if disk changed mid-patch.
+    lastStatSignature = statAtRead?.signature ?? null;
+    const statAfterPatch = readStatSnapshot(configPath);
+    if (
+      (statAfterPatch?.signature ?? null) !== lastStatSignature ||
+      (!usingRecursiveDirWatch && statAfterPatch && watchedFileId !== statAfterPatch.fileId)
+    ) {
+      attachDirectFileWatcher(false);
+      if (reconcileRerunTrigger === null) {
+        reconcileRerunTrigger = 'watch';
+      }
+    }
     lastError = undefined;
+    if (trigger === 'watch') {
+      scheduleVerifyReplacement();
+    }
     return { ok: true, changed: true, revision: desiredRevision, pendingRebuild: false };
   };
 
@@ -1193,8 +1202,16 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     currentItemStates = materialized.items;
   };
 
-  attachDirectFileWatcher = (force = false) => {
+  scheduleVerifyReplacement = () => {
     if (closed || role !== 'full' || !(options.watchFile ?? true)) return;
+    // One-shot post-replace check (not recurring polling): covers writes coalesced into OS watch arming window.
+    clearTimeout(verifyReplacement);
+    verifyReplacement = setTimeout(checkWatchedFile, 100);
+    verifyReplacement.unref?.();
+  };
+
+  attachDirectFileWatcher = (force = false, attachOpts?: { readonly verifyAfterAttach?: boolean }) => {
+    if (closed || role !== 'full' || !(options.watchFile ?? true) || usingRecursiveDirWatch) return;
     const stat = readStatSnapshot(configPath);
     if (!stat) {
       directFileWatcher?.close();
@@ -1202,7 +1219,8 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
       watchedFileId = null;
       return;
     }
-    if (!force && directFileWatcher && watchedFileId === stat.fileId) return;
+    const previousFileId = watchedFileId;
+    if (!force && directFileWatcher && previousFileId === stat.fileId) return;
     try {
       directFileWatcher?.close();
       directFileWatcher = fs.watch(configPath, { persistent: false }, (eventType) => {
@@ -1218,6 +1236,9 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
         watchedFileId = null;
       });
       watchedFileId = stat.fileId;
+      if (attachOpts?.verifyAfterAttach !== false) {
+        scheduleVerifyReplacement();
+      }
     } catch {
       directFileWatcher = null;
       watchedFileId = null;
@@ -1227,7 +1248,9 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
   function checkWatchedFile() {
     if (closed) return;
     const stat = readStatSnapshot(configPath);
-    if (stat && (!directFileWatcher || watchedFileId !== stat.fileId)) attachDirectFileWatcher(false);
+    if (!usingRecursiveDirWatch && stat && (!directFileWatcher || watchedFileId !== stat.fileId)) {
+      attachDirectFileWatcher(false);
+    }
     if ((stat?.signature ?? null) !== lastStatSignature || meta.pendingRebuild) {
       void reconcileFileInternal('watch');
     }
@@ -1235,18 +1258,38 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
 
   if (role === 'full' && (options.watchFile ?? true)) {
     try {
-      fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
-      fileWatcher = fs.watch(path.dirname(configPath), { persistent: false }, (_event, fileName) => {
+      const watchDir = path.dirname(configPath);
+      const targetName = path.basename(configPath);
+      fs.mkdirSync(watchDir, { recursive: true, mode: 0o700 });
+      const onDirEvent = (_event: string, fileName: string | Buffer | null) => {
         if (closed) return;
-        if (!fileName || fileName === path.basename(configPath)) {
-          attachDirectFileWatcher(false);
+        const name = typeof fileName === 'string' ? fileName : fileName ? fileName.toString('utf8') : '';
+        if (!name || name === targetName || name.startsWith(`${targetName}.`)) {
+          if (!usingRecursiveDirWatch) {
+            attachDirectFileWatcher(false);
+          }
           void reconcileFileInternal('watch');
         }
-      });
+      };
+      // On macOS, recursive FSEvents tracks the path continuously across atomic rename + immediate in-place writes
+      // without per-inode direct watcher close/recreate churn (which restarts Bun's FSEventStream and drops events).
+      if (process.platform === 'darwin') {
+        try {
+          fileWatcher = fs.watch(watchDir, { persistent: false, recursive: true }, onDirEvent);
+          usingRecursiveDirWatch = true;
+        } catch {
+          fileWatcher = fs.watch(watchDir, { persistent: false }, onDirEvent);
+          usingRecursiveDirWatch = false;
+        }
+      } else {
+        fileWatcher = fs.watch(watchDir, { persistent: false }, onDirEvent);
+      }
       fileWatcher.on('error', () => {
         // Watching is best-effort.
       });
-      attachDirectFileWatcher(true);
+      if (!usingRecursiveDirWatch) {
+        attachDirectFileWatcher(true, { verifyAfterAttach: false });
+      }
     } catch {
       // Ignore watch quota errors.
     }

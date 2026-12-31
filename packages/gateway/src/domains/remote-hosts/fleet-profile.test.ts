@@ -716,7 +716,7 @@ describe('remote hosts fleet', () => {
     probedAt: 200,
   };
 
-  async function createHarness(hostEntries: Array<Record<string, unknown>> = [{ id: 'h1', name: 'Remote', source: 'ssh', baseUrl: 'http://remote.test' }]) {
+  async function createHarness(hostEntries: Array<Record<string, unknown>> = [{ id: 'h1', name: 'Remote', source: 'direct', baseUrl: 'http://remote.test' }]) {
     const db = await openSqliteDb(':memory:');
     const hostsList = hostEntries;
     const fetchLog: string[] = [];
@@ -769,6 +769,16 @@ describe('remote hosts fleet', () => {
     return { db, service, router, hostsList, fetchLog, remote, probeCalls, published, create };
   }
 
+  it('excludes legacy SSH records from host discovery', async () => {
+    const { service } = await createHarness([
+      { id: 'ssh-1', source: 'ssh' }, { id: 'paired', source: 'relay' }, { id: 'manual', source: 'direct' },
+    ]);
+    const profile = await service.getLocalFleetProfile();
+    expect(profile).toMatchObject({ machine: { hostname: 'hub-mac' }, annotations: { agentAccess: 'full' } });
+    expect(profile).not.toHaveProperty('instanceId');
+    expect((await service.getFleet()).hosts.map(node => node.id)).not.toContain('ssh-1');
+  });
+
   it('creates the profile and annotation tables', async () => {
     const { db } = await createHarness();
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>().map((row) => row.name);
@@ -805,7 +815,7 @@ describe('remote hosts fleet', () => {
     expect(list.data.hosts[0]).toMatchObject({
       id: 'h1',
       name: 'Remote',
-      source: 'ssh',
+      source: 'direct',
       state: 'idle',
       available: true,
       annotations: { tags: [], description: '', agentAccess: 'delegate', updatedAt: 0 },
@@ -882,7 +892,7 @@ describe('remote hosts fleet', () => {
     expect(fleet.data.hosts[0]).toMatchObject({
       id: 'h1',
       role: 'remote',
-      source: 'ssh',
+      source: 'direct',
       annotations: { agentAccess: 'delegate' },
       projects: [{ path: '/work/app', label: 'Work' }],
     });
@@ -954,7 +964,7 @@ describe('remote hosts fleet', () => {
 
   it('rejects alias collisions case-insensitively and other invalid metadata', async () => {
     const { router } = await createHarness([
-      { id: 'h1', name: 'One', source: 'ssh', baseUrl: 'http://remote.test' },
+      { id: 'h1', name: 'One', source: 'direct', baseUrl: 'http://remote.test' },
       { id: 'h2', name: 'Two', source: 'relay', baseUrl: 'http://remote.test' },
     ]);
     expect((await call(router, 'PATCH', '/api/hosts/h1/metadata', { alias: 'Build' }, AUTH)).status).toBe(200);
@@ -1013,7 +1023,7 @@ describe('remote hosts fleet', () => {
 
   it('formats fleet context from live data, omitting hosts with access off', async () => {
     const { router, service } = await createHarness([
-      { id: 'h1', name: 'Remote', source: 'ssh', baseUrl: 'http://remote.test' },
+      { id: 'h1', name: 'Remote', source: 'direct', baseUrl: 'http://remote.test' },
       { id: 'h2', name: 'Hidden', source: 'relay', baseUrl: 'http://remote.test' },
     ]);
     await call(router, 'POST', '/api/hosts/h1/connect', undefined, AUTH);
@@ -1022,7 +1032,7 @@ describe('remote hosts fleet', () => {
     const xml = await service.formatFleetContext();
     expect(xml.startsWith('<yuri-fleet hub="self">')).toBe(true);
     expect(xml).toContain('<node id="self" role="hub" os="darwin/arm64" kind="macbook" hw="10c/32GB" access="full">');
-    expect(xml).toContain('<node id="h1" alias="cpp-dev" via="ssh" os="linux/x64" kind="linux-server" hw="16c/64GB" gpus="RTX 4090 (24GB)" tags="cpp" access="delegate" default-workdir="/workspace">');
+    expect(xml).toContain('<node id="h1" alias="cpp-dev" via="direct" os="linux/x64" kind="linux-server" hw="16c/64GB" gpus="RTX 4090 (24GB)" tags="cpp" access="delegate" default-workdir="/workspace">');
     expect(xml).toContain('Build &lt;fast&gt; &amp; "test"');
     expect(xml).not.toContain('secret');
     expect(xml).not.toContain('h2');
@@ -1031,7 +1041,7 @@ describe('remote hosts fleet', () => {
 
   it('resolves host references by self, id, alias and name, and reports ambiguity', async () => {
     const { router, service } = await createHarness([
-      { id: 'h1', name: 'Shared', source: 'ssh', baseUrl: 'http://remote.test' },
+      { id: 'h1', name: 'Shared', source: 'direct', baseUrl: 'http://remote.test' },
       { id: 'h2', name: 'Shared', source: 'relay', baseUrl: 'http://remote.test' },
       { id: 'h3', name: 'Unique', source: 'direct', baseUrl: 'http://remote.test' },
     ]);

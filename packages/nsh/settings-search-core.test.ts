@@ -41,12 +41,14 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(ids.has('opencode.mcp')).toBe(true);
     expect(ids.has('about.clear-cache')).toBe(true);
     expect(ids.has('swarm.account')).toBe(true);
+    expect(ids.has('swarm.invite')).toBe(true);
     expect(ids.has('swarm.devices')).toBe(true);
     expect(ids.has('swarm.services')).toBe(true);
     expect(ids.has('swarm.sync')).toBe(true);
     expect(ids.has('swarm.config')).toBe(true);
 
     // Ghost / removed fields must not be indexed
+    expect(ids.has('instances.add')).toBe(false);
     expect(ids.has('appearance.pwa-install-name')).toBe(false);
     expect(ids.has('appearance.pwa-orientation')).toBe(false);
     expect(ids.has('appearance.terminal-font-size')).toBe(false);
@@ -71,6 +73,13 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(searchSettingsFields('助手', t).map(item => item.page)).toContain('assistants');
     expect(searchSettingsFields('assistant', t).map(item => item.page)).toContain('assistants');
     expect(searchSettingsFields('tandem', t).map(item => item.page)).toContain('swarm');
+    for (const term of ['扫码', '登录链接', 'paste', 'scan']) {
+      expect(searchSettingsFields(term, t).map(item => item.id)).toContain('swarm.account');
+    }
+    expect(searchSettingsFields('qr', t).map(item => item.id)).toContain('swarm.invite');
+    expect(searchSettingsFields('扫码', t).map(item => item.id)).toContain('swarm.invite');
+    expect(searchSettingsFields('ssh', t).map(item => item.id)).toEqual(['swarm.invite']);
+    expect(searchSettingsFields('节点更新', t).map(item => item.id)).toContain('swarm.devices');
     expect(searchSettingsFields('folio', t).map(item => item.id)).toContain('swarm.sync');
     expect(searchSettingsFields('yuri.jsonc', t).map(item => item.id)).toContain('swarm.config');
     expect(searchSettingsFields('流量', t).map(item => item.id)).toContain('swarm.services');

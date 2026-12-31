@@ -1,6 +1,6 @@
 # Fleet & Remote Subagent Delegation
 
-Use the **bound fleet helper** advertised in this session's `yuri.fleet` instruction (or the assistant's `fleet_list` / `host_exec` / `remote_delegate` / `remote_delegation_status` / `remote_delegation_cancel` tools) to inspect connected machines, run direct commands, or delegate subagent/A2A tasks to another machine connected over SSH, Relay, or Direct transport.
+Use the **bound fleet helper** advertised in this session's `yuri.fleet` instruction (or the assistant's `fleet_list` / `host_exec` / `remote_delegate` / `remote_delegation_status` / `remote_delegation_cancel` tools) to inspect connected machines, run direct commands, or delegate subagent/A2A tasks to another machine authorized through Tandem.
 
 ## 1. Discovering machines (`fleet-list`)
 
@@ -42,7 +42,7 @@ Use `host-exec` for lightweight, non-interactive checks or commands on machines 
 
 - `host` accepts `self`, `hostId`, `alias`, or exact `name`.
 - `cwd` is optional (defaults to the target machine's home directory).
-- Works across SSH, Direct, and Relay connections. If an older remote Host returns `remote_exec_unsupported`, use `delegate` instead or ask the user to update the remote Yuri gateway.
+- Tandem selects direct or relayed transport. If an older remote Host returns `remote_exec_unsupported`, use `delegate` instead or ask the user to update the remote Yuri gateway.
 
 ## 3. Remote Subagent / A2A delegation (`delegate`)
 

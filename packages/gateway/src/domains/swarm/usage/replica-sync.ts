@@ -1,11 +1,10 @@
 import type { Mutation, Replica } from '../contracts.ts';
-import type { LegacyClaimRecord, UsageLedgerStore } from './store.ts';
+import type { UsageLedgerStore } from './store.ts';
 import type { LedgerManifest, TurnRecord, UsageBucketRecord } from './types.ts';
 
 export const BUCKET_PREFIX = 'bucket/';
 export const TURN_PREFIX = 'turn/';
 export const LEDGER_PREFIX = 'ledger/';
-export const MIGRATION_PREFIX = 'migration/';
 
 function parseJson<T>(raw: string | null): T | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
@@ -73,9 +72,6 @@ export function createReplicaSync(replica: Replica, scope: string, store: UsageL
   const publishManifest = (manifest: LedgerManifest) =>
     publishMutations([{ key: `${LEDGER_PREFIX}${encodeURIComponent(manifest.ledgerId)}`, value: JSON.stringify(manifest) }]);
 
-  const publishLegacyClaim = (claim: LegacyClaimRecord) =>
-    publishMutations([{ key: `${MIGRATION_PREFIX}${encodeURIComponent(claim.sourceId)}`, value: JSON.stringify(claim) }]);
-
   const applyKey = (key: string, values: readonly (string | null)[]): boolean => {
     if (key.startsWith(BUCKET_PREFIX)) {
       const bucket = resolveConcurrentVersion<UsageBucketRecord>(values);
@@ -92,17 +88,12 @@ export function createReplicaSync(replica: Replica, scope: string, store: UsageL
       if (!manifest || typeof manifest.ledgerId !== 'string') return false;
       return store.upsertManifest(manifest);
     }
-    if (key.startsWith(MIGRATION_PREFIX)) {
-      const claim = resolveConcurrentVersion<LegacyClaimRecord>(values);
-      if (!claim || typeof claim.sourceId !== 'string') return false;
-      return store.upsertLegacyClaim(claim);
-    }
     return false;
   };
 
   const syncAll = (): number => {
     let applied = 0;
-    for (const prefix of [LEDGER_PREFIX, BUCKET_PREFIX, TURN_PREFIX, MIGRATION_PREFIX]) {
+    for (const prefix of [LEDGER_PREFIX, BUCKET_PREFIX, TURN_PREFIX]) {
       for (const [key, values] of replica.scan(scope, prefix)) {
         if (applyKey(key, values)) applied += 1;
       }
@@ -129,7 +120,6 @@ export function createReplicaSync(replica: Replica, scope: string, store: UsageL
     publishBucket,
     publishTurn,
     publishManifest,
-    publishLegacyClaim,
     syncAll,
     syncKeys,
     vector: () => replica.vector(scope),

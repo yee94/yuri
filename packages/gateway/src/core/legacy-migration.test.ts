@@ -410,17 +410,19 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
       cacheDir: sources.opencodeCacheDir,
     });
 
+    const config = buildGatewayConfig({ dataDir, devMode: false, runtime: 'test', opencodeMode: 'builtin' });
+    const imported = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: sources.electronAppDataDir,
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+    expect(imported.ran).toBe(true);
     const server = await startGatewayServer({
       listen: false,
       dataDir,
       runtime: 'test',
       devMode: false,
       messageQueueDispatchIntervalMs: 0,
-      legacyMigrationSources: {
-        yuriConfigDir: sources.yuriConfigDir,
-        electronAppDataDir: sources.electronAppDataDir,
-        opencodeDataDir: sources.opencodeDataDir,
-      },
       runtimeOptions: {
         loadCatalog,
         historyReader,
@@ -428,7 +430,9 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
     });
 
     try {
-      // 1. Session index is already synced on boot with available: true and preserves active vs settled & pins!
+      server.sessions.index.enqueue([sources.projectDir], { startup: true });
+      await server.sessions.index.whenIdle();
+      // 1. The refreshed index preserves active vs settled and pins.
       const idxRes = await server.fetch(new Request('http://127.0.0.1/api/yuri/session-index'));
       expect(idxRes.status).toBe(200);
       const idx = (await idxRes.json()) as {

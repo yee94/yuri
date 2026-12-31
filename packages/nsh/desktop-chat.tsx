@@ -306,6 +306,8 @@ import {
 } from './speech';
 import { createDesktopFirstSendController } from './desktop-first-send';
 import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, type SendOptions } from './state';
+import { createSwarmDesktopChat } from './desktop-swarm-chat';
+import { isSwarmChatTarget } from './swarm-catalog-client';
 import { createStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
@@ -640,6 +642,7 @@ export type DesktopChatProps = {
   registerStarPromptBlocker?: (blocked: () => boolean) => () => void;
   onOpenFile?: (path: string, directory: string) => void;
   onOpenDiff?: (directory: string, path?: string) => void;
+  swarmOffline?: () => boolean;
 };
 
 export function DesktopChat(props: DesktopChatProps) {
@@ -705,6 +708,8 @@ export function DesktopChat(props: DesktopChatProps) {
       },
   );
   const remote = !!props.target.remote;
+  const isSwarm = isSwarmChatTarget(props.target);
+  const legacyHubRemote = isSwarm ? undefined : props.target.remote;
   const remoteIdentityParts = remote
     ? [
         props.target.remote?.hubId,
@@ -724,7 +729,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const firstSendPending = signal(Boolean(initialFirstSend));
   const boundHostRuntime = resolveActiveHostRuntime();
   const mounted = createActive(undefined, false);
-  const lane = createScopeLane({ active: mounted, remote: props.target.remote, requireLifecycleActive: false });
+  const lane = createScopeLane({ active: mounted, remote: isSwarm ? undefined : props.target.remote, requireLifecycleActive: false });
   const current = lane.displayCurrent;
   const contactBranches = createContactCardBranches(lane.lane);
 
@@ -734,7 +739,7 @@ export function DesktopChat(props: DesktopChatProps) {
   let beforeOlderHistoryCommitRef: (() => Promise<(() => void) | undefined>) | undefined;
   let animateInboxDeliveryRef: ((item: Row) => void) | undefined;
   let clearAdmittedDispatchQuotesRef: ((admitted: readonly string[]) => void) | undefined;
-  const chat = createChat(props.target, {
+  const chatDeps: Parameters<typeof createChat>[1] = {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
     includeReasoning: nativeAppearance.showReasoningTraces,
@@ -767,7 +772,9 @@ export function DesktopChat(props: DesktopChatProps) {
     beforeOlderHistoryCommit: () => beforeOlderHistoryCommitRef?.(),
     canMarkRemoteViewed: () => (props.active?.() ?? true) && lifecycle() === 'active' && desktopWindow.windowFocused(),
     ...(session ? { loadLatestUser: true, beforeInboxDelivery: item => animateInboxDeliveryRef?.(item) } : {}),
-  });
+    ...(isSwarm && props.swarmOffline ? { swarmOffline: props.swarmOffline } : {}),
+  };
+  const chat = isSwarm ? createSwarmDesktopChat(props.target, chatDeps) : createChat(props.target, chatDeps);
   cleanup(() => { chat.active.set(false); });
 
   effect(() => {
@@ -796,7 +803,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
   const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);
-  const remoteShells = createRemoteShells(props.target, statusCurrent);
+  const remoteShells = createRemoteShells(props.target, () => !isSwarm && statusCurrent());
   const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
   const statusPopovers = createNativeChatStatusPopovers();
 
@@ -871,10 +878,10 @@ export function DesktopChat(props: DesktopChatProps) {
   const permissionAutoAccept = createSessionPermissionAutoAccept({
     sessionID: () => (session ? props.target.id : ''),
     directory: () => props.target.directory,
-    active: () => session && viewActive() && !readOnlyPrompt(),
+    active: () => session && !isSwarm && viewActive() && !readOnlyPrompt(),
     agentID: () => meta.modelInfo().agentLabel || undefined,
     sessionRow: () => meta.sessionRow(),
-    remote: props.target.remote,
+    remote: isSwarm ? undefined : props.target.remote,
   });
 
   const toastTimer = createTimeout();
@@ -1692,7 +1699,7 @@ export function DesktopChat(props: DesktopChatProps) {
   };
   const speech = bindGlobalSpeechSurface({
     current: () => current(),
-    remote: props.target.remote, scopeKey: speechScopeKey,
+    remote: isSwarm ? undefined : props.target.remote, scopeKey: speechScopeKey,
     operation: lane.lane,
     title: () => (props.target.kind === 'session' ? chat.title().trim() || 'Yuri' : props.target.id || 'Yuri'),
     subtitle: () => 'Yuri',
@@ -1827,7 +1834,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   const hasComposerContent = () => !!displayedDraft().trim() || !!displayedAttachments().length || (!composer.isShellMode() && !!displayedQuotes().length);
   const dictation = createDesktopDictation({
-    remote: () => props.target.remote,
+    remote: () => (isSwarm ? undefined : props.target.remote),
     getText: () => displayedDraft(),
     setText: next => setComposerText(next),
     scope: () => lane.lane()?.scope,
@@ -2124,11 +2131,11 @@ export function DesktopChat(props: DesktopChatProps) {
         chat,
         captureHostOperation: () =>
           boundHostRuntime
-            ? boundHostRuntime.captureHostOperation(props.target.remote)
-            : captureHostOperation(props.target.remote),
+            ? boundHostRuntime.captureHostOperation(isSwarm ? undefined : props.target.remote)
+            : captureHostOperation(isSwarm ? undefined : props.target.remote),
         hasActiveLane: () => lane.lane()?.current() === true,
         mounted,
-        prepare: !initialFirstSend.isCommand && initialFirstSend.workspaceContext
+        prepare: !isSwarm && !initialFirstSend.isCommand && initialFirstSend.workspaceContext
           ? req => async input =>
               appendWorkspacePromptContext(
                 await compileNativePrompt(input, req),
@@ -2408,8 +2415,8 @@ export function DesktopChat(props: DesktopChatProps) {
 
   let forceSessionMetaRead = false;
   const sessionMetaQuery = createQuery<DesktopSessionMetaSnapshot>({
-    active: () => mounted() && viewActive(),
-    remote: props.target.remote,
+    active: () => !isSwarm && mounted() && viewActive(),
+    remote: isSwarm ? undefined : props.target.remote,
     key: () => (session ? ['desktop-session-meta', props.target.id, props.target.directory] : null),
     staleTime: 30_000,
     invalidateOn: session
@@ -3446,12 +3453,13 @@ export function DesktopChat(props: DesktopChatProps) {
       props.onOpenFile(resolved, directory);
       return;
     }
+    if (isSwarm) return;
     desktopOpenFileAtLocation({
       line: line === undefined ? undefined : Math.max(0, line - 1),
       title: nameOf(resolved),
       path: resolved,
       directory,
-      ...(props.target.remote ? { remote: props.target.remote } : {}),
+      ...(legacyHubRemote ? { remote: legacyHubRemote } : {}),
     });
   }
 
@@ -3464,7 +3472,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const directories = workspaceDirectories();
     return {
       ...source,
-      ...(props.target.remote ? { remote: props.target.remote } : {}),
+      ...(legacyHubRemote ? { remote: legacyHubRemote } : {}),
       loadFile: secondary?.length
         ? async path => {
             const file = secondary.find(i => i.file === path);
@@ -3498,7 +3506,8 @@ export function DesktopChat(props: DesktopChatProps) {
 
   function openDesktopDiff(filePath: string | undefined, directory: string) {
     if (filePath) {
-      desktopOpenFileDiff(directory, filePath, false, props.target.remote);
+      if (isSwarm) return;
+      desktopOpenFileDiff(directory, filePath, false, legacyHubRemote);
       return;
     }
     if (props.onOpenDiff) props.onOpenDiff(directory);
@@ -3575,11 +3584,12 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!activeLane?.scope || !statusCurrent()) return;
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
+      if (isSwarm) return;
       desktopOpenBrowserTab(
         props.target.directory,
         t('contextPanel.mode.browser'),
         loopback.href,
-        props.target.remote,
+        legacyHubRemote,
       );
       return;
     }
@@ -3653,11 +3663,12 @@ export function DesktopChat(props: DesktopChatProps) {
     else if (source.kind === 'direct' && /^https?:/.test(source.src)) {
       const loopback = parseLoopbackHttpUrl(source.src);
       if (loopback) {
+        if (isSwarm) return;
         desktopOpenBrowserTab(
           props.target.directory,
           t('contextPanel.mode.browser'),
           loopback.href,
-          props.target.remote,
+          legacyHubRemote,
         );
       } else {
         void openUrl(source.src).catch(() => {});
@@ -4309,6 +4320,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   const showReadOnlySubagentBanner = () => session && !assistantSurface() && readOnlyPrompt();
+  const swarmReadOnlyOffline = () => isSwarm && (props.swarmOffline?.() === true || readOnlyPrompt());
   const authorityRecovering = signal(false);
   const showAuthorityRetiredBanner = () =>
     mounted() &&
@@ -4321,7 +4333,7 @@ export function DesktopChat(props: DesktopChatProps) {
     authorityRecovering.set(true);
     try {
       const targetRemote = props.target.remote;
-      if (targetRemote) {
+      if (targetRemote && !isSwarm) {
         const op = captureHostOperation();
         if (op.current()) {
           await op.request(`/api/hosts/${encodeURIComponent(targetRemote.hostId)}/connect`, 'POST').catch(() => {});
@@ -5004,7 +5016,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                                   messageID: turn ? turnChangesMessageID(turn) : messageID,
                                                   files,
                                                   path: filePath,
-                                                  ...(props.target.remote ? { remote: props.target.remote } : {}),
+                                                  ...(legacyHubRemote ? { remote: legacyHubRemote } : {}),
                                                 },
                                                 row(),
                                               );
@@ -5470,7 +5482,7 @@ export function DesktopChat(props: DesktopChatProps) {
             <history.Indicator />
           </If>
 
-          <If when={session && !assistantSurface() && rawMessages().length > 0}>
+          <If when={session && !assistantSurface() && !isSwarm && rawMessages().length > 0}>
             <NativeChatBackgroundWork
               sessionWork={chat.sessionWork}
               remote={props.target.remote}
@@ -6081,8 +6093,8 @@ export function DesktopChat(props: DesktopChatProps) {
                       width: '100%',
                       ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
                       paddingHorizontal: 16,
-                      paddingTop: 14,
-                      paddingBottom: 10,
+                      paddingTop: swarmReadOnlyOffline() ? 12 : 14,
+                      paddingBottom: swarmReadOnlyOffline() ? 12 : 10,
                       gap: 10,
                     }}
                   >
@@ -6097,7 +6109,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       }}
                     >
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
-                        <Icon name="lock" size={14} color={p().mutedForeground} />
+                        <Icon name={swarmReadOnlyOffline() ? 'cloud-off' : 'lock'} size={14} color={p().mutedForeground} />
                         <Text
                           style={{
                             fontSize: 14,
@@ -6109,10 +6121,10 @@ export function DesktopChat(props: DesktopChatProps) {
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {t('chat.container.readOnlySubagentPromptBanner')}
+                          {t(swarmReadOnlyOffline() ? 'remoteProjects.state.offline' : 'chat.container.readOnlySubagentPromptBanner')}
                         </Text>
                       </View>
-                      <If when={!props.miniChat}>
+                      <If when={!props.miniChat && !swarmReadOnlyOffline()}>
                         <Button
                           testID="read-only-prompt-open-settings"
                           accessibilityLabel={t('settings.yuri.visual.field.allowPromptingSubagentSessions')}
@@ -6141,7 +6153,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         </Button>
                       </If>
                     </View>
-                    <If when={!!readOnlyAgentLabel() || !!readOnlyModelLabel() || chat.busy()}>
+                    <If when={!swarmReadOnlyOffline() && (!!readOnlyAgentLabel() || !!readOnlyModelLabel() || chat.busy())}>
                       <View
                         style={{
                           flexDirection: 'row',

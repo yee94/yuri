@@ -67,6 +67,10 @@ import { isQuestionRequestNotFound } from './question-model';
 import { assistantQueueFrom, queuedAssistantMessage, type AssistantQueue } from './assistants-presentation';
 import { compareContactMessageKeyset, isContactVisiblePart } from '../ui/src/queries/assistantContactMessages';
 import { parseAssistantReadPosition, parseAssistantReadResponse, type AssistantReadPosition } from '../ui/src/queries/assistantDTO';
+import type { SwarmCatalogCollection, SwarmIdentity, SwarmStatus } from './swarm-types';
+import { createNativeSwarmTransport, readSwarmStatus } from './swarm-bridge';
+import { createSwarmServiceRouter, type SwarmCatalogState, type SwarmCatalogSwitchResult, type SwarmServiceRouter } from './swarm-service-router';
+import { formatMobileSwarmIdentityKey, isMobileSwarmRevokedOrSignedOut, isMobileSwarmSelected, mobileSwarmAuthorizedAccountKey, resolveMobileSwarmIdentity } from './mobile-swarm-home';
 
 type SignalStore<T extends Record<string, unknown>> = { readonly [K in keyof T]: Signal<T[K]> };
 const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -447,6 +451,9 @@ export async function loadConnections(options: { forceReconnect?: boolean } = {}
   if (options.forceReconnect) retireRuntimeAuthority();
   const read = ++connectionRead, saved = await connections();
   if (read !== connectionRead || !runtimeForeground()) return;
+  if (options.forceReconnect && saved.connections.some(c => c.id === saved.selected) && !isMobileSwarmSelected(swarmStatusSignal())) {
+    hadSwarmSelectionSignal.set(false);
+  }
   adoptConnections(saved);
 }
 const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); singletonApp.hostDisplayRevision.set(singletonApp.hostDisplayRevision() + 1); };
@@ -510,9 +517,20 @@ async function runConnectionChange(call: () => Promise<unknown>, after?: () => P
 }
 export async function switchConnection(connectionID: string) {
   // Native select stops every stream, including when selecting the same id.
-  if (!switching && singletonApp.connection()?.id === connectionID) return;
+  if (!switching && singletonApp.connection()?.id === connectionID) {
+    if (hadSwarmSelectionSignal() && !isMobileSwarmSelected(swarmStatusSignal())) {
+      hadSwarmSelectionSignal.set(false);
+      if (!singletonApp.online()) await refresh();
+    }
+    return;
+  }
   // Native selection is atomic; failed selection preserves the previous view.
-  await runConnectionChange(() => native('connection.select', { id: connectionID }), refresh, async read => {
+  await runConnectionChange(() => native('connection.select', { id: connectionID }), async () => {
+    if (!isMobileSwarmSelected(swarmStatusSignal())) {
+      hadSwarmSelectionSignal.set(false);
+    }
+    await refresh();
+  }, async read => {
     // Native selection can stop streams before rejecting an invalid saved id.
     // Rebind the preserved connection without discarding its snapshots.
     // Re-read Native's actual lease; never synthesize one or clone the old
@@ -521,6 +539,223 @@ export async function switchConnection(connectionID: string) {
   });
 }
 export const disconnectConnection = () => runConnectionChange(() => native('connection.disconnect'));
+
+const initialSwarmStatus: SwarmStatus = Object.freeze({
+  available: false,
+  connected: false,
+  devices: [],
+  reason: 'sdk_unavailable',
+  vpnFree: true,
+});
+
+const initialSwarmCatalogState: SwarmCatalogState = Object.freeze({
+  connected: false,
+  offline: false,
+  activeCatalogInstances: {},
+  seenCoverage: {},
+  missingScopes: [],
+  lastUpdatedAt: 0,
+  lastError: null,
+});
+
+const swarmStatusSignal = signal<SwarmStatus>(initialSwarmStatus);
+const swarmStatusReadySignal = signal(false);
+const hadSwarmSelectionSignal = signal(false);
+const swarmCatalogStateSignal = signal<SwarmCatalogState>(initialSwarmCatalogState);
+let boundSwarmRouter: SwarmServiceRouter | null = null;
+let boundNativeSwarmTransport: ReturnType<typeof createNativeSwarmTransport> | null = null;
+
+export const swarmStatus: Accessor<SwarmStatus> = () => swarmStatusSignal();
+export const swarmStatusReady: Accessor<boolean> = () => swarmStatusReadySignal();
+export const hadSwarmSelection: Accessor<boolean> = () => hadSwarmSelectionSignal();
+export function clearSwarmSelectionGuard(): void {
+  hadSwarmSelectionSignal.set(false);
+}
+export const swarmCatalogState: Accessor<SwarmCatalogState> = () => {
+  if (boundSwarmRouter) return boundSwarmRouter.state();
+  return swarmCatalogStateSignal();
+};
+
+function applySwarmStatus(next: SwarmStatus): SwarmStatus {
+  const prev = swarmStatusSignal();
+  let identityToRetire: SwarmIdentity | null = null;
+  if (isMobileSwarmSelected(next)) {
+    hadSwarmSelectionSignal.set(true);
+  } else if (isMobileSwarmSelected(prev) && isMobileSwarmRevokedOrSignedOut(next)) {
+    hadSwarmSelectionSignal.set(true);
+    identityToRetire = resolveMobileSwarmIdentity(prev);
+  }
+  swarmStatusSignal.set(next);
+  swarmStatusReadySignal.set(true);
+  if (identityToRetire && boundSwarmRouter) {
+    const router = boundSwarmRouter;
+    const retiredKey = formatMobileSwarmIdentityKey(identityToRetire);
+    void router.retireIdentity(identityToRetire).then(() => {
+      const activeKey = mobileSwarmAuthorizedAccountKey(swarmStatusSignal());
+      if (boundSwarmRouter === router && (activeKey === null || activeKey === retiredKey)) {
+        swarmCatalogStateSignal.set(router.state());
+      }
+    }).catch(() => {});
+  }
+  return next;
+}
+
+export function getSwarmServiceRouter(): SwarmServiceRouter | null {
+  return boundSwarmRouter;
+}
+
+export function getNativeSwarmTransport(): ReturnType<typeof createNativeSwarmTransport> | null {
+  return boundNativeSwarmTransport;
+}
+
+export function bindSwarmServiceRouter(router: SwarmServiceRouter | null): () => void {
+  boundSwarmRouter = router;
+  swarmCatalogStateSignal.set(router ? router.state() : initialSwarmCatalogState);
+  return () => {
+    if (boundSwarmRouter === router) {
+      boundSwarmRouter = null;
+      swarmCatalogStateSignal.set(initialSwarmCatalogState);
+    }
+  };
+}
+
+export async function refreshSwarmStatus(): Promise<SwarmStatus> {
+  try {
+    const next = boundNativeSwarmTransport ? await boundNativeSwarmTransport.refresh() : await readSwarmStatus();
+    return applySwarmStatus(next);
+  } catch (error) {
+    swarmStatusReadySignal.set(true);
+    throw error;
+  }
+}
+
+/**
+ * Starts the mobile Y3 Swarm runtime backed by the iOS/Android native Tandem bridge.
+ * Strictly zero VPN / zero TUN; preserves existing connection authority.
+ */
+export function startMobileSwarmRuntime(): {
+  readonly router: SwarmServiceRouter;
+  readonly transport: ReturnType<typeof createNativeSwarmTransport>;
+  readonly handleForegroundResume: () => Promise<void>;
+  readonly handleBackgroundSuspend: () => void;
+  readonly dispose: () => void;
+} {
+  const nativeTransport = createNativeSwarmTransport();
+  const router = createSwarmServiceRouter({
+    transport: nativeTransport.transport,
+  });
+  boundNativeSwarmTransport = nativeTransport;
+  const unbind = bindSwarmServiceRouter(router);
+
+  const syncAfterResume = async () => {
+    const status = await refreshSwarmStatus();
+    if (status.available && status.connected) {
+      await Promise.allSettled([
+        nativeTransport.startWatch('catalog', 1),
+        nativeTransport.startWatch('session', 1),
+      ]);
+      await router.onForeground().catch(() => {});
+      swarmCatalogStateSignal.set(router.state());
+    }
+  };
+
+  const offStatusChanged = host.available()
+    ? host.on('swarm.status.changed', () => {
+        void syncAfterResume().catch(() => {});
+      })
+    : () => {};
+  const offStreamClosed = host.available()
+    ? host.on('swarm.stream.closed', payload => {
+        const reason = text(record(payload).reason);
+        if (reason === 'revoked' || reason === 'sign_out' || reason === 'account_switched') {
+          void refreshSwarmStatus().catch(() => {});
+        }
+      })
+    : () => {};
+
+  void syncAfterResume();
+
+  return {
+    router,
+    transport: nativeTransport,
+    handleForegroundResume: syncAfterResume,
+    handleBackgroundSuspend() {
+      router.onBackground();
+      swarmCatalogStateSignal.set(router.state());
+    },
+    dispose() {
+      offStatusChanged();
+      offStreamClosed();
+      router.close();
+      nativeTransport.dispose();
+      if (boundNativeSwarmTransport === nativeTransport) {
+        boundNativeSwarmTransport = null;
+      }
+      unbind();
+    },
+  };
+}
+
+/**
+ * Y3 service-scoped catalog failover: switches only the catalog service node without
+ * invoking whole-window `switchConnection`, preserving open sessions, live streams,
+ * scroll positions, drafts, and active media channels.
+ */
+export async function switchCatalogServiceNode(options?: {
+  collection?: SwarmCatalogCollection;
+  scope?: string;
+}): Promise<SwarmCatalogSwitchResult> {
+  if (!boundSwarmRouter) {
+    return {
+      switched: false,
+      preserved: true,
+      servingInstance: null,
+      reason: 'router_unbound',
+      missingScopes: [],
+      gaps: [],
+    };
+  }
+  const result = await boundSwarmRouter.switchCatalogNode(options);
+  swarmCatalogStateSignal.set(boundSwarmRouter.state());
+  return result;
+}
+
+export async function retireSwarmAccount(identity: SwarmIdentity): Promise<void> {
+  if (!identity.issuerId || !identity.accountId || !identity.networkId || !identity.appId || !identity.deviceId || !identity.instanceId) {
+    return;
+  }
+  const targetKey = formatMobileSwarmIdentityKey(identity);
+  const router = boundSwarmRouter;
+  const beforeKey = mobileSwarmAuthorizedAccountKey(swarmStatusSignal());
+  if (beforeKey === null || beforeKey === targetKey) {
+    hadSwarmSelectionSignal.set(true);
+  }
+  if (router) {
+    await router.retireIdentity(identity);
+  }
+  const latest = swarmStatusSignal();
+  const latestKey = mobileSwarmAuthorizedAccountKey(latest);
+  // If a different verified identity became active while retirement was awaiting, never overwrite it.
+  if (latestKey !== null && latestKey !== targetKey) {
+    return;
+  }
+  if (router && boundSwarmRouter === router) {
+    swarmCatalogStateSignal.set(router.state());
+  }
+  swarmStatusSignal.set({
+    available: latest.available,
+    connected: false,
+    accountState: 'signed_out',
+    ...(latest.directoryUrl ? { directoryUrl: latest.directoryUrl } : {}),
+    ...(latest.relayUrl ? { relayUrl: latest.relayUrl } : {}),
+    ...(latest.issuerId ? { issuerId: latest.issuerId } : {}),
+    ...(latest.hasBuiltInProfile !== undefined ? { hasBuiltInProfile: latest.hasBuiltInProfile } : {}),
+    ...(latest.usingBuiltInProfile !== undefined ? { usingBuiltInProfile: latest.usingBuiltInProfile } : {}),
+    devices: [],
+    reason: 'signed_out',
+    vpnFree: true,
+  });
+}
 
 export async function refresh() {
   const activeRuntime = resolveActiveHostRuntime();

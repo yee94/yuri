@@ -4,7 +4,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +17,6 @@ import {
   type GatewayConfigData,
 } from './core/config.ts';
 import { CanonicalEventBus, CanonicalEventBusLive, type CanonicalEventBusService } from './core/event-bus.ts';
-import { runLegacyMigration, type LegacyMigrationSources } from './core/legacy-migration.ts';
 import { NativeEngine, NativeEngineLive, type NativeEngineService } from './core/native-engine.ts';
 import {
   GatewayRouter,
@@ -60,11 +58,6 @@ import { makeProjectRegistry } from './domains/scripts/project-registry.ts';
 import { makeScriptRunner } from './domains/scripts/runner.ts';
 import { registerScriptRoutes } from './domains/scripts/routes.ts';
 import { registerSwarmRoutes } from './domains/swarm/index.ts';
-import {
-  createGatewayMigrationOptions,
-  createLegacyMigrationGuardMiddleware,
-  createMigrationRuntimeGate,
-} from './domains/swarm/migration/index.ts';
 import { createGatewaySessionSource } from './domains/swarm/catalog/index.ts';
 import { createProviderSlot } from './domains/swarm/provider/index.ts';
 import { createScriptGenerator } from './domains/scripts/generate.ts';
@@ -80,7 +73,6 @@ import {
   FLEET_SKILL_PATH,
   PROJECTS_SKILL_PATH,
   registerGuiCustomizationRoutes,
-  REMOTE_CONNECTIONS_SKILL_PATH,
   type CustomizationSkillInstaller,
   type FleetSkillAdapter,
   type SkillSessionClient,
@@ -99,7 +91,6 @@ import {
 import { installYuriPrivateSkills } from './domains/gui-customization/session-skill.ts';
 import { loadOrCreateSkillBridgeSecret } from './domains/gui-customization/skill-caller.ts';
 import { httpError } from './domains/auth/http.ts';
-import { isNetworkExposedBindHost } from './domains/auth/security.ts';
 import {
   assertSafeBindHost,
   AuthSecurityService,
@@ -183,11 +174,6 @@ export interface StartGatewayServerOptions extends Partial<GatewayConfigData> {
   /** Optional Clean LLM Gateway delegate override (tests only; production bridges via OpenCode LlmBridge RPC). */
   readonly llmDelegate?: GatewayLlmDelegate;
   /** Host-injected desktop adapters (parity with StartWebUiServerOptions). */
-  readonly remoteConnectionsAdapter?: {
-    readonly list: () => Promise<unknown>;
-    readonly setup: (input: { id?: string; sshCommand?: string; nickname?: string }) => Promise<unknown>;
-    readonly pair: (input: { id?: string; relayUrl?: string; label?: string }) => Promise<unknown>;
-  };
   readonly getHostUpdateVersion?: () => string;
   readonly getIsWindowFocused?: () => boolean;
   readonly runtimeOptions?: RuntimeSupervisorOptions;
@@ -195,8 +181,6 @@ export interface StartGatewayServerOptions extends Partial<GatewayConfigData> {
   readonly workspaceOptions?: WorkspaceConfigOpsOptions;
   /** Interval in ms for background MessageQueue dispatch loop; defaults to 1500ms (0 disables). */
   readonly messageQueueDispatchIntervalMs?: number;
-  /** Optional explicit legacy source directories for automatic first-launch migration (tests). */
-  readonly legacyMigrationSources?: LegacyMigrationSources;
 }
 
 export interface GatewayServerController {
@@ -285,37 +269,6 @@ function normalizeLoopbackHost(host: string): string {
   if (h === '::' || h === '[::]') return '[::1]';
   if (h.includes(':') && !h.startsWith('[')) return `[${h}]`;
   return h;
-}
-
-function isPrivateLanIpv4(address: string): boolean {
-  if (address.startsWith('192.168.') || address.startsWith('10.')) return true;
-  const match = /^172\.(\d+)\./.exec(address);
-  if (!match) return false;
-  const second = Number(match[1]);
-  return second >= 16 && second <= 31;
-}
-
-function resolveDirectCandidateUrls(bindHost: string, port: number): string[] {
-  if (!isNetworkExposedBindHost(bindHost) || !Number.isFinite(port) || port <= 0) {
-    return [];
-  }
-  const normalized = bindHost.trim().replace(/^\[|\]$/g, '');
-  if (normalized !== '0.0.0.0' && normalized !== '::' && normalized !== '') {
-    const hostPart = normalized.includes(':') ? `[${normalized}]` : normalized;
-    return [`http://${hostPart}:${port}`];
-  }
-  const privateIps: string[] = [];
-  const otherIps: string[] = [];
-  const interfaces = os.networkInterfaces();
-  for (const entries of Object.values(interfaces)) {
-    for (const entry of entries ?? []) {
-      if (entry.internal || entry.family !== 'IPv4' || !entry.address) continue;
-      if (entry.address.startsWith('169.254.')) continue;
-      if (isPrivateLanIpv4(entry.address)) privateIps.push(entry.address);
-      else otherIps.push(entry.address);
-    }
-  }
-  return [...new Set([...privateIps, ...otherIps])].map((ip) => `http://${ip}:${port}`);
 }
 
 function normalizeUpstreamApiPath(rawPath: string): string {
@@ -1162,11 +1115,6 @@ export async function startGatewayServer(
     allowUnauthenticatedLan: config.allowUnauthenticatedLan,
   });
 
-  // Automatically migrate existing Electron Yuri + OpenCode state on first launch (idempotent, read-only on sources).
-  await runLegacyMigration(config, options.legacyMigrationSources).catch((err) => {
-    console.warn('[gateway] legacy migration skipped due to error:', errorMessage(err));
-  });
-
   const openCodeEndpoint = options.runtimeOptions?.sharedService?.endpointUrl ?? config.opencodeUrl;
   if (config.runtime !== 'test' && process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test' && !config.devMode &&
       (!openCodeEndpoint || URL.canParse(openCodeEndpoint) && isLoopbackHostname(new URL(openCodeEndpoint).hostname))) {
@@ -1211,7 +1159,6 @@ export async function startGatewayServer(
   };
   const isSkillBridgePath = (pathname: string): boolean =>
     pathname === PROJECTS_SKILL_PATH ||
-    pathname === REMOTE_CONNECTIONS_SKILL_PATH ||
     pathname === FLEET_SKILL_PATH ||
     pathname === SCHEDULED_TASKS_SKILL_PATH ||
     pathname === SCHEDULED_TASK_SKILL_PATH;
@@ -1278,7 +1225,6 @@ export async function startGatewayServer(
     trustProxy: options.trustProxy ?? false,
     // Return null when socket peer IP is unknown so noIpLimiter applies instead of polluting 127.0.0.1
     getClientIp: (req) => peerIps.get(req) ?? null,
-    getDirectCandidateUrls: () => resolveDirectCandidateUrls(config.host, activeListener?.port ?? config.port),
     getHealthSnapshot: () => {
       const ready =
         config.opencodeMode === 'shared-service'
@@ -1540,9 +1486,7 @@ export async function startGatewayServer(
       return fleetAdapterRef.cancel(delegationId, caller);
     },
     formatFleetContext: async () => {
-      if (fleetAdapterRef?.formatFleetContext) return fleetAdapterRef.formatFleetContext();
-      if (!workspaceRegRef?.remoteHosts) return '';
-      return workspaceRegRef.remoteHosts.formatFleetContext();
+      return fleetAdapterRef?.formatFleetContext?.() ?? '';
     },
   };
 
@@ -1583,7 +1527,6 @@ export async function startGatewayServer(
             hostOrigin,
             authHeaders: hostOrigin ? getSkillAuthHeaders() : null,
             hasProjects: Boolean(hostOrigin),
-            hasRemoteConnections: Boolean(hostOrigin && options.remoteConnectionsAdapter),
           });
         },
         readModelPreferences: async () => {
@@ -2065,11 +2008,6 @@ export async function startGatewayServer(
     defaultOpenCodeReady = probe?.available === true && probe?.ready === true;
   }
 
-  const migrationGate = createMigrationRuntimeGate({
-    dataDir: config.dataDir,
-    getSettings: () => workspaceRegRef?.settings,
-  });
-
   // Wire auth middleware: allow preview proxy & loopback skill bridge self-authenticated requests AND preserve caller auth scope on internal realtime-proxy hops
   router.use(
     createAuthMiddleware(services.auth, {
@@ -2078,12 +2016,6 @@ export async function startGatewayServer(
         if (!isSsePath(ctx.url.pathname) && !isAllowedWsPath(ctx.url.pathname)) return null;
         return resolveInternalProxyAuth(internalProxySecret, ctx.headers);
       },
-    }),
-  );
-  router.use(
-    createLegacyMigrationGuardMiddleware(migrationGate, {
-      auth: services.auth,
-      getRemoteHosts: () => workspaceRegRef?.remoteHosts,
     }),
   );
 
@@ -2350,28 +2282,14 @@ export async function startGatewayServer(
     dataDir: config.dataDir,
     pluginHost: services.pluginHost,
     setUsage: workspaceReg.ops.setSwarmUsage,
+    nodeUpdater: workspaceReg.ops.hostUpdate,
     setConfig: workspaceReg.configService.setSwarmConfig,
-    migration: createGatewayMigrationOptions({
-      version: yuriVersion,
-      auth: services.auth,
-      relay: services.relay,
-      supervisor: services.supervisor,
-      sessions: services.sessions,
-      assistants: services.assistants,
-      eventBus: services.eventBus,
-      settings: workspaceReg.settings,
-      remoteHosts: workspaceReg.remoteHosts,
-      runtimeGate: migrationGate,
-      selfHostedDirectoryUrl: process.env.YURI_TANDEM_DIRECTORY_URL,
-    }),
     remoteDesktop: workspaceReg.ops.remoteDesktop,
     setProvider: providerSlot.setProvider,
     setFleet: active => { fleetAdapterRef = active ?? fleetAdapter; },
     fleet: {
-      base: fleetAdapter,
-      hubId: workspaceReg.remoteHosts.hubId,
       version: yuriVersion,
-      getLocalFleet: workspaceReg.remoteHosts.getFleet,
+      getSelfProfile: workspaceReg.remoteHosts.getLocalFleetProfile,
       getSelfAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
       listLocalModels: async (directory, signal) => [...(await readFleetCatalog(openCodeClient(), directory, signal)).keys()],
       localDelegation: remoteDelegation,
@@ -2393,10 +2311,8 @@ export async function startGatewayServer(
       autoDispatch: true,
       autoRecover: true,
     },
-    instanceId: workspaceReg.remoteHosts.hubId,
     hostAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
     catalog: {
-      gatewayId: workspaceReg.remoteHosts.hubId,
       runtimeId: services.supervisor.defaultInstanceId(),
       listLocalProjects: async () => localProjects(await workspaceReg.settings.read()),
       getFleetAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
@@ -2548,14 +2464,16 @@ export async function startGatewayServer(
       }
     }
   };
+  const standaloneFleet = () => workspaceReg.remoteHosts.getFleet('local');
+  const resolveStandaloneHost = async (ref: string) => workspaceReg.remoteHosts.resolveHostNode(ref, await standaloneFleet());
   const remoteDelegation = createRemoteDelegationService({
     observeSession: (lease, sessionID, since, signal) => observeSessionForWait(
       lease ? makeRemoteTaskOpenCodeClient(lease) : openCodeClient(), extractMessageText, sessionID, since, signal,
     ),
     catalog: (lease, directory, signal) => readFleetCatalog(lease ? makeRemoteTaskOpenCodeClient(lease) : openCodeClient(), directory, signal),
     db: workspaceReg.remoteHostsDb,
-    getFleet: () => workspaceReg.remoteHosts.getFleet(),
-    resolveHost: (ref) => workspaceReg.remoteHosts.resolveHostNode(ref),
+    getFleet: standaloneFleet,
+    resolveHost: resolveStandaloneHost,
     acquireTask: (hostId, opts) => workspaceReg.remoteHosts.acquireTask(hostId, opts),
     runLocalExec: (input, signal) => runHostExec(input, signal),
     localOpenCodeClient: () => openCodeClient() as unknown as LocalOpenCodeClientLike,
@@ -2601,7 +2519,7 @@ export async function startGatewayServer(
   const fleetAdapter: FleetSkillAdapter & { readonly formatFleetContext: () => Promise<string> } = {
     listFleet: async (opts) => {
       if (opts?.host) {
-        const node = await workspaceReg.remoteHosts.resolveHostNode(opts.host);
+        const node = await resolveStandaloneHost(opts.host);
         if (node.annotations.agentAccess === 'off') {
           throw Object.assign(new Error('Host is disabled for agent access'), { code: 'host_access_denied', status: 403 });
         }
@@ -2613,7 +2531,7 @@ export async function startGatewayServer(
           lease?.release();
         }
       }
-      const snapshot = await workspaceReg.remoteHosts.getFleet();
+      const snapshot = await standaloneFleet();
       return {
         ...snapshot,
         self: snapshot.self.annotations.agentAccess === 'off' ? undefined : snapshot.self,
@@ -2646,18 +2564,25 @@ export async function startGatewayServer(
       );
     },
     getStatus: async (input, caller) => {
+      const hostIds = ['self'];
       if (input.delegationId) {
-        return { delegation: ownedDelegation(input.delegationId, caller) };
+        const record = ownedDelegation(input.delegationId, caller);
+        if (!hostIds.includes(record.hostId)) throw httpError(404, 'Delegation not found', 'delegation_not_found');
+        return { delegation: record };
       }
       return {
         delegations: remoteDelegation.list({
-          parentId: caller.parentId, parentKind: caller.parentKind,
+          parentId: caller.parentId, parentKind: caller.parentKind, hostIds,
           limit: input.limit ?? 20,
         }),
       };
     },
-    cancel: async (delegationId, caller) => ({ delegation: await remoteDelegation.cancel(ownedDelegation(delegationId, caller).id) }),
-    formatFleetContext: () => workspaceReg.remoteHosts.formatFleetContext(),
+    cancel: async (delegationId, caller) => {
+      const record = ownedDelegation(delegationId, caller);
+      if (record.hostId !== 'self') throw httpError(404, 'Delegation not found', 'delegation_not_found');
+      return { delegation: await remoteDelegation.cancel(record.id) };
+    },
+    formatFleetContext: async () => workspaceReg.remoteHosts.formatFleetContext(await standaloneFleet()),
   };
   fleetAdapterRef = fleetAdapter;
   const swarm = registerSwarm();
@@ -2703,7 +2628,6 @@ export async function startGatewayServer(
     readSettingsFromDiskStrict,
     remoteHostGateway: remoteHostGatewayProxy,
     sessionLifecycle,
-    adapter: options.remoteConnectionsAdapter,
     fleet: fleetAdapterProxy,
     onImported: () => services.sessions.index.publishChange(),
     ...projectRegistry,
@@ -2819,14 +2743,13 @@ export async function startGatewayServer(
               const sessionId = created?.data?.id ?? created?.id;
               if (typeof sessionId === 'string' && sessionId) {
                 const fleetContextXml = !isDelegatedSession
-                  ? await workspaceReg.remoteHosts.formatFleetContext().catch(() => null)
+                  ? await fleetAdapterProxy.formatFleetContext().catch(() => null)
                   : null;
                 await scheduledTaskSessionSkill
                   .attachToSession(openCodeClient() as unknown as SkillSessionClient, sessionId, {
                     hostOrigin,
                     authHeaders: getSkillAuthHeaders(),
                     customizationSkill: customizationInstallerRef,
-                    hasRemoteConnections: Boolean(options.remoteConnectionsAdapter),
                     hasFleet: !isDelegatedSession,
                     fleetContextXml,
                     skipPreflight: true,
@@ -3001,10 +2924,8 @@ export async function startGatewayServer(
   let stopped = false;
 
   // Prime the session index from local project roots + bounded history backfill.
-  // Normal runtime boots non-blocking after the HTTP listener is ready so cold-start TTI is never delayed;
-  // explicit legacyMigrationSources tests await completion for deterministic assertions.
-  if (config.runtime !== 'test' || options.legacyMigrationSources) {
-    const primeSessionIndex = async () => {
+  if (config.runtime !== 'test') {
+    const primeTimer = setTimeout(() => {
       if (stopped) return;
       try {
         const startupDirs = new Set<string>();
@@ -3022,43 +2943,12 @@ export async function startGatewayServer(
             }
           }
         }
-        if (options.legacyMigrationSources) {
-          const projRes = await builtinFetch('http://opencode.internal/api/project').catch(() => null);
-          if (projRes?.ok) {
-            const rows = (await projRes.json().catch(() => [])) as Array<{ canonical?: string }>;
-            if (Array.isArray(rows)) {
-              for (const row of rows) {
-                if (typeof row?.canonical === 'string' && row.canonical.trim()) startupDirs.add(row.canonical.trim());
-              }
-            }
-          }
-        }
-        if (stopped) return;
-        if (startupDirs.size > 0 || !options.legacyMigrationSources) {
-          services.sessions.index.enqueue([...startupDirs], { startup: true });
-          if (options.legacyMigrationSources) {
-            await Promise.race([
-              services.sessions.index.whenIdle(),
-              new Promise<void>((resolve) => {
-                const t = setTimeout(resolve, 1_500);
-                t.unref?.();
-              }),
-            ]);
-          }
-        }
+        services.sessions.index.enqueue([...startupDirs], { startup: true });
       } catch {
         // Non-fatal: clients can still trigger /api/yuri/session-index/sync later.
       }
-    };
-
-    if (options.legacyMigrationSources) {
-      await primeSessionIndex();
-    } else {
-      const primeTimer = setTimeout(() => {
-        void primeSessionIndex();
-      }, 250);
-      primeTimer.unref?.();
-    }
+    }, 250);
+    primeTimer.unref?.();
   }
 
   // Start Relay host ONLY AFTER listener is bound

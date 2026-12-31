@@ -26,6 +26,7 @@ mod resources;
 mod ssh;
 mod store;
 mod stream;
+mod swarm_attachment;
 mod system_proxy;
 mod system_resume;
 mod text_field_alignment;
@@ -170,7 +171,6 @@ fn main() -> ExitCode {
     host.set_params(params);
 
     let local_server = local_server::LocalServerManager::new();
-    let ssh_manager = ssh::SshManager::new(host.clone());
     let remote_desktop_host = remote_desktop::RemoteDesktopHost::new(rt.handle().clone());
     {
         let srv = std::sync::Arc::clone(&local_server);
@@ -198,7 +198,6 @@ fn main() -> ExitCode {
                     "Cannot read NSH desktop bundle at {}: {err}",
                     bundle_path.display()
                 );
-                ssh_manager.shutdown_all();
                 local_server.shutdown();
                 return ExitCode::FAILURE;
             }
@@ -247,7 +246,6 @@ fn main() -> ExitCode {
         &host,
         rt.handle().clone(),
         std::sync::Arc::clone(&local_server),
-        std::sync::Arc::clone(&ssh_manager),
         std::sync::Arc::clone(&remote_desktop_host),
         client_metadata,
     );
@@ -367,7 +365,6 @@ fn main() -> ExitCode {
         };
         let code = platform::run_app(platform::AppSource::DevServer(effective_ws_url), options);
         remote_desktop_host.stop_active_session();
-        ssh_manager.shutdown_all();
         local_server.shutdown();
         return code;
     }
@@ -375,7 +372,6 @@ fn main() -> ExitCode {
     let _ = dev_server;
 
     let Some((bundle, assets_dir, running_ota)) = packaged_launch else {
-        ssh_manager.shutdown_all();
         local_server.shutdown();
         return ExitCode::FAILURE;
     };
@@ -398,7 +394,6 @@ fn main() -> ExitCode {
     }
     let code = platform::run_app(platform::AppSource::Bundle(bundle), options);
     remote_desktop_host.stop_active_session();
-    ssh_manager.shutdown_all();
     local_server.shutdown();
     code
 }
@@ -549,4 +544,23 @@ fn discover_startup_chunks(dir: &std::path::Path) -> Vec<String> {
 fn main() -> ExitCode {
     eprintln!("yuri-nsh-desktop targets macOS (AppKit) and Windows (Win32)");
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn app_links_accepts_verbatim_yuri_login_deep_link_for_cold_and_warm_launch() {
+        let info = serde_json::json!({
+            "schemes": ["yuri"]
+        });
+        let (links, ignored) = nsh_core::url_scheme::AppLinks::from_json_lenient(&info);
+        assert!(ignored.is_empty());
+        assert!(links.schemes().iter().any(|scheme| scheme == "yuri"));
+
+        let issuer = "0123456789abcdef".repeat(4);
+        let ticket = "fedcba9876543210".repeat(4);
+        let login_url = format!("yuri://login?issuer={issuer}&ticket={ticket}");
+        assert!(links.check(&login_url).is_ok());
+        assert!(links.check("https://example.invalid/login").is_err());
+    }
 }

@@ -6,12 +6,6 @@ import {
   type RegisterProjectsSkillOptions,
 } from './projects.ts';
 import {
-  registerRemoteConnectionsSkill,
-  REMOTE_CONNECTIONS_SKILL_PATH,
-  type RegisterRemoteConnectionsSkillOptions,
-  type RemoteConnectionsAdapter,
-} from './remote-connections.ts';
-import {
   registerFleetSkill,
   FLEET_SKILL_PATH,
   type FleetSkillAdapter,
@@ -101,13 +95,6 @@ export {
 };
 
 export {
-  registerRemoteConnectionsSkill,
-  REMOTE_CONNECTIONS_SKILL_PATH,
-  type RegisterRemoteConnectionsSkillOptions,
-  type RemoteConnectionsAdapter,
-};
-
-export {
   registerFleetSkill,
   FLEET_SKILL_PATH,
   type FleetSkillAdapter,
@@ -116,8 +103,7 @@ export {
 };
 
 export interface RegisterGuiCustomizationRoutesOptions
-  extends Omit<RegisterProjectsSkillOptions, 'remoteHostGateway' | 'sessionLifecycle'>,
-    Pick<RegisterRemoteConnectionsSkillOptions, 'adapter'> {
+  extends Omit<RegisterProjectsSkillOptions, 'remoteHostGateway' | 'sessionLifecycle'> {
   readonly yuriDataDir: string;
   readonly sourceDir?: string;
   readonly remoteHostGateway?: RegisterProjectsSkillOptions['remoteHostGateway'];
@@ -127,7 +113,7 @@ export interface RegisterGuiCustomizationRoutesOptions
 
 /**
  * Convenience composition helper for `server.ts`: registers
- * `/api/yuri/session-skills/projects`, `/api/yuri/session-skills/remote-connections`,
+ * `/api/yuri/session-skills/projects`
  * and `/api/yuri/session-skills/fleet`, returning a configured `CustomizationSkillInstaller`.
  */
 export function registerGuiCustomizationRoutes(
@@ -135,16 +121,6 @@ export function registerGuiCustomizationRoutes(
   options: RegisterGuiCustomizationRoutesOptions,
 ): CustomizationSkillInstaller {
   registerProjectsSkill(router, options);
-  registerRemoteConnectionsSkill(router, {
-    adapter: options.adapter,
-    createClient: options.createClient,
-    hostOrigin: options.hostOrigin,
-    hasAssistant: options.hasAssistant,
-    getAuthHeaders: options.getAuthHeaders,
-    verifyCallerAuth: options.verifyCallerAuth,
-    getClientIp: options.getClientIp,
-    isEnabled: options.isEnabled,
-  });
   registerFleetSkill(router, {
     fleet: options.fleet ?? null,
     createClient: options.createClient,

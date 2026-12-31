@@ -185,7 +185,7 @@ it.each(['global', '/workspace/repo'])('forwards content once when two gateways 
 });
 
 describe('ui auth', () => {
-  it('keeps a managed SSH desktop authorized past day seven until revoked', async () => {
+  it('does not grant a permanent token for retired managed SSH requests', async () => {
     const h = await harness({ config: { runtime: 'ssh-remote', uiPassword: 'pw' } });
     const login = await h.call('/auth/session', {
       method: 'POST',
@@ -200,7 +200,7 @@ describe('ui auth', () => {
     const later = Date.now() + 8 * 86_400_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
     try {
-      expect(await status()).toBe(200);
+      expect(await status()).toBe(401);
       await h.auth.clients.revoke(client.id);
       expect(await status()).toBe(401);
     } finally {
@@ -285,12 +285,12 @@ describe('ui auth', () => {
     expect(appended.at(-1)).toBe(429);
   });
 
-  it('includes the mint time when a Relay client requests a URL token through the in-process router', async () => {
+  it('includes the mint time when an authenticated client requests a URL token through the in-process router', async () => {
     const h = await harness({ config: { uiPassword: 'pw' } });
-    const client = await h.auth.clients.createClient({ authMethod: 'pairing', pairingId: 'gui-preview', usesRelay: true });
+    const client = await h.auth.clients.createClient({ authMethod: 'password' });
     const response = await h.call('/auth/url-token', {
       method: 'POST',
-      headers: { authorization: `Bearer ${client.token}`, 'x-yuri-relay-connection': 'fixture' },
+      headers: { authorization: `Bearer ${client.token}` },
     });
     expect(response.status).toBe(200);
     const { expiresAt } = await response.json() as { expiresAt: number };
@@ -324,43 +324,78 @@ describe('ui auth', () => {
   });
 });
 
-describe('client auth and pairing', () => {
-  it('redeems a pairing once, stores only hashes, tracks use and revokes', async () => {
+describe('client auth and removed legacy pairing', () => {
+  it('removes legacy device pairing store/routes without exposing unauthenticated or relay bypasses', async () => {
     const h = await harness({ config: { uiPassword: 'pw' } });
-    const { pairing } = await h.auth.pairing.create({ usesRelay: true, relayUrl: 'wss://relay.example/ws' });
-    expect(pairing.id).toMatch(/^pair_/);
-    expect(Buffer.from(pairing.secret, 'base64url')).toHaveLength(32);
-    expect(Date.parse(pairing.expiresAt) - Date.parse(pairing.createdAt)).toBeGreaterThan(9.9 * 60_000);
+    expect('pairing' in h.auth).toBe(false);
+    expect('redeemLimiter' in h.auth).toBe(false);
 
-    const redeem = () =>
-      h.call('/api/client-auth/pairing/redeem', { method: 'POST', body: { pairingId: pairing.id, secret: pairing.secret } });
-    const first = await redeem();
-    expect(first.status).toBe(200);
-    const { clientToken, client } = (await first.json()) as { clientToken: string; client: { id: string } };
-    expect((await redeem()).status).toBe(400);
+    // Unauthenticated requests to removed pairing redeem MUST fail with 401 (no longer public)
+    expect((await h.call('/api/client-auth/pairing/redeem', { method: 'POST', body: { pairingId: 'pair_1', secret: 's' } })).status).toBe(401);
+    expect(
+      await h.auth.authorizeRelayRequest(new Request(`${ORIGIN}/api/client-auth/pairing/redeem`, { method: 'POST' })),
+    ).toBe(false);
+
+    // Authenticated owner requests to all legacy pairing/candidate/client-mint endpoints return 404 no-store
+    const login = await h.call('/auth/session', { method: 'POST', body: { password: 'pw' } });
+    expect(login.status).toBe(200);
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    const ownerHeaders = { cookie };
+
+    const removedEndpoints: Array<[string, string, unknown?]> = [
+      ['GET', '/api/client-auth/pairing/transports'],
+      ['GET', '/api/client-auth/pairing/sessions'],
+      ['POST', '/api/client-auth/pairing/sessions', { label: 'Phone' }],
+      ['DELETE', '/api/client-auth/pairing/sessions/pair_deadbeef'],
+      ['POST', '/api/client-auth/pairing/redeem', { pairingId: 'pair_1', secret: 's' }],
+      ['GET', '/api/client-auth/connection/candidates'],
+      ['POST', '/api/client-auth/clients', { label: 'Direct Mint', clientKind: 'desktop-local' }],
+    ];
+    for (const [method, url, body] of removedEndpoints) {
+      const res = await h.call(url, { method, body, headers: ownerHeaders });
+      expect(res.status, `${method} ${url}`).toBe(404);
+      expect(res.headers.get('cache-control')).toContain('no-store');
+    }
+  });
+
+  it('stores only hashed client tokens, tracks use and revokes without widening legacy pairing privileges', async () => {
+    const h = await harness({ config: { runtime: 'ssh-remote', uiPassword: 'pw' } });
+    const login = await h.call('/auth/session', {
+      method: 'POST',
+      body: { password: 'pw', issueClientToken: true, trustDevice: true, clientKind: 'desktop', managedSsh: true },
+    });
+    expect(login.status).toBe(200);
+    const { clientToken, client } = (await login.json()) as { clientToken: string; client: { id: string } };
 
     const stored = fs.readFileSync(path.join(h.dataDir, 'remote-clients.json'), 'utf8');
     expect(stored).not.toContain(clientToken);
-    const headers = { authorization: `Bearer ${clientToken}` };
-    expect((await h.call('/api/sessions/status', { headers })).status).toBe(200);
+    const ownerHeaders = { authorization: `Bearer ${clientToken}` };
+    expect((await h.call('/api/sessions/status', { headers: ownerHeaders })).status).toBe(200);
     expect((await h.auth.clients.get(client.id))!.lastUsedAt).not.toBeNull();
-    expect(await h.auth.authorizeRelayRequest(new Request(`${ORIGIN}/api/x`, { headers }))).toBe(true);
+    // Password SSH desktop token is NOT a relay pairing token
+    expect(await h.auth.authorizeRelayRequest(new Request(`${ORIGIN}/api/x`, { headers: ownerHeaders }))).toBe(false);
+
+    // A leftover on-disk legacy pairing client (even desktop) MUST NOT be promoted to operator/owner
+    const legacyPairedDesktop = await h.auth.clients.createClient({
+      label: 'Legacy Paired Desktop',
+      clientKind: 'desktop',
+      authMethod: 'pairing',
+      pairingId: 'pair_legacy',
+      usesRelay: false,
+    });
+    const legacyHeaders = { authorization: `Bearer ${legacyPairedDesktop.token}` };
+    expect(await h.auth.authenticate(new Request(`${ORIGIN}/api/x`, { headers: legacyHeaders }))).toBeNull();
+    expect((await h.call('/api/client-auth/clients', { headers: legacyHeaders })).status).toBe(401);
+    // Operator (SSH password desktop) can list all and revoke clients
+    const ownerList = (await (await h.call('/api/client-auth/clients', { headers: ownerHeaders })).json()) as {
+      clients: Array<{ id: string }>;
+    };
+    expect(ownerList.clients.map((c) => c.id)).toContain(legacyPairedDesktop.client.id);
+    expect((await h.call(`/api/client-auth/clients/${legacyPairedDesktop.client.id}`, { method: 'DELETE', headers: ownerHeaders })).status).toBe(200);
+    expect((await h.call('/api/sessions/status', { headers: legacyHeaders })).status).toBe(401);
 
     await h.auth.clients.revoke(client.id);
-    expect((await h.call('/api/sessions/status', { headers })).status).toBe(401);
-    expect(await h.auth.authorizeRelayRequest(new Request(`${ORIGIN}/api/x`, { headers }))).toBe(false);
-  });
-
-  it('rejects an expired pairing and a direct pairing redeemed over relay', async () => {
-    const expired = await harness({ auth: { pairingTtlMs: -1 } });
-    const old = await expired.auth.pairing.create();
-    await expect(expired.auth.pairing.redeem({ pairingId: old.pairing.id, secret: old.pairing.secret })).rejects.toThrow();
-
-    const h = await harness();
-    const direct = await h.auth.pairing.create();
-    await expect(
-      h.auth.pairing.redeem({ pairingId: direct.pairing.id, secret: direct.pairing.secret, viaRelay: true }),
-    ).rejects.toThrow();
+    expect((await h.call('/api/sessions/status', { headers: ownerHeaders })).status).toBe(401);
   });
 
   it('dedupes by dedupeKey + usesRelay + relayUrl and refuses non-pairing relay access', async () => {
@@ -1491,8 +1526,9 @@ describe('relay tunnel', () => {
     expect((await webDev.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
 
     const webProd = await harness({ config: { runtime: 'web', devMode: false } });
-    const webTransports = (await (await webProd.call('/api/client-auth/pairing/transports')).json()) as any;
-    expect(webTransports.relayAvailable).toBe(true);
+    const webStatus = (await (await webProd.call('/api/yuri/relay/status')).json()) as any;
+    expect(webStatus.hostAllowed).toBe(true);
+    expect((await webProd.call('/api/client-auth/pairing/transports')).status).toBe(404);
 
     const h = await harness({ config: { runtime: 'ssh-remote' } });
     const paired = await h.auth.clients.createClient({ clientKind: 'mobile' });

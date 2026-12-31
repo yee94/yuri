@@ -2150,14 +2150,6 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? "0.1.0" : trimmed
     }
-    private static func parseISO8601(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = fractional.date(from: value) { return parsed }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: value)
-    }
     private func connect(_ input: Any?) async throws -> Any {
         try requireForeground()
         let args = input as? [String: Any] ?? [:]
@@ -2167,6 +2159,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard let editingVersion, !editingID.isEmpty, !editingVersion.isEmpty else { throw ConnectionEditorFailure.invalid }
             try store.validateReplacement(id: editingID, version: editingVersion, input: args)
         } else if args["id"] != nil || args["version"] != nil { throw ConnectionEditorFailure.invalid }
+        let pairing = (args["pairingLink"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pairing.isEmpty {
+            throw NativeFailure.message("pairing_unsupported")
+        }
         connectionAttempt += 1
         let attempt = connectionAttempt
         let scope = generation
@@ -2188,220 +2184,31 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 try checkCurrent(); return result
             } catch { try checkCurrent(); throw error }
         }
-        let pairing = (args["pairingLink"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var url: URL
         var token = args["token"] as? String ?? ""
-        var label = (args["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var relay: RelayConfiguration?
-        var pairingTunnel: RelayTunnel?
-        defer { if let tunnel = pairingTunnel { Task { await tunnel.close() } } }
-        if !pairing.isEmpty {
-            guard pairing.count <= 16384, let components = URLComponents(string: pairing), components.scheme == "yuri", components.host == "connect", components.queryItems?.first(where: { $0.name == "v" })?.value == "2", let encoded = components.queryItems?.first(where: { $0.name == "p" })?.value else { throw NativeFailure.message("invalid_pairing") }
-            var base64 = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-            base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-            guard let data = Data(base64Encoded: base64), let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], payload["v"] as? Int == 2, let candidates = payload["candidates"] as? [[String: Any]], !candidates.isEmpty, candidates.count <= 16, let pairingID = payload["pairingId"] as? String, let secret = payload["secret"] as? String, !pairingID.isEmpty, !secret.isEmpty else { throw NativeFailure.message("invalid_pairing") }
-            if let expiry = payload["expiresAt"] {
-                guard let value = expiry as? String, let date = Self.parseISO8601(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    throw NativeFailure.message("invalid_pairing")
-                }
-                guard date > Date() else { throw NativeFailure.message("pairing_expired") }
-            }
-            let ordered = candidates.enumerated().sorted {
-                let leftRelay = $0.element["type"] as? String == "relay", rightRelay = $1.element["type"] as? String == "relay"
-                if leftRelay != rightRelay { return !leftRelay }
-                let left = $0.element["priority"] as? Int ?? 100, right = $1.element["priority"] as? Int ?? 100
-                return left == right ? $0.offset < $1.offset : left < right
-            }.map(\.element)
-            let expectedServer = candidates.first { $0["type"] as? String == "relay" }?["serverId"] as? String
-            var directCandidates: [SavedConnection] = []
-            var relayCandidates: [(SavedConnection, RelayConfiguration)] = []
-            for candidate in ordered {
-                if candidate["type"] as? String == "relay" {
-                    guard let address = candidate["relayUrl"] as? String, let server = candidate["serverId"] as? String, let key = candidate["hostEncPubJwk"] as? [String: String] else { throw NativeFailure.message("invalid_pairing") }
-                    let canonical = try RelayConfiguration.canonicalAddress(address)
-                    let configuration = RelayConfiguration(relayUrl: canonical, serverId: server, hostEncPubJwk: key)
-                    // This origin is a routing placeholder; Relay never opens an HTTP connection to it.
-                    let temporary = SavedConnection(id: "", label: "", url: URL(string: "https://relay.invalid")!, token: "", lastUsedAt: 0, relay: configuration)
-                    relayCandidates.append((temporary, configuration))
-                } else {
-                    guard ["lan", "tunnel"].contains(candidate["type"] as? String ?? ""), let address = candidate["url"] as? String else { continue }
-                    let endpoint = try Self.origin(address)
-                    directCandidates.append(SavedConnection(id: "", label: "", url: endpoint, token: "", lastUsedAt: 0, relay: nil))
-                }
-            }
-            guard !directCandidates.isEmpty || !relayCandidates.isEmpty else { throw NativeFailure.message("pairing_unreachable") }
-
-            func probeDirectChain() async throws -> (SavedConnection, RelayTunnel?) {
-                var lastFailure: Error?
-                for temporary in directCandidates {
-                    try Task.checkCancellation()
-                    try checkCurrent()
-                    do {
-                        var request = try makeRequest("/health", connection: temporary)
-                        request.timeoutInterval = 3
-                        let (healthStatus, health) = try await send(request, connection: temporary, tunnel: nil)
-                        try checkCurrent()
-                        guard healthStatus == 200 else { throw NativeFailure.message("host_unavailable") }
-                        if let expectedServer, (health as? [String: Any])?["serverId"] as? String != expectedServer { throw NativeFailure.message("host_mismatch") }
-                        return (temporary, nil)
-                    } catch {
-                        if error is CancellationError { throw error }
-                        try checkCurrent()
-                        lastFailure = error
-                    }
-                }
-                throw lastFailure ?? NativeFailure.message("pairing_unreachable")
-            }
-
-            func probeRelayChain() async throws -> (SavedConnection, RelayTunnel?) {
-                var lastFailure: Error?
-                for (temporary, configuration) in relayCandidates {
-                    try Task.checkCancellation()
-                    try checkCurrent()
-                    let transport = try RelayTunnel(relayUrl: configuration.relayUrl, serverId: configuration.serverId, hostEncPubJwk: configuration.hostEncPubJwk)
-                    do {
-                        var request = try makeRequest("/health", connection: temporary)
-                        request.timeoutInterval = 15
-                        let (healthStatus, health) = try await send(request, connection: temporary, tunnel: transport)
-                        try checkCurrent()
-                        // Relay Host gate (authorizeRelayRequest) returns 403 for unauthenticated /health
-                        // while the E2EE handshake with pinned hostEncPubJwk already proved Host identity.
-                        guard healthStatus == 200 || healthStatus == 403 else { throw NativeFailure.message("host_unavailable") }
-                        if healthStatus == 200, let expectedServer, (health as? [String: Any])?["serverId"] as? String != expectedServer { throw NativeFailure.message("host_mismatch") }
-                        return (temporary, transport)
-                    } catch {
-                        await transport.close()
-                        if error is CancellationError { throw error }
-                        try checkCurrent()
-                        lastFailure = error
-                    }
-                }
-                throw lastFailure ?? NativeFailure.message("pairing_unreachable")
-            }
-
-            let temporary: SavedConnection
-            if relayCandidates.isEmpty {
-                (temporary, pairingTunnel) = try await probeDirectChain()
-            } else if directCandidates.isEmpty {
-                (temporary, pairingTunnel) = try await probeRelayChain()
-            } else {
-                // Race direct and Relay with a 1.2s headstart so reachable LAN wins without
-                // dialing Relay, while an unreachable LAN IP falls back promptly.
-                var directTask: Task<Void, Never>?
-                var headstartTask: Task<Void, Never>?
-                var relayTask: Task<Void, Never>?
-                var settled = false
-                var directDone = false
-                var relayDone = false
-                var directFailure: Error?
-                var relayFailure: Error?
-                var waiter: CheckedContinuation<(SavedConnection, RelayTunnel?), Error>?
-                func settle(_ result: Result<(SavedConnection, RelayTunnel?), Error>) {
-                    if settled {
-                        if case .success((_, let unused?)) = result { Task { await unused.close() } }
-                        return
-                    }
-                    settled = true
-                    directTask?.cancel()
-                    headstartTask?.cancel()
-                    relayTask?.cancel()
-                    let continuation = waiter
-                    waiter = nil
-                    continuation?.resume(with: result)
-                }
-                func maybeFail() {
-                    guard !settled, directDone, relayDone else { return }
-                    if directFailure is CancellationError || relayFailure is CancellationError {
-                        settle(.failure(CancellationError()))
-                    } else {
-                        settle(.failure(relayFailure ?? directFailure ?? NativeFailure.message("pairing_unreachable")))
-                    }
-                }
-                (temporary, pairingTunnel) = try await withTaskCancellationHandler(operation: {
-                    try await withCheckedThrowingContinuation { continuation in
-                        waiter = continuation
-                        headstartTask = Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 1_200_000_000)
-                        }
-                        directTask = Task { @MainActor in
-                            do {
-                                let winner = try await probeDirectChain()
-                                settle(.success(winner))
-                            } catch {
-                                directFailure = error
-                                directDone = true
-                                headstartTask?.cancel()
-                                maybeFail()
-                            }
-                        }
-                        relayTask = Task { @MainActor in
-                            if !directDone { await headstartTask?.value }
-                            guard !settled, !Task.isCancelled else {
-                                relayDone = true
-                                maybeFail()
-                                return
-                            }
-                            do {
-                                let winner = try await probeRelayChain()
-                                settle(.success(winner))
-                            } catch {
-                                relayFailure = error
-                                relayDone = true
-                                maybeFail()
-                            }
-                        }
-                    }
-                }, onCancel: {
-                    Task { @MainActor in settle(.failure(CancellationError())) }
-                })
-            }
-            try checkCurrent()
-            url = temporary.url; relay = temporary.relay
-            // Probe candidates before redeeming. A lost redemption response is ambiguous and never retried.
-            let redeemBody: [String: Any] = [
-                "pairingId": pairingID,
-                "secret": secret,
+        let label = (args["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = try Self.origin(try string(input, "url"))
+        if let password = args["password"] as? String, !password.isEmpty {
+            let temporary = SavedConnection(id: "", label: "", url: url, token: "", lastUsedAt: 0)
+            let loginBody: [String: Any] = [
+                "password": password,
+                "issueClientToken": true,
+                "trustDevice": true,
                 "clientKind": "mobile",
                 "clientLabel": "Yuri Native iOS",
-                "deviceName": "Yuri Native iOS",
                 "devicePlatform": "ios",
                 "dedupeKey": Self.mobileDedupeKey(),
                 "appVersion": Self.clientAppVersion,
             ]
-            let (status, response) = try await send(makeRequest("/api/client-auth/pairing/redeem", connection: temporary, method: "POST", body: redeemBody, authentication: true), connection: temporary, tunnel: pairingTunnel)
+            let (status, response) = try await send(makeRequest("/auth/session", connection: temporary, method: "POST", body: loginBody, authentication: true), connection: temporary)
             try checkCurrent()
-            if status == 410 { throw NativeFailure.message("pairing_expired") }
-            guard status == 200, let body = response as? [String: Any], let credential = body["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("pairing_failed") }
+            guard status == 200, let credential = (response as? [String: Any])?["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("unlock_failed") }
             token = credential
-            let payloadLabel = (payload["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let serverLabel = ((body["server"] as? [String: Any])?["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !payloadLabel.isEmpty { label = payloadLabel }
-            else if !serverLabel.isEmpty { label = serverLabel }
-        } else {
-            url = try Self.origin(try string(input, "url"))
-            if let password = args["password"] as? String, !password.isEmpty {
-                let temporary = SavedConnection(id: "", label: "", url: url, token: "", lastUsedAt: 0)
-                let loginBody: [String: Any] = [
-                    "password": password,
-                    "issueClientToken": true,
-                    "trustDevice": true,
-                    "clientKind": "mobile",
-                    "clientLabel": "Yuri Native iOS",
-                    "devicePlatform": "ios",
-                    "dedupeKey": Self.mobileDedupeKey(),
-                    "appVersion": Self.clientAppVersion,
-                ]
-                let (status, response) = try await send(makeRequest("/auth/session", connection: temporary, method: "POST", body: loginBody, authentication: true), connection: temporary)
-                try checkCurrent()
-                guard status == 200, let credential = (response as? [String: Any])?["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("unlock_failed") }
-                token = credential
-            }
-            let candidate = SavedConnection(id: "", label: label, url: url, token: token, lastUsedAt: 0, relay: relay)
-            let (status, _) = try await send(makeRequest("/api/config/settings", connection: candidate), connection: candidate, tunnel: pairingTunnel)
-            try checkCurrent()
-            if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
-            guard status == 200 else { throw NativeFailure.message("host_unavailable") }
         }
+        let candidate = SavedConnection(id: "", label: label, url: url, token: token, lastUsedAt: 0, relay: nil)
+        let (status, _) = try await send(makeRequest("/api/config/settings", connection: candidate), connection: candidate)
+        try checkCurrent()
+        if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
+        guard status == 200 else { throw NativeFailure.message("host_unavailable") }
         let invalidated = editingID == nil || store.selected?.id == editingID
         if invalidated, store.selected != nil {
             try await retirePushSelection()
@@ -2410,15 +2217,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         // Persist only after validation succeeds; failed writes preserve the selected connection.
         if let editingID, let editingVersion {
             let requestedLabel = (args["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            try store.replace(id: editingID, version: editingVersion, url: url, token: token, label: requestedLabel.isEmpty ? label : requestedLabel, relay: relay)
-        } else { try store.save(url: url, token: token, label: label, relay: relay) }
+            try store.replace(id: editingID, version: editingVersion, url: url, token: token, label: requestedLabel.isEmpty ? label : requestedLabel, relay: nil)
+        } else { try store.save(url: url, token: token, label: label, relay: nil) }
         if invalidated {
             stop()
-            // Adopt the live pairing Relay tunnel so the initial refresh reuses it directly.
-            if let relay, let tunnel = pairingTunnel, store.selected?.relay == relay, tunnels[relay.scope] == nil {
-                tunnels[relay.scope] = tunnel
-                pairingTunnel = nil
-            }
         }
         await retryAuthorizationRetirements()
         var value = snapshot

@@ -44,12 +44,11 @@ public final class MainActivity extends Activity {
     private static final float TEXT_DENSITY = 0.98f;
     private NshView nsh;
     private RuntimeBridge runtime;
+    private SwarmNetworkBridge swarmBridge;
     private NativeHandlers handlers;
     private AlertDialog runtimeFailure;
     private boolean reloading;
-    private String pendingLink;
-    private boolean deepLinkReady;
-    private boolean confirmingPairing;
+    private final DeepLinkInbox deepLinkInbox = new DeepLinkInbox();
     private boolean visible;
     private boolean pickerReturning;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -99,8 +98,8 @@ public final class MainActivity extends Activity {
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);
             main.post(() -> {
-                deepLinkReady = true;
-                confirmLinkIfReady();
+                deepLinkInbox.markReady();
+                deliverLinkIfReady();
             });
         });
         nsh.handle("runtime.reload", (input, reply) -> {
@@ -114,17 +113,24 @@ public final class MainActivity extends Activity {
             main.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 visible = false;
+                deepLinkInbox.setVisible(false);
+                deepLinkInbox.clearLogin();
                 main.removeCallbacks(settleGlass);
-                if (pendingLink == null && getIntent() != null) setIntent(new Intent(getIntent()).setData(null));
+                if (!deepLinkInbox.hasPendingLink() && getIntent() != null) setIntent(new Intent(getIntent()).setData(null));
                 recreate();
             });
         });
         handlers = new NativeHandlers(this, nsh);
         try {
+            SwarmNetworkBridge.BuiltInProfile builtInProfile = loadBundledTandemProfile();
+            swarmBridge = new SwarmNetworkBridge(getFilesDir(), builtInProfile);
+            swarmBridge.install(nsh);
+            swarmBridge.setForeground(true);
             runtime = new RuntimeBridge(this, new ConnectionStore(this));
             runtime.install(nsh);
             runtime.setForeground(true);
             handlers.install(runtime, runtime);
+            handlers.wireSwarmRemoteDesktop(swarmBridge);
         } catch (Exception error) {
             Log.w(TAG, "runtime unavailable", error);
             handlers.install(null, null);
@@ -261,23 +267,27 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (runtimeFailure != null) return;
         visible = true;
+        deepLinkInbox.setVisible(true);
         if (handlers != null) handlers.setForeground(true);
         if (runtime != null) {
             runtime.setForeground(true);
             runtime.retryAuthorizationRetirements();
         }
-        confirmLinkIfReady();
+        if (swarmBridge != null) swarmBridge.setForeground(true);
+        deliverLinkIfReady();
     }
 
     @Override
     protected void onPause() {
         visible = false;
+        deepLinkInbox.setVisible(false);
         pickerReturning = false;
         main.removeCallbacks(settleGlass);
         publishGlassScroll(false);
         if (!ForegroundHold.held()) {
             if (handlers != null) handlers.setForeground(false);
             if (runtime != null) runtime.setForeground(false);
+            if (swarmBridge != null) swarmBridge.setForeground(false);
         }
         super.onPause();
     }
@@ -313,9 +323,11 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        deepLinkInbox.clearLogin();
         if (runtimeFailure != null) runtimeFailure.dismiss();
         if (nsh != null) nsh.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
         if (handlers != null) handlers.shutdown();
+        if (swarmBridge != null) swarmBridge.shutdown();
         if (runtime != null) runtime.shutdown();
         if (nsh != null) nsh.destroy();
         super.onDestroy();
@@ -352,6 +364,8 @@ public final class MainActivity extends Activity {
         main.post(() -> {
             if (runtimeFailure != null || isFinishing() || isDestroyed()) return;
             visible = false;
+            deepLinkInbox.setVisible(false);
+            deepLinkInbox.clearLogin();
             main.removeCallbacks(settleGlass);
             if (handlers != null) handlers.setForeground(false);
             if (runtime != null) runtime.setForeground(false);
@@ -361,11 +375,22 @@ public final class MainActivity extends Activity {
                 .setCancelable(false)
                 .setPositiveButton(copy[1], (dialog, which) -> {
                     // A handled launch URL must not be delivered again on Activity recreation.
-                    if (pendingLink == null && getIntent() != null) setIntent(new Intent(getIntent()).setData(null));
+                    if (!deepLinkInbox.hasPendingLink() && getIntent() != null) setIntent(new Intent(getIntent()).setData(null));
                     recreate();
                 })
                 .show();
         });
+    }
+
+    private SwarmNetworkBridge.BuiltInProfile loadBundledTandemProfile() {
+        try (InputStream bytes = getAssets().open("TandemBuildProfile.json")) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            for (int count; (count = bytes.read(chunk)) != -1; ) buffer.write(chunk, 0, count);
+            return SwarmNetworkBridge.parseBuiltInProfileJson(new String(buffer.toByteArray(), StandardCharsets.UTF_8));
+        } catch (Exception missingProfile) {
+            return null;
+        }
     }
 
     private String[] runtimeFailureLabels() {
@@ -389,7 +414,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** External Yuri links are buffered until visible. Pairing requires confirmation. */
+    /** External Yuri links are buffered in memory until visible and ready; legacy connect is rejected. */
     private void receive(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
         Uri url = intent.getData();
@@ -398,29 +423,18 @@ public final class MainActivity extends Activity {
             || url.toString().length() > 16384) {
             return;
         }
-        pendingLink = url.toString();
-        confirmLinkIfReady();
+        if (!deepLinkInbox.receive(url.toString())) return;
+        deliverLinkIfReady();
     }
 
-    private void confirmLinkIfReady() {
-        if (!visible || !deepLinkReady || pendingLink == null || confirmingPairing || isFinishing()) return;
-        String link = pendingLink;
-        pendingLink = null;
-        if (!"connect".equalsIgnoreCase(Uri.parse(link).getHost())) {
-            nsh.send("navigation.link", Map.of("url", link));
-            return;
+    private void deliverLinkIfReady() {
+        if (isFinishing() || isDestroyed() || nsh == null) return;
+        String link = deepLinkInbox.takeReady();
+        if (link == null) return;
+        // Clear launch URI immediately so Activity recreation or reload never replays a login ticket.
+        if (getIntent() != null && getIntent().getData() != null) {
+            setIntent(new Intent(getIntent()).setData(null));
         }
-        confirmingPairing = true;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("导入配对链接？")
-            .setMessage("请确认链接来自你的 Yuri Host。导入后仍需在连接页点击连接，才会兑换授权。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("导入", (alert, which) -> nsh.send("connection.link", Map.of("url", link)))
-            .create();
-        dialog.setOnDismissListener(alert -> {
-            confirmingPairing = false;
-            confirmLinkIfReady();
-        });
-        dialog.show();
+        nsh.send("navigation.link", Map.of("url", link));
     }
 }

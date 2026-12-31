@@ -10,6 +10,7 @@ import { createDesktopGestures, projectDesktopCursor, type DesktopCursorState, t
 import { createRemoteDesktopFrameBuffer, createRemoteDesktopKeyboard, createRemoteDesktopSession, REMOTE_DESKTOP_W3C_KEY_CODES, remoteDesktopMessageKey, type RemoteDesktopFrameSlot, type RemoteDesktopInput, type RemoteDesktopState } from './remote-desktop-core';
 import { decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, nextRemoteDesktopOrientation, remoteDesktopBarCenter, remoteDesktopBarNearest, remoteDesktopBarVertical, remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea, remoteDesktopUsesNativeOrientation, type RemoteDesktopBarPlace, type RemoteDesktopOrientation, type RemoteDesktopPoint } from './remote-desktop-geometry';
 import { computeRecommendedVirtualViewport, detectRemoteDesktopDeviceKind, RemoteDesktopSurface, type RemoteDesktopQuality } from './remote-desktop-surface';
+import { buildSwarmRemoteDesktopOpenPayload, listSwarmDesktopTargets, type SwarmDesktopTarget } from './swarm-desktop';
 
 // The row over the keyboard carries the keys a phone keyboard lacks; Backspace and Return come from the keyboard itself.
 const accessoryKeys = [{ key: 'Escape', label: 'esc' }, { key: 'Tab', label: 'tab' }, { key: 'ArrowLeft', label: '←' }, { key: 'ArrowDown', label: '↓' }, { key: 'ArrowUp', label: '↑' }, { key: 'ArrowRight', label: '→' }] as const;
@@ -140,7 +141,7 @@ function RemoteDesktopKeyboard(props: { send: (value: RemoteDesktopInput) => voi
 }
 
 /** Mount in a full-screen native route, above the retained source tab/chat. No WebView. */
-export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; onOrientationChange?: (orientation: RemoteDesktopOrientation | undefined) => void; onClose: () => void }) {
+export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; initialTarget?: SwarmDesktopTarget; onOrientationChange?: (orientation: RemoteDesktopOrientation | undefined) => void; onClose: () => void }) {
   const nativeOrientation = remoteDesktopUsesNativeOrientation(platform.os, host.params, Boolean(props.onOrientationChange)), alive = createActive(undefined, false), frameBuffer = createRemoteDesktopFrameBuffer();
   const [mode, setMode] = createStorageSignal<DesktopInteractionMode>('remote-desktop.mode', 'trackpad', {
     parse: raw => raw === 'cursor' || raw === 'drag' || raw === 'trackpad' ? raw : 'trackpad',
@@ -167,6 +168,9 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     keyboard: false, modifiers: 0, rotation: 0, size: { width: 1, height: 1 }, region: { width: 1, height: 1 },
     transform: { scale: 1, x: 0, y: 0 } as DesktopTransform, cursor: { x: 0.5, y: 0.5, pressed: false } as DesktopCursorState,
     settling: false, measurementFailed: false, barSize: { width: 44, height: 44 }, dragged: null as RemoteDesktopPoint | null,
+    swarmTargets: [] as readonly SwarmDesktopTarget[],
+    selectedTarget: props.initialTarget as SwarmDesktopTarget | undefined,
+    devicePickerOpen: false,
   });
   const framePatch = () => { const cur = frameBuffer.state; return { slot0: cur.slots[0]?.source, slot1: cur.slots[1]?.source, visibleSlot: cur.visible, activeSlot: cur.visible ?? cur.loading }; };
 
@@ -201,6 +205,9 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
 
   const session = createRemoteDesktopSession({
     scopeKey: props.scopeKey,
+    ...(props.initialTarget
+      ? { hostId: props.initialTarget.hostId, swarmTarget: buildSwarmRemoteDesktopOpenPayload(props.initialTarget) }
+      : {}),
     call: native,
     subscribe: listener => host.on('remoteDesktop.event', listener),
     preferVideo: true,
@@ -310,8 +317,23 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     }, 150);
   };
 
+  const refreshSwarmTargets = () => {
+    void listSwarmDesktopTargets().then(res => {
+      if (!alive()) return;
+      setUi('swarmTargets', res.targets);
+    }).catch(() => {});
+  };
+  const selectSwarmDevice = (target: SwarmDesktopTarget) => {
+    cancelInteraction(true);
+    lastSentResizeKey = '';
+    setUi({ selectedTarget: target, devicePickerOpen: false });
+    session.selectTarget({
+      hostId: target.hostId,
+      swarmTarget: buildSwarmRemoteDesktopOpenPayload(target),
+    });
+  };
   const streaming = computed(() => ui.state().phase === 'live');
-  effect(() => { const active = props.active !== false && lifecycle() === 'active', scope = props.scopeKey; untracked(() => { session.setActive(active, scope); if (!active) cancelInteraction(true); }); });
+  effect(() => { const active = props.active !== false && lifecycle() === 'active', scope = props.scopeKey; untracked(() => { session.setActive(active, scope); if (active) refreshSwarmTargets(); else cancelInteraction(true); }); });
   effect(() => {
     const currentMode = mode();
     const isLive = streaming();
@@ -533,7 +555,68 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
                 <Button testID="remote-desktop-retry" class="rounded-full items-center justify-center px-5" style={{ minHeight: 40, marginTop: 4, backgroundColor: white }} onPress={() => { measurePage(); if (ui.state().phase !== 'live') session.retry(); }}><Text class="font-semibold" style={{ color: '#000000' }}>{t('remoteDesktop.retry')}</Text></Button>
               </If>
             </If>
+            <If when={ui.swarmTargets().length > 0}>
+              <View testID="remote-desktop-status-devices" class="items-center gap-2" style={{ marginTop: 10, maxWidth: 360 }}>
+                <Each of={ui.swarmTargets()} key={item => item.hostId}>
+                  {target => {
+                    const selected = () => ui.selectedTarget()?.hostId === target().hostId;
+                    return (
+                      <Button
+                        testID={`remote-desktop-swarm-device-${target().deviceId}`}
+                        class="flex-row items-center rounded-full px-4"
+                        style={{
+                          minHeight: 38,
+                          gap: 8,
+                          backgroundColor: selected() ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.12)',
+                          borderWidth: 0.5,
+                          borderColor: selected() ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.18)',
+                        }}
+                        accessibilityLabel={target().name}
+                        onPress={() => selectSwarmDevice(target())}
+                      >
+                        <Icon name="computer" size={16} color={white} />
+                        <Text class="text-sm font-medium" style={{ color: white }}>{target().name}</Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            </If>
           </View></If>
+          <If when={ui.devicePickerOpen() && ui.swarmTargets().length > 0}>
+            <View testID="remote-desktop-device-picker" class="absolute inset-0 items-center justify-center p-6" style={{ backgroundColor: 'rgba(0,0,0,0.56)' }}>
+              <View class="rounded-2xl p-3 gap-2" style={{ minWidth: 240, maxWidth: 340, backgroundColor: '#1C1C1E', borderWidth: 0.5, borderColor: 'rgba(255,255,255,0.18)' }}>
+                <View class="flex-row items-center justify-between px-2 py-1">
+                  <Text class="text-sm font-semibold" style={{ color: white }}>{t('remoteDesktop.title')}</Text>
+                  <Button testID="remote-desktop-device-picker-close" class="rounded-full items-center justify-center" style={{ width: 28, height: 28 }} accessibilityLabel={t('remoteDesktop.close')} onPress={() => setUi('devicePickerOpen', false)}>
+                    <Icon name="close" size={16} color={white} />
+                  </Button>
+                </View>
+                <Each of={ui.swarmTargets()} key={item => item.hostId}>
+                  {target => {
+                    const selected = () => ui.selectedTarget()?.hostId === target().hostId;
+                    return (
+                      <Button
+                        testID={`remote-desktop-picker-device-${target().deviceId}`}
+                        class="flex-row items-center justify-between rounded-xl px-3"
+                        style={{ minHeight: 40, gap: 10, backgroundColor: selected() ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.06)' }}
+                        accessibilityLabel={target().name}
+                        onPress={() => selectSwarmDevice(target())}
+                      >
+                        <View class="flex-row items-center" style={{ gap: 8, flex: 1 }}>
+                          <Icon name="computer" size={16} color={white} />
+                          <Text class="text-sm font-medium" style={{ color: white }}>{target().name}</Text>
+                        </View>
+                        <If when={selected()}>
+                          <Icon name="check" size={15} color={white} />
+                        </If>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
+          </If>
           <View testID={live() ? 'remote-desktop-controls-live' : 'remote-desktop-controls-pending'} class="absolute"
             style={{ left: 0, top: 0, transform: [{ translateX: barCenter().x - ui.barSize().width / 2 }, { translateY: barCenter().y - ui.barSize().height / 2 }], transitionProperty: 'transform', transitionDuration: ui.dragged() || reduceMotion() ? 0 : 350, transitionTimingFunction: 'ease-out' }}
             onLayout={e => { const { width, height } = e.bounds.size; if (width > 0 && height > 0) setUi('barSize', { width, height }); }} {...barHandlers}>
@@ -541,6 +624,11 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
               <View testID="remote-desktop-bar" class={vertical() ? 'items-center rounded-full' : 'flex-row items-center rounded-full'} style={{ padding: 3, gap: 2, ...barSurface() }}>
                 <BarButton testID="remote-desktop-fold" label={t('remoteDesktop.hideControls')} onPress={() => setFolded(true)}><Icon name="collapse-diagonal" size={18} color={white} /></BarButton>
                 <View testID="remote-desktop-health" class="items-center justify-center" style={vertical() ? { paddingVertical: 6 } : { paddingHorizontal: 6 }} accessibilityLabel={t(remoteDesktopMessageKey(live() ? undefined : errorCode()))}><View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: health() }} /></View>
+                <If when={ui.swarmTargets().length > 0}>
+                  <BarButton testID="remote-desktop-devices" selected={ui.devicePickerOpen()} style={{ backgroundColor: ui.devicePickerOpen() ? 'rgba(255,255,255,0.20)' : undefined }} label={t('remoteDesktop.title')} onPress={() => { refreshSwarmTargets(); setUi('devicePickerOpen', !ui.devicePickerOpen()); }}>
+                    <Icon name="computer" size={18} color={white} />
+                  </BarButton>
+                </If>
                 <BarButton testID="remote-desktop-mode" disabled={!live()} selected={mode() === 'trackpad'} style={{ backgroundColor: mode() === 'trackpad' ? 'rgba(255,255,255,0.20)' : undefined }} label={modeLabel()} onPress={cycleMode}><Icon name={modeIcon()} size={18} color={white} opacity={live() ? undefined : 0.45} /></BarButton>
                 <If when={mode() === 'trackpad' && live()}>
                   <BarButton testID="remote-desktop-cursor-size" label={t('remoteDesktop.cursorSize', { size: cursorSize().toUpperCase() })} onPress={cycleCursorSize}>

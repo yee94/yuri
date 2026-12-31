@@ -1130,7 +1130,6 @@ try {
       env: cleanSwarmEnv({
         HOME: externalCwd,
         XDG_CONFIG_HOME: path.join(externalCwd, 'config'),
-        YURI_DISABLE_LEGACY_MIGRATION: '1',
         YURI_WEIXIN_ENABLED: '0',
         YURI_CHANNELS_ENABLED: '0',
         EXTERNAL_SERVER_DIR: externalDir,
@@ -1228,7 +1227,6 @@ try {
         env: cleanSwarmEnv({
           HOME: nodeCwd,
           XDG_CONFIG_HOME: path.join(nodeCwd, 'config'),
-          YURI_DISABLE_LEGACY_MIGRATION: '1',
           YURI_WEIXIN_ENABLED: '0',
           YURI_CHANNELS_ENABLED: '0',
           EXTERNAL_SERVER_DIR: externalDir,
@@ -1428,7 +1426,6 @@ try {
         env: cleanSwarmEnv({
           HOME: bunCwd,
           XDG_CONFIG_HOME: path.join(bunCwd, 'config'),
-          YURI_DISABLE_LEGACY_MIGRATION: '1',
           YURI_WEIXIN_ENABLED: '0',
           YURI_CHANNELS_ENABLED: '0',
           EXTERNAL_SERVER_DIR: externalDir,

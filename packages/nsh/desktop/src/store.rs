@@ -4,10 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(test)]
 use url::Url;
 
 use crate::os::{app_data_dir, random_uuid, write_atomic_private};
-use crate::ssh::legacy_settings_paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -15,33 +15,6 @@ pub struct RelayConfiguration {
     pub relay_url: String,
     pub server_id: String,
     pub host_enc_pub_jwk: HashMap<String, String>,
-}
-
-impl RelayConfiguration {
-    pub fn canonical_address(value: &str) -> Result<String, String> {
-        if value.contains('\\') || value.chars().any(|c| c.is_control()) {
-            return Err("invalid_relay_url".to_owned());
-        }
-        let mut parsed = Url::parse(value).map_err(|_| "invalid_relay_url".to_owned())?;
-        let scheme = parsed.scheme().to_ascii_lowercase();
-        if scheme != "ws" && scheme != "wss" {
-            return Err("invalid_relay_url".to_owned());
-        }
-        if parsed.host_str().is_none()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return Err("invalid_relay_url".to_owned());
-        }
-        if (scheme == "wss" && parsed.port() == Some(443))
-            || (scheme == "ws" && parsed.port() == Some(80))
-        {
-            let _ = parsed.set_port(None);
-        }
-        Ok(parsed.to_string().trim_end_matches('/').to_owned())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +38,10 @@ pub struct SavedConnection {
 }
 
 impl SavedConnection {
+    pub fn is_legacy_peer(&self) -> bool {
+        self.id != LOCAL_CONNECTION_ID || self.ssh_host_id.is_some()
+    }
+
     pub fn validate_security(&self) -> Result<(), String> {
         if self.ssh_host_id.is_some() && self.relay.is_some() {
             return Err("ssh_relay_forbidden".to_owned());
@@ -119,6 +96,7 @@ impl SavedConnection {
         val
     }
 
+    #[cfg(test)]
     fn transport_key(&self) -> String {
         if let Some(ssh_id) = &self.ssh_host_id {
             return format!("ssh:{ssh_id}");
@@ -150,59 +128,6 @@ struct StoreFile {
     pending_retirements: Vec<AuthorizationRetirement>,
     #[serde(default)]
     transport_ids: HashMap<String, String>,
-    #[serde(default)]
-    legacy_hosts_imported: bool,
-}
-
-/// Maps an Electron `desktopHosts` entry to a Relay or direct connection.
-/// Loopback URLs without a Relay descriptor are dead local forwards, not machines.
-fn parse_legacy_host(entry: &Value) -> Option<SavedConnection> {
-    let text = |key: &str| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let token = text("clientToken").unwrap_or_default().to_owned();
-    let relay = entry
-        .get("relay")
-        .and_then(|raw| serde_json::from_value::<RelayConfiguration>(raw.clone()).ok())
-        .and_then(|mut relay| {
-            relay.relay_url = RelayConfiguration::canonical_address(&relay.relay_url).ok()?;
-            Some(relay)
-        });
-    let url = match &relay {
-        Some(_) if token.is_empty() => return None,
-        Some(_) => "https://relay.invalid".to_owned(),
-        None => {
-            let parsed = Url::parse(text("apiUrl").or_else(|| text("url"))?).ok()?;
-            let loopback = matches!(
-                parsed.host_str()?,
-                "localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0"
-            );
-            if loopback || !matches!(parsed.scheme(), "http" | "https") {
-                return None;
-            }
-            parsed.origin().ascii_serialization()
-        }
-    };
-    let label = text("label")
-        .map(str::to_owned)
-        .or_else(|| relay.as_ref().map(|r| r.server_id.clone()))
-        .unwrap_or_else(|| url.clone());
-    Some(SavedConnection {
-        id: random_uuid(),
-        label,
-        url,
-        token,
-        last_used_at: 0.0,
-        relay,
-        ssh_host_id: None,
-        editor_version: Some(random_uuid()),
-        authorization_id: Some(random_uuid()),
-        transport_id: None,
-    })
 }
 
 pub struct ConnectionStore {
@@ -223,86 +148,43 @@ fn now_millis() -> f64 {
 
 impl ConnectionStore {
     pub fn load() -> Self {
-        let data_dir = app_data_dir();
-        let mut store = Self::load_from_path(data_dir.join("connections.json"));
-        if let Err(error) = store.import_legacy_hosts(&legacy_settings_paths(&data_dir)) {
-            eprintln!("[connections] legacy host import failed: {error}");
-        }
-        store
+        Self::load_from_data_dir(&app_data_dir())
     }
 
-    /// One-time additive import of Electron's non-SSH remote machines. SSH hosts
-    /// belong to `SshManager`, and existing connections are never overwritten.
-    pub fn import_legacy_hosts(&mut self, sources: &[PathBuf]) -> Result<(), String> {
-        if self.state.legacy_hosts_imported {
-            return Ok(());
-        }
-        let mut documents: Vec<(SystemTime, Value)> = sources
-            .iter()
-            .filter_map(|path| {
-                let raw = std::fs::read_to_string(path).ok()?;
-                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
-                Some((modified, serde_json::from_str(&raw).ok()?))
-            })
-            .collect();
-        if documents.is_empty() {
-            return Ok(());
-        }
-        documents.sort_by_key(|doc| std::cmp::Reverse(doc.0));
-        let entries = |key: &'static str| {
-            documents
-                .iter()
-                .filter_map(move |(_, doc)| doc.get(key).and_then(Value::as_array))
-                .flatten()
-        };
-        let id_of = |entry: &Value| entry.get("id").and_then(Value::as_str).map(str::to_owned);
-
-        let mut seen: HashSet<String> = entries("desktopSshInstances").filter_map(id_of).collect();
-        for entry in entries("desktopHosts") {
-            let Some(legacy_id) = id_of(entry) else {
-                continue;
-            };
-            if seen.contains(&legacy_id) {
-                continue;
-            }
-            let Some(mut connection) = parse_legacy_host(entry) else {
-                continue;
-            };
-            seen.insert(legacy_id);
-            let key = connection.transport_key();
-            if self
-                .state
-                .connections
-                .iter()
-                .any(|c| c.transport_key() == key)
-            {
-                continue;
-            }
-            connection.transport_id = Some(
-                self.state
-                    .transport_ids
-                    .entry(key)
-                    .or_insert_with(random_uuid)
-                    .clone(),
-            );
-            self.state.connections.push(connection);
-        }
-        self.state.legacy_hosts_imported = true;
-        self.persist()
+    pub fn load_from_data_dir(data_dir: &std::path::Path) -> Self {
+        Self::load_from_path(data_dir.join("connections.json"))
     }
 
     pub fn load_from_path(path: PathBuf) -> Self {
-        let state = std::fs::read_to_string(&path)
+        let mut state = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<StoreFile>(&raw).ok())
             .unwrap_or_default();
+        // Keep legacy connection files intact when the local runtime next persists its lease.
+        let path = if state.connections.iter().any(SavedConnection::is_legacy_peer) {
+            let local = path.with_extension("local.json");
+            if local.exists() {
+                state = std::fs::read_to_string(&local).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+            }
+            local
+        } else { path };
+        state.connections.retain(|c| !c.is_legacy_peer());
+        if let Some(selected_id) = state.selected.as_deref()
+            && !state.connections.iter().any(|c| c.id == selected_id)
+        {
+            state.selected = state
+                .connections
+                .iter()
+                .find(|c| c.id == LOCAL_CONNECTION_ID)
+                .map(|c| c.id.clone());
+        }
         let mut leases = HashMap::new();
         if let Some(selected_id) = state.selected.as_deref()
             && selected_id != LOCAL_CONNECTION_ID
             && state
                 .connections
                 .iter()
-                .any(|c| c.id == selected_id && c.validate_security().is_ok())
+                .any(|c| c.id == selected_id && c.ssh_host_id.is_none() && c.validate_security().is_ok())
         {
             leases.insert(selected_id.to_owned(), random_uuid());
         }
@@ -338,12 +220,12 @@ impl ConnectionStore {
     }
 
     pub fn get(&self, id: &str) -> Option<&SavedConnection> {
-        self.state.connections.iter().find(|c| c.id == id)
+        self.state.connections.iter().find(|c| c.id == id && c.ssh_host_id.is_none())
     }
 
     pub fn selected(&self) -> Option<&SavedConnection> {
         let id = self.state.selected.as_deref()?;
-        self.state.connections.iter().find(|c| c.id == id)
+        self.state.connections.iter().find(|c| c.id == id && c.ssh_host_id.is_none())
     }
 
     pub fn active_relay_keys(&self, exclude_host_id: Option<&str>) -> HashSet<String> {
@@ -412,7 +294,7 @@ impl ConnectionStore {
 
     pub fn snapshot(&self) -> Value {
         let mut sorted = self.state.connections.clone();
-        sorted.retain(|conn| self.is_registered(&conn.id));
+        sorted.retain(|conn| conn.ssh_host_id.is_none() && self.is_registered(&conn.id));
         sorted.sort_by(|a, b| {
             b.last_used_at
                 .partial_cmp(&a.last_used_at)
@@ -451,6 +333,7 @@ impl ConnectionStore {
             .ok_or_else(|| "connection_not_found".to_owned())
     }
 
+    #[cfg(test)]
     pub fn save(
         &mut self,
         url: String,
@@ -626,110 +509,6 @@ impl ConnectionStore {
         Ok(credentials_changed)
     }
 
-    pub fn upsert_ssh(
-        &mut self,
-        ssh_host_id: &str,
-        label: String,
-        local_url: String,
-        token: String,
-        select: bool,
-    ) -> Result<(SavedConnection, Value, bool), String> {
-        let trimmed_id = ssh_host_id.trim();
-        if trimmed_id.is_empty() {
-            return Err("invalid_ssh_host".to_owned());
-        }
-        let conn_id = format!("ssh:{trimmed_id}");
-        let now_ms = now_millis();
-
-        let existing = self
-            .state
-            .connections
-            .iter()
-            .find(|c| c.id == conn_id)
-            .cloned();
-
-        let token_changed = existing
-            .as_ref()
-            .map(|e| e.token != token)
-            .unwrap_or(true);
-        let url_changed = existing
-            .as_ref()
-            .map(|e| e.url != local_url)
-            .unwrap_or(true);
-
-        if token_changed
-            && let Some(old_auth) = existing.as_ref().and_then(|e| e.authorization_id.clone())
-        {
-            self.state
-                .pending_retirements
-                .push(AuthorizationRetirement {
-                    ticket: random_uuid(),
-                    connection_id: conn_id.clone(),
-                    authorization_id: old_auth,
-                });
-        }
-
-        let auth_id = if token_changed {
-            random_uuid()
-        } else {
-            existing
-                .as_ref()
-                .and_then(|e| e.authorization_id.clone())
-                .unwrap_or_else(random_uuid)
-        };
-
-        let resolved_label = if label.trim().is_empty() {
-            existing
-                .as_ref()
-                .map(|e| e.label.clone())
-                .filter(|l| !l.trim().is_empty())
-                .unwrap_or_else(|| trimmed_id.to_owned())
-        } else {
-            label.trim().to_owned()
-        };
-
-        let tid = self
-            .state
-            .transport_ids
-            .entry(format!("ssh:{trimmed_id}"))
-            .or_insert_with(random_uuid)
-            .clone();
-
-        let entry = SavedConnection {
-            id: conn_id.clone(),
-            label: resolved_label,
-            url: local_url,
-            token,
-            last_used_at: now_ms,
-            relay: None,
-            ssh_host_id: Some(trimmed_id.to_owned()),
-            editor_version: Some(random_uuid()),
-            authorization_id: Some(auth_id),
-            transport_id: Some(tid),
-        };
-        entry.validate_security()?;
-
-        self.state.connections.retain(|c| c.id != conn_id);
-        self.state.connections.push(entry.clone());
-
-        if select {
-            self.state.selected = Some(conn_id.clone());
-        }
-
-        let credentials_changed = url_changed || token_changed;
-        let lease = if credentials_changed || !self.leases.contains_key(&conn_id) {
-            self.rotate_lease_for(&conn_id)
-        } else {
-            self.ensure_lease_for(&conn_id)
-        };
-        self.persist()?;
-        let scope = json!({
-            "hostID": conn_id,
-            "lease": lease,
-        });
-        Ok((entry, scope, credentials_changed))
-    }
-
     pub fn rename(&mut self, id: &str, label: &str) -> Result<(), String> {
         let trimmed = label.trim();
         if trimmed.is_empty() {
@@ -746,6 +525,7 @@ impl ConnectionStore {
         self.persist()
     }
 
+    #[cfg(test)]
     pub fn replace(
         &mut self,
         id: &str,
@@ -869,7 +649,7 @@ impl ConnectionStore {
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool, String> {
-        let old = self.state.connections.iter().find(|c| c.id == id).cloned();
+        let old = self.state.connections.iter().find(|c| c.id == id && c.ssh_host_id.is_none()).cloned();
         if let Some(removed) = old
             && let Some(old_auth) = removed.authorization_id
         {
@@ -1085,52 +865,129 @@ mod tests {
     }
 
     #[test]
-    fn legacy_import_keeps_relay_and_direct_machines_once() {
-        let (mut store, dir) = temp_store();
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = dir.join("settings.json");
-        let relay = json!({
-            "relayUrl": "wss://relay.example.com/ws",
-            "serverId": "srv-1",
-            "hostEncPubJwk": { "kty": "EC", "crv": "P-256", "x": "x", "y": "y" }
-        });
+    fn load_from_data_dir_ignores_adjacent_legacy_settings_and_reads_only_saved_connections() {
+        let dir = std::env::temp_dir().join(format!("yuri-nsh-store-clean-{}", random_uuid()));
+        std::fs::create_dir_all(dir.join("yuri")).unwrap();
+        let legacy_payload = json!({
+            "desktopSshInstances": [{ "id": "ssh-old-1" }],
+            "desktopHosts": [
+                {
+                    "id": "relay-old-1",
+                    "label": "Old Relay",
+                    "clientToken": "old-relay-token",
+                    "relay": {
+                        "relayUrl": "wss://relay.example.com/ws",
+                        "serverId": "srv-old",
+                        "hostEncPubJwk": { "kty": "EC", "crv": "P-256", "x": "x", "y": "y" }
+                    }
+                },
+                {
+                    "id": "lan-old-1",
+                    "label": "Old LAN",
+                    "url": "http://192.0.2.10:3000/app",
+                    "clientToken": "old-lan-token"
+                }
+            ]
+        })
+        .to_string();
+        let root_settings = dir.join("settings.json");
+        let nested_settings = dir.join("yuri").join("settings.json");
+        std::fs::write(&root_settings, &legacy_payload).unwrap();
+        std::fs::write(&nested_settings, &legacy_payload).unwrap();
+
+        let mut store = ConnectionStore::load_from_data_dir(&dir);
+        assert!(store.state.connections.is_empty());
+        assert!(store.selected().is_none());
+        assert!(!dir.join("connections.json").exists());
+        // Legacy settings files must remain completely untouched on disk.
+        assert_eq!(std::fs::read_to_string(&root_settings).unwrap(), legacy_payload);
+        assert_eq!(std::fs::read_to_string(&nested_settings).unwrap(), legacy_payload);
+
+        // Explicit local NSH connection persists and reloads without importing adjacent legacy settings.
+        store
+            .upsert_local(
+                "http://127.0.0.1:3456".to_owned(),
+                "explicit-token".to_owned(),
+                true,
+            )
+            .expect("upsert local host");
+        let reloaded = ConnectionStore::load_from_data_dir(&dir);
+        assert_eq!(reloaded.state.connections.len(), 1);
+        assert_eq!(reloaded.state.connections[0].id, LOCAL_CONNECTION_ID);
+        assert_eq!(reloaded.state.connections[0].label, "This Computer");
+
+        // Existing connections.json containing historical legacyHostsImported key remains readable.
+        let mut raw_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("connections.json")).unwrap())
+                .unwrap();
+        raw_val["legacyHostsImported"] = json!(true);
         std::fs::write(
-            &settings,
-            json!({
-                "desktopSshInstances": [{ "id": "ssh-1" }],
-                "desktopHosts": [
-                    { "id": "ssh-1", "label": "SSH", "url": "http://127.0.0.1:5000", "relay": relay },
-                    { "id": "relay-1", "label": "Relay", "clientToken": "relay-token", "relay": relay },
-                    { "id": "lan-1", "label": "LAN", "url": "http://192.0.2.10:3000/app", "clientToken": "lan-token" },
-                    { "id": "dead-1", "label": "Forward", "url": "http://127.0.0.1:6000" }
-                ]
-            })
-            .to_string(),
+            dir.join("connections.json"),
+            serde_json::to_vec_pretty(&raw_val).unwrap(),
         )
         .unwrap();
+        let compat = ConnectionStore::load_from_data_dir(&dir);
+        assert_eq!(compat.state.connections.len(), 1);
+        assert_eq!(compat.state.connections[0].id, LOCAL_CONNECTION_ID);
 
-        store
-            .import_legacy_hosts(std::slice::from_ref(&settings))
-            .unwrap();
-        let labels = |store: &ConnectionStore| {
-            store
-                .state
-                .connections
-                .iter()
-                .map(|c| c.label.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels(&store), ["Relay", "LAN"]);
-        assert_eq!(store.state.connections[0].token, "relay-token");
-        assert_eq!(store.state.connections[1].url, "http://192.0.2.10:3000");
-        assert!(store.selected().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
-        let removed = store.state.connections[0].id.clone();
-        store.state.connections.retain(|c| c.id != removed);
-        store.persist().unwrap();
-        let mut restarted = ConnectionStore::load_from_path(dir.join("connections.json"));
-        restarted.import_legacy_hosts(&[settings]).unwrap();
-        assert_eq!(labels(&restarted), ["LAN"]);
+    #[test]
+    fn load_from_path_ignores_legacy_paired_relay_and_direct_connections_preserving_only_local() {
+        let dir = std::env::temp_dir().join(format!("yuri-nsh-store-legacy-peer-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("connections.json");
+        let persisted = json!({
+            "selected": "paired-relay",
+            "connections": [
+                {
+                    "id": "local",
+                    "label": "This Computer",
+                    "url": "http://127.0.0.1:3456",
+                    "token": "local-tok",
+                    "lastUsedAt": 100.0
+                },
+                {
+                    "id": "ssh:prod",
+                    "label": "Prod",
+                    "url": "http://127.0.0.1:45123",
+                    "token": "ssh-tok",
+                    "lastUsedAt": 200.0,
+                    "sshHostId": "prod"
+                },
+                {
+                    "id": "paired-relay",
+                    "label": "Legacy Relay",
+                    "url": "https://relay.invalid",
+                    "token": "relay-tok",
+                    "lastUsedAt": 300.0,
+                    "relay": {
+                        "relayUrl": "wss://relay.example.com",
+                        "serverId": "srv-1",
+                        "hostEncPubJwk": {}
+                    }
+                },
+                {
+                    "id": "paired-direct",
+                    "label": "Legacy Direct",
+                    "url": "https://peer.example.invalid",
+                    "token": "direct-tok",
+                    "lastUsedAt": 250.0
+                }
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&persisted).unwrap()).unwrap();
+
+        let store = ConnectionStore::load_from_path(path);
+        assert!(store.get("paired-relay").is_none());
+        assert!(store.get("paired-direct").is_none());
+        assert!(store.get(LOCAL_CONNECTION_ID).is_some());
+        assert!(store.get("ssh:prod").is_none());
+        assert_eq!(store.state.selected.as_deref(), Some(LOCAL_CONNECTION_ID));
+        assert!(store.runtime_scope_for("paired-relay").is_none());
+        assert!(store.runtime_scope_for("paired-direct").is_none());
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1287,41 +1144,8 @@ mod tests {
     }
 
     #[test]
-    fn ssh_connection_rejects_relay_and_formats_public_value() {
+    fn historical_ssh_records_cannot_be_selected_or_listed() {
         let (mut store, dir) = temp_store();
-        let (ssh_conn, ssh_scope, _) = store
-            .upsert_ssh(
-                "prod-box",
-                "Prod SSH".to_owned(),
-                "http://127.0.0.1:45123".to_owned(),
-                "tok-ssh".to_owned(),
-                false,
-            )
-            .expect("upsert ssh");
-
-        assert_eq!(ssh_conn.id, "ssh:prod-box");
-        let pub_val = ssh_conn.public_value();
-        assert_eq!(pub_val["transport"], json!("ssh"));
-        assert_eq!(pub_val["sshHostId"], json!("prod-box"));
-        assert_eq!(pub_val["url"], json!("http://127.0.0.1:45123"));
-        assert_eq!(
-            store.verify_scope(Some(&ssh_scope), true).expect("verify ssh").id,
-            "ssh:prod-box"
-        );
-
-        // Attempting to attach relay to an SSH connection via replace MUST fail with ssh_relay_forbidden.
-        let err = store
-            .replace(
-                "ssh:prod-box",
-                "https://relay.invalid".to_owned(),
-                "tok".to_owned(),
-                "Prod SSH".to_owned(),
-                Some(dummy_relay()),
-            )
-            .unwrap_err();
-        assert_eq!(err, "ssh_relay_forbidden");
-
-        // Direct SavedConnection security check also rejects ssh_host_id + relay.
         let invalid = SavedConnection {
             id: "ssh:bad".to_owned(),
             label: "Bad".to_owned(),
@@ -1335,6 +1159,11 @@ mod tests {
             transport_id: None,
         };
         assert_eq!(invalid.validate_security().unwrap_err(), "ssh_relay_forbidden");
+        store.state.connections.push(SavedConnection { relay: None, ..invalid });
+        store.state.selected = Some("ssh:bad".into());
+        assert!(store.get("ssh:bad").is_none());
+        assert!(store.selected().is_none());
+        assert_eq!(store.snapshot()["connections"],json!([]));
 
         let _ = std::fs::remove_dir_all(dir);
     }

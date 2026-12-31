@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   FOLIO_ABI_MAJOR,
+  FOLIO_ABI_MINOR,
   FOLIO_CAPS,
   FOLIO_CONTRACT_ID,
-  FOLIO_LEGACY_CONTRACT_ID,
   FOLIO_STATUS,
   FolioAbiError,
   FolioError,
@@ -24,6 +24,10 @@ import { coversVector } from './service.ts';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LIB_FILENAME = defaultFolioLibraryFilename();
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
+const RELEASE_PLATFORM_KEY = `${
+  process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : process.platform
+}-${process.arch}`;
+const EVIDENCE_FOLIO_ROOT = path.resolve(HERE, '../../../../../../../evidence/folio-release/unpacked');
 
 export function resolveTestFolioLibPath(): string | null {
   if (process.env.YURI_FOLIO_LIB_PATH !== undefined) {
@@ -34,6 +38,7 @@ export function resolveTestFolioLibPath(): string | null {
   const candidates = [
     process.env.FOLIO_LIB_PATH,
     path.resolve(HERE, '../../../../native', PLATFORM_KEY, LIB_FILENAME),
+    path.resolve(EVIDENCE_FOLIO_ROOT, RELEASE_PLATFORM_KEY, 'lib', LIB_FILENAME),
   ];
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) return path.resolve(candidate);
@@ -50,6 +55,7 @@ export function resolveTestFolioSdkPath(): string | null {
   const candidates = [
     process.env.FOLIO_SDK_PATH,
     path.resolve(HERE, '../../../../vendor/folio/replication.mjs'),
+    path.resolve(EVIDENCE_FOLIO_ROOT, 'sdk/replication.ts'),
   ];
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) return path.resolve(candidate);
@@ -76,13 +82,51 @@ function makeTmpDir(prefix: string): string {
   return d;
 }
 
+function buildFakeFolioFixture(dir: string, name: string, abiMajor: number, abiMinor: number, capsMask: number): string {
+  const ext = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+  const src = path.join(dir, `${name}.c`);
+  const lib = path.join(dir, `lib${name}.${ext}`);
+
+  writeFileSync(
+    src,
+    `
+    #include <stdint.h>
+    #include <stddef.h>
+    uint32_t folio_abi_major(void) { return ${abiMajor}u; }
+    uint32_t folio_abi_minor(void) { return ${abiMinor}u; }
+    uint64_t folio_capabilities(void) { return ${capsMask}ULL; }
+    int32_t folio_reduce_json(const uint8_t *a, size_t b, uint8_t *c, size_t d, uint64_t *e) { (void)a;(void)b;(void)c;(void)d;*e=0; return 0; }
+    int32_t folio_open(const uint8_t *a, size_t b, uint64_t *c) { (void)a;(void)b;*c=1; return 0; }
+    int32_t folio_open_with_state(const uint8_t *a, size_t b, uint64_t *c) { (void)a;(void)b;*c=1; return 0; }
+    int32_t folio_submit_batch(uint64_t a, const uint8_t *b, size_t c, uint64_t *d) { (void)a;(void)b;(void)c;*d=0; return 0; }
+    int32_t folio_read_result(uint64_t a, uint64_t b, uint8_t *c, size_t d, uint64_t *e, uint64_t *f) { (void)a;(void)b;(void)c;(void)d;*e=0;*f=0; return 0; }
+    int32_t folio_commit(uint64_t a) { (void)a; return 0; }
+    int32_t folio_abort(uint64_t a) { (void)a; return 0; }
+    int32_t folio_read_state(uint64_t a, uint64_t b, uint8_t *c, size_t d, uint64_t *e, uint64_t *f) { (void)a;(void)b;(void)c;(void)d;*e=0;*f=0; return 0; }
+    int32_t folio_read_progress(uint64_t a, uint64_t b, uint8_t *c, size_t d, uint64_t *e, uint64_t *f) { (void)a;(void)b;(void)c;(void)d;*e=0;*f=0; return 0; }
+    int32_t folio_close(uint64_t a) { (void)a; return 0; }
+    int32_t blood_thread_enter(void) { return 0; }
+    void blood_thread_leave(void) {}
+    int32_t blood_last_trap_code(void) { return 0; }
+    const char *blood_last_trap_msg(void) { return ""; }
+    int32_t blood_cdylib_last_trap(void) { return 0; }
+    `,
+  );
+
+  const compiler = process.platform === 'win32' ? 'clang' : 'cc';
+  const flags = process.platform === 'win32' ? [] : ['-fPIC'];
+  const built = spawnSync(compiler, ['-shared', ...flags, src, '-o', lib]);
+  expect(built.status).toBe(0);
+  return lib;
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
-describe('folio-loader (artifact-independent invariants & strict path policy)', () => {
+describe('folio-loader (artifact-independent invariants & strict ABI 1.1 policy)', () => {
   it('validates vector normalization, coversVector, diff/gap computation, and causal ordering without native artifacts', () => {
     expect(normalizeVector({ b: 2, a: 0, c: 1 })).toEqual({ b: 2, c: 1 });
     expect(vectorsEqual({ a: 1, b: 0 }, { a: 1 })).toBe(true);
@@ -133,7 +177,6 @@ describe('folio-loader (artifact-independent invariants & strict path policy)', 
       if (!packagedExists) {
         await expect(loadFolioEngine()).rejects.toThrow(FolioAbiError);
       }
-      // Explicit non-existent path MUST always fail closed regardless of packaged or sibling files
       await expect(loadFolioEngine({ folioLibPath: '/nonexistent/folio/libfolio.invalid' })).rejects.toThrow(
         FolioAbiError,
       );
@@ -146,83 +189,42 @@ describe('folio-loader (artifact-independent invariants & strict path policy)', 
   });
 
   it.skipIf(!HAS_CC)(
-    'refuses to spoof folio.replication/1 for legacy ABI v1.0 even when YURI_FOLIO_SDK_PATH and YURI_FOLIO_LIB_PATH are both set',
+    'strictly rejects ABI v1.0, ABI minor < 1, missing incremental/checkpoint/replication capabilities, and missing symbols without downgrade',
     async () => {
-      const dir = makeTmpDir('yuri-yr-legacy-abi-');
-      const ext = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
-      const src = path.join(dir, 'legacy_v10.c');
-      const lib = path.join(dir, `libfolio_legacy.${ext}`);
+      const dir = makeTmpDir('yuri-yr-abi-reject-');
+      // 1. Legacy ABI v1.0 (caps = JSON_REDUCE | INSTANCE_TX | CHUNKED_READ = 0x07)
+      const legacyV10 = buildFakeFolioFixture(dir, 'folio_v10', 1, 0, 0x07);
+      // 2. ABI v1.0 advertising caps (still invalid because abiMinor < 1)
+      const minorZeroWithCaps = buildFakeFolioFixture(dir, 'folio_v10_caps', 1, 0, 0x3f);
+      // 3. ABI v1.1 missing CHECKPOINT_STREAM (0x2f instead of 0x3f)
+      const missingCheckpoint = buildFakeFolioFixture(dir, 'folio_v11_nocp', 1, 1, 0x2f);
+      // 4. ABI v1.1 advertising full 0x3f caps but missing actual v1.1 delta/auth/checkpoint symbols
+      const missingSymbols = buildFakeFolioFixture(dir, 'folio_v11_nosym', 1, 1, 0x3f);
 
-      writeFileSync(
-        src,
-        `
-        #include <stdint.h>
-        #include <stddef.h>
-        uint32_t folio_abi_major(void) { return 1; }
-        uint32_t folio_abi_minor(void) { return 0; }
-        uint64_t folio_capabilities(void) { return 7; } /* JSON_REDUCE | INSTANCE_TX | CHUNKED_READ only */
-        int32_t folio_reduce_json(const uint8_t *a, size_t b, uint8_t *c, size_t d, uint64_t *e) { (void)a;(void)b;(void)c;(void)d;(void)e; return 0; }
-        int32_t folio_open(const uint8_t *a, size_t b, uint64_t *c) { (void)a;(void)b;*c=1; return 0; }
-        int32_t folio_open_with_state(const uint8_t *a, size_t b, uint64_t *c) { (void)a;(void)b;*c=1; return 0; }
-        int32_t folio_submit_batch(uint64_t a, const uint8_t *b, size_t c, uint64_t *d) { (void)a;(void)b;(void)c;*d=0; return 0; }
-        int32_t folio_read_result(uint64_t a, uint64_t b, uint8_t *c, size_t d, uint64_t *e, uint64_t *f) { (void)a;(void)b;(void)c;(void)d;*e=0;*f=0; return 0; }
-        int32_t folio_commit(uint64_t a) { (void)a; return 0; }
-        int32_t folio_abort(uint64_t a) { (void)a; return 0; }
-        int32_t folio_read_state(uint64_t a, uint64_t b, uint8_t *c, size_t d, uint64_t *e, uint64_t *f) { (void)a;(void)b;(void)c;(void)d;*e=0;*f=0; return 0; }
-        int32_t folio_read_progress(uint64_t a, uint64_t b, uint8_t *c, size_t d, uint64_t *e, uint64_t *f) { (void)a;(void)b;(void)c;(void)d;*e=0;*f=0; return 0; }
-        int32_t folio_close(uint64_t a) { (void)a; return 0; }
-        int32_t blood_thread_enter(void) { return 0; }
-        void blood_thread_leave(void) {}
-        int32_t blood_last_trap_code(void) { return 0; }
-        const char *blood_last_trap_msg(void) { return ""; }
-        int32_t blood_cdylib_last_trap(void) { return 0; }
-        `,
-      );
-
-      const compiler = process.platform === 'win32' ? 'clang' : 'cc';
-      const flags = process.platform === 'win32' ? [] : ['-fPIC'];
-      const built = spawnSync(compiler, ['-shared', ...flags, src, '-o', lib]);
-      expect(built.status).toBe(0);
-
-      // Explicitly test with BOTH YURI_FOLIO_SDK_PATH and YURI_FOLIO_LIB_PATH set in env!
       const prevSdk = process.env.YURI_FOLIO_SDK_PATH;
       const prevLib = process.env.YURI_FOLIO_LIB_PATH;
       if (TEST_FOLIO_SDK) process.env.YURI_FOLIO_SDK_PATH = TEST_FOLIO_SDK;
       if (TEST_FOLIO_LIB) process.env.YURI_FOLIO_LIB_PATH = TEST_FOLIO_LIB;
 
       try {
-        // 1. Strict replication load MUST reject legacy ABI v1.0 with FOLIO_ERR_UNSUPPORTED
-        try {
-          await loadFolioEngine({ folioLibPath: lib });
-          expect.unreachable('legacy ABI v1.0 must be rejected when replication protocol is required');
-        } catch (err) {
-          expect(err).toBeInstanceOf(FolioAbiError);
-          expect((err as FolioAbiError).code).toBe(FOLIO_STATUS.ERR_UNSUPPORTED);
-        }
+        for (const badLib of [legacyV10, minorZeroWithCaps, missingCheckpoint, missingSymbols]) {
+          try {
+            await loadFolioEngine({ folioLibPath: badLib });
+            expect.unreachable(`expected ${badLib} to be rejected with FolioAbiError`);
+          } catch (err) {
+            expect(err).toBeInstanceOf(FolioAbiError);
+            expect((err as FolioAbiError).code).toBe(FOLIO_STATUS.ERR_UNSUPPORTED);
+          }
 
-        // 2. Inspection with requireReplication=false MUST report 'folio.core/1' and MUST NOT spoof 'folio.replication/1'
-        const legacyEngine = await loadFolioEngine({ folioLibPath: lib, requireReplication: false });
-        expect(legacyEngine.info.contract).toBe(FOLIO_LEGACY_CONTRACT_ID);
-        expect(legacyEngine.info.contract).not.toBe(FOLIO_CONTRACT_ID);
-        expect(legacyEngine.info.hasDeltaTx).toBe(false);
-        expect(legacyEngine.info.hasReplication).toBe(false);
-        expect(legacyEngine.info.hasNativeAuth).toBe(false);
-        expect(legacyEngine.auth).toBeUndefined();
-
-        // 3. Even when folioSdkPath is explicitly combined with a legacy library, it MUST NOT spoof or trap
-        if (TEST_FOLIO_SDK) {
-          await expect(
-            loadFolioEngine({ folioSdkPath: TEST_FOLIO_SDK, folioLibPath: lib, requireReplication: true }),
-          ).rejects.toThrow(FolioAbiError);
-
-          const legacyViaSdk = await loadFolioEngine({
-            folioSdkPath: TEST_FOLIO_SDK,
-            folioLibPath: lib,
-            requireReplication: false,
-          });
-          expect(legacyViaSdk.info.contract).toBe(FOLIO_LEGACY_CONTRACT_ID);
-          expect(legacyViaSdk.info.hasNativeAuth).toBe(false);
-          expect(legacyViaSdk.auth).toBeUndefined();
+          if (TEST_FOLIO_SDK) {
+            try {
+              await loadFolioEngine({ folioSdkPath: TEST_FOLIO_SDK, folioLibPath: badLib });
+              expect.unreachable(`expected SDK + ${badLib} to be rejected with FolioAbiError`);
+            } catch (err) {
+              expect(err).toBeInstanceOf(FolioAbiError);
+              expect((err as FolioAbiError).code).toBe(FOLIO_STATUS.ERR_UNSUPPORTED);
+            }
+          }
         }
       } finally {
         if (prevSdk === undefined) delete process.env.YURI_FOLIO_SDK_PATH;
@@ -234,22 +236,25 @@ describe('folio-loader (artifact-independent invariants & strict path policy)', 
   );
 });
 
-describe('folio-loader (real native Folio ABI v1.1 & SDK artifacts)', () => {
+describe('folio-loader (real Folio v0.1.0 ABI 1.1 & official SDK artifacts)', () => {
   it.skipIf(!HAS_NATIVE_FOLIO)(
-    'loads real FR ABI v1.1 libfolio via explicit path, runs native delta tx, covers(), and Ed25519 sign/verify',
+    'loads real ABI 1.1 libfolio via explicit path, runs native incremental delta tx, covers(), checkpoint stream, and Ed25519 sign/verify',
     async () => {
       const engine = await loadFolioEngine({ folioLibPath: TEST_FOLIO_LIB! });
 
       expect(engine.info.contract).toBe(FOLIO_CONTRACT_ID);
+      expect(engine.info.mode).toBe('native-ffi-v1.1-replication');
       expect(engine.info.abiMajor).toBe(FOLIO_ABI_MAJOR);
-      expect(engine.info.abiMinor).toBeGreaterThanOrEqual(1);
+      expect(engine.info.abiMinor).toBeGreaterThanOrEqual(FOLIO_ABI_MINOR);
       expect(engine.info.hasDeltaTx).toBe(true);
+      expect(engine.info.hasCheckpointStream).toBe(true);
       expect(engine.info.hasReplication).toBe(true);
       expect(engine.info.hasNativeAuth).toBe(true);
       expect((engine.info.capabilities & FOLIO_CAPS.REQUIRED_REPLICATION) === FOLIO_CAPS.REQUIRED_REPLICATION).toBe(
         true,
       );
       expect(engine.auth).toBeDefined();
+      expect(typeof engine.importCheckpoint).toBe('function');
 
       const issuer = engine.auth!.generateKeyPair();
       const author = engine.auth!.generateKeyPair();
@@ -354,6 +359,27 @@ describe('folio-loader (real native Folio ABI v1.1 & SDK artifacts)', () => {
         );
         expect(covMiss.covers).toBe(false);
         expect(covMiss.missing).toEqual([{ actor: author.actor, from: 2, through: 2 }]);
+
+        // Verify F5 native checkpoint export & import roundtrip via direct FFI path
+        const exported = handle.exportCheckpoint!({
+          formatEpoch: 1,
+          policyEpoch: 1,
+          chunkBytes: 128,
+          signer: author.publicKey,
+          privateKey: author.privateKey,
+        });
+        expect(exported.manifest.scope).toBe('catalog:space-1');
+        expect(exported.manifest.cut).toEqual({ [author.actor]: 2 });
+        const restored = engine.importCheckpoint!(exported.manifest, exported.parts, {
+          formatEpoch: 1,
+          policyEpoch: 1,
+          trustedSigners: [author.publicKey],
+        });
+        try {
+          expect(restored.readProgress().vector).toEqual({ [author.actor]: 2 });
+        } finally {
+          restored.close();
+        }
       } finally {
         handle.close();
       }
@@ -361,7 +387,7 @@ describe('folio-loader (real native Folio ABI v1.1 & SDK artifacts)', () => {
   );
 
   it.skipIf(!HAS_SDK_AND_LIB)(
-    'loads real upstream FR Folio/sdk/replication.ts via explicit folioSdkPath and executes native delta + Ed25519 auth',
+    'loads official Folio v0.1.0 SDK via explicit folioSdkPath and executes native incremental delta + Ed25519 auth + F5 checkpoint',
     async () => {
       const engine = await loadFolioEngine({
         folioSdkPath: TEST_FOLIO_SDK!,
@@ -369,7 +395,10 @@ describe('folio-loader (real native Folio ABI v1.1 & SDK artifacts)', () => {
       });
       expect(engine.info.mode).toBe('folio-sdk-replication');
       expect(engine.info.contract).toBe(FOLIO_CONTRACT_ID);
+      expect(engine.info.abiMajor).toBe(FOLIO_ABI_MAJOR);
+      expect(engine.info.abiMinor).toBeGreaterThanOrEqual(FOLIO_ABI_MINOR);
       expect(engine.info.hasDeltaTx).toBe(true);
+      expect(engine.info.hasCheckpointStream).toBe(true);
       expect(engine.info.hasReplication).toBe(true);
       expect(engine.info.hasNativeAuth).toBe(true);
       expect(engine.auth).toBeDefined();
@@ -423,6 +452,24 @@ describe('folio-loader (real native Folio ABI v1.1 & SDK artifacts)', () => {
         expect(pending.candidate.changed.map((c) => c.key)).toEqual(['bucket/1']);
         pending.commit();
         expect(scopeHandle.readProgress().vector).toEqual({ [kp.actor]: 1 });
+
+        const exported = scopeHandle.exportCheckpoint!({
+          formatEpoch: 1,
+          policyEpoch: 1,
+          chunkBytes: 128,
+          signer: kp.publicKey,
+          privateKey: kp.privateKey,
+        });
+        const imported = engine.importCheckpoint!(exported.manifest, exported.parts, {
+          formatEpoch: 1,
+          policyEpoch: 1,
+          trustedSigners: [kp.publicKey],
+        });
+        try {
+          expect(imported.readProgress().vector).toEqual({ [kp.actor]: 1 });
+        } finally {
+          imported.close();
+        }
       } finally {
         scopeHandle.close();
       }

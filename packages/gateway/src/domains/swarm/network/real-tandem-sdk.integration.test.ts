@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNetworkService } from './index.ts';
 
 const REAL_SDK_PATH = process.env.YURI_TANDEM_SDK_PATH;
@@ -28,7 +28,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
   it('connects real Tandem nodes via explicit sdkModulePath, runs account lifecycle, direct TCP + encrypted relay streaming SSE, and enforces zero plaintext credentials', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number }): Promise<{
+        start(opts: { host: string; port: number; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -37,7 +37,12 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       };
     };
 
-    const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
     const dirA = await makeTempDir();
     const dirB = await makeTempDir();
     const dirC = await makeTempDir();
@@ -256,7 +261,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
   it('S06 & lifecycle: status.devices[].services lists folio, stopping A withdraws old offers from B/C, revoke proactively fires onIdentityChange(null) without status(), and restart restores valid account while blocking revoked account', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number }): Promise<{
+        start(opts: { host: string; port: number; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -265,7 +270,12 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       };
     };
 
-    const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
     const dirA = await makeTempDir();
     const dirB = await makeTempDir();
     const dirC = await makeTempDir();
@@ -458,7 +468,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
   it('S06 full: kills in-flight SSE stream on revoke without calling status(), and preserves valid offlineDirect TCP during real coordinator outage', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number }): Promise<{
+        start(opts: { host: string; port: number; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -467,7 +477,12 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       };
     };
 
-    const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
     const dirA = await makeTempDir();
     const dirB = await makeTempDir();
     const dirC = await makeTempDir();
@@ -606,7 +621,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
   it('enforces setRelayTransit(false) against real Tandem encrypted relay (service-v1) mid-stream and on new connections without disrupting direct TCP', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number }): Promise<{
+        start(opts: { host: string; port: number; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -615,7 +630,12 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       };
     };
 
-    const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
     const dirA = await makeTempDir();
     const dirB = await makeTempDir();
     const dirC = await makeTempDir();
@@ -731,7 +751,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
   it('auto-recovers original login state when real TandemDirectoryServer goes offline and restarts on the same port & dataDir (both runtime outage after status() and offline boot)', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number; dataDir?: string }): Promise<{
+        start(opts: { host: string; port: number; dataDir?: string; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -741,7 +761,13 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
     };
 
     const serverDir = await makeTempDir();
-    let server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, dataDir: serverDir });
+    let server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: serverDir,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
     const boundPort = Number(new URL(server.directoryUrl).port);
     const { directoryUrl, relayUrl, issuerId } = server;
 
@@ -817,7 +843,13 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       });
 
       // 4) Restart real TandemDirectoryServer on the SAME port & dataDir!
-      server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: boundPort, dataDir: serverDir });
+      server = await sdkMod.TandemDirectoryServer.start({
+        host: '127.0.0.1',
+        port: boundPort,
+        dataDir: serverDir,
+        nativeLibPath: REAL_NATIVE_LIB,
+        allowSelfRegistration: true,
+      });
       serverOpen = true;
       expect(server.issuerId).toBe(issuerId);
 
@@ -852,7 +884,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
   it('YP-cross F1/F2/F3 on real Tandem Blood SDK: authoritative onRoute (local/direct/relay), direct-over-relay preference, and clean mid-stream SSE ERR sequence', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number }): Promise<{
+        start(opts: { host: string; port: number; nativeLibPath?: string; allowSelfRegistration?: boolean }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -861,7 +893,12 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       };
     };
 
-    const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+    });
     const dirA = await makeTempDir();
     const dirB = await makeTempDir();
     const dirC = await makeTempDir();
@@ -987,6 +1024,165 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       unsubC();
     } finally {
       await Promise.allSettled([svcA.close(), svcB.close(), svcC.close()]);
+      await server.close();
+    }
+  });
+
+  it('supports login ticket issuance, strict issuer/no-switch guards, pending-only redemption, approve/reject, replay block, and server-clock expiry on real Tandem SDK', async () => {
+    const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
+      TandemDirectoryServer: {
+        start(opts: {
+          host: string;
+          port: number;
+          nativeLibPath?: string;
+          allowSelfRegistration?: boolean;
+          now?: () => number;
+        }): Promise<{
+          directoryUrl: string;
+          relayUrl: string;
+          issuerId: string;
+          close(): Promise<void>;
+        }>;
+      };
+    };
+
+    let serverNow = Date.now();
+    const server = await sdkMod.TandemDirectoryServer.start({
+      host: '127.0.0.1',
+      port: 0,
+      nativeLibPath: REAL_NATIVE_LIB,
+      allowSelfRegistration: true,
+      now: () => serverNow,
+    });
+
+    const dirA = await makeTempDir();
+    const dirB = await makeTempDir();
+    const dirC = await makeTempDir();
+    const dirD = await makeTempDir();
+
+    const makeSvc = (dataDir: string, deviceName: string) =>
+      createNetworkService({
+        dataDir,
+        appId: 'yuri',
+        deviceName,
+        sdkModulePath: REAL_SDK_PATH,
+        nativeLibraryPath: REAL_NATIVE_LIB,
+        profile: {
+          directoryUrl: server.directoryUrl,
+          relayUrl: server.relayUrl,
+          issuerId: server.issuerId,
+          enableDirectListen: true,
+        },
+        policy: { preloadServices: [] },
+      });
+
+    const svcA = makeSvc(dirA, 'TicketReal-A');
+    const svcB = makeSvc(dirB, 'TicketReal-B');
+    const svcC = makeSvc(dirC, 'TicketReal-C');
+    const svcD = makeSvc(dirD, 'TicketReal-D');
+
+    try {
+      const regA = await svcA.account.register({ requestId: 'real-lt-reg', accountId: 'real-lt-acct' });
+
+      // Issue ticket 1
+      const t1 = await svcA.account.createLoginTicket();
+      expect(t1.ticket).toMatch(/^[0-9a-f]{64}$/);
+      expect(t1.issuerId).toBe(server.issuerId);
+      expect(t1.expiresAt).toBeGreaterThan(serverNow);
+
+      // Wrong issuerId and already signed-in checks fail BEFORE touching SDK (ticket 1 remains valid!)
+      const wrongIssuer = server.issuerId === 'a'.repeat(64) ? 'b'.repeat(64) : 'a'.repeat(64);
+      const mismatchRes = await svcB.handleHttp(
+        new Request('http://127.0.0.1/api/yuri/swarm/account/redeemLoginTicket', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ticket: t1.ticket, issuerId: wrongIssuer }),
+        }),
+      );
+      expect(mismatchRes.status).toBe(403);
+      expect(await mismatchRes.json()).toMatchObject({ code: 'issuer_mismatch' });
+
+      const alreadyRes = await svcA.handleHttp(
+        new Request('http://127.0.0.1/api/yuri/swarm/account/redeemLoginTicket', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ticket: t1.ticket, issuerId: t1.issuerId }),
+        }),
+      );
+      expect(alreadyRes.status).toBe(409);
+      expect(await alreadyRes.json()).toMatchObject({ code: 'already_signed_in' });
+
+      // B redeems ticket 1 -> pending only, zero resources
+      const redeemedB = await svcB.account.redeemLoginTicket({
+        ticket: t1.ticket,
+        issuerId: t1.issuerId,
+        displayName: 'TicketReal-B',
+      });
+      expect(redeemedB.state).toBe('pending');
+      expect(redeemedB.accountId).toBe('real-lt-acct');
+      expect(redeemedB.networkId).toBe(regA.networkId);
+      expect(svcB.getNetwork()).toBeNull();
+
+      // Replay of ticket 1 on C fails
+      const replayRes = await svcC.handleHttp(
+        new Request('http://127.0.0.1/api/yuri/swarm/account/redeemLoginTicket', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ticket: t1.ticket, issuerId: t1.issuerId }),
+        }),
+      );
+      expect(replayRes.status).toBe(403);
+      expect(await replayRes.text()).not.toContain(t1.ticket);
+
+      // A approves B -> B claims -> active
+      await svcA.account.approve({
+        requestId: 'real-lt-app-b',
+        joinRequestId: redeemedB.joinRequest!.requestId,
+        expectedEpoch: (await svcA.status()).membershipEpoch!,
+      });
+      const claimedB = await svcB.account.claimDecision({ joinRequestId: redeemedB.joinRequest!.requestId });
+      expect(claimedB.state).toBe('active');
+      expect(svcB.getNetwork()?.self.accountId).toBe('real-lt-acct');
+
+      // Issue ticket 2 -> C redeems -> A rejects -> C stays disconnected
+      const t2 = await svcA.account.createLoginTicket();
+      const redeemedC = await svcC.account.redeemLoginTicket({
+        ticket: t2.ticket,
+        issuerId: t2.issuerId,
+        displayName: 'TicketReal-C',
+      });
+      expect(redeemedC.state).toBe('pending');
+      await svcA.account.reject({
+        requestId: 'real-lt-rej-c',
+        joinRequestId: redeemedC.joinRequest!.requestId,
+        expectedEpoch: (await svcA.status()).membershipEpoch!,
+      });
+      const claimedC = await svcC.account.claimDecision({ joinRequestId: redeemedC.joinRequest!.requestId });
+      expect(claimedC.state).toBe('rejected');
+      expect(svcC.getNetwork()).toBeNull();
+
+      // Issue ticket 3 -> advance both server and client clock past expiry -> D gets HTTP 410 ticket_expired
+      const t3 = await svcA.account.createLoginTicket();
+      serverNow = t3.expiresAt + 1_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => serverNow);
+      try {
+        const expiredRes = await svcD.handleHttp(
+          new Request('http://127.0.0.1/api/yuri/swarm/account/redeemLoginTicket', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ticket: t3.ticket, issuerId: t3.issuerId }),
+          }),
+        );
+        expect(expiredRes.status).toBe(410);
+        const expiredBody = await expiredRes.text();
+        expect(JSON.parse(expiredBody)).toMatchObject({ code: 'ticket_expired' });
+        expect(expiredBody).not.toContain(t3.ticket);
+        expect(svcD.getNetwork()).toBeNull();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    } finally {
+      await Promise.allSettled([svcA.close(), svcB.close(), svcC.close(), svcD.close()]);
       await server.close();
     }
   });

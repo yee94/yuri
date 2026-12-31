@@ -23,18 +23,9 @@ For a different gateway, expand **Connect another Magpie**, enter its HTTP(S) ga
 
 The results can include separate accounts, quota windows, balances and reset times when Magpie supplies them. Use the Usage page's header-display controls for the accounts you want nearby. Refresh to request a newer reading. An error or stale marker means the displayed value is not a fresh successful measurement; it must not be interpreted as zero usage or unlimited credit.
 
-## Carry your setup to another host
+## Share configuration with another node
 
-In desktop **Settings → Remote Instances**, open the destination's available configuration-sync action. The wizard supports push and pull over supported SSH, direct and Relay connections; the SSH action requires a ready, managed connection rather than an external-service entry.
-
-1. Choose the direction and confirm which computer is the source.
-2. Wait for discovery. The separate **Magpie** option appears only when the source has a discoverable CLI and transferable data. Old configuration files without an installed CLI are insufficient.
-3. Select Magpie explicitly—it is unchecked by default—then inspect the preview and apply.
-4. Read the completion result and test a model on the destination.
-
-The transfer uses Magpie's native backup/restore for configuration, API keys, profiles, model assignments, library data and portable plugin declarations. Current hosts can also transfer recognized plugin sign-ins and supported saved Codex accounts. Unsupported subscription sign-ins may still need to be completed on the destination. Use current versions on both hosts for authorization transfer.
-
-If the destination lacks a CLI, Yuri installs one only when you explicitly apply the selected Magpie transfer. Previewing or ordinary OpenCode-only sync does not install it. A failed transfer can leave some configuration already applied; inspect the result before retrying. The flow is an explicit transfer, not continuous synchronization, and its initiating wizard is desktop-only.
+Open Shared configuration in Account & Devices and authorize sync on the destination. Grant access to secrets separately.
 
 ## Find the missing connection
 
@@ -45,4 +36,4 @@ If the destination lacks a CLI, Yuri installs one only when you explicitly apply
 | The sync wizard has no Magpie option | The selected source, installed CLI discovery and whether there is transferable data. |
 | Sync reports that sign-in is required | Authenticate the affected account in Magpie on the destination, then test it. |
 
-For general account display see [Usage](/usage/); for the host connection itself see [SSH access](/remote-instances/) and [device pairing](/connect-devices/).
+For general account display see [Usage](/usage/); for the host connection itself see [node deployment](/remote-instances/) and [connecting devices](/connect-devices/).

@@ -137,6 +137,8 @@ import {
   stabilizeUnifiedSidebarRows,
   type DesktopSidebarSessionSubtitle,
   type LocalDirectoryPaginationCandidate,
+  type RemoteProjectSourceInput,
+  type RemoteTaskSourceInput,
   type UnifiedProjectRecord,
   type UnifiedSessionRecord,
   type UnifiedSidebarRow,
@@ -151,6 +153,18 @@ import {
 import { NativeShimmerText } from './text-motion';
 import { createSessionTitleGeneratingSignal as createTitleGeneratingSignal } from './session-title-generation';
 import { requestSmartSessionTitle } from './session-title-actions';
+import {
+  readSessionSourceDeviceFields,
+  resolveSessionListSourceDeviceLabel,
+  type SessionSourceDisplayContext,
+} from './session-source-device';
+import {
+  buildSwarmProjectDraftTarget,
+  buildSwarmSessionChatTarget,
+  EMPTY_SWARM_DESKTOP_PROJECTION,
+  isSwarmRemoteTarget,
+} from './swarm-catalog-client';
+import type { DesktopSwarmCatalogController } from './desktop-swarm-controller';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import {
   archiveDesktopSessions,
@@ -1048,18 +1062,17 @@ export type DesktopConnectedDevice = {
 
 export function parseDesktopConnectedDevices(raw: unknown): DesktopConnectedDevice[] {
   const data = record(raw);
-  if (!Array.isArray(data.clients)) throw new Error('Invalid device list');
-  const currentClientId = typeof data.currentClientId === 'string' ? data.currentClientId : null;
+  if (!Array.isArray(data.devices)) throw new Error('Invalid device list');
+  const selfDeviceId = text(record(data.self).deviceId).trim() || null;
   const results: DesktopConnectedDevice[] = [];
-  for (const entry of data.clients) {
-    const client = record(entry);
-    if (typeof client.connected !== 'boolean') throw new Error('Presence unavailable');
-    if (client.revokedAt || !client.connected) continue;
-    if (client.clientKind === 'desktop-local') continue;
-    const id = text(client.id).trim();
-    if (!id || (currentClientId && id === currentClientId)) continue;
-    const label = text(client.label).trim() || text(client.deviceName).trim() || id;
-    const devicePlatform = typeof client.devicePlatform === 'string' ? client.devicePlatform : undefined;
+  for (const entry of data.devices) {
+    const device = record(entry);
+    if (typeof device.online !== 'boolean') throw new Error('Presence unavailable');
+    if (device.approvalState === 'revoked' || !device.online) continue;
+    const id = text(device.deviceId).trim();
+    if (!id || (selfDeviceId && id === selfDeviceId)) continue;
+    const label = text(device.name).trim() || id;
+    const devicePlatform = typeof device.platform === 'string' ? device.platform : undefined;
     results.push({ id, label, devicePlatform });
   }
   return results;
@@ -1142,7 +1155,7 @@ function DesktopFooterIconButton(props: {
 }
 
 function DesktopDeviceConnectionsButton() {
-  const { desktopOpenAddDevice } = useDesktopWindowActions();
+  const { desktopOpenSettings } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [st, setSt] = createStore<{
     open: boolean;
@@ -1190,7 +1203,7 @@ function DesktopDeviceConnectionsButton() {
     const myFlight = ++flightId;
     if (initial) setSt({ loading: !st.loaded(), error: false });
     try {
-      const raw = await lane.request('/api/client-auth/clients');
+      const raw = await lane.request('/api/yuri/swarm/status');
       if (flightId !== myFlight || !lane.current()) return;
       const devices = parseDesktopConnectedDevices(raw);
       setSt({ devices, loading: false, error: false, loaded: true });
@@ -1220,7 +1233,7 @@ function DesktopDeviceConnectionsButton() {
 
   function openAddDevice() {
     setSt('open', false);
-    desktopOpenAddDevice();
+    desktopOpenSettings({ page: 'swarm', target: 'swarm.invite' });
   }
 
   return (
@@ -1377,7 +1390,7 @@ function DesktopDeviceConnectionsButton() {
           >
             <Icon name="add" size={14} strokeWidth={DESKTOP_FOOTER_ICON_STROKE} color={p().foreground} />
             <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-              {t('settings.remoteInstances.clientAuth.actions.addDevice')}
+              {t('settings.swarm.login.invite')}
             </Text>
           </Button>
         </View>
@@ -1561,6 +1574,10 @@ export function DesktopSidebar(props: {
   onOpenChanges?: (directory: string) => void;
   onOpenMiniChat?: (session: Session) => void;
   onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void;
+  sourceDeviceContext?: () => SessionSourceDisplayContext | undefined;
+  verifiedDeviceNames?: () => ReadonlyMap<string, string> | null | undefined;
+  resolveSourceDeviceName?: (session: Session) => string | undefined;
+  swarmCatalog?: DesktopSwarmCatalogController;
 }) {
   const {
     desktopArmSidebarEnterRename,
@@ -1951,9 +1968,41 @@ export function DesktopSidebar(props: {
 
   const searchQuery = () => desktopState.sidebarSearchQuery().trim().toLowerCase();
 
+  const swarmAuthenticated = () => Boolean(props.swarmCatalog?.authenticated());
+  const legacyRemoteEnabled = () => !props.swarmCatalog || props.swarmCatalog.allowLegacyPairing();
+  const swarmVisibleLimits = signal<Readonly<Record<string, number>>>({});
+  let lastSwarmAccountScopeKey = props.swarmCatalog ? untracked(props.swarmCatalog.accountScopeKey) : '';
+  effect(() => {
+    const nextKey = props.swarmCatalog ? props.swarmCatalog.accountScopeKey() : '';
+    if (nextKey === lastSwarmAccountScopeKey) return;
+    lastSwarmAccountScopeKey = nextKey;
+    untracked(() => {
+      swarmVisibleLimits.set({});
+    });
+  });
+  const swarmVisibleLimitFor = (projectId: string) => swarmVisibleLimits()[projectId] ?? 5;
+  const handleShowMoreSwarmProject = (projectId: string) => {
+    swarmVisibleLimits.update(prev => ({ ...prev, [projectId]: (prev[projectId] ?? 5) + 10 }));
+  };
+  const handleShowFewerSwarmProject = (projectId: string) => {
+    swarmVisibleLimits.update(prev => {
+      if (prev[projectId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+  };
+  const bumpSwarmVisibleLimit = (projectId: string, minVisible: number) => {
+    swarmVisibleLimits.update(prev => {
+      const cur = prev[projectId] ?? 5;
+      return minVisible > cur ? { ...prev, [projectId]: minVisible } : prev;
+    });
+  };
+
   const remoteSidebar = createDesktopRemoteSidebarController({
     hostLane,
     alive: () => alive() && desktopState.sidebarOpen(),
+    enabled: legacyRemoteEnabled,
     searchQuery,
     onOpenRemoteSession: (target, entry) => handleOpenRemoteSession(target, entry),
     onNewRemoteSession: draft => handleNewRemoteSession(draft),
@@ -1972,12 +2021,42 @@ export function DesktopSidebar(props: {
     },
   });
 
+  const swarmProjection = () => props.swarmCatalog?.projection() ?? EMPTY_SWARM_DESKTOP_PROJECTION;
+  const effectiveSourceDeviceContext = () =>
+    props.sourceDeviceContext?.() ?? props.swarmCatalog?.sourceDeviceContext();
+  const effectiveVerifiedDeviceNames = () =>
+    props.verifiedDeviceNames?.() ?? props.swarmCatalog?.verifiedDeviceNames();
+  const effectiveResolveSourceDeviceName = (session: Session): string | undefined =>
+    props.resolveSourceDeviceName?.(session) ?? props.swarmCatalog?.resolveLocalSourceDeviceName(session);
+
+  // Clean architectural boundary: authenticated Swarm reads exclusively from Tandem catalog.
+  // Never merge legacy Hub pairing results or fall back to `/api/hosts` when Swarm is resolving or authenticated.
+  const mergedRemoteProjects = computed<readonly RemoteProjectSourceInput[]>(() => {
+    if (swarmAuthenticated()) return swarmProjection().remoteProjects;
+    if (!legacyRemoteEnabled()) return EMPTY_SWARM_DESKTOP_PROJECTION.remoteProjects;
+    return remoteSidebar.snapshot().projects;
+  });
+  const mergedRemoteProjectById = computed<ReadonlyMap<string, RemoteProjectSourceInput>>(() => {
+    if (swarmAuthenticated()) return swarmProjection().remoteProjectById;
+    if (!legacyRemoteEnabled()) return EMPTY_SWARM_DESKTOP_PROJECTION.remoteProjectById;
+    return remoteSidebar.snapshot().projectById;
+  });
+  const mergedRemoteTasks = computed<readonly RemoteTaskSourceInput[]>(() => {
+    if (swarmAuthenticated()) return swarmProjection().remoteTasks;
+    if (!legacyRemoteEnabled()) return EMPTY_SWARM_DESKTOP_PROJECTION.remoteTasks;
+    return remoteSidebar.snapshot().tasks;
+  });
+
   // Unified O(1) leaf flags keyed by entityKey (`local:<id>` / `remote:<identity>`): live status ticks
   // notify only the 1-2 affected cells and never rebuild structural sidebar rows.
   effect(() => {
     const work = props.sessionWork();
     const busySet = runningSessionIds();
-    const remoteStatus = remoteSidebar.snapshot().status;
+    const remoteStatus = swarmAuthenticated()
+      ? swarmProjection().statusProjection
+      : legacyRemoteEnabled()
+        ? remoteSidebar.snapshot().status
+        : EMPTY_SWARM_DESKTOP_PROJECTION.statusProjection;
     const now = Date.now();
     for (const id of [...observedRunStarts.keys()]) {
       if (!busySet.has(id)) observedRunStarts.delete(id);
@@ -2000,14 +2079,24 @@ export function DesktopSidebar(props: {
   effect(() => {
     const keys: string[] = [];
     for (const id of localUnreadSessionIds()) keys.push(localSessionEntityKey(id));
-    for (const key of remoteSidebar.snapshot().status.unreadEntityKeys) keys.push(key);
+    const remoteStatus = swarmAuthenticated()
+      ? swarmProjection().statusProjection
+      : legacyRemoteEnabled()
+        ? remoteSidebar.snapshot().status
+        : EMPTY_SWARM_DESKTOP_PROJECTION.statusProjection;
+    for (const key of remoteStatus.unreadEntityKeys) keys.push(key);
     unreadEntityFlags.sync(keys);
   });
 
   effect(() => {
     const keys: string[] = [];
     for (const id of allPinnedSessionIds()) keys.push(localSessionEntityKey(id));
-    for (const key of remoteSidebar.snapshot().status.pinnedEntityKeys) keys.push(key);
+    const remoteStatus = swarmAuthenticated()
+      ? swarmProjection().statusProjection
+      : legacyRemoteEnabled()
+        ? remoteSidebar.snapshot().status
+        : EMPTY_SWARM_DESKTOP_PROJECTION.statusProjection;
+    for (const key of remoteStatus.pinnedEntityKeys) keys.push(key);
     pinnedEntityFlags.sync(keys);
   });
 
@@ -2228,17 +2317,23 @@ export function DesktopSidebar(props: {
   const unifiedPinned = computed(() =>
     projectUnifiedPinned({
       localPinned: taskBuckets().pinned,
-      remoteTasks: remoteSidebar.snapshot().tasks,
+      remoteTasks: mergedRemoteTasks(),
       sessionOrder: sidebar.sessionOrder(),
+      verifiedDeviceNames: effectiveVerifiedDeviceNames(),
+      sourceDisplayContext: effectiveSourceDeviceContext(),
+      resolveLocalSourceDeviceName: effectiveResolveSourceDeviceName,
     }),
   );
 
   const unifiedActiveTasks = computed(() =>
     projectUnifiedActiveTasks({
       localActive: taskBuckets().active,
-      remoteTasks: remoteSidebar.snapshot().tasks,
+      remoteTasks: mergedRemoteTasks(),
       pendingRequestSessionIds: pendingRequestSessionIds(),
       sessionOrder: sidebar.sessionOrder(),
+      verifiedDeviceNames: effectiveVerifiedDeviceNames(),
+      sourceDisplayContext: effectiveSourceDeviceContext(),
+      resolveLocalSourceDeviceName: effectiveResolveSourceDeviceName,
     }),
   );
 
@@ -2333,8 +2428,8 @@ export function DesktopSidebar(props: {
   const projectOrderScopeKey = (project: Project): string => normalizePath(project.path) || project.id;
 
   const effectiveLayoutOrder = () =>
-    sidebar.optimisticProjectOrder() ?? remoteSidebar.layout()?.order ?? projectLayoutOrder();
-  const effectiveSortOrder = () => projectSortOrder() ?? remoteSidebar.sortOrder();
+    sidebar.optimisticProjectOrder() ?? (legacyRemoteEnabled() ? remoteSidebar.layout()?.order : undefined) ?? projectLayoutOrder();
+  const effectiveSortOrder = () => projectSortOrder() ?? (legacyRemoteEnabled() ? remoteSidebar.sortOrder() : undefined);
 
   // Unordered local groups: ordering/sorting happens once, across local and remote together.
   // Cache per-project ordered sessions so reordering one scope never re-sorts unrelated projects.
@@ -2396,7 +2491,7 @@ export function DesktopSidebar(props: {
 
   const remoteProjectActivityTracker = createRemoteProjectActivityTracker();
   effect(() => {
-    if (searchQuery() || sidebar.optimisticProjectOrder() || remoteSidebar.serverManagedOrder()) return;
+    if (!legacyRemoteEnabled() || searchQuery() || sidebar.optimisticProjectOrder() || remoteSidebar.serverManagedOrder()) return;
     // Ownership buckets preserve displaySessions' activity order before manual session ranking.
     const activity = new Map<string, number>();
     for (const [id, sessions] of projectOwnership().sessionsByProject) {
@@ -2416,7 +2511,7 @@ export function DesktopSidebar(props: {
     projectUnifiedProjects({
       activityAt: remoteSidebar.activityAt,
       localGroups: localProjectGroups(),
-      remoteProjects: remoteSidebar.snapshot().projects,
+      remoteProjects: mergedRemoteProjects(),
       layoutOrder: effectiveLayoutOrder(),
       sortOrder: effectiveSortOrder(),
     }),
@@ -2631,14 +2726,17 @@ export function DesktopSidebar(props: {
           projects: unifiedProjects(),
           localSessionsByProjectId: localSessionsByProjectId(),
           localHasMoreByProjectId: localHasMoreByProjectId(),
-          remoteSourceByProjectId: remoteSidebar.snapshot().projectById,
+          remoteSourceByProjectId: mergedRemoteProjectById(),
           collapsedProjects: desktopState.collapsedProjects(),
           localVisibleLimits: sidebar.projectVisibleLimits(),
-          remoteVisibleLimitFor: remoteSidebar.visibleLimitFor,
+          remoteVisibleLimitFor: pid => (swarmAuthenticated() ? swarmVisibleLimitFor(pid) : remoteSidebar.visibleLimitFor(pid)),
           alwaysVisibleLocalIds: q ? null : alwaysVisibleProjectSessionIds(),
           activeRemoteSessionMatchKey: q ? null : activeRemoteSessionMatchKey(),
-          worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
-          worktreeLabelForRemote: remoteSidebar.worktreeLabelFor,
+          worktreeBranchForRemote: (key, dir) => (swarmAuthenticated() ? '' : remoteSidebar.worktreeBranchFor(key, dir)),
+          worktreeLabelForRemote: (key, dir) => (swarmAuthenticated() ? '' : remoteSidebar.worktreeLabelFor(key, dir)),
+          verifiedDeviceNames: effectiveVerifiedDeviceNames(),
+          sourceDisplayContext: effectiveSourceDeviceContext(),
+          resolveLocalSourceDeviceName: effectiveResolveSourceDeviceName,
         })
       : buildUnifiedSidebarRows({
           view,
@@ -2651,11 +2749,11 @@ export function DesktopSidebar(props: {
           remoteSourceByProjectId: emptyRemoteProjectSources,
           collapsedProjects: EMPTY_ID_SET,
           localVisibleLimits: EMPTY_VISIBLE_LIMITS,
-          remoteVisibleLimitFor: remoteSidebar.visibleLimitFor,
+          remoteVisibleLimitFor: pid => (swarmAuthenticated() ? swarmVisibleLimitFor(pid) : remoteSidebar.visibleLimitFor(pid)),
           alwaysVisibleLocalIds: null,
           activeRemoteSessionMatchKey: null,
-          worktreeBranchForRemote: remoteSidebar.worktreeBranchFor,
-          worktreeLabelForRemote: remoteSidebar.worktreeLabelFor,
+          worktreeBranchForRemote: (key, dir) => (swarmAuthenticated() ? '' : remoteSidebar.worktreeBranchFor(key, dir)),
+          worktreeLabelForRemote: (key, dir) => (swarmAuthenticated() ? '' : remoteSidebar.worktreeLabelFor(key, dir)),
         });
     // Structural sharing keeps unchanged row references so mounted `<List>` cells skip re-evaluation.
     const stable = stabilizeUnifiedSidebarRows(prevSidebarItems, prevSidebarItemsByKey, rawRows);
@@ -2815,7 +2913,10 @@ export function DesktopSidebar(props: {
     nextIds.splice(from, 1);
     nextIds.splice(to, 0, activeProjectId);
 
-    const existingLayout = untracked(remoteSidebar.layout)?.order ?? untracked(projectLayoutOrder) ?? [];
+    const existingLayout =
+      (untracked(legacyRemoteEnabled) ? untracked(remoteSidebar.layout)?.order : undefined) ??
+      untracked(projectLayoutOrder) ??
+      [];
     const seen = new Set(nextIds);
     const nextOptimistic = [...nextIds, ...existingLayout.filter(id => !seen.has(id))];
     const mySeq = ++projectOrderWriteSeq;
@@ -2829,7 +2930,7 @@ export function DesktopSidebar(props: {
       return;
     }
 
-    const hubId = untracked(remoteSidebar.layoutHub);
+    const hubId = untracked(legacyRemoteEnabled) ? untracked(remoteSidebar.layoutHub) : undefined;
     projectOrderWriteQueue = projectOrderWriteQueue
       .catch(() => {})
       .then(async () => {
@@ -3211,7 +3312,7 @@ export function DesktopSidebar(props: {
         const collapsed = desktopState.collapsedProjects();
         let targetKey: string | null = null;
         if (view === 'tasks') {
-          const matched = remoteSidebar.snapshot().tasks.find(task =>
+          const matched = mergedRemoteTasks().find(task =>
             isRemoteSessionActive(chat, task.entry.target, task.session.id, task.session.directory),
           );
           if (matched) {
@@ -3224,7 +3325,7 @@ export function DesktopSidebar(props: {
             targetKey = remotePinKey;
           }
           if (!targetKey) {
-            for (const remoteItem of remoteSidebar.snapshot().projects) {
+            for (const remoteItem of mergedRemoteProjects()) {
               const ordered = remoteItem.orderedRows;
               const idx = ordered.findIndex(r =>
                 isRemoteSessionActive(chat, remoteItem.entry.target, r.id, r.directory),
@@ -3237,7 +3338,9 @@ export function DesktopSidebar(props: {
                 targetKey = rowKey;
                 break;
               }
-              const currentLimit = remoteSidebar.visibleLimitFor(pid);
+              const currentLimit = swarmAuthenticated()
+                ? swarmVisibleLimitFor(pid)
+                : remoteSidebar.visibleLimitFor(pid);
               if (expandedAncestorToken !== requestToken && (collapsed.has(pid) || idx >= currentLimit)) {
                 expandedAncestorToken = requestToken;
                 sidebarListMotion.suppressNext();
@@ -3246,10 +3349,13 @@ export function DesktopSidebar(props: {
                   next.delete(pid);
                   desktopState.collapsedProjects.set(next);
                   schedulePersistDesktopLayout();
-                  remoteSidebar.saveHubProjectLayoutCollapsed({ [pid]: false });
+                  if (untracked(legacyRemoteEnabled)) {
+                    remoteSidebar.saveHubProjectLayoutCollapsed({ [pid]: false });
+                  }
                 }
                 if (currentLimit < idx + 1) {
-                  remoteSidebar.bumpVisibleLimit(pid, idx + 1);
+                  if (swarmAuthenticated()) bumpSwarmVisibleLimit(pid, idx + 1);
+                  else remoteSidebar.bumpVisibleLimit(pid, idx + 1);
                 }
                 return;
               }
@@ -3602,6 +3708,20 @@ export function DesktopSidebar(props: {
     desktopState.renamingSessionId.set(null);
     if (!nextTitle || nextTitle === target.title) return;
     if (target.kind === 'remote') {
+      if (isSwarmRemoteTarget(target.entry.target)) {
+        const ok = await props.swarmCatalog?.mutateCatalog({
+          action: 'renameSession',
+          sid: target.row.id,
+          title: nextTitle,
+        });
+        if (ok) {
+          const cur = untracked(desktopState.activeChat);
+          if (cur?.kind === 'session' && cur.remote && isSwarmRemoteTarget(cur.remote) && cur.id === target.row.id) {
+            desktopState.activeChat.set({ ...cur, title: nextTitle });
+          }
+        }
+        return;
+      }
       await remoteSidebar.renameSession(target.entry, target.row, nextTitle);
       return;
     }
@@ -4151,23 +4271,25 @@ export function DesktopSidebar(props: {
     if (willCollapse) next.add(projectId);
     else next.delete(projectId);
     setCollapsedProjects(next);
-    remoteSidebar.saveHubProjectLayoutCollapsed({ [projectId]: willCollapse });
+    if (untracked(legacyRemoteEnabled)) {
+      remoteSidebar.saveHubProjectLayoutCollapsed({ [projectId]: willCollapse });
+    }
   }
 
   const collapseAllProjects = () => {
     const allIds = [
       ...app.projects().map(item => item.id),
-      ...remoteSidebar.snapshot().projects.map(item => item.entry.project.id),
+      ...mergedRemoteProjects().map(item => item.entry.project.id),
     ];
     setCollapsedProjects(new Set(allIds));
-    if (allIds.length > 0) {
+    if (allIds.length > 0 && untracked(legacyRemoteEnabled)) {
       remoteSidebar.saveHubProjectLayoutCollapsed(Object.fromEntries(allIds.map(id => [id, true])));
     }
   };
   const expandAllProjects = () => {
     const prevCollapsed = [...desktopState.collapsedProjects()];
     setCollapsedProjects(new Set());
-    if (prevCollapsed.length > 0) {
+    if (prevCollapsed.length > 0 && untracked(legacyRemoteEnabled)) {
       remoteSidebar.saveHubProjectLayoutCollapsed(Object.fromEntries(prevCollapsed.map(id => [id, false])));
     }
   };
@@ -4460,6 +4582,17 @@ export function DesktopSidebar(props: {
     const project = computed(() => resolveProjectForSession(rowProps.session()));
     const projectLabel = computed(() => resolveProjectLabelForSession(rowProps.session(), project()));
     const activityAt = computed(() => sessionActivityAt(rowProps.session()));
+    const settledSourceDevice = computed(() => {
+      const s = rowProps.session();
+      const fields = readSessionSourceDeviceFields(s);
+      return resolveSessionListSourceDeviceLabel({
+        sourceDeviceName: effectiveResolveSourceDeviceName(s) ?? fields.sourceDeviceName,
+        sourceDeviceId: fields.sourceDeviceId,
+        isRemote: false,
+        verifiedDeviceNames: effectiveVerifiedDeviceNames(),
+        context: effectiveSourceDeviceContext(),
+      });
+    });
     const showHoverActions = () => hovered() && !isRenaming() && !desktopModHintsVisible();
     const hoverDisabled = () =>
       isRenaming() || sidebarDrag.dragging() || desktopModHintsVisible() || !desktopState.sidebarOpen();
@@ -4550,6 +4683,36 @@ export function DesktopSidebar(props: {
                   textOverflow: 'ellipsis',
                 }}
               />
+              <If when={settledSourceDevice()}>
+                {device => (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 2,
+                      minWidth: 0,
+                      flexShrink: 1,
+                      maxWidth: '34%',
+                    }}
+                  >
+                    <Icon name="computer" size={10} color={timeColor()} style={{ flexShrink: 0 }} />
+                    <Text
+                      testID={`desktop-settled-source-device-${sessionId()}`}
+                      style={{
+                        minWidth: 0,
+                        flexShrink: 1,
+                        fontSize: 10,
+                        lineHeight: 14,
+                        color: timeColor(),
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {device()}
+                    </Text>
+                  </View>
+                )}
+              </If>
               <If when={desktopSupportsHoverActionMask() || (!showHoverActions() && slot() === null)}>
                 <View
                   style={{
@@ -4641,6 +4804,24 @@ export function DesktopSidebar(props: {
     return localTreeSubtitle(session) !== null;
   }
 
+  function renderSwarmOrRemoteBadge(entry: () => RemoteProjectEntry, size = 14) {
+    return (
+      <If
+        when={isSwarmRemoteTarget(entry().target)}
+        else={() => remoteSidebar.renderProjectBadge(entry, size)}
+      >
+        <Icon
+          name={
+            configuredProjectIcon(entry().project.icon ?? undefined) ??
+            (getWorkspacePaths(entry().project).length > 1 ? 'folders' : 'folder-open')
+          }
+          size={size}
+          color={p().mutedForeground}
+        />
+      </If>
+    );
+  }
+
   function UnifiedProjectBadge(badgeProps: { project: () => UnifiedProjectRecord; size: number; fallbackSize?: number }) {
     const local = computed(() => {
       const origin = badgeProps.project().origin;
@@ -4655,7 +4836,7 @@ export function DesktopSidebar(props: {
         when={remoteEntry()}
         else={() => <DesktopProjectBadgeIcon project={local} size={badgeProps.size} fallbackSize={badgeProps.fallbackSize} />}
       >
-        {entry => remoteSidebar.renderProjectBadge(entry, badgeProps.size)}
+        {entry => renderSwarmOrRemoteBadge(entry, badgeProps.size)}
       </If>
     );
   }
@@ -4679,7 +4860,7 @@ export function DesktopSidebar(props: {
         when={remoteEntry()}
         else={() => <DesktopProjectBadgeIcon project={project} size={badgeProps.size} />}
       >
-        {entry => remoteSidebar.renderProjectBadge(entry, badgeProps.size)}
+        {entry => renderSwarmOrRemoteBadge(entry, badgeProps.size)}
       </If>
     );
   }
@@ -4761,26 +4942,68 @@ export function DesktopSidebar(props: {
     onNewProjectSession: project => {
       const origin = project.origin;
       if (origin.kind === 'local') desktopOpenNewSession(origin.project, origin.project.path);
-      else remoteSidebar.newSession(origin.entry);
+      else if (isSwarmRemoteTarget(origin.entry.target)) {
+        if (props.swarmCatalog?.offline() || !origin.entry.online) return;
+        const proj = swarmProjection();
+        const source = proj.remoteProjectById.get(project.id);
+        const location = proj.locationByRemoteProjectId.get(project.id);
+        if (source) handleNewRemoteSession(buildSwarmProjectDraftTarget(source, location));
+      } else remoteSidebar.newSession(origin.entry);
     },
     onReconnectProject: project => {
-      if (project.origin.kind === 'remote') void remoteSidebar.reconnectHost(project.origin.entry);
+      if (project.origin.kind === 'remote') {
+        if (isSwarmRemoteTarget(project.origin.entry.target)) void props.swarmCatalog?.refresh();
+        else void remoteSidebar.reconnectHost(project.origin.entry);
+      }
     },
     onShowProjectMenu: (project, at) => {
       const origin = project.origin;
-      if (origin.kind === 'local') showProjectContextMenu(origin.project, at);
-      else remoteSidebar.showProjectContextMenu(origin.entry, origin.status, at);
+      if (origin.kind === 'local') {
+        showProjectContextMenu(origin.project, at);
+        return;
+      }
+      if (isSwarmRemoteTarget(origin.entry.target)) {
+        if (!isDesktopAvailable) return;
+        const proj = swarmProjection();
+        const source = proj.remoteProjectById.get(project.id);
+        const location = proj.locationByRemoteProjectId.get(project.id);
+        const items: (MenuItem | false | null | undefined)[] = [
+          origin.entry.online && !!source && {
+            label: t('sessions.sidebar.project.actions.newSession'),
+            onSelect: () => {
+              handleNewRemoteSession(buildSwarmProjectDraftTarget(source, location));
+            },
+          },
+          {
+            label: t('sessions.sidebar.project.actions.syncSessions'),
+            onSelect: () => {
+              void props.swarmCatalog?.refresh();
+            },
+          },
+        ];
+        void Menu.popup(items, at);
+        return;
+      }
+      remoteSidebar.showProjectContextMenu(origin.entry, origin.status, at);
     },
     onShowMoreProject: project => {
       if (project.origin.kind === 'remote') {
-        remoteSidebar.handleShowMore(project.id);
+        if (isSwarmRemoteTarget(project.origin.entry.target)) {
+          handleShowMoreSwarmProject(project.id);
+        } else {
+          remoteSidebar.handleShowMore(project.id);
+        }
         return;
       }
       handleShowMoreLocalProject(project.origin.project);
     },
     onShowFewerProject: project => {
       if (project.origin.kind === 'remote') {
-        remoteSidebar.handleShowFewer(project.id);
+        if (isSwarmRemoteTarget(project.origin.entry.target)) {
+          handleShowFewerSwarmProject(project.id);
+        } else {
+          remoteSidebar.handleShowFewer(project.id);
+        }
         return;
       }
       handleShowFewerLocalProject(project.origin.project);
@@ -4805,8 +5028,24 @@ export function DesktopSidebar(props: {
         pendingFocusScope = { sessionId: item.orderId, scope: clickedScope };
       }
       try {
-        remoteSidebar.openSession(origin.entry, origin.row, origin.orderedRows);
-        if (origin.online && origin.entry.target && !untracked(desktopState.renamingSessionId)) {
+        if (isSwarmRemoteTarget(origin.entry.target)) {
+          desktopOpenSession(buildSwarmSessionChatTarget({ entry: origin.entry, row: origin.row }));
+          void props.swarmCatalog?.mutateCatalog({
+            action: 'setReadWatermark',
+            sid: origin.row.id,
+            watermark: Math.max(origin.row.activity, Date.now()),
+          });
+          if (swarmProjection().statusProjection.unreadEntityKeys.has(item.entityKey)) {
+            void props.swarmCatalog?.mutateCatalog({
+              action: 'setManualUnread',
+              sid: origin.row.id,
+              unread: false,
+            });
+          }
+        } else {
+          remoteSidebar.openSession(origin.entry, origin.row, origin.orderedRows);
+        }
+        if (origin.online && origin.entry.target && !isSwarmRemoteTarget(origin.entry.target) && !untracked(desktopState.renamingSessionId)) {
           desktopArmSidebarEnterRename(
             item.entityKey,
             options.rowKey,
@@ -4840,7 +5079,7 @@ export function DesktopSidebar(props: {
         }, 65);
         return;
       }
-      if (!item.origin.entry.online || !item.origin.entry.target) return;
+      if (!item.origin.entry.online || !item.origin.entry.target || isSwarmRemoteTarget(item.origin.entry.target)) return;
       const target = {
         kind: 'session' as const,
         id: item.origin.row.id,
@@ -4857,11 +5096,26 @@ export function DesktopSidebar(props: {
     onToggleSessionPin: (item, pinned) => {
       const origin = item.origin;
       if (origin.kind === 'local') void toggleLocalSessionPinned(origin.session.id, pinned);
-      else void remoteSidebar.togglePin(origin.entry, origin.row, pinned);
+      else if (isSwarmRemoteTarget(origin.entry.target)) {
+        void props.swarmCatalog?.mutateCatalog({
+          action: 'setPinned',
+          sid: origin.row.id,
+          pinned: !pinned,
+          ...(!pinned ? { pinnedAt: Date.now() } : {}),
+        });
+      } else void remoteSidebar.togglePin(origin.entry, origin.row, pinned);
     },
     onArchiveSession: (item, options) => {
       const origin = item.origin;
       if (origin.kind === 'remote') {
+        if (isSwarmRemoteTarget(origin.entry.target)) {
+          void props.swarmCatalog?.mutateCatalog({
+            action: options.taskView ? 'setTaskArchive' : 'setProjectArchive',
+            sid: origin.row.id,
+            archivedAt: Date.now(),
+          });
+          return;
+        }
         void remoteSidebar.archiveSession(origin.entry, origin.row);
         return;
       }
@@ -4870,8 +5124,87 @@ export function DesktopSidebar(props: {
     },
     onShowSessionMenu: (item, pinned, at, options) => {
       const origin = item.origin;
-      if (origin.kind === 'local') showSessionContextMenu(origin.session, at, { taskView: options?.taskView });
-      else remoteSidebar.showSessionContextMenu(origin.entry, origin.row, pinned, at);
+      if (origin.kind === 'local') {
+        showSessionContextMenu(origin.session, at, { taskView: options?.taskView });
+        return;
+      }
+      if (isSwarmRemoteTarget(origin.entry.target)) {
+        desktopClearSidebarEnterRename();
+        if (!isDesktopAvailable) return;
+        const unread = swarmProjection().statusProjection.unreadEntityKeys.has(item.entityKey);
+        const items: (MenuItem | false | null | undefined)[] = [
+          {
+            label: pinned ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin'),
+            onSelect: () => {
+              void props.swarmCatalog?.mutateCatalog({
+                action: 'setPinned',
+                sid: origin.row.id,
+                pinned: !pinned,
+                ...(!pinned ? { pinnedAt: Date.now() } : {}),
+              });
+            },
+          },
+          {
+            label: unread ? t('sessions.sidebar.session.menu.markRead') : t('sessions.sidebar.session.menu.markUnread'),
+            onSelect: () => {
+              void props.swarmCatalog?.mutateCatalog({
+                action: 'setManualUnread',
+                sid: origin.row.id,
+                unread: !unread,
+              });
+            },
+          },
+          origin.entry.online && {
+            label: t('sessions.sidebar.session.menu.rename'),
+            onSelect: () => {
+              desktopState.renameDraft.set(origin.row.title || '');
+              desktopState.renamingSessionId.set(item.entityKey);
+            },
+          },
+          { type: 'separator' },
+          {
+            label: t('sessions.sidebar.bulkActions.archive'),
+            onSelect: () => {
+              void props.swarmCatalog?.mutateCatalog({
+                action: options?.taskView ? 'setTaskArchive' : 'setProjectArchive',
+                sid: origin.row.id,
+                archivedAt: Date.now(),
+              });
+            },
+          },
+          {
+            label: t('sessions.sidebar.bulkActions.delete'),
+            destructive: true,
+            onSelect: () => {
+              void showNativeConfirm({
+                title: t('sessions.sidebar.dialogs.deleteSession.title'),
+                description: t('sessions.sidebar.dialogs.deleteSession.single', {
+                  sessionTitle: origin.row.title || t('sessions.switcher.draftTitle'),
+                }),
+                actions: [
+                  { id: 'delete', label: t('sessions.sidebar.bulkActions.delete'), role: 'destructive' },
+                  { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
+                ],
+              }).then(async result => {
+                if (!alive() || result.action !== 'delete') return;
+                const ok = await props.swarmCatalog?.mutateCatalog({
+                  action: 'deleteSession',
+                  sid: origin.row.id,
+                });
+                if (ok) {
+                  const cur = untracked(desktopState.activeChat);
+                  if (cur?.kind === 'session' && cur.remote && isSwarmRemoteTarget(cur.remote) && cur.id === origin.row.id) {
+                    desktopState.activeChat.set(null);
+                  }
+                }
+              });
+            },
+          },
+        ];
+        void Menu.popup(items, at);
+        return;
+      }
+      remoteSidebar.showSessionContextMenu(origin.entry, origin.row, pinned, at);
     },
     resolveHoverDetails: (item, options) => {
       const origin = item.origin;

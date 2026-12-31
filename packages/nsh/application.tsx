@@ -1,6 +1,7 @@
 import { batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type Size, type ViewRef } from 'nsh';
 import { NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
+import type { TandemLogin } from '../ui/src/lib/tandemLogin';
 import { appDirectResource, botCreationContext, createProjectsNavigation, detailNav, displayedRoute, draftChatRoute, leftSidebarHidden, nav, openAppResourceFile, openBotEditor, openChat, openChatFromSearch, openTaskEditor, openWideMainTab, projectChangesSource, projectSearchCommands, pushNewSession, resourceConnectionClear, retentionController, routeDirectory, routeOnTop, settingsCallbacks, showChat, showNewSession, sideNav, toggleWideSidebar, topDisplayedRoute, wideNavigation, type Route } from './app-navigation';
 import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from './appearance';
 import { AssistantDetails, AssistantHome, AssistantSettings, assistantChatTarget } from './assistants';
@@ -9,11 +10,11 @@ import { NativeChangesSheet } from './chat-changes';
 import { NativeChatHeaderEdge } from './chat-chrome-native';
 import { ChatModels } from './chat-models';
 import { Chat } from './chat-page';
-import { AddConnectionPage, canScanQr, homeSurface, pendingPasswordTarget, RECOVERY_DELAY_MS, ReauthorizeConnection, recoveryElapsed, redeemFromWelcome, scanConnecting, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
+import { AddConnectionPage, canScanQr, handleTandemLogin, hasPendingSwarmRecoveryKey, homeSurface, loginNotice, pendingPasswordTarget, RECOVERY_DELAY_MS, ReauthorizeConnection, recoveryElapsed, scanConnecting, scanWelcomeConnection, welcomeController, welcomeError, welcomeSharedProps } from './connection-surface';
 import { NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeActionSheetHost } from './native-action-menu';
 import { ContextUsageRoute } from './context-usage-route';
-import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget, type NavigationLink } from './deep-links';
+import { deepLinkSettingsPage, parseNativeDeepLink, resolveDeepLinkTarget, type NavigationLink } from './deep-links';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { NativeToast, type ToastMessage } from './error-notice';
@@ -27,6 +28,8 @@ import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-
 import { language, t } from './i18n';
 import { installIosLiveActivity } from './ios-live-activity';
 import { createStore, createTimeout } from './kit';
+import { isLoginUrlAttempt } from './mobile-init-model';
+import { isMobileHomeInteractive, isMobileSwarmSelected, resolveMobileHomeShellKeys } from './mobile-swarm-home';
 import { MobileConnectionWelcome, StartupConnectionSplash } from './mobile-welcome';
 import { nameOf, record, text, type Connection } from './model';
 import { NativeTabBar } from './native-tab-bar';
@@ -53,6 +56,7 @@ import { resourcePath, resourceWithin } from './resources-model';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
 import { bindRemoteRequest, native } from './runtime';
 import { ScheduledHome, ScheduledRunPage, ScheduledTaskDetail } from './schedules';
+import { buildVerifiedDeviceNameMap, type SessionSourceDisplayContext } from './session-source-device';
 import { NativeSessionSwitcherPage } from './session-switcher';
 import { SettingsHome } from './settings';
 import { createNativeAboutDiagnosticsRoot } from './settings-about-root';
@@ -61,7 +65,7 @@ import { settingsCanvasStyle, settingsPalette } from './settings-controls';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { createNativeRetentionOwner } from './settings-retention';
 import { NativeSetupTourOwners, openSetupTour, SetupTourDetailRoutePage, SetupTourRoutePage } from './setup-tour-surface';
-import { app, awaitNotificationCatalogReady, captureHostOperation, captureHostRequest, disconnectConnection, epoch, loadConnections, observeRuntime, refresh, registerFeedbackPageOwner, run, runtimeLifecycle } from './state';
+import { app, awaitNotificationCatalogReady, captureHostOperation, captureHostRequest, disconnectConnection, epoch, hadSwarmSelection, loadConnections, observeRuntime, refresh, registerFeedbackPageOwner, run, runtimeLifecycle, startMobileSwarmRuntime, swarmStatus, swarmStatusReady } from './state';
 import { UsageDockBar } from './usage-dock-bar';
 import { UsageInsightsPage } from './usage-insights';
 import { invalidateNativeVoiceSettings } from './voice-settings';
@@ -75,17 +79,27 @@ import { WideProjectSettingsPage, WideSettingsPage, WideSettingsView } from './w
 import { BtwRoutePage, ConnectionEditorPage, Files, SettingsOperationPage, SettingsQuotaOperationPage } from './workspace-surfaces';
 
 const projectsNavigation = createProjectsNavigation({ onScanQr: () => { void scanWelcomeConnection({ fromConnectedHome: true }); } });
+const swarmVerifiedDeviceNames = computed(() => buildVerifiedDeviceNameMap(swarmStatus().devices));
+const swarmSourceDeviceContext = computed<SessionSourceDisplayContext | undefined>(() => {
+  const status = swarmStatus();
+  if (!status.available || !status.connected) return undefined;
+  const selfId = status.self?.deviceId;
+  return {
+    localDeviceId: selfId,
+    localDeviceName: selfId ? swarmVerifiedDeviceNames().get(selfId) : undefined,
+  };
+});
 const appFlag = (key: 'connectionsReady' | 'everConnectedForHost' | 'authExpired', fallback: boolean) => (app as unknown as Record<string, (() => boolean) | undefined>)[key]?.() ?? fallback;
 const connectionKey = (c: Connection) => JSON.stringify([c.id, c.url, c.authorizationID]);
 const HOME_REVEAL_START_HEIGHT = 120;
 /** Home is the page the user interacts with: nothing covers it, and wide windows show conversations beside it. */
 const homeOnTop = () => routeOnTop(nav.routes()[0]);
 
-function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInset?: number; bottomInset?: number; guiApps?: GuiAppsController; sidebar?: boolean; sidebarChrome?: { header: (controls: ProjectsSidebarControls) => JSX.Element; footer: () => JSX.Element } }) {
+function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInset?: number; bottomInset?: number; guiApps?: GuiAppsController; sidebar?: boolean; sidebarChrome?: { header: (controls: ProjectsSidebarControls) => JSX.Element; footer: () => JSX.Element }; verifiedDeviceNames?: () => ReadonlyMap<string, string>; sourceDeviceContext?: () => SessionSourceDisplayContext | undefined }) {
   const sheet = signal<ProjectHomeSheetIntent | null>(null);
   const open = (intent: ProjectHomeSheetIntent) => { if (props.active && !sheet()) sheet.set(intent); };
   return <>
-    <ProjectsHome {...projectsNavigation} {...(props.guiApps && !props.sidebar ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {})} active={props.active} visible={props.visible} topInset={props.topInset} bottomInset={props.bottomInset} sidebar={props.sidebar} sidebarChrome={props.sidebarChrome}
+    <ProjectsHome {...projectsNavigation} {...(props.guiApps && !props.sidebar ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {})} verifiedDeviceNames={props.verifiedDeviceNames} sourceDeviceContext={props.sourceDeviceContext} active={props.active} visible={props.visible} topInset={props.topInset} bottomInset={props.bottomInset} sidebar={props.sidebar} sidebarChrome={props.sidebarChrome}
       onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }, remoteProject) => openChat({ kind: 'session', id: sessionId, title, directory, remoteProject, remote: { hubId, hostId, instanceId, ...(scopeGeneration ? { scopeGeneration } : {}) } })}
       onNewRemoteSession={remote => pushNewSession({ kind: 'new-session', remote })}
       onRemoteFiles={({ directory, project, remote }) => nav.push({ kind: 'files', directory, path: directory, remote, workspaceDirectories: project.paths })}
@@ -98,7 +112,7 @@ function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInse
 }
 
 /** PC-style left sidebar mounted in wide mode (unfolded foldables and tablets) instead of the mobile Home card list + TabBar. */
-function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?: GuiAppsController }) {
+function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?: GuiAppsController; verifiedDeviceNames?: () => ReadonlyMap<string, string>; sourceDeviceContext?: () => SessionSourceDisplayContext | undefined }) {
   const activeSection = (): WideSidebarActiveSection => {
     const top = displayedRoute(detailNav.routes().at(-1));
     if (!top) return 'new-session';
@@ -123,6 +137,8 @@ function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?
         active={props.active}
         visible={props.visible}
         guiApps={props.guiApps}
+        verifiedDeviceNames={props.verifiedDeviceNames}
+        sourceDeviceContext={props.sourceDeviceContext}
         sidebarChrome={{
           header: controls => (
             <WideSidebarHeader
@@ -153,7 +169,7 @@ function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?
   );
 }
 
-function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsController; visible?: boolean }) {
+function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsController; visible?: boolean; verifiedDeviceNames?: () => ReadonlyMap<string, string>; sourceDeviceContext?: () => SessionSourceDisplayContext | undefined }) {
   const visited = signal(0);
   effect(() => { const bit = 1 << app.tab(); untracked(() => { if (!(visited() & bit)) visited.set(visited() | bit); }); });
   const visible = () => props.visible !== false;
@@ -173,7 +189,7 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
     </View>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
     <View class="flex-1" style={{ paddingTop: edgeToEdge() || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: wideLayout() ? 0 : safeArea().right }}>
-      <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0) && visible()} guiApps={props.guiApps} /></View></If>
+      <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0) && visible()} guiApps={props.guiApps} verifiedDeviceNames={props.verifiedDeviceNames} sourceDeviceContext={props.sourceDeviceContext} /></View></If>
       {pane(1, <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />)}
       {pane(2, <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} />)}
       {pane(3, <SettingsHome {...settingsCallbacks} topInset={topInset()} bottomInset={props.bottomInset} active={active(3)} />)}
@@ -363,10 +379,10 @@ function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route)
           <PaneSizeProvider value={listPane}>
             <View class="flex-col" style={wideLayout() ? { ...(sidebarMotion?.style ?? {}), width: listPane().width, display: cols().showLeft ? 'flex' : 'none' } : { flex: 1 }} accessibilityElementsHidden={wideLayout() && !cols().showLeft}>
               <If when={wideLayout()} else={<>
-                <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} visible={!wideLayout() || cols().showLeft} />}</Each>
+                <Each of={resolveMobileHomeShellKeys(app.connection(), swarmStatus(), { previousSwarmSelected: hadSwarmSelection() })} key={k => k}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} visible={!wideLayout() || cols().showLeft} verifiedDeviceNames={swarmVerifiedDeviceNames} sourceDeviceContext={swarmSourceDeviceContext} />}</Each>
                 {platform.os !== 'ios' ? tabBar() : null}
               </>}>
-                <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <WideSidebarSurface active={homeOnTop() && cols().showLeft} visible={cols().showLeft} guiApps={props.guiApps} />}</Each>
+                <Each of={resolveMobileHomeShellKeys(app.connection(), swarmStatus(), { previousSwarmSelected: hadSwarmSelection() })} key={k => k}>{() => <WideSidebarSurface active={homeOnTop() && cols().showLeft} visible={cols().showLeft} guiApps={props.guiApps} verifiedDeviceNames={swarmVerifiedDeviceNames} sourceDeviceContext={swarmSourceDeviceContext} />}</Each>
               </If>
             </View>
           </PaneSizeProvider>
@@ -423,12 +439,12 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   effect(() => { const wide = wideLayout(); untracked(() => { if (!wide) leftSidebarHidden.set(false); wideNavigation.migrate(); }); });
 
   cleanup(keymap.bind('mod+p', () => untracked(() => {
-    if (lifecycle() !== 'active' || !app.connection()) return;
+    if (lifecycle() !== 'active' || !isMobileHomeInteractive(app.connection(), swarmStatus(), { previousSwarmSelected: hadSwarmSelection() })) return;
     const top = topDisplayedRoute();
     if (top?.kind === 'project-search') nav.pop(); else nav.push({ kind: 'project-search', directory: routeDirectory(top, true) });
   })));
   cleanup(keymap.bind('mod+b', () => untracked(() => {
-    if (lifecycle() !== 'active' || !app.connection()) return;
+    if (lifecycle() !== 'active' || !isMobileHomeInteractive(app.connection(), swarmStatus(), { previousSwarmSelected: hadSwarmSelection() })) return;
     if (wideLayout()) {
       if (nav.routes().length <= 1) toggleWideSidebar();
       return;
@@ -448,13 +464,27 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   };
   void run(initializeRoot, { retry: initializeRoot, current: () => true });
   runtimeLifecycle();
+  if (platform.os === 'ios' || platform.os === 'android') {
+    const mobileSwarm = startMobileSwarmRuntime();
+    let lastLifecycle = untracked(lifecycle);
+    effect(() => {
+      const next = lifecycle();
+      if (next === lastLifecycle) return;
+      lastLifecycle = next;
+      untracked(() => {
+        if (next === 'active') void mobileSwarm.handleForegroundResume();
+        else mobileSwarm.handleBackgroundSuspend();
+      });
+    });
+    cleanup(() => mobileSwarm.dispose());
+  }
   // Pre-warm remote projects & summaries in parallel with local startup refresh so ProjectsHome
   // displays remote projects alongside local projects without waiting for mount or extra RTTs.
   effect(() => {
     const active = lifecycle() === 'active';
     const conn = app.connection();
     const scope = app.runtimeScope();
-    if (!active || !conn || !scope) return;
+    if (!active || !conn || !scope || isMobileSwarmSelected(swarmStatus()) || hadSwarmSelection()) return;
     untracked(() => {
       const op = captureHostOperation();
       if (!op.current() || !op.scope) return;
@@ -528,29 +558,59 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   cleanup(() => { if (attentionScope) projectsAttention.setViewedSession(attentionScope, null); });
 
   const pendingLink = signal<NavigationLink | null>(null);
-  const pendingPairing = signal<string | null>(null);
+  const pendingLogin = signal<TandemLogin | null>(null);
   let linkRevision = 0;
   cleanup(() => { linkRevision++; });
+  const handleIncomingDeepLink = (raw: string, channel: 'connection' | 'navigation') => {
+    const intent = parseNativeDeepLink(raw);
+    if (intent?.type === 'login') {
+      pendingLogin.set(intent.login);
+      return;
+    }
+    if (channel === 'connection' || isLoginUrlAttempt(raw)) {
+      const message = t('settings.swarm.login.invalid');
+      welcomeError.set(message);
+      loginNotice.set({ kind: 'error', title: message });
+      return;
+    }
+    if (intent) {
+      linkRevision++;
+      pendingLink.set(intent);
+    }
+  };
   cleanup(host.on('connection.link', value => {
-    const link = nativePairingLink(text(record(value).url));
-    if (link) pendingPairing.set(link);
+    const raw = text(record(value).url);
+    if (raw) handleIncomingDeepLink(raw, 'connection');
   }));
   cleanup(host.on('navigation.link', value => {
-    const link = parseNativeDeepLink(text(record(value).url));
-    if (link && link.type !== 'connect') {
-      linkRevision++;
-      pendingLink.set(link);
-    }
+    const raw = text(record(value).url);
+    if (raw) handleIncomingDeepLink(raw, 'navigation');
   }));
   void native('deepLink.ready').catch(() => {});
+  const mobileSwarmBootReady = () => (platform.os !== 'ios' && platform.os !== 'android') || swarmStatusReady();
   effect(() => {
-    const link = pendingPairing();
-    if (!link || !appFlag('connectionsReady', true) || lifecycle() !== 'active') return;
+    const login = pendingLogin();
+    if (!login || !appFlag('connectionsReady', true) || !mobileSwarmBootReady() || lifecycle() !== 'active') return;
     untracked(() => {
-      pendingPairing.set(null);
-      if (!app.connection()) { welcomeController.pairingLink.set(link); void redeemFromWelcome(link); }
-      else nav.push({ kind: 'connect', link });
+      pendingLogin.set(null);
+      void handleTandemLogin(login, { source: 'deeplink' });
     });
+  });
+  let wasSwarmSelected = untracked(() => isMobileSwarmSelected(swarmStatus()));
+  effect(() => {
+    const selected = isMobileSwarmSelected(swarmStatus());
+    const prev = wasSwarmSelected;
+    wasSwarmSelected = selected;
+    if (!prev && selected && !hasPendingSwarmRecoveryKey()) {
+      untracked(() => {
+        welcomeController.pairingLink.set('');
+        welcomeController.panel.set(null);
+        if (nav.routes().at(-1)?.kind === 'connect') {
+          app.tab.set(0);
+          nav.popToRoot();
+        }
+      });
+    }
   });
   effect(() => {
     const link = pendingLink();
@@ -602,7 +662,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   });
   const recoveryTimer = createTimeout();
   effect(() => {
-    const needsConnecting = Boolean(appFlag('connectionsReady', true) && app.connection() && !app.online() && !appFlag('everConnectedForHost', false) && !appFlag('authExpired', false));
+    const needsConnecting = Boolean(appFlag('connectionsReady', true) && app.connection() && !app.online() && !appFlag('everConnectedForHost', false) && !appFlag('authExpired', false) && !isMobileSwarmSelected(swarmStatus()) && !hadSwarmSelection());
     untracked(() => { if (needsConnecting) recoveryTimer.schedule(() => recoveryElapsed.set(true), RECOVERY_DELAY_MS); else { recoveryTimer.clear(); recoveryElapsed.set(false); } });
   });
   effect(() => { if (homeSurface().phase === 'connected') untracked(() => { welcomeController.resetAll(); pendingPasswordTarget.set(null); }); });
@@ -640,7 +700,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
     'remote-desktop': (_route, ctx) => <RemoteDesktopRoute scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} />,
     'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); pushNewSession({ kind: 'new-session', project, directory: project.path }); }} onOpenRemoteProject={remote => { nav.pop(); pushNewSession({ kind: 'new-session', remote }); }} onOpenChat={openChatFromSearch} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
-    'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => showNewSession({ kind: 'new-session', project, directory, remote })} />,
+    'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} verifiedDeviceNames={swarmVerifiedDeviceNames} sourceDeviceContext={swarmSourceDeviceContext} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => showNewSession({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
     'context-usage': (route, ctx) => <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={ctx.active} appearance={nativeAppearance.current()} />,
@@ -717,6 +777,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
     <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={s => JSON.stringify([s.remote, s.directory, s.path, s.staged])}>{v => { const source = v(); return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />; }}</Each>
     <NativeToast testID="app-direct-resource-toast" active={lifecycle() === 'active'} message={appResourceNotice()} />
+    <NativeToast testID="app-login-toast" active={lifecycle() === 'active'} message={loginNotice()} />
     <NativeConfirmDialogHost />
     <NativeActionSheetHost />
     <Each of={appDirectResource() ? [appDirectResource()!] : []} key={i => i}>{p => { const file = p(); return <SessionResourceSheet directory={file.directory} path={file.path} remote={file.remote} expectedHost={file.expectedHost} active={lifecycle() === 'active'} connectionExit={file.route ? owner => resourceConnectionClear.register(file.route!, owner) : undefined} onClose={() => { if (appDirectResource() === file) appDirectResource.set(null); }} onError={title => appResourceNotice.set({ kind: 'error', title })} />; }}</Each>

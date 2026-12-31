@@ -200,4 +200,4 @@
 
 - 主动唤醒用 `yuri.assistants.send`。订阅任务结果的助理也能处理 `return` 的业务结果。见[助理自动化](automation.md)。
 - 沙箱没有直接文件、进程或网络访问。用 `yuri.sessions.create` 交给会话，或在获得 `full` 授权的主机上通过 `yuri.fleet.exec` 执行命令。
-- SSH 配置、Relay 配对、配置同步不在脚本里开放，因为它们涉及凭据。
+- SSH 配置与配置同步不在脚本里开放，因为它们涉及凭据。

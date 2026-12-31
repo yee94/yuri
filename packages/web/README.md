@@ -124,9 +124,8 @@ yuri startup enable           # Start at login as a native service
 YURI_UI_PASSWORD=secret yuri startup enable # Save service password env
 yuri startup status           # Show startup service status
 yuri startup disable          # Remove startup service
-yuri connect-url --port 3000  # Add this server to Yuri Desktop
-yuri connect-url --server http://host:3000 --qr
-yuri connect-url --port 3000 --qr
+yuri login-invite             # Create a short-lived login invite link from a signed-in local instance
+yuri login-invite --qr        # Print the login invite link with a QR code
 yuri logs                     # Follow latest instance logs
 OPENCODE_PORT=4096 OPENCODE_SKIP_START=true yuri                    # Connect to external opencode v2 server
 OPENCODE_HOST=https://myhost:4096 OPENCODE_SKIP_START=true yuri  # Connect via custom host/HTTPS
@@ -157,49 +156,41 @@ docker compose --project-directory . -f deploy/relay/docker-compose.relay.yml up
 
 Compose publishes `127.0.0.1:${YURI_RELAY_PUBLISHED_PORT:-8787}` by default. `YURI_RELAY_PUBLISHED_PORT` selects the host port, and a TLS reverse proxy provides the public `wss://` entry point.
 
-Point every Yuri Host at the Relay, then generate a Relay pairing link or enable Relay pairing:
+Point a Yuri Host at your self-hosted Relay:
 
 ```sh
-YURI_RELAY_URL=wss://relay.example.com/ws yuri
+YURI_RELAY_URL=wss://relay.example.com/ws yuri serve --relay-host
 ```
 
-The **Add a device** dialog and Host default to `wss://relay.useyuri.top/ws`. The Host persists the selected endpoint before creating the QR code; `YURI_RELAY_URL` remains authoritative when set. The creating client remembers the last effective endpoint locally. Saved endpoints and existing pairings are not rewritten. The default Workers Relay does not provide APNs Push; configure `YURI_PUSH_RELAY_URL` separately when needed.
+The Host defaults to `wss://relay.useyuri.top/ws`; `YURI_RELAY_URL` seeds an unset relay endpoint, and `--relay-host <url>` pins a specific endpoint in Host settings. The default Workers Relay does not provide APNs Push; configure `YURI_PUSH_RELAY_URL` separately when needed. See [Yuri Relay Server](https://github.com/yee94/yuri/tree/main/packages/relay-server#readme) for bundle builds, reverse-proxy configuration, security, operations, and systemd guidance.
 
-Saved pairing candidates retain their endpoint snapshot, including the Relay URL. Mobile and Desktop clients reconnect through that saved endpoint until a new pairing flow replaces it. See [Yuri Relay Server](https://github.com/yee94/yuri/tree/main/packages/relay-server#readme) for bundle builds, reverse-proxy configuration, security, operations, and systemd guidance.
+### Sign in another Yuri device (login invite)
 
-### Connect other Yuri apps
-
-Use `connect-url` when a web/API server should be added to Yuri Desktop or another Yuri app. If no server is running on the selected port, Yuri starts one first.
+When a local Yuri instance is already running and signed in to your account, use `login-invite` to explicitly mint a short-lived, single-use `yuri://login` invite link or QR code via existing local owner authentication:
 
 ```bash
-yuri connect-url --port 3000
-yuri connect-url --port 3000 --qr
-yuri connect-url --port 3000 --json
-yuri connect-url --port 3000 --name "Workstation"
-yuri connect-url --port 3000 --lan --server http://workstation.local:3000 --qr
+yuri login-invite
+yuri login-invite --qr
+yuri login-invite --port 3000 --qr
+yuri login-invite --port 3000 --json
+yuri login-invite --port 3000 --quiet
 ```
 
-### Headless/API-only server for Desktop
+`login-invite` calls `POST /api/yuri/swarm/account/createLoginTicket` on the running local instance (using loopback owner access or the configured `--ui-password` / `YURI_UI_PASSWORD` session cookie) and prints a `yuri://login?issuer=<64-hex>&ticket=<64-hex>` link without persisting the ticket. Another Yuri device can scan or open the link to submit an approval request to your signed-in account; no resources are granted until approved. Desktop-managed ports must create invites from the Desktop app instead.
 
-Use this on a remote machine when you want Yuri running as a web/API server, then connect to it from Yuri Desktop on another machine:
+### Headless/API-only server
+
+Use `--api-only` when you want Yuri running as a standalone API server without serving browser UI assets:
 
 ```bash
-yuri connect-url --port 3000 --api-only --lan --server http://workstation.local:3000 --qr --ui-password your-password
+yuri serve --api-only --lan --port 3000 --ui-password your-password
 ```
 
-`--api-only` starts API routes without serving browser UI assets. `--lan` binds the server so other machines can reach it. `--server` is the address saved into the Desktop connection link. `--ui-password` protects browser access if UI routes are enabled elsewhere; the generated client token is what Desktop uses for API access.
-
-This creates a remote client token and prints an `yuri://connect?...` link. The link contains the server URL, token, label, and payload version. In Yuri Desktop, paste it in **Settings -> Remote Instances -> Direct Instances -> Import Link** to add that server as an Instance.
-
-If the server was started with `--lan` or `--host 0.0.0.0`, `connect-url` automatically advertises a detected LAN IP instead of `127.0.0.1`. Use `--server <url>` when you want to advertise a specific DNS name, Tailscale address, reverse proxy URL, or HTTPS endpoint.
-
-If you are exposing the server beyond localhost, start it with a password:
+If you are exposing the server beyond localhost, always start it with a password:
 
 ```bash
 yuri serve --lan --port 3000 --ui-password your-password
 ```
-
-Generating a client token does not automatically password-protect the hosted browser UI. `--ui-password` protects browser access; the client token lets another Yuri app connect to this server.
 
 <details>
 <summary>Connect to external OpenCode server</summary>
@@ -317,17 +308,11 @@ systemctl --user enable --now opencode yuri
 
 ## What makes the web version special
 
-- **Remote access** - LAN pairing and private relay with QR onboarding. Scan from your phone, start coding.
+- **Remote access** - Account sign-in invites (`yuri login-invite`), SSH remotes, and self-hosted private relay
 - **Mobile-first PWA** - optimized chat controls, keyboard-safe layouts, drag-to-reorder projects
 - **Background notifications** - know when your agent finishes, even from another tab
 - **Self-update** - update and restart from the UI, server settings stay intact
 - **Cross-tab tracking** - session activity stays in sync across browser tabs
-
-- LAN pairing and private relay for reaching a host that is not publicly exposed
-- One-scan onboarding with pairing QR links
-- Mobile-first experience: optimized chat controls, keyboard-safe layouts, and attachment-friendly UI
-- Background notifications plus reliable cross-tab session activity tracking
-- Built-in self-update + restart flow that keeps your server settings intact
 
 ## Tests
 

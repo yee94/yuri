@@ -5,11 +5,8 @@ import { writeFileAtomic } from './settings-file.ts';
 
 const TOKEN_PREFIX = 'yuri_client_';
 const LEGACY_TOKEN_PREFIX = 'oc_client_';
-const PAIRING_ID_PREFIX = 'pair_';
-const PAIRING_TTL_MS = 10 * 60 * 1000;
 const MAX_LABEL_LENGTH = 80;
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
-const PAIRING_LABEL_PLACEHOLDER = 'Pair new device';
 
 export interface PublicClient {
   readonly id: string;
@@ -51,22 +48,6 @@ export interface CreateClientInput {
   readonly relayUrl?: unknown;
 }
 
-interface StoredPairing {
-  id: string;
-  secretHash: string;
-  createdAt: string;
-  expiresAt: string;
-  usedAt: string | null;
-  cancelledAt: string | null;
-  clientId: string | null;
-  label: string | null;
-  fingerprint: string;
-  allowedClientKinds: string[];
-  createdByClientId: string | null;
-  usesRelay: boolean;
-  relayUrl: string | null;
-}
-
 const hash = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 
 const equalHex = (left: string, right: string) => {
@@ -81,8 +62,8 @@ const timestamp = (value: unknown): string | null => {
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 };
 
-export const isClientActive = (client: Pick<PublicClient, 'revokedAt' | 'expiresAt'>): boolean =>
-  !client.revokedAt && (!client.expiresAt || Date.parse(client.expiresAt) > Date.now());
+export const isClientActive = (client: Pick<PublicClient, 'revokedAt' | 'expiresAt' | 'authMethod' | 'pairingId'>): boolean =>
+  client.authMethod !== 'pairing' && !client.pairingId && !client.revokedAt && (!client.expiresAt || Date.parse(client.expiresAt) > Date.now());
 
 /** One serialized read-modify-write JSON list file. A read failure other than ENOENT propagates. */
 function createListStore<T>(filePath: string, key: string) {
@@ -241,115 +222,3 @@ export function createRemoteClientStore(filePath: string) {
 }
 
 export type RemoteClientStore = ReturnType<typeof createRemoteClientStore>;
-
-const publicPairing = (s: StoredPairing) => ({
-  id: s.id,
-  createdAt: s.createdAt,
-  expiresAt: s.expiresAt,
-  usedAt: s.usedAt,
-  cancelledAt: s.cancelledAt,
-  clientId: s.clientId,
-  label: s.label || PAIRING_LABEL_PLACEHOLDER,
-  fingerprint: s.fingerprint,
-  allowedClientKinds: s.allowedClientKinds,
-  createdByClientId: s.createdByClientId,
-  usesRelay: s.usesRelay === true,
-});
-
-const isPending = (s: StoredPairing) => !s.usedAt && !s.cancelledAt && Date.parse(s.expiresAt) > Date.now();
-
-const kinds = (value: unknown): string[] => {
-  const valid = Array.isArray(value) ? value.filter((k) => k === 'mobile' || k === 'desktop') : [];
-  return valid.length > 0 ? [...new Set<string>(valid)] : ['mobile', 'desktop'];
-};
-
-export function createPairingStore(filePath: string, clients: RemoteClientStore, ttlMs = PAIRING_TTL_MS) {
-  const withSessions = createListStore<StoredPairing>(filePath, 'sessions');
-
-  const sweep = (sessions: StoredPairing[]) => {
-    const now = Date.now();
-    return sessions.filter((s) => {
-      const inactiveAt = Date.parse(s.usedAt || s.cancelledAt || '');
-      if (Number.isFinite(inactiveAt)) return inactiveAt >= now - ttlMs;
-      return Date.parse(s.expiresAt) > now;
-    });
-  };
-
-  const invalid = () => httpError(400, 'Invalid or expired pairing session', 'PAIRING_INVALID');
-
-  return {
-    create: (input: {
-      label?: unknown;
-      allowedClientKinds?: unknown;
-      createdByClientId?: unknown;
-      usesRelay?: unknown;
-      relayUrl?: unknown;
-    } = {}) =>
-      withSessions(async (sessions, save) => {
-        const secret = crypto.randomBytes(32).toString('base64url');
-        const usesRelay = input.usesRelay === true;
-        const session: StoredPairing = {
-          id: `${PAIRING_ID_PREFIX}${crypto.randomBytes(12).toString('hex')}`,
-          secretHash: hash(secret),
-          createdAt: new Date().toISOString(),
-          expiresAt: new Date(Date.now() + ttlMs).toISOString(),
-          usedAt: null,
-          cancelledAt: null,
-          clientId: null,
-          label: optionalString(input.label)?.slice(0, MAX_LABEL_LENGTH) ?? null,
-          fingerprint: crypto.randomBytes(4).toString('hex').toUpperCase().replace(/^(.{4})(.{4})$/, '$1-$2'),
-          allowedClientKinds: kinds(input.allowedClientKinds),
-          createdByClientId: optionalString(input.createdByClientId),
-          usesRelay,
-          relayUrl: usesRelay ? optionalString(input.relayUrl) : null,
-        };
-        await save([...sweep(sessions), session]);
-        return { pairing: { ...publicPairing(session), secret } };
-      }),
-
-    listPending: () => withSessions((sessions) => sessions.filter(isPending).map(publicPairing)),
-    hasActiveRelaySession: () => withSessions((sessions) => sessions.some((s) => s.usesRelay && isPending(s))),
-
-    cancel: (id: string) =>
-      withSessions(async (sessions, save) => {
-        const session = sessions.find((s) => s.id === id);
-        if (!session) return { cancelled: false as const };
-        session.cancelledAt ??= new Date().toISOString();
-        await save(sessions);
-        return { cancelled: true as const, pairing: publicPairing(session) };
-      }),
-
-    redeem: (input: Record<string, unknown> & { viaRelay?: boolean }) => {
-      const id = optionalString(input.pairingId);
-      const secret = optionalString(input.secret);
-      const kind = input.clientKind === 'desktop' ? 'desktop' : 'mobile';
-      if (!id || !secret) return Promise.reject(invalid());
-      return withSessions(async (sessions, save) => {
-        const session = sessions.find((s) => s.id === id);
-        if (!session || !isPending(session)) throw invalid();
-        if (input.viaRelay && session.usesRelay !== true) throw invalid();
-        if (!session.allowedClientKinds.includes(kind)) throw invalid();
-        if (!equalHex(session.secretHash, hash(secret))) throw invalid();
-        const result = await clients.createClient({
-          label: session.label || optionalString(input.clientLabel) || optionalString(input.deviceName),
-          clientKind: kind,
-          dedupeKey: optionalString(input.dedupeKey) ?? `pairing:${session.id}`,
-          authMethod: 'pairing',
-          pairingId: session.id,
-          deviceName: input.deviceName,
-          devicePlatform: input.devicePlatform,
-          deviceModel: input.deviceModel,
-          appVersion: input.appVersion,
-          usesRelay: session.usesRelay,
-          relayUrl: session.relayUrl,
-        });
-        session.usedAt = new Date().toISOString();
-        session.clientId = result.client.id;
-        await save(sessions);
-        return { pairing: publicPairing(session), client: result.client, token: result.token };
-      });
-    },
-  };
-}
-
-export type PairingStore = ReturnType<typeof createPairingStore>;

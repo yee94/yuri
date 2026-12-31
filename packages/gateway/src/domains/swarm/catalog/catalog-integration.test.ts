@@ -298,13 +298,13 @@ describe('Risk 1: strict per-service method/path allowlists, anti-spoofing, and 
     );
     expect(spoofInstance.status).toBe(403);
 
-    // Non-owner peer cannot call local-only /sync or /migrate directly
+    // Non-owner peer cannot call local-only /sync directly, and removed /migrate returns 404
     expect(
       (await catHost.handle(jsonReq('/api/yuri/swarm/catalog/sync', {}), { principal: idPeer, signal: new AbortController().signal })).status,
     ).toBe(403);
     expect(
-      (await catHost.handle(jsonReq('/api/yuri/swarm/catalog/migrate', { entries: [] }), { principal: idPeer, signal: new AbortController().signal })).status,
-    ).toBe(403);
+      (await catHost.handle(jsonReq('/api/yuri/swarm/catalog/migrate', { entries: [] }), { principal: idHost, signal: new AbortController().signal })).status,
+    ).toBe(404);
 
     // Remote peer asking Host via 'catalog' service with preferRemote: true MUST NOT cause Host to forward to Third C!
     const noHopRes = await peerNet.request(
@@ -656,10 +656,12 @@ describe('Risk 3: non-blocking initial sync, incremental session/project event i
       ],
     ]);
 
+    const patchedUpstreamTitles: Array<{ id: string; title: string }> = [];
     const upstream: SessionUpstreamService = {
       apiBaseUrl: () => null,
-      fetch: (async (input: string | URL | Request) => {
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
         if (url.pathname === '/api/session') {
           listCalls += 1;
           if (listCalls === 1) await initialListGate;
@@ -669,7 +671,17 @@ describe('Risk 3: non-blocking initial sync, incremental session/project event i
         }
         const getMatch = /^\/api\/session\/([^/]+)$/.exec(url.pathname);
         if (getMatch) {
-          const hit = upstreamSessions.get(decodeURIComponent(getMatch[1]!));
+          const nativeId = decodeURIComponent(getMatch[1]!);
+          const hit = upstreamSessions.get(nativeId);
+          if (method === 'PATCH') {
+            const rawBody = typeof init?.body === 'string' ? init.body : input instanceof Request ? await input.text() : '{}';
+            const parsed = JSON.parse(rawBody) as { title?: string };
+            if (typeof parsed.title === 'string') {
+              patchedUpstreamTitles.push({ id: nativeId, title: parsed.title });
+              if (hit) hit.title = parsed.title;
+            }
+            return new Response(null, { status: 204 });
+          }
           return hit ? Response.json({ data: hit }) : Response.json({ error: 'not_found' }, { status: 404 });
         }
         return Response.json({ error: 'not_found' }, { status: 404 });
@@ -768,5 +780,580 @@ describe('Risk 3: non-blocking initial sync, incremental session/project event i
     expect(projectsPage.data.items.map((p) => p.name)).toContain('Beta Project');
     // Still did not rescan old '/repo/alpha' sessions
     expect(listCalls).toBe(listCallsBeforeEvents);
+
+    // 5. No-op metadata-only session.updated MUST NOT write Replica, advance vector, or reorder catalog!
+    const pageBeforeNoop = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as {
+      revision: number;
+      coverage: Record<string, Record<string, number>>;
+      data: { items: Array<{ title: string; activityUpdatedAt: number }> };
+    };
+    expect(pageBeforeNoop.data.items.map((i) => i.title)).toEqual([
+      'Live Incremental Renamed',
+      'Initial Session',
+    ]);
+    const writesBeforeNoop = replica.writtenBatches.length;
+    const revBeforeNoop = pageBeforeNoop.revision;
+    const covBeforeNoop = JSON.stringify(pageBeforeNoop.coverage);
+
+    // Emit 5 metadata-only session.updated events for the older session (simulating titleRefresh retries)
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      await runtime.runPromise(
+        bus.publish({
+          type: 'session.updated',
+          sessionId: 'ses_init_1',
+          directory: '/repo/alpha',
+          properties: {
+            sessionID: 'ses_init_1',
+            info: {
+              id: 'ses_init_1',
+              directory: '/repo/alpha',
+              title: 'Initial Session',
+              time: { created: 1000, updated: 9000 + attempt * 100 },
+              metadata: { yuri: { titleRefresh: { isGenerating: attempt % 2 === 1 } } },
+            },
+          },
+        }),
+      );
+    }
+    await new Promise((r) => setTimeout(r, 80));
+
+    const pageAfterNoop = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as {
+      revision: number;
+      coverage: Record<string, Record<string, number>>;
+      data: { items: Array<{ title: string; activityUpdatedAt: number }> };
+    };
+    expect(replica.writtenBatches.length).toBe(writesBeforeNoop);
+    expect(pageAfterNoop.revision).toBe(revBeforeNoop);
+    expect(JSON.stringify(pageAfterNoop.coverage)).toBe(covBeforeNoop);
+    expect(pageAfterNoop.data.items.map((i) => i.title)).toEqual([
+      'Live Incremental Renamed',
+      'Initial Session',
+    ]);
+
+    // 6. Real business-visible session.updated (title change) MUST write 1 Replica op & advance vector WITHOUT reordering!
+    await runtime.runPromise(
+      bus.publish({
+        type: 'session.updated',
+        sessionId: 'ses_init_1',
+        directory: '/repo/alpha',
+        properties: {
+          sessionID: 'ses_init_1',
+          info: {
+            id: 'ses_init_1',
+            directory: '/repo/alpha',
+            title: 'Initial Session Patched',
+            time: { created: 1000, updated: 15000 },
+          },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const pageAfterRealUpdate = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as {
+      revision: number;
+      coverage: Record<string, Record<string, number>>;
+      data: { items: Array<{ sid: string; title: string; activityUpdatedAt: number; archivedAt: number }> };
+    };
+    expect(replica.writtenBatches.length).toBe(writesBeforeNoop + 1);
+    expect(pageAfterRealUpdate.revision).toBeGreaterThan(revBeforeNoop);
+    expect(JSON.stringify(pageAfterRealUpdate.coverage)).not.toBe(covBeforeNoop);
+    // Order stays intact: older session renamed, NOT reordered above newer active session!
+    expect(pageAfterRealUpdate.data.items.map((i) => i.title)).toEqual([
+      'Live Incremental Renamed',
+      'Initial Session Patched',
+    ]);
+
+    // 7. catalog/mutate(renameSession) writes through to upstream PATCH, and a delayed stale session.updated
+    //    (e.g. session-title retry with older time.updated & old title) MUST NOT clobber the rename or add extra Replica ops!
+    const initSid = pageAfterRealUpdate.data.items.find((i) => i.title === 'Initial Session Patched')!.sid;
+    const writesBeforeMutateRename = replica.writtenBatches.length;
+    const mutRenameRes = await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', {
+        action: 'renameSession',
+        sid: initSid,
+        title: 'Authoritative Mutate Title',
+      }),
+      { principal: self, signal: new AbortController().signal },
+    );
+    expect(mutRenameRes.status).toBe(200);
+    expect(patchedUpstreamTitles).toContainEqual({ id: 'ses_init_1', title: 'Authoritative Mutate Title' });
+    expect(replica.writtenBatches.length).toBe(writesBeforeMutateRename + 1);
+
+    // Delayed stale session.updated carrying pre-rename title & older time.updated (simulates racing session-title retry)
+    await runtime.runPromise(
+      bus.publish({
+        type: 'session.updated',
+        sessionId: 'ses_init_1',
+        directory: '/repo/alpha',
+        properties: {
+          sessionID: 'ses_init_1',
+          info: {
+            id: 'ses_init_1',
+            directory: '/repo/alpha',
+            title: 'Initial Session',
+            time: { created: 1000, updated: 2000 },
+          },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const pageAfterStaleEvent = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; title: string; archivedAt: number }> } };
+    expect(replica.writtenBatches.length).toBe(writesBeforeMutateRename + 1);
+    expect(pageAfterStaleEvent.data.items.map((i) => i.title)).toEqual([
+      'Live Incremental Renamed',
+      'Authoritative Mutate Title',
+    ]);
+
+    // Real archive metadata change (even if time.updated is unchanged) MUST still be applied without swallowing!
+    await runtime.runPromise(
+      bus.publish({
+        type: 'session.updated',
+        sessionId: 'ses_init_1',
+        directory: '/repo/alpha',
+        properties: {
+          sessionID: 'ses_init_1',
+          info: {
+            id: 'ses_init_1',
+            directory: '/repo/alpha',
+            title: 'Initial Session',
+            time: { created: 1000, updated: 2000, archived: 55555 },
+          },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const pageAfterArchive = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'archives' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; title: string; archivedAt: number }> } };
+    const archivedRow = pageAfterArchive.data.items.find((i) => i.sid === initSid)!;
+    expect(archivedRow.archivedAt).toBe(55555);
+    expect(archivedRow.title).toBe('Authoritative Mutate Title');
+    expect(replica.writtenBatches.length).toBe(writesBeforeMutateRename + 2);
+  });
+});
+
+describe('Risk 4: authoritative upstream-first renameSession (auth/ownership, 4xx/5xx/disconnect/abort, event-first, concurrency, re-entrancy, standalone semantics)', () => {
+  it('enforces auth & target ownership before upstream PATCH, fails closed on 4xx/5xx/disconnect/abort/missing-runtime without polluting catalog or Replica', async () => {
+    const dir = makeTempDir();
+    const configLayer = GatewayConfigLive({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dir,
+      opencodeMode: 'builtin',
+    });
+    const appLayer = CanonicalEventBusLive.pipe(
+      Layer.provideMerge(SqliteManagerLive),
+      Layer.provideMerge(configLayer),
+    );
+    const runtime = ManagedRuntime.make(appLayer);
+    cleanups.push(() => runtime.dispose());
+    const bus = await runtime.runPromise(CanonicalEventBus);
+
+    let patchCalls = 0;
+    let patchBehavior: (title: string, signal?: AbortSignal | null) => Promise<Response> = async () =>
+      new Response(null, { status: 204 });
+    let returnNullUpstream = false;
+
+    const sessionRecord = {
+      id: 'ses_rename_1',
+      projectID: 'proj_native_1',
+      directory: '/repo/orders',
+      title: 'Original Title',
+      time: { created: 1000, updated: 2000 },
+    };
+
+    const upstream: SessionUpstreamService = {
+      apiBaseUrl: () => null,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        if (url.pathname === '/api/session' && method === 'GET') {
+          return Response.json({ data: [sessionRecord], cursor: { next: null } });
+        }
+        if (url.pathname === '/api/session/ses_rename_1' && method === 'PATCH') {
+          patchCalls += 1;
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as { title?: string };
+          return await patchBehavior(String(parsed.title ?? ''), init?.signal);
+        }
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }) as typeof globalThis.fetch,
+    };
+
+    const idHost = makeIdentity({ deviceId: 'dev-host', instanceId: 'inst-host' });
+    const idPeer = makeIdentity({ deviceId: 'dev-peer', instanceId: 'inst-peer' });
+    const peers: ServiceBusNetwork[] = [];
+    const hostNet = new ServiceBusNetwork(idHost, peers);
+    const peerNet = new ServiceBusNetwork(idPeer, peers);
+    const replica = new TrackingReplica('host');
+
+    const catHost = createCatalog(
+      { network: hostNet, replica, dataDir: dir },
+      {
+        deviceName: 'Host',
+        autoSyncOnStart: false,
+        listLocalProjects: async () => [{ id: 'p1', path: '/repo/orders', label: 'Orders' }],
+        sessionSource: createGatewaySessionSource({
+          resolveUpstream: () => (returnNullUpstream ? undefined : upstream),
+          eventBus: bus,
+        }),
+      },
+    );
+    const catPeer = createCatalog(
+      { network: peerNet, replica: new TrackingReplica('peer'), dataDir: makeTempDir() },
+      { deviceName: 'Peer', autoSyncOnStart: false },
+    );
+    cleanups.push(() => catHost.close(), () => catPeer.close());
+    await Promise.all([catHost.ready(), catPeer.ready()]);
+    await catHost.syncFromLocal();
+
+    const initialPage = (await (await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: idHost, signal: new AbortController().signal },
+    )).json()) as {
+      revision: number;
+      data: { items: Array<{ sid: string; projectId: string; title: string }> };
+    };
+    const sid = initialPage.data.items[0]!.sid;
+    const revBaseline = initialPage.revision;
+    const batchesBaseline = replica.writtenBatches.length;
+
+    const assertCleanState = async () => {
+      const p = (await (await catHost.handle(
+        jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+        { principal: idHost, signal: new AbortController().signal },
+      )).json()) as { revision: number; data: { items: Array<{ sid: string; title: string }> } };
+      expect(p.data.items[0]!.title).toBe('Original Title');
+      expect(p.revision).toBe(revBaseline);
+      expect(replica.writtenBatches.length).toBe(batchesBaseline);
+    };
+
+    // 1. Project-scoped auth check BEFORE upstream PATCH (peer only granted catalog.write on a DIFFERENT project)
+    await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/policy', {
+        action: 'setGrant',
+        deviceId: 'dev-peer',
+        operations: ['catalog.read', 'catalog.write'],
+        projectIds: ['proj_unrelated'],
+      }),
+      { principal: idHost, signal: new AbortController().signal },
+    );
+    const deniedScoped = await peerNet.request(
+      peerNet.list('catalog'),
+      jsonReq('/mutate', { action: 'renameSession', sid, title: 'Unauthorized Rename' }),
+    );
+    expect(deniedScoped.status).toBe(403);
+    expect(patchCalls).toBe(0);
+    await assertCleanState();
+
+    // 2. Non-writer ownership check: remote peer calling renameSession on a non-writer node MUST return 409 without mutating
+    const peerReplica = new TrackingReplica('peer2');
+    const idObserver = makeIdentity({ deviceId: 'dev-obs', instanceId: 'inst-obs' });
+    const obsNet = new ServiceBusNetwork(idObserver, []);
+    const catObserver = createCatalog(
+      { network: obsNet, replica: peerReplica, dataDir: makeTempDir() },
+      { deviceName: 'Observer', autoSyncOnStart: false },
+    );
+    cleanups.push(() => catObserver.close());
+    await catObserver.ready();
+    // Inject Host's session into Observer via Replica so Observer has a non-local writer session
+    for (const batch of replica.writtenBatches) {
+      await peerReplica.write(batch.scope, batch.changes);
+    }
+    const obsWritesBefore = peerReplica.writtenBatches.length;
+    const nonWriterRes = await catObserver.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: 'Non-Writer Edit' }),
+      { principal: idObserver, signal: new AbortController().signal },
+    );
+    expect(nonWriterRes.status).toBe(409);
+    expect(peerReplica.writtenBatches.length).toBe(obsWritesBefore);
+
+    // 3. Upstream 4xx (400 / 403 / 404) -> returns exact 4xx, ZERO catalog pollution, ZERO Replica publish
+    for (const status of [400, 403, 404] as const) {
+      patchBehavior = async () => Response.json({ message: `upstream_${status}` }, { status });
+      const res = await catHost.handle(
+        jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: `Fail ${status}` }),
+        { principal: idHost, signal: new AbortController().signal },
+      );
+      expect(res.status).toBe(status);
+      await assertCleanState();
+    }
+
+    // 4. Upstream 5xx (500 -> 502, 503 -> 503) -> fails closed, ZERO catalog pollution, ZERO Replica publish
+    patchBehavior = async () => Response.json({ message: 'internal_boom' }, { status: 500 });
+    const res500 = await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: 'Fail 500' }),
+      { principal: idHost, signal: new AbortController().signal },
+    );
+    expect(res500.status).toBe(502);
+    await assertCleanState();
+
+    patchBehavior = async () => Response.json({ message: 'unavailable' }, { status: 503 });
+    const res503 = await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: 'Fail 503' }),
+      { principal: idHost, signal: new AbortController().signal },
+    );
+    expect(res503.status).toBe(503);
+    await assertCleanState();
+
+    // 5. Upstream network disconnect / stream drop (even if a premature event was emitted before dropping!) -> 503, 0 pollution
+    patchBehavior = async (title) => {
+      await runtime.runPromise(
+        bus.publish({
+          type: 'session.updated',
+          sessionId: 'ses_rename_1',
+          directory: '/repo/orders',
+          properties: {
+            sessionID: 'ses_rename_1',
+            info: { ...sessionRecord, title, time: { created: 1000, updated: Date.now() } },
+          },
+        }),
+      );
+      throw new Error('socket hang up');
+    };
+    const resDrop = await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: 'Dropped Title' }),
+      { principal: idHost, signal: new AbortController().signal },
+    );
+    expect(resDrop.status).toBe(503);
+    await new Promise((r) => setTimeout(r, 60));
+    await assertCleanState();
+
+    // 6. Caller abort / disconnect mid-flight -> 499, 0 pollution
+    const abortCtrl = new AbortController();
+    patchBehavior = async (_title, sig) => {
+      abortCtrl.abort('client_disconnected');
+      if (sig?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      throw new Error('expected aborted signal');
+    };
+    const resAbort = await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: 'Aborted Title' }),
+      { principal: idHost, signal: abortCtrl.signal },
+    );
+    expect(resAbort.status).toBe(499);
+    await assertCleanState();
+
+    // 7. Missing runtime upstream -> 503 upstream_unavailable, 0 pollution
+    returnNullUpstream = true;
+    const resNoUp = await catHost.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid, title: 'No Upstream Title' }),
+      { principal: idHost, signal: new AbortController().signal },
+    );
+    expect(resNoUp.status).toBe(503);
+    await assertCleanState();
+    returnNullUpstream = false;
+
+    // 8. Engine-backed sessionSource WITHOUT renameSession -> explicit 501 rename_not_supported (never silently out-of-sync)
+    const roReplica = new TrackingReplica('ro');
+    const idRo = makeIdentity({ deviceId: 'dev-ro', instanceId: 'inst-ro' });
+    const catNoRename = createCatalog(
+      { network: new ServiceBusNetwork(idRo), replica: roReplica, dataDir: makeTempDir() },
+      {
+        deviceName: 'ReadOnlySource',
+        autoSyncOnStart: false,
+        listLocalProjects: async () => [{ id: 'p1', path: '/repo/orders', label: 'Orders' }],
+        sessionSource: {
+          listSessionsPage: async () => ({ items: [sessionRecord], nextCursor: null }),
+        },
+      },
+    );
+    cleanups.push(() => catNoRename.close());
+    await catNoRename.ready();
+    await catNoRename.syncFromLocal();
+    const roPage = (await (await catNoRename.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: idRo, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; title: string }> } };
+    const roBatchesBefore = roReplica.writtenBatches.length;
+    const res501 = await catNoRename.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', {
+        action: 'renameSession',
+        sid: roPage.data.items[0]!.sid,
+        title: 'Unsupported Rename',
+      }),
+      { principal: idRo, signal: new AbortController().signal },
+    );
+    expect(res501.status).toBe(501);
+    expect(roReplica.writtenBatches.length).toBe(roBatchesBefore);
+  });
+
+  it('handles event-arriving-before-PATCH-return, re-entrant concurrent renames, and preserves single-write + catalog order', async () => {
+    const dir = makeTempDir();
+    const configLayer = GatewayConfigLive({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dir,
+      opencodeMode: 'builtin',
+    });
+    const appLayer = CanonicalEventBusLive.pipe(
+      Layer.provideMerge(SqliteManagerLive),
+      Layer.provideMerge(configLayer),
+    );
+    const runtime = ManagedRuntime.make(appLayer);
+    cleanups.push(() => runtime.dispose());
+    const bus = await runtime.runPromise(CanonicalEventBus);
+
+    const sesOlder = {
+      id: 'ses_older',
+      projectID: 'proj_1',
+      directory: '/repo/orders',
+      title: 'Older Initial',
+      time: { created: 1000, updated: 2000 },
+    };
+    const sesNewer = {
+      id: 'ses_newer',
+      projectID: 'proj_1',
+      directory: '/repo/orders',
+      title: 'Newer Active',
+      time: { created: 3000, updated: 4000 },
+    };
+
+    const appliedUpstreamOrder: string[] = [];
+    let onFirstPatchInFlight: (() => void) | null = null;
+
+    const upstream: SessionUpstreamService = {
+      apiBaseUrl: () => null,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        if (url.pathname === '/api/session' && method === 'GET') {
+          return Response.json({ data: [sesOlder, sesNewer], cursor: { next: null } });
+        }
+        if (url.pathname === '/api/session/ses_older' && method === 'PATCH') {
+          const parsed = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { title?: string };
+          const nextTitle = String(parsed.title ?? '');
+          appliedUpstreamOrder.push(nextTitle);
+          sesOlder.title = nextTitle;
+          sesOlder.time.updated = Date.now();
+          // Trigger re-entrant second rename while first PATCH is mid-flight!
+          if (onFirstPatchInFlight) {
+            const cb = onFirstPatchInFlight;
+            onFirstPatchInFlight = null;
+            cb();
+          }
+          // Emit BOTH session.updated AND session.renamed BEFORE returning 204 (event-arriving-first!)
+          await runtime.runPromise(
+            bus.publish({
+              type: 'session.updated',
+              sessionId: 'ses_older',
+              directory: '/repo/orders',
+              properties: { sessionID: 'ses_older', info: { ...sesOlder, time: { ...sesOlder.time } } },
+            }),
+          );
+          await runtime.runPromise(
+            bus.publish({
+              type: 'session.renamed',
+              sessionId: 'ses_older',
+              directory: '/repo/orders',
+              properties: { sessionID: 'ses_older', title: nextTitle },
+            }),
+          );
+          // Give bus microtasks a chance to run BEFORE HTTP 204 returns
+          await new Promise((r) => setTimeout(r, 25));
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }) as typeof globalThis.fetch,
+    };
+
+    const self = makeIdentity({ deviceId: 'dev-gw', instanceId: 'inst-gw' });
+    const replica = new TrackingReplica('gw');
+    const catalog = createCatalog(
+      { network: new ServiceBusNetwork(self), replica, dataDir: dir },
+      {
+        deviceName: 'Mac',
+        autoSyncOnStart: false,
+        listLocalProjects: async () => [{ id: 'p1', path: '/repo/orders', label: 'Orders' }],
+        sessionSource: createGatewaySessionSource({ upstream, eventBus: bus }),
+      },
+    );
+    cleanups.push(() => catalog.close());
+    await catalog.ready();
+    await catalog.syncFromLocal();
+
+    const beforePage = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; title: string }> } };
+    expect(beforePage.data.items.map((i) => i.title)).toEqual(['Newer Active', 'Older Initial']);
+    const olderSid = beforePage.data.items[1]!.sid;
+
+    // 1. Single rename where BOTH session.updated & session.renamed arrive BEFORE 204 returns -> STRICTLY 1 Replica write!
+    const writesBeforeSingle = replica.writtenBatches.length;
+    const singleRes = await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', {
+        action: 'renameSession',
+        sid: olderSid,
+        title: 'Event First Single',
+      }),
+      { principal: self, signal: new AbortController().signal },
+    );
+    expect(singleRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(replica.writtenBatches.length).toBe(writesBeforeSingle + 1);
+
+    const afterSingle = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; title: string }> } };
+    expect(afterSingle.data.items.map((i) => i.title)).toEqual(['Newer Active', 'Event First Single']);
+
+    // 2. Re-entrant + concurrent rename kicked off WHILE first PATCH is in flight -> serialized, 1 write each, deterministic final state!
+    const writesBeforeConcurrent = replica.writtenBatches.length;
+    let resolveReentrant!: (p: Promise<Response>) => void;
+    const reentrantPromiseReady = new Promise<Promise<Response>>((resolve) => {
+      resolveReentrant = resolve;
+    });
+    onFirstPatchInFlight = () => {
+      resolveReentrant(
+        catalog.handle(
+          jsonReq('/api/yuri/swarm/catalog/mutate', {
+            action: 'renameSession',
+            sid: olderSid,
+            title: 'Concurrent Second',
+          }),
+          { principal: self, signal: new AbortController().signal },
+        ),
+      );
+    };
+    const firstPromise = catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/mutate', {
+        action: 'renameSession',
+        sid: olderSid,
+        title: 'Concurrent First',
+      }),
+      { principal: self, signal: new AbortController().signal },
+    );
+    const [r1, r2] = await Promise.all([firstPromise, reentrantPromiseReady.then((p) => p)]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(appliedUpstreamOrder).toEqual(['Event First Single', 'Concurrent First', 'Concurrent Second']);
+    expect(sesOlder.title).toBe('Concurrent Second');
+    expect(replica.writtenBatches.length).toBe(writesBeforeConcurrent + 2);
+
+    const afterConcurrent = (await (await catalog.handle(
+      jsonReq('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; title: string }> } };
+    expect(afterConcurrent.data.items.map((i) => i.title)).toEqual(['Newer Active', 'Concurrent Second']);
   });
 });

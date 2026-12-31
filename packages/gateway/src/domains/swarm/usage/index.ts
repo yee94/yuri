@@ -4,13 +4,6 @@ import type { AnalyticsOptions } from '../../ops/usage-analytics.ts';
 import type { Caller, Context, Handler, Identity } from '../contracts.ts';
 import { buildSwarmUsageAnalytics } from './aggregator.ts';
 import {
-  canonicalLegacyPath,
-  importLegacyOpenCode,
-  importLegacyRecords,
-  resolveReconciliationItem,
-  type MigrationRuntime,
-} from './migration.ts';
-import {
   computeUtcInterval,
   DEFAULT_EXCHANGE_RATE_VERSION,
   DEFAULT_EXCHANGE_RATES,
@@ -29,8 +22,6 @@ import type {
   CoverageCheckpoint,
   HandoffBundle,
   LedgerManifest,
-  LegacyImportOptions,
-  LegacyRecordInput,
   ListCallsQuery,
   LocalCallRecord,
   SettleCallInput,
@@ -359,7 +350,6 @@ export async function createUsage(context: Context, options: UsageOptions = {}):
       priceVersion: query.priceVersion ?? defaultPriceVersion,
       exchangeRateVersion: query.exchangeRateVersion ?? defaultExchangeRateVersion,
       unresolved: { calls: unresolvedCalls, byLedger },
-      pendingReconciliation: store ? store.countPendingReconciliation() : 0,
       vector: sync ? sync.vector() : {},
     };
   }
@@ -591,27 +581,6 @@ export async function createUsage(context: Context, options: UsageOptions = {}):
     return nextManifest;
   }
 
-  const migrationRuntime = (): MigrationRuntime => {
-    if (!store || !sync) throw new Error('Light client cannot run legacy migration or reconciliation');
-    return {
-      store,
-      sync,
-      getLedgerId: () => activeLedgerId,
-      deviceId: context.network.self.deviceId,
-      tzOffsetMinutes: defaultTz,
-      defaultPriceVersion,
-      now,
-      resolveLegacySources: options.resolveLegacySources,
-      ensureOwnedManifest,
-    };
-  };
-
-  const migrateLegacyOpenCode = (opts?: LegacyImportOptions) => importLegacyOpenCode(migrationRuntime(), opts);
-  const migrateLegacyRecords = (sourceId: string, records: readonly LegacyRecordInput[], opts?: { cutoverTs?: number }) =>
-    importLegacyRecords(migrationRuntime(), sourceId, records, opts);
-  const resolveReconciliation = (id: string, decision: 'accept' | 'discard') =>
-    resolveReconciliationItem(migrationRuntime(), id, decision);
-
   const parseQueryNumber = (raw: string | null): number | undefined => {
     if (raw === null || !raw.trim()) return undefined;
     const n = Number(raw);
@@ -720,9 +689,6 @@ export async function createUsage(context: Context, options: UsageOptions = {}):
       if (request.method === 'GET') {
         const readRes = await handleReadRoute(subpath, url);
         if (readRes) return readRes;
-        if (subpath === '/reconciliation') {
-          return Response.json({ items: store?.listReconciliation() ?? [] }, { status: 200 });
-        }
         return Response.json({ error: 'not_found' }, { status: 404 });
       }
       if (request.method === 'POST') {
@@ -745,25 +711,6 @@ export async function createUsage(context: Context, options: UsageOptions = {}):
           const body = (await readJson(request)) as unknown as HandoffBundle;
           return Response.json(await acceptHandoff(body), { status: 200 });
         }
-        if (subpath === '/migrate/opencode') {
-          const body = (await readJson(request)) as unknown as LegacyImportOptions;
-          return Response.json(await migrateLegacyOpenCode(body), { status: 200 });
-        }
-        if (subpath === '/migrate/records') {
-          const body = (await readJson(request)) as { sourceId?: string; records?: LegacyRecordInput[]; cutoverTs?: number };
-          if (!body.sourceId || !Array.isArray(body.records)) {
-            return Response.json({ error: 'validation_error', message: 'sourceId and records are required' }, { status: 400 });
-          }
-          return Response.json(await migrateLegacyRecords(body.sourceId, body.records, { cutoverTs: body.cutoverTs }), { status: 200 });
-        }
-        if (subpath.startsWith('/reconciliation/')) {
-          const id = decodeURIComponent(subpath.slice('/reconciliation/'.length));
-          const body = (await readJson(request)) as { decision?: 'accept' | 'discard' };
-          if (body.decision !== 'accept' && body.decision !== 'discard') {
-            return Response.json({ error: 'validation_error', message: 'decision must be accept or discard' }, { status: 400 });
-          }
-          return Response.json(await resolveReconciliation(id, body.decision), { status: 200 });
-        }
       }
       return Response.json({ error: 'not_found' }, { status: 404 });
     } catch (error) {
@@ -784,20 +731,9 @@ export async function createUsage(context: Context, options: UsageOptions = {}):
     getSummary,
     getCheckpoint,
     getAnalytics,
-    isManagedMessage: (msg) => store?.hasManagedReceipt(msg) ?? false,
-    isLegacyMigrationComplete: (dbPaths?: readonly string[]) => {
-      if (mode === 'light' || !store) return true;
-      const targets = dbPaths ?? options.resolveLegacySources?.() ?? [];
-      if (!targets.length) return true;
-      return targets.every((p) => store.isLegacySourceMigrated(canonicalLegacyPath(p)));
-    },
     syncFromReplica: () => sync?.syncAll() ?? 0,
     exportHandoff,
     acceptHandoff,
-    migrateLegacyOpenCode,
-    migrateLegacyRecords,
-    listReconciliation: () => store?.listReconciliation() ?? [],
-    resolveReconciliation,
     handle,
     close() {
       unpublish?.();

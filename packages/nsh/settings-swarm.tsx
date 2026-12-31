@@ -1,10 +1,15 @@
-import { Clipboard, computed, effect, lifecycle, platform, Scroll, Text, untracked, View, windowSize, type ScrollRef, type ViewRef } from 'nsh';
+import { Canvas, cleanup, Clipboard, computed, effect, lifecycle, platform, Scroll, Text, untracked, View, windowSize, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
+import { native } from './runtime';
+import { isCameraScanCancelled } from './mobile-init-model';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { assistantQRMatrix } from './assistants-qr';
+import { createSwarmUpdates, DeployNode } from './settings-swarm-nodes';
 import { AGENT_HOST_ACCESS_LEVELS, type AgentHostAccess } from './desktop-host-profile-core';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { createInterval } from './kit';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { nativeEditorTextStyle } from './native-editor-style';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
@@ -30,9 +35,8 @@ import {
   settingsPageContent,
   settingsPalette,
   settingsPullToRefresh,
-  settingsSegmentedOption,
-  settingsSegmentedText,
-  settingsSegmentedTrack,
+  settingsRowColumnsGeometry,
+  settingsRowGeometry,
   settingsType,
   settingsWideSurface,
   useSettingsLaneController,
@@ -40,26 +44,30 @@ import {
 import { createSettingsTargetNavigation } from './settings-search-core';
 import {
   buildSwarmProviderSecretEntries,
+  classifySwarmLoginError,
   createSwarmSettingsController,
-  extractSwarmErrorMessage,
   formatSwarmBytes,
-  hasSwarmLegacyMigrationActivity,
+  formatSwarmLoginLink,
+  formatSwarmLoginRemaining,
+  isSwarmLoginTicketExpired,
+  parseSwarmLoginLink,
+  sanitizeSwarmLoginErrorMessage,
+  shortSwarmIssuerFingerprint,
   SWARM_AUTHORIZABLE_SERVICES,
-  SWARM_CUTOVER_SERVICES,
+  swarmDeviceIcon,
   swarmTabForTarget,
   toggleAllowedServicePreservingExisting,
   validateSwarmConfigJsonc,
   type SwarmAuthorizedService,
   type SwarmConfigSyncState,
   type SwarmControllerDeps,
-  type SwarmCutoverService,
   type SwarmDevice,
-  type SwarmMigrationImportCategory,
   type SwarmProviderSecretEntry,
-  type SwarmServiceCutoverState,
   type SwarmServiceHealth,
   type SwarmSettingsState,
   type SwarmSyncScopeStatus,
+  type SwarmSyncStatus,
+  type SwarmSyncTriggerResult,
   type SwarmTab,
   type SwarmTrafficEntry,
   type SwarmTransportKind,
@@ -68,21 +76,6 @@ import { SettingsTarget } from './settings-target';
 import { asRecord } from './settings-protocol';
 
 const isDesktop = () => platform?.desktop === true;
-
-type SwarmAuthMode = 'signIn' | 'register' | 'recover';
-
-const SWARM_TABS: readonly { id: SwarmTab; label: I18nKey }[] = [
-  { id: 'account', label: 'settings.swarm.tabs.account' },
-  { id: 'services', label: 'settings.swarm.tabs.services' },
-  { id: 'sync', label: 'settings.swarm.tabs.sync' },
-  { id: 'config', label: 'settings.swarm.tabs.config' },
-];
-
-const SWARM_AUTH_MODES: readonly { id: SwarmAuthMode; label: I18nKey }[] = [
-  { id: 'signIn', label: 'settings.swarm.account.signIn' },
-  { id: 'register', label: 'settings.swarm.account.register' },
-  { id: 'recover', label: 'settings.swarm.account.recover' },
-];
 
 const ACCESS_LABEL_KEY: Readonly<Record<AgentHostAccess, I18nKey>> = {
   off: 'settings.swarm.permissions.access.off',
@@ -104,7 +97,17 @@ const SERVICE_LABEL_KEY: Readonly<Record<SwarmAuthorizedService, I18nKey>> = {
   usage: 'settings.swarm.permissions.service.usage',
   config: 'settings.swarm.permissions.service.config',
   knowledge: 'settings.swarm.permissions.service.knowledge',
+  'node-update': 'settings.swarm.nodes.title',
 };
+
+function serviceLabel(service: string, fallback?: string) {
+  if (service === 'fleet') return t('settings.swarm.permissions.fleetAccess');
+  if (service === 'config-secret-grant') return t('settings.swarm.config.secretsSection');
+  if (Object.prototype.hasOwnProperty.call(SERVICE_LABEL_KEY, service)) {
+    return t(SERVICE_LABEL_KEY[service as SwarmAuthorizedService]);
+  }
+  return fallback || service;
+}
 
 const HEALTH_LABEL_KEY: Readonly<Record<SwarmServiceHealth, I18nKey>> = {
   healthy: 'settings.swarm.services.health.healthy',
@@ -145,21 +148,109 @@ const CONFIG_STATE_LABEL_KEY: Readonly<Record<SwarmConfigSyncState, I18nKey>> = 
   unavailable: 'settings.swarm.status.unavailable',
 };
 
-const MIGRATION_SERVICE_LABEL_KEY: Readonly<Record<SwarmCutoverService, I18nKey>> = {
-  catalog: 'settings.swarm.migration.service.catalog',
-  session: 'settings.swarm.migration.service.session',
-  config: 'settings.swarm.migration.service.config',
-  provider: 'settings.swarm.migration.service.provider',
-  automation: 'settings.swarm.migration.service.automation',
-  usage: 'settings.swarm.migration.service.usage',
-  desktop: 'settings.swarm.migration.service.desktop',
-};
-
 function secretTestKey(secretRef: string): string {
   return secretRef.replace(/[^a-zA-Z0-9_-]/g, '-');
 }
 
-function StatusPill(props: { label: string; tone: 'online' | 'warn' | 'neutral' }) {
+function userErrorMessage(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (code === 'revoked') return t('settings.swarm.status.revoked');
+  if (code === 'rejected') return t('settings.swarm.joinPending.rejected');
+  if (code === 'expired') return t('settings.swarm.joinPending.expired');
+  return t('settings.swarm.toast.actionFailed');
+}
+
+type SyncDisplay = { label: string; tone: 'online' | 'warn' | 'neutral' };
+
+function deriveSyncDisplay(
+  sync: SwarmSyncStatus | null,
+  lastTrigger: SwarmSyncTriggerResult | null,
+): SyncDisplay {
+  if (sync) {
+    const hasError = sync.scopes.some(s => s.state === 'error');
+    const hasSyncing = sync.scopes.some(s => s.state === 'syncing');
+    const hasIncompleteScope = sync.scopes.some(s => s.state === 'pending' || s.state === 'stale');
+    const hasMissingSources = sync.missingSources.length > 0;
+    const triggerOffline = lastTrigger?.state === 'offline';
+    const triggerIncomplete =
+      lastTrigger !== null &&
+      (lastTrigger.state === 'partial' || lastTrigger.state === 'unknown' || lastTrigger.gaps > 0);
+
+    if (sync.paused || sync.state === 'paused') {
+      return { label: t('settings.swarm.sync.state.paused'), tone: 'neutral' };
+    }
+    if (sync.state === 'offline' || sync.state === 'unavailable' || triggerOffline) {
+      return { label: t('settings.swarm.sync.state.offline'), tone: 'warn' };
+    }
+    if (hasError) {
+      return { label: t('settings.swarm.sync.scope.error'), tone: 'warn' };
+    }
+    if (sync.state === 'syncing' || hasSyncing) {
+      return { label: t('settings.swarm.sync.state.syncing'), tone: 'warn' };
+    }
+    if (hasIncompleteScope || hasMissingSources || triggerIncomplete) {
+      return { label: t('settings.swarm.sync.incomplete'), tone: 'warn' };
+    }
+    return { label: t('settings.swarm.sync.state.idle'), tone: 'online' };
+  }
+  if (lastTrigger) {
+    if (lastTrigger.state === 'synced' && lastTrigger.gaps === 0) {
+      return { label: t('settings.swarm.sync.state.idle'), tone: 'online' };
+    }
+    if (lastTrigger.state === 'offline') {
+      return { label: t('settings.swarm.sync.state.offline'), tone: 'warn' };
+    }
+    return { label: t('settings.swarm.sync.incomplete'), tone: 'warn' };
+  }
+  return { label: t('settings.swarm.sync.incomplete'), tone: 'neutral' };
+}
+
+function SwarmLoginQrCanvas(props: { value: () => string; size: number; testID: string }) {
+  const matrix = computed(() => {
+    const raw = props.value();
+    if (!raw) return null;
+    try {
+      return assistantQRMatrix(raw);
+    } catch {
+      return null;
+    }
+  });
+
+  return (
+    <Canvas
+      testID={props.testID}
+      accessible
+      accessibilityLabel={t('settings.swarm.login.scan')}
+      style={{ width: props.size, height: props.size, borderRadius: 12 }}
+      draw={(cx, { width: w, height: h }) => {
+        const grid = matrix();
+        cx.clearRect(0, 0, w, h);
+        cx.fillStyle = '#FFFFFF';
+        cx.beginPath();
+        cx.roundRect(0, 0, w, h, 12);
+        cx.fill();
+        if (!grid) return;
+        const pad = 12;
+        const cell = (Math.min(w, h) - pad * 2) / grid.length;
+        cx.fillStyle = '#0B0F19';
+        for (let r = 0; r < grid.length; r++) {
+          const row = grid[r]!;
+          for (let c = 0; c < row.length; c++) {
+            if (!row[c]) continue;
+            cx.fillRect(
+              pad + c * cell,
+              pad + r * cell,
+              Math.ceil(cell * 1.03),
+              Math.ceil(cell * 1.03),
+            );
+          }
+        }
+      }}
+    />
+  );
+}
+
+function StatusPill(props: { label: string; tone: 'online' | 'warn' | 'neutral'; testID?: string }) {
   const p = () => settingsPalette();
   const bg = () =>
     props.tone === 'online' ? p().onlineBg : props.tone === 'warn' ? p().offlineBg : p().inset;
@@ -167,6 +258,7 @@ function StatusPill(props: { label: string; tone: 'online' | 'warn' | 'neutral' 
     props.tone === 'online' ? p().onlineText : props.tone === 'warn' ? p().offlineText : p().secondaryLabel;
   return (
     <View
+      testID={props.testID}
       class="shrink-0 items-center justify-center"
       style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: bg() }}
     >
@@ -177,35 +269,99 @@ function StatusPill(props: { label: string; tone: 'online' | 'warn' | 'neutral' 
   );
 }
 
+function NavEntryRow(props: { testID: string; label: string; separated?: boolean; onPress: () => void }) {
+  const p = () => settingsPalette();
+  return (
+    <SettingsRow layout="flush" separated={props.separated}>
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.label}
+        onPress={props.onPress}
+        class="flex-row items-center min-w-0 active:bg-accent"
+        style={{ ...settingsRowGeometry(), ...settingsRowColumnsGeometry() }}
+        hoverStyle={{ backgroundColor: p().rowHover }}
+      >
+        <Text
+          class="flex-1 min-w-0"
+          style={{ ...settingsType('label'), color: p().label, numberOfLines: 1, textOverflow: 'ellipsis' }}
+        >
+          {props.label}
+        </Text>
+        <Icon name="arrow-right-s" size={16} color={p().chevron} />
+      </Button>
+    </SettingsRow>
+  );
+}
+
+function ToggleChip(props: {
+  testID: string;
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  compact?: boolean;
+  accessibilityHint?: string;
+  onPress: () => void;
+}) {
+  const p = () => settingsPalette();
+  return (
+    <Button
+      testID={props.testID}
+      role="switch"
+      accessibilityLabel={props.label}
+      accessibilityHint={props.accessibilityHint}
+      accessibilityState={{ checked: props.checked, disabled: props.disabled }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      class="flex-row items-center active:opacity-70 disabled:opacity-40"
+      style={{
+        minHeight: props.compact ? 28 : 34,
+        paddingHorizontal: 10,
+        borderRadius: 999,
+        gap: 5,
+        borderWidth: 0.5,
+        borderColor: props.checked ? p().insetLine : p().cardBorder,
+        backgroundColor: props.checked ? p().inset : 'transparent',
+      }}
+    >
+      <If when={props.checked}>
+        <Icon name="check" size={12} color={p().label} strokeWidth={2.4} />
+      </If>
+      <Text
+        style={{
+          fontSize: 12,
+          fontWeight: props.checked ? '600' : '400',
+          color: props.checked ? p().label : p().secondaryLabel,
+          numberOfLines: 1,
+        }}
+      >
+        {props.label}
+      </Text>
+    </Button>
+  );
+}
+
 /**
- * Unified NSH Swarm Settings page (Desktop modal, iPad wide pane, Mobile NavPage):
- * 1) Tandem account (register w/ one-time recovery key, sign-in w/ pending approval & claimDecision, recover),
- *    pending join approvals, and per-device service / Fleet authorization (11 services incl. usage/config/knowledge)
- * 2) Published named services and redacted traffic / routing panel
- * 3) Folio sync trigger, scope progress, encrypted hosting confirmation, and relay transit toggle
- * 4) Shared yuri.jsonc configuration patch editor, disk reconcile, conflict resolution, and one-way OpenCode import
+ * Unified NSH Account & Devices settings surface (Desktop, iPad wide pane, Mobile):
+ * Single primary Account & Devices page with on-demand secondary views (Sync, Shared config, Services).
  */
 export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { active?: boolean }) {
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const [ui, setUi] = createStore({
     tab: (swarmTabForTarget(props.target) ?? 'account') as SwarmTab,
-    authMode: 'signIn' as SwarmAuthMode,
-    accountId: '',
-    networkId: '',
-    displayName: '',
-    showOptionalDeviceName: false,
-    recoveryKey: '',
-    expectedEpoch: '',
-    formError: '',
+    scanning: false,
+    scanner: null as boolean | null,
+    showLink: false,
+    loginLinkDraft: '',
+    loginLinkError: '',
+    loginNow: Date.now(),
     expandedDeviceId: null as string | null,
     expandedCallId: null as string | null,
+    configEditorOpen: false,
     configDraft: '',
     configSavedContent: '',
     selectedImportIds: [] as string[],
     editingSecretRef: null as string | null,
     secretDrafts: {} as Record<string, string>,
-    migrationExpanded: null as boolean | null,
-    retireAcknowledged: false,
     error: '',
     notice: '',
   });
@@ -216,6 +372,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     ReturnType<typeof createSwarmSettingsController>
   >({
     active: () => props.active !== false,
+    retainVisibleDesktop: true,
     buildDeps: (current, op, changed): SwarmControllerDeps => ({
       request: op?.request ?? (async () => { throw new Error('settings_operation_stale'); }),
       current,
@@ -224,7 +381,14 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     create: createSwarmSettingsController,
     onSync(visible, renewed, ctrl) {
       if (visible && (renewed || ctrl.state().statusPhase === 'idle')) {
-        void ctrl.refreshAll();
+        void ctrl.refreshAll().then(() => {
+          const currentTab = untracked(ui.tab);
+          if (currentTab !== 'account' && ctrl.state().status?.connected) {
+            void ctrl.refreshSection(currentTab);
+          } else if (currentTab !== 'account' && !ctrl.state().status?.self) {
+            setUi('tab', 'account');
+          }
+        });
       }
     },
   });
@@ -239,9 +403,23 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   );
   const reveal = (node: ViewRef) => { void navigation.reveal(node); };
 
+  function openSection(next: SwarmTab) {
+    setUi({ tab: next, error: '', notice: '' });
+    if (next !== 'account') {
+      void lane.controller.refreshSection(next);
+    }
+  }
+
   effect(() => {
     const nextTab = swarmTabForTarget(props.target);
-    if (nextTab) untracked(() => setUi('tab', nextTab));
+    if (nextTab) {
+      untracked(() => {
+        setUi('tab', nextTab);
+        if (nextTab !== 'account' && st().status?.connected) {
+          void lane.controller.refreshSection(nextTab);
+        }
+      });
+    }
   });
 
   // Sync loaded yuri.jsonc content into editor when untouched.
@@ -259,12 +437,11 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
 
   const anyLoading = computed(() => {
     const s = st();
-    return (
-      s.statusPhase === 'loading' &&
-      s.status === null &&
-      s.servicesPhase === 'loading' &&
-      s.syncPhase === 'loading'
-    );
+    const tab = ui.tab();
+    if (tab === 'account') return s.statusPhase === 'loading' && s.status === null;
+    if (tab === 'services') return s.servicesPhase === 'loading' && s.services.length === 0 && s.traffic === null;
+    if (tab === 'sync') return s.syncPhase === 'loading' && s.sync === null;
+    return s.configPhase === 'loading' && s.config === null;
   });
 
   const busy = () => st().busyAction !== null;
@@ -273,6 +450,63 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
 
   const showError = (msg: string) => setUi({ error: msg, notice: '' });
   const showNotice = (msg: string) => setUi({ notice: msg, error: '' });
+
+  const loginTicketExpired = () => isSwarmLoginTicketExpired(st().loginTicket, ui.loginNow());
+  const loginInviteUrl = computed(() => {
+    const ticket = st().loginTicket;
+    if (!ticket) return '';
+    try {
+      return formatSwarmLoginLink(ticket);
+    } catch {
+      return '';
+    }
+  });
+
+  // Keep expiry countdown fresh while a one-time invite ticket is displayed.
+  createInterval(
+    () => {
+      setUi('loginNow', Date.now());
+    },
+    () => (pageActive() && st().loginTicket !== null && !loginTicketExpired() ? 1000 : false),
+  );
+
+  // Poll pending approvals while an active login invite QR is visible so incoming requests appear promptly.
+  createInterval(
+    () => {
+      if (pageActive() && st().loginTicket !== null && !loginTicketExpired() && !busy()) {
+        void lane.controller.refreshStatus();
+      }
+    },
+    () => (pageActive() && st().loginTicket !== null && !loginTicketExpired() ? 3000 : false),
+  );
+
+  let autoInviteRequested = false;
+  effect(() => {
+    if (props.target !== 'swarm.invite') {
+      autoInviteRequested = false;
+      return;
+    }
+    const status = st().status;
+    if (!pageActive() || !status?.connected || st().loginTicket !== null || autoInviteRequested || busy()) return;
+    autoInviteRequested = true;
+    untracked(() => {
+      void handleCreateLoginTicket();
+    });
+  });
+
+  effect(() => {
+    if (st().status?.connected || st().status?.self) {
+      untracked(() => {
+        if (ui.loginLinkDraft() || ui.loginLinkError()) {
+          setUi({ loginLinkDraft: '', loginLinkError: '' });
+        }
+      });
+    }
+  });
+
+  cleanup(() => {
+    lane.controller.clearLoginTicket();
+  });
 
   async function copyToClipboard(value: string) {
     if (!value) return;
@@ -286,103 +520,89 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
 
   async function refreshCurrent() {
     setUi({ error: '', notice: '' });
-    await lane.controller.refreshAll();
-    if (st().statusPhase === 'error') {
-      showError(t('settings.swarm.toast.loadFailed'));
-    }
-  }
-
-  async function submitAuth() {
-    if (busy()) return;
-    const mode = ui.authMode();
-    const accountId = ui.accountId().trim();
-    if (!accountId) {
-      setUi('formError', t('settings.swarm.account.accountIdRequired'));
+    const tab = ui.tab();
+    if (tab === 'account') {
+      await lane.controller.refreshAll();
+      if (st().statusPhase === 'error') {
+        showError(t('settings.swarm.toast.loadFailed'));
+      } else void updates.refresh();
       return;
     }
+    await lane.controller.refreshSection(tab);
+  }
 
-    if (mode === 'signIn' || mode === 'recover') {
-      if (!ui.networkId().trim()) {
-        setUi('formError', t('settings.swarm.account.networkIdRequired'));
-        return;
-      }
-    }
-
-    let parsedEpoch = 0;
-    if (mode === 'recover') {
-      if (!ui.recoveryKey().trim()) {
-        setUi('formError', t('settings.swarm.account.recoveryKeyRequired'));
-        return;
-      }
-      const trimmedEpoch = ui.expectedEpoch().trim();
-      parsedEpoch = Number(trimmedEpoch);
-      if (!trimmedEpoch || !Number.isSafeInteger(parsedEpoch) || parsedEpoch < 0) {
-        setUi('formError', t('settings.swarm.account.expectedEpochRequired'));
-        return;
-      }
-    }
-
-    setUi({ formError: '', error: '', notice: '' });
+  async function handleCreateLoginTicket() {
+    if (busy()) return;
+    setUi({ error: '', notice: '' });
     try {
-      if (mode === 'register') {
-        await lane.controller.register({
-          accountId,
-          displayName: ui.displayName().trim() || undefined,
-        });
-        showNotice(t('settings.swarm.account.registeredToast'));
-      } else if (mode === 'signIn') {
-        const res = await lane.controller.signIn({
-          accountId,
-          networkId: ui.networkId().trim(),
-          displayName: ui.displayName().trim() || undefined,
-        });
-        if (res.state === 'active') {
-          showNotice(t('settings.swarm.account.signedInToast'));
-        } else if (res.state === 'pending') {
-          showNotice(t('settings.swarm.joinPending.stillPending'));
-        } else if (res.state === 'rejected') {
-          showError(t('settings.swarm.joinPending.rejected'));
-        } else if (res.state === 'expired') {
-          showError(t('settings.swarm.joinPending.expired'));
-        }
-      } else {
-        await lane.controller.recover({
-          accountId,
-          networkId: ui.networkId().trim(),
-          accountRecoveryKey: ui.recoveryKey().trim(),
-          expectedEpoch: parsedEpoch,
-          displayName: ui.displayName().trim() || undefined,
-        });
-        setUi('recoveryKey', '');
-        showNotice(t('settings.swarm.account.recoveredToast'));
-      }
+      await lane.controller.createLoginTicket();
+      setUi('loginNow', Date.now());
     } catch (error) {
-      const msg = extractSwarmErrorMessage(error);
-      if (msg === 'ACCOUNT_ID_REQUIRED') setUi('formError', t('settings.swarm.account.accountIdRequired'));
-      else if (msg === 'NETWORK_ID_REQUIRED') setUi('formError', t('settings.swarm.account.networkIdRequired'));
-      else if (msg === 'RECOVERY_KEY_REQUIRED') setUi('formError', t('settings.swarm.account.recoveryKeyRequired'));
-      else if (msg === 'EXPECTED_EPOCH_REQUIRED') setUi('formError', t('settings.swarm.account.expectedEpochRequired'));
-      else showError(msg || t('settings.swarm.toast.actionFailed'));
+      const kind = classifySwarmLoginError(error);
+      if (kind === 'unavailable') showError(t('settings.swarm.status.unavailable'));
+      else showError(sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
     }
   }
 
-  async function handleClaimDecision() {
-    if (busy()) return;
+  async function handleCopyLoginInvite() {
+    if (loginTicketExpired()) return;
+    const url = loginInviteUrl();
+    if (!url) return;
+    await copyToClipboard(url);
+  }
+
+  async function scanLogin() {
+    const op = lane.lifetime.operation();
+    if (!op?.current() || ui.scanning() || busy()) return;
+    setUi({ scanning: true, loginLinkError: '' });
     try {
-      const res = await lane.controller.claimDecision();
-      if (res.state === 'active') {
-        showNotice(t('settings.swarm.account.signedInToast'));
-      } else if (res.state === 'pending') {
-        showNotice(t('settings.swarm.joinPending.stillPending'));
-      } else if (res.state === 'rejected') {
+      const raw = await native<string>('camera.scan', platform.os === 'android' ? { backLabel: t('header.actions.backAria') } : undefined);
+      if (raw && op.current() && !signedIn()) await submitLoginLink(raw);
+    } catch (error) {
+      if (op.current() && !isCameraScanCancelled(error)) showError(t('settings.swarm.toast.actionFailed'));
+    } finally {
+      setUi('scanning', false);
+    }
+  }
+
+  async function submitLoginLink(raw: string) {
+    if (busy()) return;
+    setUi({ loginLinkError: '', error: '', notice: '' });
+    if (signedIn()) {
+      setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.alreadySignedIn') });
+      return;
+    }
+    const parsed = parseSwarmLoginLink(raw);
+    if (!parsed) {
+      setUi({ loginLinkError: t('settings.swarm.login.invalid') });
+      return;
+    }
+    try {
+      const res = await lane.controller.redeemLoginTicket(parsed);
+      setUi({ loginLinkDraft: '', loginLinkError: '' });
+      if (res.state === 'rejected') {
         showError(t('settings.swarm.joinPending.rejected'));
       } else if (res.state === 'expired') {
         showError(t('settings.swarm.joinPending.expired'));
       }
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      const kind = classifySwarmLoginError(error);
+      if (kind === 'already_signed_in') {
+        setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.alreadySignedIn') });
+      } else if (kind === 'invalid') {
+        setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.invalid') });
+      } else {
+        showError(sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      }
     }
   }
+
+  createInterval(() => {
+    if (busy() || ui.scanning() || !st().pendingJoinRequest) return;
+    void lane.controller.claimDecision().catch(() => {
+      // Keep the request visible while the directory is temporarily unreachable.
+    });
+  }, () => pageActive() && st().pendingJoinRequest ? 1500 : false);
 
   async function handleSignOut() {
     const ok = await confirmSettingsAction({
@@ -396,9 +616,20 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     if (!ok) return;
     try {
       await lane.controller.signOut(true);
+      setUi({
+        tab: 'account',
+        showLink: false,
+        expandedDeviceId: null,
+        configEditorOpen: false,
+        configDraft: '',
+        configSavedContent: '',
+        secretDrafts: {},
+        editingSecretRef: null,
+        selectedImportIds: [],
+      });
       showNotice(t('settings.swarm.account.signedOutToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -407,7 +638,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       await lane.controller.approveJoinRequest(requestId);
       showNotice(t('settings.swarm.pending.approvedToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -416,13 +647,13 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       await lane.controller.rejectJoinRequest(requestId);
       showNotice(t('settings.swarm.pending.rejectedToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
   async function handleRevoke(device: SwarmDevice) {
     const ok = await confirmSettingsAction({
-      title: t('settings.swarm.devices.revokeConfirmTitle', { name: device.name }),
+      title: t('settings.swarm.devices.revokeConfirmTitle', { name: device.name || t('settings.swarm.devices.unknown') }),
       description: t('settings.swarm.devices.revokeConfirmDescription'),
       confirmLabel: t('settings.swarm.devices.revoke'),
       confirmId: 'revoke',
@@ -432,9 +663,10 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     if (!ok) return;
     try {
       await lane.controller.revokeDevice(device.deviceId);
+      if (ui.expandedDeviceId() === device.deviceId) setUi('expandedDeviceId', null);
       showNotice(t('settings.swarm.devices.revokedToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -450,7 +682,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       if (asRecord(error).status === 409) {
         showError(t('settings.swarm.permissions.conflictToast'));
       } else {
-        showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+        showError(userErrorMessage(error));
       }
     }
   }
@@ -471,7 +703,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       if (asRecord(error).status === 409) {
         showError(t('settings.swarm.permissions.conflictToast'));
       } else {
-        showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+        showError(userErrorMessage(error));
       }
     }
   }
@@ -497,7 +729,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         await lane.controller.updateSyncPolicy({ hostedEnabled: true, hostedConfirmed: true });
         showNotice(t('filesView.editor.saved'));
       } catch (error) {
-        showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+        showError(userErrorMessage(error));
       }
       return;
     }
@@ -505,7 +737,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       await lane.controller.updateSyncPolicy({ hostedEnabled: nextEnabled });
       showNotice(t('filesView.editor.saved'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -515,7 +747,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       await lane.controller.updateSyncPolicy({ allowRelayTransit: nextAllowed });
       showNotice(t('filesView.editor.saved'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -526,17 +758,29 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       await lane.controller.updateSyncPolicy({ paused: !sync.paused });
       showNotice(t('filesView.editor.saved'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
   async function handleSyncNow() {
     if (busy()) return;
     try {
-      await lane.controller.triggerSync();
-      showNotice(t('settings.swarm.sync.triggeredToast'));
+      const res = await lane.controller.triggerSync();
+      const sync = st().sync;
+      const hasIncomplete =
+        res.state !== 'synced' ||
+        res.gaps > 0 ||
+        (sync !== null &&
+          (sync.missingSources.length > 0 || sync.scopes.some(s => s.state !== 'synced')));
+      if (res.state === 'offline') {
+        showError(t('settings.swarm.sync.state.offline'));
+      } else if (hasIncomplete) {
+        showError(t('settings.swarm.sync.incomplete'));
+      } else {
+        showNotice(t('settings.swarm.sync.triggeredToast'));
+      }
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -555,7 +799,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       } else if (error instanceof Error && error.message === 'NO_CONFIG_CHANGES') {
         showNotice(t('settings.swarm.config.noChanges'));
       } else {
-        showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+        showError(userErrorMessage(error));
       }
     }
   }
@@ -568,7 +812,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       if (cfg) setUi({ configDraft: cfg.content, configSavedContent: cfg.content });
       showNotice(t('settings.swarm.config.reconciledToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -578,7 +822,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       await lane.controller.resolveConfigConflict(key, resolution);
       showNotice(t('settings.swarm.config.conflictResolvedToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -600,7 +844,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       });
       showNotice(t('settings.swarm.config.secretSavedToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -618,7 +862,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         t(currentlyGranted ? 'settings.swarm.config.secretRevokedToast' : 'settings.swarm.config.secretGrantedToast'),
       );
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -646,175 +890,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       setUi('selectedImportIds', []);
       showNotice(t('settings.swarm.config.importAppliedToast'));
     } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationInventory(retryFailedOnly = false) {
-    if (busy()) return;
-    const failedScopes = retryFailedOnly
-      ? st().migration?.inventory?.failedSources.map(f => f.scope)
-      : undefined;
-    try {
-      const inv = await lane.controller.runMigrationInventory(failedScopes?.length ? failedScopes : undefined);
-      if (inv.complete && inv.failedSources.length === 0) {
-        showNotice(t('settings.swarm.migration.inventoryCompleteToast'));
-      } else {
-        showError(
-          t('settings.swarm.migration.inventoryPartial', {
-            scopes: inv.failedSources.map(f => `${f.scope} (${f.reason})`).join(', ') || 'incomplete',
-          }),
-        );
-      }
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationEnroll() {
-    if (busy()) return;
-    try {
-      const report = await lane.controller.runMigrationEnroll(true);
-      if (report.frozenCount > 0 || report.rejectedCount > 0) {
-        showError(
-          t('settings.swarm.migration.enrollSummary', {
-            verified: report.verifiedCount,
-            frozen: report.frozenCount,
-          }),
-        );
-      } else {
-        showNotice(t('settings.swarm.migration.enrollToast'));
-      }
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationBaseline() {
-    if (busy()) return;
-    try {
-      const report = await lane.controller.runMigrationBaseline(true);
-      if (report.complete) {
-        showNotice(t('settings.swarm.migration.baselineToast'));
-      } else {
-        showError(t('settings.swarm.migration.baselineIncomplete', { missing: report.missingPagesCount }));
-      }
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationImportPreview() {
-    if (busy()) return;
-    try {
-      await lane.controller.loadMigrationImportPreview();
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationImport(category: SwarmMigrationImportCategory) {
-    if (busy()) return;
-    try {
-      const itemIds =
-        category === 'config'
-          ? st().migrationImportPreview?.config?.items.map(i => i.id)
-          : undefined;
-      const report = await lane.controller.runMigrationImport({
-        category,
-        ...(itemIds?.length ? { itemIds } : {}),
-      });
-      if (report.ok) {
-        showNotice(t('settings.swarm.migration.importToast'));
-      } else {
-        showError(report.error || t('settings.swarm.toast.actionFailed'));
-      }
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationPreflight(service?: SwarmCutoverService) {
-    if (busy()) return;
-    try {
-      const report = await lane.controller.runMigrationPreflight(service);
-      if (report.ready) {
-        showNotice(t('settings.swarm.migration.preflightReady'));
-      } else {
-        showError(t('settings.swarm.migration.preflightBlocked', { count: report.blockers.length }));
-      }
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationCutover(service: SwarmCutoverService, current?: SwarmServiceCutoverState) {
-    if (busy()) return;
-    const serviceLabel = t(MIGRATION_SERVICE_LABEL_KEY[service]);
-    const confirmed = await confirmSettingsAction({
-      title: t('settings.swarm.migration.cutoverConfirmTitle', { service: serviceLabel }),
-      description: t('settings.swarm.migration.cutoverConfirmDescription'),
-      confirmLabel: t(
-        current?.writePath === 'frozen'
-          ? 'settings.swarm.migration.cutoverResume'
-          : 'settings.swarm.migration.cutoverAction',
-      ),
-      confirmId: `migration-cutover-${service}`,
-      destructive: false,
-      current: pageActive,
-    });
-    if (!confirmed) return;
-    try {
-      await lane.controller.cutoverMigrationService(service, {
-        ownerConfirmed: true,
-        expectedGeneration: current?.confirmedGeneration ?? 0,
-      });
-      showNotice(t('settings.swarm.migration.cutoverToast'));
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationRollback(service: SwarmCutoverService, current?: SwarmServiceCutoverState) {
-    if (busy()) return;
-    const serviceLabel = t(MIGRATION_SERVICE_LABEL_KEY[service]);
-    const confirmed = await confirmSettingsAction({
-      title: t('settings.swarm.migration.rollbackConfirmTitle', { service: serviceLabel }),
-      description: t('settings.swarm.migration.rollbackConfirmDescription'),
-      confirmLabel: t('settings.swarm.migration.rollbackAction'),
-      confirmId: `migration-rollback-${service}`,
-      destructive: false,
-      current: pageActive,
-    });
-    if (!confirmed) return;
-    try {
-      await lane.controller.rollbackMigrationService(service, {
-        ownerConfirmed: true,
-        expectedGeneration: current?.confirmedGeneration ?? 0,
-      });
-      showNotice(t('settings.swarm.migration.rollbackToast'));
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
-    }
-  }
-
-  async function handleMigrationRetire() {
-    if (busy() || !ui.retireAcknowledged()) return;
-    const confirmed = await confirmSettingsAction({
-      title: t('settings.swarm.migration.retireConfirmTitle'),
-      description: t('settings.swarm.migration.retireConfirmDescription'),
-      confirmLabel: t('settings.swarm.migration.retireAction'),
-      confirmId: 'migration-retire',
-      destructive: true,
-      current: pageActive,
-    });
-    if (!confirmed) return;
-    try {
-      await lane.controller.retireLegacyNetwork({ ownerConfirmed: true });
-      setUi('retireAcknowledged', false);
-      showNotice(t('settings.swarm.migration.retireToast'));
-    } catch (error) {
-      showError(extractSwarmErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
+      showError(userErrorMessage(error));
     }
   }
 
@@ -824,10 +900,18 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       title: t(ACCESS_LABEL_KEY[level]),
     }));
 
-  const pendingCount = () => st().pendingRequests.length || st().status?.pendingCount || 0;
   const selfDeviceId = () => st().status?.self?.deviceId;
   const signedIn = () => Boolean(st().status?.connected || st().status?.self);
+  effect(() => {
+    if (!pageActive() || signedIn() || st().statusPhase !== 'ready' || ui.scanner() !== null) return;
+    let current = true;
+    cleanup(() => { current = false; });
+    void native<boolean>('camera.canScan').catch(() => false).then(available => {
+      if (current) setUi('scanner', available === true);
+    });
+  });
   const workspaceReady = () => Boolean(st().status?.workspaceReady);
+
   const providerSecrets = computed(() =>
     buildSwarmProviderSecretEntries(st().configProviders, st().configSecrets),
   );
@@ -836,6 +920,14 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       device => device.deviceId !== selfDeviceId() && device.approvalState !== 'revoked',
     ),
   );
+  const updates = createSwarmUpdates({
+    operation: lane.lifetime.operation,
+    owner: selfDeviceId,
+    devices: grantableDevices,
+    active: () => isDesktop() && pageActive() && ui.tab() === 'account' && workspaceReady() && !st().recoveryCredentials,
+  });
+  const syncDisplay = computed(() => deriveSyncDisplay(st().sync, st().lastSyncTrigger));
+
   const p = () => settingsPalette();
   const narrow = () => {
     const w = windowSize().width;
@@ -843,14 +935,9 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   };
   const compact = () => !narrow() && (isDesktop() || settingsWideSurface());
   const authInputLayout = () => (narrow() ? ('stacked' as const) : ('inline' as const));
-  const migrationExpanded = () =>
-    ui.migrationExpanded() ??
-    (props.target === 'swarm.migration' || hasSwarmLegacyMigrationActivity(st().migration));
-  const cutoverStateByService = (service: SwarmCutoverService): SwarmServiceCutoverState | undefined =>
-    st().migration?.cutoverStates.find(item => item.service === service);
 
   const authFeedback = () => {
-    if (ui.formError()) return ui.formError();
+    if (ui.loginLinkError()) return ui.loginLinkError();
     if (st().lastSignInOutcome === 'rejected') return t('settings.swarm.joinPending.rejected');
     if (st().lastSignInOutcome === 'expired') return t('settings.swarm.joinPending.expired');
     return undefined;
@@ -877,7 +964,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
             >
               <Icon name="refresh" size={isDesktop() ? 14 : 18} />
             </SettingsHeaderIconButton>
-            <If when={ui.tab() === 'config' && st().configPhase === 'ready'}>
+            <If when={ui.tab() === 'config' && ui.configEditorOpen() && st().configPhase === 'ready'}>
               <SettingsConfirmButton
                 inNavigationBar={!!props.registerHeader}
                 testID="settings-swarm-config-save"
@@ -889,412 +976,98 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
           </View>
         </SettingsPageActions>
 
-        {/* Top 4-segment selector: Account & Devices / Services & Traffic / Sync / Config */}
-        <View
-          role="tablist"
-          accessibilityLabel={t('settings.swarm.page.title')}
-          class="flex-row items-center"
-          style={settingsSegmentedTrack({ fill: true })}
-        >
-          <Each of={SWARM_TABS} key={tab => tab.id}>
-            {tab => {
-              const selected = () => ui.tab() === tab().id;
-              return (
-                <View
-                  testID={`settings-swarm-tab-${tab().id}`}
-                  role="tab"
-                  accessible
-                  accessibilityLabel={t(tab().label)}
-                  accessibilityState={{ selected: selected() }}
-                  onPress={() => setUi('tab', tab().id)}
-                  class="flex-row items-center justify-center"
-                  style={{ ...settingsSegmentedOption(selected(), { fill: true }), gap: 5 }}
-                >
-                  <Text style={{ ...settingsSegmentedText(selected()), fontSize: compact() ? 12.5 : 13, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                    {t(tab().label)}
-                  </Text>
-                  <If when={tab().id === 'account' && pendingCount() > 0}>
-                    <View
-                      accessible={false}
-                      style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: p().offlineDot, flexShrink: 0 }}
-                    />
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
+        {/* Secondary view back control */}
+        <If when={ui.tab() !== 'account'}>
+          <View class="flex-row items-center">
+            <Button
+              testID="settings-swarm-tab-account"
+              accessibilityLabel={t('header.actions.backAria')}
+              onPress={() => openSection('account')}
+              class="self-start flex-row items-center rounded-lg active:opacity-70"
+              style={{ gap: 4, paddingHorizontal: 6, paddingVertical: 6 }}
+              hoverStyle={{ backgroundColor: p().rowHover }}
+            >
+              <Icon name="arrow-left-s" size={16} color={p().label} />
+              <Text style={{ ...settingsType('label'), fontWeight: '500', color: p().label }}>
+                {t('settings.swarm.page.title')}
+              </Text>
+            </Button>
+          </View>
+        </If>
 
-        {/* TAB 1: ACCOUNT, RECOVERY, APPROVALS & PERMISSIONS */}
+        {/* PRIMARY PAGE: ACCOUNT & DEVICES */}
         <If when={ui.tab() === 'account'}>
           <SettingsTarget id="swarm.account" target={props.target} onReveal={reveal}>
-            {/* One-time recovery credentials banner right after registration */}
-            <If when={st().recoveryCredentials !== null}>
-              <SettingsGroup
-                label={t('settings.swarm.recovery.section')}
-                description={t('settings.swarm.recovery.warning')}
-              >
-                <SettingsRow
-                  testID="settings-swarm-recovery-card"
-                  label={t('settings.swarm.account.accountId')}
-                >
-                  <SettingsValue numeric>{st().recoveryCredentials!.accountId}</SettingsValue>
-                </SettingsRow>
-                <SettingsRow separated label={t('settings.swarm.account.network')}>
-                  <SettingsValue numeric>{st().recoveryCredentials!.networkId}</SettingsValue>
-                </SettingsRow>
-                <SettingsRow separated label={t('settings.swarm.account.epoch')}>
-                  <SettingsValue numeric>{String(st().recoveryCredentials!.membershipEpoch)}</SettingsValue>
-                </SettingsRow>
-                <SettingsRow separated layout="stacked" label={t('settings.swarm.account.recoveryKey')}>
-                  <View
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 8,
-                      borderRadius: 8,
-                      borderWidth: 0.5,
-                      borderColor: p().cardBorder,
-                      backgroundColor: p().inset,
-                    }}
-                  >
-                    <Text
-                      testID="settings-swarm-recovery-key-value"
-                      style={{
-                        fontFamily: nativeEditorTextStyle().fontFamily,
-                        fontSize: 12,
-                        lineHeight: 17,
-                        color: p().label,
-                      }}
-                    >
-                      {st().recoveryCredentials!.accountRecoveryKey}
-                    </Text>
-                  </View>
-                </SettingsRow>
-                <SettingsRow separated layout="stacked">
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <SettingsActionButton
-                      testID="settings-swarm-recovery-copy-key"
-                      compact
-                      desktopPrimary
-                      label={t('settings.swarm.recovery.copyKey')}
-                      onPress={() => {
-                        void copyToClipboard(st().recoveryCredentials!.accountRecoveryKey);
-                      }}
-                    />
-                    <SettingsActionButton
-                      testID="settings-swarm-recovery-copy-all"
-                      compact
-                      label={t('settings.swarm.recovery.copyAll')}
-                      onPress={() => {
-                        const c = st().recoveryCredentials!;
-                        void copyToClipboard(
-                          JSON.stringify(
-                            {
-                              accountId: c.accountId,
-                              networkId: c.networkId,
-                              membershipEpoch: c.membershipEpoch,
-                              accountRecoveryKey: c.accountRecoveryKey,
-                            },
-                            null,
-                            2,
-                          ),
-                        );
-                      }}
-                    />
-                    <SettingsActionButton
-                      testID="settings-swarm-recovery-confirm"
-                      compact
-                      label={t('settings.swarm.recovery.confirmSaved')}
-                      onPress={() => lane.controller.acknowledgeRecoveryCredentials()}
-                    />
-                  </View>
-                </SettingsRow>
-              </SettingsGroup>
-            </If>
-
-            <If when={st().statusPhase === 'unavailable'}>
+            {/* Unavailable state */}
+            <If when={st().statusPhase === 'unavailable' || (st().statusPhase === 'error' && !st().status)}>
               <SettingsGroup label={t('settings.swarm.account.section')}>
                 <SettingsRow
                   label={t('settings.swarm.status.unavailable')}
-                  description={st().statusError || t('settings.swarm.status.unavailableHint')}
-                >
-                  <StatusPill label={t('settings.swarm.status.unavailable')} tone="neutral" />
-                </SettingsRow>
-              </SettingsGroup>
-            </If>
-
-            {/* Pending join request waiting for approval on an existing device */}
-            <If when={st().statusPhase !== 'unavailable' && !signedIn() && st().pendingJoinRequest !== null}>
-              <SettingsGroup
-                label={t('settings.swarm.joinPending.section')}
-                description={t('settings.swarm.joinPending.description')}
-              >
-                <SettingsRow
-                  testID="settings-swarm-join-pending-card"
-                  label={t('settings.swarm.joinPending.requestId')}
-                >
-                  <View testID="settings-swarm-join-request-id">
-                    <SettingsValue numeric>{st().pendingJoinRequest!.requestId}</SettingsValue>
-                  </View>
-                </SettingsRow>
-                <If when={Boolean(st().pendingJoinRequest!.networkId)}>
-                  <SettingsRow separated label={t('settings.swarm.account.network')}>
-                    <SettingsValue numeric>{st().pendingJoinRequest!.networkId}</SettingsValue>
-                  </SettingsRow>
-                </If>
-                <SettingsRow separated label={t('settings.swarm.account.deviceId')}>
-                  <SettingsValue numeric>{st().pendingJoinRequest!.deviceIdentity}</SettingsValue>
-                </SettingsRow>
-                <SettingsRow separated layout="stacked">
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <SettingsActionButton
-                      testID="settings-swarm-claim-decision"
-                      desktopPrimary
-                      disabled={busy()}
-                      spinning={st().busyAction === 'account:claimDecision'}
-                      active={pageActive()}
-                      label={t('settings.swarm.joinPending.check')}
-                      onPress={() => { void handleClaimDecision(); }}
-                    />
-                    <SettingsActionButton
-                      testID="settings-swarm-join-pending-cancel"
-                      disabled={busy()}
-                      label={t('settings.swarm.joinPending.cancel')}
-                      onPress={() => lane.controller.clearPendingJoinRequest()}
-                    />
-                  </View>
-                </SettingsRow>
-              </SettingsGroup>
-            </If>
-
-            {/* Signed-out auth form: Sign in / Register / Recover */}
-            <If when={st().statusPhase === 'ready' && !signedIn() && st().pendingJoinRequest === null}>
-              <SettingsGroup
-                label={t('settings.swarm.account.section')}
-                description={authFeedback()}
-              >
-                <SettingsRow layout="stacked">
-                  <View class="flex-row items-center" style={settingsSegmentedTrack({ fill: true })}>
-                    <Each of={SWARM_AUTH_MODES} key={m => m.id}>
-                      {mode => {
-                        const active = () => ui.authMode() === mode().id;
-                        const label = () => t(mode().label);
-                        return (
-                          <View
-                            testID={`settings-swarm-auth-mode-${mode().id}`}
-                            role="radio"
-                            accessible
-                            accessibilityLabel={label()}
-                            accessibilityState={{ checked: active(), selected: active() }}
-                            onPress={() => setUi({ authMode: mode().id, formError: '' })}
-                            class="items-center justify-center"
-                            style={{ ...settingsSegmentedOption(active(), { fill: true }), paddingHorizontal: 6 }}
-                          >
-                            <Text style={{ ...settingsSegmentedText(active()), fontSize: compact() ? 12 : 12, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                              {label()}
-                            </Text>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </SettingsRow>
-
-                <SettingsInputRow
-                  testID="settings-swarm-auth-account-id"
-                  separated
-                  layout={authInputLayout()}
-                  fullWidth={narrow()}
-                  bordered={narrow()}
-                  inputStyle={narrow() ? { textAlign: 'left' } : undefined}
-                  label={t('settings.swarm.account.accountId')}
-                  value={ui.accountId()}
-                  placeholder={t('settings.swarm.account.accountIdPlaceholder')}
-                  disabled={busy()}
-                  onChange={value => setUi({ accountId: value, formError: '' })}
                 />
-
-                <If when={ui.authMode() === 'signIn' || ui.authMode() === 'recover'}>
-                  <SettingsInputRow
-                    testID="settings-swarm-auth-network-id"
-                    separated
-                    layout={authInputLayout()}
-                    fullWidth={narrow()}
-                    bordered={narrow()}
-                    inputStyle={narrow() ? { textAlign: 'left' } : undefined}
-                    label={t('settings.swarm.account.networkId')}
-                    value={ui.networkId()}
-                    placeholder={t('settings.swarm.account.networkIdPlaceholder')}
-                    disabled={busy()}
-                    onChange={value => setUi({ networkId: value, formError: '' })}
-                  />
-                </If>
-
-                <If when={ui.authMode() === 'recover'}>
-                  <SettingsInputRow
-                    testID="settings-swarm-auth-recovery-key"
-                    separated
-                    layout={authInputLayout()}
-                    fullWidth={narrow()}
-                    bordered={narrow()}
-                    inputStyle={narrow() ? { textAlign: 'left' } : undefined}
-                    masked
-                    label={t('settings.swarm.account.recoveryKey')}
-                    value={ui.recoveryKey()}
-                    placeholder={t('settings.swarm.account.recoveryKeyPlaceholder')}
-                    disabled={busy()}
-                    onChange={value => setUi({ recoveryKey: value, formError: '' })}
-                  />
-                  <SettingsInputRow
-                    testID="settings-swarm-auth-expected-epoch"
-                    separated
-                    layout={authInputLayout()}
-                    fullWidth={narrow()}
-                    bordered={narrow()}
-                    inputStyle={narrow() ? { textAlign: 'left' } : undefined}
-                    label={t('settings.swarm.account.expectedEpoch')}
-                    value={ui.expectedEpoch()}
-                    placeholder={t('settings.swarm.account.expectedEpochPlaceholder')}
-                    disabled={busy()}
-                    onChange={value => setUi({ expectedEpoch: value, formError: '' })}
-                  />
-                </If>
-
-                <SettingsRow
-                  separated
-                  onLabelPress={() => setUi('showOptionalDeviceName', !ui.showOptionalDeviceName())}
-                  label={t('settings.swarm.account.optionalOptions')}
-                >
-                  <Button
-                    testID="settings-swarm-auth-optional-toggle"
-                    accessibilityLabel={t('settings.swarm.account.optionalOptions')}
-                    accessibilityState={{ expanded: ui.showOptionalDeviceName() }}
-                    onPress={() => setUi('showOptionalDeviceName', !ui.showOptionalDeviceName())}
-                    class="items-center justify-center"
-                    style={{ width: 24, height: 24, borderRadius: 6 }}
-                  >
-                    <Icon
-                      name={ui.showOptionalDeviceName() ? 'arrow-down-s' : 'arrow-right-s'}
-                      size={15}
-                      color={p().chevron}
-                    />
-                  </Button>
-                </SettingsRow>
-
-                <If when={ui.showOptionalDeviceName()}>
-                  <SettingsInputRow
-                    testID="settings-swarm-auth-device-name"
-                    separated
-                    layout={authInputLayout()}
-                    fullWidth={narrow()}
-                    bordered={narrow()}
-                    inputStyle={narrow() ? { textAlign: 'left' } : undefined}
-                    label={t('settings.swarm.account.deviceName')}
-                    value={ui.displayName()}
-                    placeholder={t('settings.swarm.account.deviceNamePlaceholder')}
-                    disabled={busy()}
-                    onChange={value => setUi('displayName', value)}
-                  />
-                </If>
-
-                <SettingsRow separated layout="stacked">
-                  <View class="flex-row items-center justify-end">
-                    <SettingsActionButton
-                      testID="settings-swarm-auth-submit"
-                      desktopPrimary
-                      disabled={busy()}
-                      spinning={
-                        st().busyAction === 'account:signIn' ||
-                        st().busyAction === 'account:register' ||
-                        st().busyAction === 'account:recover'
-                      }
-                      active={pageActive()}
-                      label={t(
-                        ui.authMode() === 'register'
-                          ? 'settings.swarm.account.register'
-                          : ui.authMode() === 'recover'
-                            ? 'settings.swarm.account.recover'
-                            : 'settings.swarm.account.signIn',
-                      )}
-                      onPress={() => { void submitAuth(); }}
-                    />
-                  </View>
-                </SettingsRow>
               </SettingsGroup>
+            </If>
+
+            <If when={st().statusPhase === 'ready' && !signedIn()}>
+              <If when={st().pendingJoinRequest !== null}>
+                <SettingsGroup label={t('settings.swarm.devices.section')}>
+                  <SettingsRow testID="settings-swarm-join-pending-card" label={st().pendingJoinRequest?.displayName || t('settings.swarm.devices.thisDevice')}>
+                    <SettingsValue>{t('settings.swarm.joinPending.section')}</SettingsValue>
+                  </SettingsRow>
+                </SettingsGroup>
+              </If>
+                <SettingsGroup description={authFeedback()}>
+                  <If when={ui.scanner() === true}>
+                    <SettingsActionRow testID="settings-swarm-scan" label={t('settings.swarm.login.scan')} disabled={busy() || ui.scanning()} onPress={() => { void scanLogin(); }} />
+                    <SettingsActionRow separated testID="settings-swarm-show-link" label={t('settings.swarm.login.paste')} disabled={busy() || ui.scanning()} onPress={() => setUi('showLink', !ui.showLink())} />
+                  </If>
+                  <If when={ui.scanner() === false || ui.showLink()}>
+                    <SettingsInputRow testID="settings-swarm-auth-invite" separated={ui.scanner() === true} label={t('settings.swarm.login.link')}
+                      placeholder={t('settings.swarm.login.paste')} value={ui.loginLinkDraft()} masked disabled={busy()}
+                      onChange={value => setUi({ loginLinkDraft: value, loginLinkError: '' })} />
+                    <SettingsActionRow testID="settings-swarm-auth-submit" separated label={t('settings.swarm.account.signIn')}
+                      disabled={busy() || !ui.loginLinkDraft().trim()} onPress={() => { void submitLoginLink(ui.loginLinkDraft().trim()); }} />
+                  </If>
+                </SettingsGroup>
             </If>
 
             {/* Signed-in account summary */}
-            <If when={st().statusPhase !== 'unavailable' && signedIn()}>
-              <SettingsGroup label={t('settings.swarm.account.section')}>
-                <SettingsRow
-                  testID="settings-swarm-account-summary"
-                  label={
-                    st().status?.account?.displayName ||
-                    st().status?.self?.accountId ||
-                    t('settings.swarm.account.section')
-                  }
-                  description={st().status?.account?.email || st().status?.self?.issuerId || undefined}
-                >
-                  <StatusPill
-                    label={t(st().status?.connected ? 'settings.swarm.status.connected' : 'settings.swarm.status.offline')}
-                    tone={st().status?.connected ? 'online' : 'warn'}
-                  />
+            <If when={st().statusPhase !== 'unavailable' && signedIn() && !st().recoveryCredentials}>
+              <SettingsGroup alignWithRows label={t('settings.swarm.connection.title')} actions={
+                <View class="justify-center" style={{ minHeight: 28 }}>
+                  <StatusPill label={t(st().status?.connected ? 'settings.swarm.status.connected' : 'settings.swarm.status.offline')}
+                    tone={st().status?.connected ? 'online' : 'warn'} />
+                </View>
+              }>
+                <SettingsRow centered testID="settings-swarm-account-summary" label={t('settings.swarm.connection.id')}>
+                  <SettingsValue numberOfLines={0}>{st().status?.self?.accountId || st().status?.account?.displayName}</SettingsValue>
                 </SettingsRow>
-                <If when={Boolean(st().status?.self?.networkId)}>
-                  <SettingsRow testID="settings-swarm-network-id" separated label={t('settings.swarm.account.network')}>
-                    <View class="flex-row items-center gap-2">
-                      <SettingsValue numeric>{st().status?.self?.networkId}</SettingsValue>
-                      <Button
-                        testID="settings-swarm-copy-network-id"
-                        accessibilityLabel={t('settings.swarm.account.copyNetworkId')}
-                        onPress={() => {
-                          void copyToClipboard(st().status?.self?.networkId ?? '');
-                        }}
-                        class="items-center justify-center active:opacity-70"
-                        style={{ width: 24, height: 24, borderRadius: 6 }}
-                      >
-                        <Icon name="file-copy" size={14} color={p().secondaryLabel} />
-                      </Button>
-                    </View>
+                <If when={!!st().status?.directoryUrl}>
+                  <SettingsRow centered separated label={t('settings.swarm.connection.service')}>
+                    <SettingsValue numberOfLines={0}>{st().status?.directoryUrl}</SettingsValue>
                   </SettingsRow>
                 </If>
-                <SettingsRow testID="settings-swarm-membership-epoch" separated label={t('settings.swarm.account.epoch')}>
-                  <SettingsValue numeric>{String(st().status?.membershipEpoch ?? 0)}</SettingsValue>
-                </SettingsRow>
-                <If when={Boolean(st().status?.self?.deviceId)}>
-                  <SettingsRow separated label={t('settings.swarm.account.deviceId')}>
-                    <SettingsValue numeric>{st().status?.self?.deviceId}</SettingsValue>
+                <If when={!!st().status?.relayUrl}>
+                  <SettingsRow centered separated label={t('settings.swarm.account.relay')}>
+                    <SettingsValue numberOfLines={0}>{st().status?.relayUrl}</SettingsValue>
                   </SettingsRow>
                 </If>
-                <If when={Boolean(st().status?.self?.instanceId)}>
-                  <SettingsRow separated label={t('settings.swarm.account.instanceId')}>
-                    <SettingsValue numeric>{st().status?.self?.instanceId}</SettingsValue>
-                  </SettingsRow>
-                </If>
-                <SettingsActionRow
-                  testID="settings-swarm-sign-out"
-                  separated
-                  tone="destructive"
-                  disabled={busy()}
-                  label={t('settings.swarm.account.signOut')}
-                  onPress={() => { void handleSignOut(); }}
-                />
               </SettingsGroup>
             </If>
           </SettingsTarget>
 
           <SettingsTarget id="swarm.devices" target={props.target} onReveal={reveal}>
-            {/* Pending approvals from GET /api/yuri/swarm/account/pending */}
-            <If when={st().pendingRequests.length > 0}>
-              <SettingsGroup label={t('settings.swarm.pending.section')}>
+            {/* Pending approvals by device name */}
+            <If when={!st().recoveryCredentials && st().pendingRequests.length > 0}>
+              <SettingsGroup alignWithRows label={t('settings.swarm.pending.section')}>
                 <Each of={st().pendingRequests} key={req => req.requestId}>
                   {(req, idx) => (
                     <SettingsRow
                       testID={`settings-swarm-pending-${req().requestId}`}
+                      centered
                       separated={idx() > 0}
                       layout={compact() ? 'inline' : 'stacked'}
-                      label={req().displayName || req().deviceIdentity}
-                      description={[req().deviceIdentity, req().requestId].filter(Boolean).join(' · ')}
+                      label={req().displayName?.trim() || t('settings.swarm.devices.unknown')}
+                      labelIcon={swarmDeviceIcon(req().displayName)}
                     >
                       <View class="flex-row flex-wrap items-center gap-2">
                         <SettingsActionButton
@@ -1324,12 +1097,107 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
               </SettingsGroup>
             </If>
 
-            {/* Joined devices & target-side service authorization */}
-            <If when={st().statusPhase !== 'unavailable' && signedIn()}>
-              <SettingsGroup
-                label={t('settings.swarm.devices.section')}
-                description={`${t('settings.swarm.permissions.fleetAccessHint')} ${t('settings.swarm.permissions.syncScopeHint')} ${t('settings.swarm.permissions.clipboardRequiresDesktop')}`}
-              >
+            {/* Concise device list with on-demand per-device permissions */}
+            <If when={st().statusPhase !== 'unavailable' && signedIn() && !st().recoveryCredentials}>
+              <SettingsGroup alignWithRows label={t('settings.swarm.devices.section')} actions={
+                <View class="flex-row items-center gap-2">
+                  <If when={updates.visible()}>
+                    <SettingsActionButton compact desktopPrimary testID="swarm-update" label={t('settings.swarm.nodes.update')}
+                      spinning={updates.updating()} disabled={updates.updating() || updates.checking()} onPress={() => { void updates.update(); }} />
+                  </If>
+                  <SettingsHeaderIconButton testID="settings-swarm-invite-create" placement="group"
+                    accessibilityLabel={t('settings.swarm.login.invite')} active={!!st().loginTicket}
+                    disabled={busy() || !st().status?.connected}
+                    onPress={() => { if (st().loginTicket) lane.controller.clearLoginTicket(); else void handleCreateLoginTicket(); }}>
+                    <Icon name={st().loginTicket ? 'close' : 'add'} size={18} color={p().label} />
+                  </SettingsHeaderIconButton>
+                </View>
+              }>
+                <If when={!!st().loginTicket}>
+                  <SettingsTarget id="swarm.invite" target={props.target} onReveal={reveal}>
+                    <SettingsRow testID="settings-swarm-invite-qr-card" layout="stacked">
+                      <View class={narrow() ? 'items-center gap-3' : 'flex-row items-center gap-4'}>
+                        <View
+                          class="items-center justify-center shrink-0"
+                          style={{
+                            width: narrow() ? 196 : 176,
+                            height: narrow() ? 196 : 176,
+                            borderRadius: 16,
+                            borderWidth: 0.5,
+                            borderColor: p().cardBorder,
+                            backgroundColor: p().inset,
+                            padding: 6,
+                          }}
+                        >
+                          <If
+                            when={!loginTicketExpired() && Boolean(loginInviteUrl())}
+                            else={() => (
+                              <View class="items-center justify-center gap-2" style={{ paddingHorizontal: 12 }}>
+                                <Icon name="time" size={22} color={p().secondaryLabel} />
+                                <StatusPill
+                                  testID="settings-swarm-invite-expired"
+                                  label={t('settings.swarm.login.expired')}
+                                  tone="warn"
+                                />
+                              </View>
+                            )}
+                          >
+                            <SwarmLoginQrCanvas
+                              testID="settings-swarm-invite-qr"
+                              value={loginInviteUrl}
+                              size={narrow() ? 184 : 164}
+                            />
+                          </If>
+                        </View>
+                        <View class="flex-1 min-w-0" style={{ gap: 10 }}>
+                          <View class="flex-row flex-wrap items-center gap-2">
+                            <If
+                              when={!loginTicketExpired()}
+                              else={() => (
+                                <StatusPill
+                                  label={t('settings.swarm.login.expired')}
+                                  tone="warn"
+                                />
+                              )}
+                            >
+                              <StatusPill
+                                testID="settings-swarm-invite-countdown"
+                                label={formatSwarmLoginRemaining(st().loginTicket!.expiresAt, ui.loginNow())}
+                                tone="online"
+                              />
+                            </If>
+                          </View>
+                          <View class="flex-row flex-wrap items-center gap-2">
+                            <SettingsActionButton
+                              testID="settings-swarm-invite-copy"
+                              compact
+                              desktopPrimary={!loginTicketExpired()}
+                              disabled={busy() || loginTicketExpired() || !loginInviteUrl()}
+                              label={t('settings.swarm.login.copy')}
+                              onPress={() => { void handleCopyLoginInvite(); }}
+                            />
+                            <SettingsActionButton
+                              testID="settings-swarm-invite-refresh"
+                              compact
+                              desktopPrimary={loginTicketExpired()}
+                              disabled={busy()}
+                              spinning={st().busyAction === 'account:createLoginTicket'}
+                              active={pageActive()}
+                              label={t('settings.swarm.login.refresh')}
+                              onPress={() => { void handleCreateLoginTicket(); }}
+                            />
+                          </View>
+                        </View>
+                      </View>
+                    </SettingsRow>
+                    <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
+                      <DeployNode operation={lane.lifetime.operation()} owner={selfDeviceId() ?? ''} joined={() => {
+                        lane.controller.clearLoginTicket();
+                        void lane.controller.refreshStatus();
+                      }} />
+                    </If>
+                  </SettingsTarget>
+                </If>
                 <If when={(st().status?.devices.length ?? 0) === 0}>
                   <SettingsRow layout="stacked">
                     <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
@@ -1340,63 +1208,60 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                 <Each of={st().status?.devices ?? []} key={d => d.deviceId}>
                   {(device, idx) => {
                     const isSelf = () => device().deviceId === selfDeviceId();
-                    const expanded = () => ui.expandedDeviceId() === device().deviceId;
-                    const serviceSummary = () => {
-                      const parts: string[] = [];
-                      if (device().platform) parts.push(device().platform!);
-                      if (device().services.length) parts.push(device().services.join(' · '));
-                      else if (!isSelf()) parts.push(t(ACCESS_LABEL_KEY[device().access]));
-                      return parts.join(' · ') || undefined;
-                    };
+                    const expanded = () => !isSelf() && ui.expandedDeviceId() === device().deviceId;
+                    const displayName = () => device().name?.trim() || t('settings.swarm.devices.unknown');
+                    const updateStatus = () => updates.status(device().deviceId);
                     return (
                       <View testID={`settings-swarm-device-${device().deviceId}`}>
                         <SettingsRow
-                          separated={idx() > 0}
-                          onLabelPress={() => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
-                          label={device().name}
-                          description={serviceSummary()}
-                          accessibilityLabel={device().name}
+                          separated={idx() > 0 || !!st().loginTicket}
+                          centered
+                          onLabelPress={
+                            isSelf()
+                              ? undefined
+                              : () => setUi('expandedDeviceId', expanded() ? null : device().deviceId)
+                          }
+                          label={displayName()}
+                          labelIcon={swarmDeviceIcon(device().name, device().platform)}
+                          labelAccessory={<If when={!!updateStatus()}>
+                            <StatusPill testID={`swarm-update-tag-${device().deviceId}`} label={t(updateStatus()!)} tone="warn" />
+                          </If>}
+                          accessibilityLabel={updateStatus() ? `${displayName()} · ${t(updateStatus()!)}` : displayName()}
                         >
                           <View class="flex-row items-center gap-2">
                             <If when={isSelf()}>
                               <StatusPill label={t('settings.swarm.devices.thisDevice')} tone="neutral" />
                             </If>
-                            <StatusPill
-                              label={t(
-                                device().approvalState === 'revoked'
-                                  ? 'settings.swarm.status.revoked'
-                                  : device().online
-                                    ? 'settings.swarm.status.online'
-                                    : 'settings.swarm.status.offline',
-                              )}
-                              tone={device().approvalState === 'revoked' ? 'neutral' : device().online ? 'online' : 'neutral'}
-                            />
-                            <Button
-                              testID={`settings-swarm-device-expand-${device().deviceId}`}
-                              accessibilityLabel={device().name}
-                              onPress={() => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
-                              class="items-center justify-center"
-                              style={{ width: 24, height: 24, borderRadius: 6 }}
-                            >
-                              <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={15} color={p().chevron} />
-                            </Button>
+                            <If when={!isSelf()}>
+                              <StatusPill
+                                label={t(
+                                  device().approvalState === 'revoked'
+                                    ? 'settings.swarm.status.revoked'
+                                    : device().online
+                                      ? 'settings.swarm.status.online'
+                                      : 'settings.swarm.status.offline',
+                                )}
+                                tone={device().approvalState === 'revoked' ? 'neutral' : device().online ? 'online' : 'neutral'}
+                              />
+                              <Button
+                                testID={`settings-swarm-device-expand-${device().deviceId}`}
+                                accessibilityLabel={displayName()}
+                                accessibilityState={{ expanded: expanded() }}
+                                onPress={() => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
+                                class="items-center justify-center"
+                                style={{ width: 24, height: 24, borderRadius: 6 }}
+                              >
+                                <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={15} color={p().chevron} />
+                              </Button>
+                            </If>
                           </View>
                         </SettingsRow>
 
-                        <If when={expanded() && isSelf()}>
-                          <SettingsRow separated layout="stacked">
-                            <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
-                              {t('settings.swarm.devices.selfReadonlyHint')}
-                            </Text>
-                          </SettingsRow>
-                        </If>
-
-                        <If when={expanded() && !isSelf()}>
+                        <If when={expanded()}>
                           <SettingsSelectRow
                             testID={`settings-swarm-access-${device().deviceId}`}
                             separated
                             label={t('settings.swarm.permissions.fleetAccess')}
-                            description={t('settings.swarm.permissions.revision', { revision: device().policyRevision })}
                             value={device().access}
                             items={accessItems()}
                             disabled={busy()}
@@ -1406,7 +1271,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                           <SettingsRow
                             separated
                             layout="stacked"
-                            label={t('settings.swarm.permissions.allowedServices')}
+                            label={t('settings.swarm.devices.permissions')}
                           >
                             <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
                               <Each of={SWARM_AUTHORIZABLE_SERVICES} key={svc => svc}>
@@ -1415,41 +1280,16 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                                   const hasDesktop = () => device().allowedServices.includes('desktop');
                                   const lockedClipboard = () => svc() === 'clipboard' && !checked() && !hasDesktop();
                                   const disabled = () => busy() || lockedClipboard();
-                                  const label = () => t(SERVICE_LABEL_KEY[svc()]);
                                   return (
-                                    <Button
+                                    <ToggleChip
                                       testID={`settings-swarm-service-${device().deviceId}-${svc()}`}
-                                      role="switch"
-                                      accessibilityLabel={label()}
-                                      accessibilityHint={lockedClipboard() ? t('settings.swarm.permissions.clipboardRequiresDesktop') : undefined}
-                                      accessibilityState={{ checked: checked(), disabled: disabled() }}
+                                      label={t(SERVICE_LABEL_KEY[svc()])}
+                                      checked={checked()}
                                       disabled={disabled()}
+                                      compact={compact()}
+                                      accessibilityHint={lockedClipboard() ? t('settings.swarm.permissions.clipboardRequiresDesktop') : undefined}
                                       onPress={() => { void handleToggleService(device(), svc()); }}
-                                      class="flex-row items-center active:opacity-70 disabled:opacity-40"
-                                      style={{
-                                        minHeight: compact() ? 28 : 34,
-                                        paddingHorizontal: 10,
-                                        borderRadius: 999,
-                                        gap: 5,
-                                        borderWidth: 0.5,
-                                        borderColor: checked() ? p().accentLine : p().cardBorder,
-                                        backgroundColor: checked() ? p().onlineBg : p().inset,
-                                      }}
-                                    >
-                                      <If when={checked()}>
-                                        <Icon name="check" size={12} color={p().onlineText} strokeWidth={2.4} />
-                                      </If>
-                                      <Text
-                                        style={{
-                                          fontSize: 12,
-                                          fontWeight: checked() ? '600' : '400',
-                                          color: checked() ? p().onlineText : p().secondaryLabel,
-                                          numberOfLines: 1,
-                                        }}
-                                      >
-                                        {label()}
-                                      </Text>
-                                    </Button>
+                                    />
                                   );
                                 }}
                               </Each>
@@ -1470,380 +1310,49 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   }}
                 </Each>
               </SettingsGroup>
+              {/* Secondary view entries */}
+              <SettingsGroup>
+                <NavEntryRow
+                  testID="settings-swarm-tab-sync"
+                  label={t('settings.swarm.tabs.sync')}
+                  onPress={() => openSection('sync')}
+                />
+                <NavEntryRow
+                  testID="settings-swarm-tab-config"
+                  separated
+                  label={t('settings.swarm.tabs.config')}
+                  onPress={() => openSection('config')}
+                />
+                <NavEntryRow
+                  testID="settings-swarm-tab-services"
+                  separated
+                  label={t('settings.swarm.tabs.services')}
+                  onPress={() => openSection('services')}
+                />
+              </SettingsGroup>
+
+              {/* Subtle sign out at bottom */}
+              <SettingsGroup>
+                <SettingsActionRow
+                  testID="settings-swarm-sign-out"
+                  tone="destructive"
+                  disabled={busy()}
+                  label={t('settings.swarm.account.signOut')}
+                  onPress={() => { void handleSignOut(); }}
+                />
+              </SettingsGroup>
             </If>
           </SettingsTarget>
-
-          {/* Legacy pairing migration (quiet 1-row entry when unused; full inventory/cutover/retire when expanded) */}
-          <If when={signedIn() && st().migrationPhase === 'ready'}>
-            <SettingsTarget id="swarm.migration" target={props.target} onReveal={reveal}>
-              <SettingsGroup
-                label={t('settings.swarm.migration.section')}
-                description={
-                  migrationExpanded()
-                    ? t('settings.swarm.migration.retentionNotice')
-                    : undefined
-                }
-              >
-                <SettingsRow
-                  testID="settings-swarm-migration-collapsed"
-                  label={t('settings.swarm.migration.collapsedLabel')}
-                  description={!migrationExpanded() ? t('settings.swarm.migration.collapsedHint') : undefined}
-                >
-                  <SettingsActionButton
-                    testID="settings-swarm-migration-toggle"
-                    compact
-                    disabled={busy()}
-                    label={t(migrationExpanded() ? 'settings.swarm.migration.collapse' : 'settings.swarm.migration.expand')}
-                    onPress={() => setUi('migrationExpanded', !migrationExpanded())}
-                  />
-                </SettingsRow>
-
-                <If when={migrationExpanded()}>
-                  {/* Step 1: Inventory, Enrollment, Baseline, and Idempotent Import */}
-                  <SettingsRow separated layout="stacked">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-inventory"
-                        compact
-                        desktopPrimary
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:inventory'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.inventoryAction')}
-                        onPress={() => { void handleMigrationInventory(false); }}
-                      />
-                      <If when={(st().migration?.inventory?.failedSources.length ?? 0) > 0}>
-                        <SettingsActionButton
-                          testID="settings-swarm-migration-inventory-retry"
-                          compact
-                          disabled={busy()}
-                          label={t('settings.swarm.migration.inventoryRetryFailed')}
-                          onPress={() => { void handleMigrationInventory(true); }}
-                        />
-                      </If>
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-enroll"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:enroll'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.enrollAction')}
-                        onPress={() => { void handleMigrationEnroll(); }}
-                      />
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-baseline"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:baseline'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.baselineAction')}
-                        onPress={() => { void handleMigrationBaseline(); }}
-                      />
-                    </View>
-                  </SettingsRow>
-
-                  <If when={st().migration?.inventory !== null}>
-                    <SettingsRow
-                      testID="settings-swarm-migration-inventory-summary"
-                      separated
-                      label={t('settings.swarm.migration.inventorySummary', {
-                        pairings: st().migration!.inventory!.countsByScope.pairings,
-                        sshHosts: st().migration!.inventory!.countsByScope.sshHosts,
-                        projects: st().migration!.inventory!.countsByScope.projects,
-                        sessions: st().migration!.inventory!.countsByScope.sessions,
-                      })}
-                      description={
-                        st().migration!.inventory!.failedSources.length > 0
-                          ? t('settings.swarm.migration.inventoryPartial', {
-                              scopes: st().migration!.inventory!.failedSources.map(f => `${f.scope}: ${f.reason}`).join(', '),
-                            })
-                          : undefined
-                      }
-                    >
-                      <StatusPill
-                        label={
-                          st().migration!.inventory!.complete
-                            ? t('settings.swarm.sync.scope.synced')
-                            : t('settings.swarm.sync.scope.error')
-                        }
-                        tone={st().migration!.inventory!.complete ? 'online' : 'warn'}
-                      />
-                    </SettingsRow>
-                  </If>
-
-                  <If when={st().lastMigrationEnroll !== null}>
-                    <SettingsRow
-                      testID="settings-swarm-migration-enroll-summary"
-                      separated
-                      label={t('settings.swarm.migration.enrollSummary', {
-                        verified: st().lastMigrationEnroll!.verifiedCount,
-                        frozen: st().lastMigrationEnroll!.frozenCount,
-                      })}
-                    >
-                      <StatusPill
-                        label={
-                          st().lastMigrationEnroll!.frozenCount === 0 && st().lastMigrationEnroll!.rejectedCount === 0
-                            ? t('settings.swarm.sync.scope.synced')
-                            : t('settings.swarm.sync.scope.error')
-                        }
-                        tone={
-                          st().lastMigrationEnroll!.frozenCount === 0 && st().lastMigrationEnroll!.rejectedCount === 0
-                            ? 'online'
-                            : 'warn'
-                        }
-                      />
-                    </SettingsRow>
-                  </If>
-
-                  <If when={st().lastMigrationBaseline !== null}>
-                    <SettingsRow
-                      testID="settings-swarm-migration-baseline-summary"
-                      separated
-                      label={t('settings.swarm.migration.baselineSummary', {
-                        items: st().lastMigrationBaseline!.itemsVerified,
-                        pages: st().lastMigrationBaseline!.pagesVerified,
-                      })}
-                      description={
-                        !st().lastMigrationBaseline!.complete
-                          ? t('settings.swarm.migration.baselineIncomplete', {
-                              missing: st().lastMigrationBaseline!.missingPagesCount,
-                            })
-                          : undefined
-                      }
-                    >
-                      <StatusPill
-                        label={
-                          st().lastMigrationBaseline!.complete
-                            ? t('settings.swarm.sync.scope.synced')
-                            : t('settings.swarm.sync.scope.error')
-                        }
-                        tone={st().lastMigrationBaseline!.complete ? 'online' : 'warn'}
-                      />
-                    </SettingsRow>
-                  </If>
-
-                  <SettingsRow separated layout="stacked">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-import-preview"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:import:preview'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.importPreviewAction')}
-                        onPress={() => { void handleMigrationImportPreview(); }}
-                      />
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-import-config"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:import:config'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.importConfigAction')}
-                        onPress={() => { void handleMigrationImport('config'); }}
-                      />
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-import-knowledge"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:import:knowledge'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.importKnowledgeAction')}
-                        onPress={() => { void handleMigrationImport('knowledge'); }}
-                      />
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-import-usage"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:import:usage'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.importUsageAction')}
-                        onPress={() => { void handleMigrationImport('usage'); }}
-                      />
-                    </View>
-                  </SettingsRow>
-
-                  {/* Step 2: Preflight & Per-service Cutover / Rollback */}
-                  <SettingsRow
-                    separated
-                    label={t('settings.swarm.migration.cutoverSection')}
-                    description={
-                      st().migrationPreflight && !st().migrationPreflight!.ready
-                        ? st().migrationPreflight!.blockers.map(b => `${b.code}: ${b.message}`).join(' · ')
-                        : undefined
-                    }
-                  >
-                    <View class="flex-row items-center gap-2">
-                      <If when={st().migrationPreflight !== null}>
-                        <StatusPill
-                          label={
-                            st().migrationPreflight!.ready
-                              ? t('settings.swarm.migration.preflightReady')
-                              : t('settings.swarm.migration.preflightBlocked', {
-                                  count: st().migrationPreflight!.blockers.length,
-                                })
-                          }
-                          tone={st().migrationPreflight!.ready ? 'online' : 'warn'}
-                        />
-                      </If>
-                      <SettingsActionButton
-                        testID="settings-swarm-migration-preflight"
-                        compact
-                        disabled={busy()}
-                        spinning={st().busyAction === 'migration:preflight'}
-                        active={pageActive()}
-                        label={t('settings.swarm.migration.preflightAction')}
-                        onPress={() => { void handleMigrationPreflight(); }}
-                      />
-                    </View>
-                  </SettingsRow>
-
-                  <Each of={SWARM_CUTOVER_SERVICES} key={svc => svc}>
-                    {svc => {
-                      const cutover = () => cutoverStateByService(svc());
-                      const readPath = () => cutover()?.readPath ?? 'legacy';
-                      const writePath = () => cutover()?.writePath ?? 'legacy';
-                      const gen = () => cutover()?.confirmedGeneration ?? 0;
-                      const pathLabel = (path: 'legacy' | 'frozen' | 'swarm') =>
-                        t(
-                          path === 'swarm'
-                            ? 'settings.swarm.migration.pathSwarm'
-                            : path === 'frozen'
-                              ? 'settings.swarm.migration.pathFrozen'
-                              : 'settings.swarm.migration.pathLegacy',
-                        );
-                      const canRollback = () => readPath() === 'swarm' || writePath() !== 'legacy';
-                      const statusDesc = () => {
-                        const base = `${pathLabel(readPath())} / ${pathLabel(writePath())} · #${gen()}`;
-                        return cutover()?.lastError ? `${base} · ${cutover()!.lastError}` : base;
-                      };
-                      return (
-                        <SettingsRow
-                          testID={`settings-swarm-migration-svc-${svc()}`}
-                          separated
-                          layout={compact() ? 'inline' : 'stacked'}
-                          label={t(MIGRATION_SERVICE_LABEL_KEY[svc()])}
-                          description={statusDesc()}
-                        >
-                          <View class="flex-row flex-wrap items-center gap-2">
-                            <StatusPill
-                              label={pathLabel(writePath())}
-                              tone={
-                                writePath() === 'swarm'
-                                  ? 'online'
-                                  : writePath() === 'frozen'
-                                    ? 'warn'
-                                    : 'neutral'
-                              }
-                            />
-                            <If when={writePath() !== 'swarm'}>
-                              <SettingsActionButton
-                                testID={`settings-swarm-migration-cutover-${svc()}`}
-                                compact
-                                disabled={busy()}
-                                spinning={st().busyAction === `migration:cutover:${svc()}`}
-                                active={pageActive()}
-                                label={t(
-                                  writePath() === 'frozen'
-                                    ? 'settings.swarm.migration.cutoverResume'
-                                    : 'settings.swarm.migration.cutoverAction',
-                                )}
-                                onPress={() => { void handleMigrationCutover(svc(), cutover()); }}
-                              />
-                            </If>
-                            <If when={canRollback()}>
-                              <SettingsActionButton
-                                testID={`settings-swarm-migration-rollback-${svc()}`}
-                                compact
-                                disabled={busy()}
-                                spinning={st().busyAction === `migration:rollback:${svc()}`}
-                                active={pageActive()}
-                                label={t('settings.swarm.migration.rollbackAction')}
-                                onPress={() => { void handleMigrationRollback(svc(), cutover()); }}
-                              />
-                            </If>
-                          </View>
-                        </SettingsRow>
-                      );
-                    }}
-                  </Each>
-
-                  {/* Step 3: Explicit Two-Step Confirmation to Retire Legacy Pairing */}
-                  <SettingsRow
-                    separated
-                    layout="stacked"
-                    label={t('settings.swarm.migration.retireSection')}
-                    description={
-                      st().lastMigrationRetire?.ok
-                        ? t('settings.swarm.migration.retireSummary', {
-                            pairings: st().lastMigrationRetire!.cancelledPairingIds.length,
-                            clients: st().lastMigrationRetire!.revokedClientIds.length,
-                          })
-                        : undefined
-                    }
-                  >
-                    <View class="gap-2">
-                      <Button
-                        testID="settings-swarm-migration-retire-ack"
-                        role="checkbox"
-                        accessibilityLabel={t('settings.swarm.migration.retireAcknowledge')}
-                        accessibilityState={{ checked: ui.retireAcknowledged(), disabled: busy() }}
-                        disabled={busy()}
-                        onPress={() => setUi('retireAcknowledged', !ui.retireAcknowledged())}
-                        class="flex-row items-start active:opacity-70"
-                        style={{ gap: 8 }}
-                      >
-                        <View
-                          accessible={false}
-                          class="shrink-0 items-center justify-center"
-                          style={{
-                            width: 18,
-                            height: 18,
-                            borderRadius: 5,
-                            marginTop: 1,
-                            borderWidth: 1,
-                            borderColor: ui.retireAcknowledged() ? p().accentLine : p().cardBorder,
-                            backgroundColor: ui.retireAcknowledged() ? p().onlineBg : p().inset,
-                          }}
-                        >
-                          <If when={ui.retireAcknowledged()}>
-                            <Icon name="check" size={12} color={p().onlineText} strokeWidth={2.4} />
-                          </If>
-                        </View>
-                        <Text style={{ ...settingsType('helper'), color: p().secondaryLabel, flex: 1 }}>
-                          {t('settings.swarm.migration.retireAcknowledge')}
-                        </Text>
-                      </Button>
-                      <View class="flex-row items-center justify-end">
-                        <SettingsActionButton
-                          testID="settings-swarm-migration-retire-submit"
-                          compact
-                          destructive
-                          disabled={busy() || !ui.retireAcknowledged()}
-                          spinning={st().busyAction === 'migration:retire'}
-                          active={pageActive()}
-                          label={t('settings.swarm.migration.retireAction')}
-                          onPress={() => { void handleMigrationRetire(); }}
-                        />
-                      </View>
-                    </View>
-                  </SettingsRow>
-                </If>
-              </SettingsGroup>
-            </SettingsTarget>
-          </If>
         </If>
 
-        {/* TAB 2: PUBLISHED SERVICES & TRAFFIC */}
+        {/* SECONDARY VIEW: SERVICES & TRAFFIC */}
         <If when={ui.tab() === 'services'}>
           <SettingsTarget id="swarm.services" target={props.target} onReveal={reveal}>
             <SettingsGroup label={t('settings.swarm.services.section')}>
               <If when={st().servicesPhase === 'unavailable'}>
-                <SettingsRow label={t('settings.swarm.status.unavailable')}>
-                  <StatusPill label={t('settings.swarm.status.unavailable')} tone="neutral" />
-                </SettingsRow>
+                <SettingsRow label={t('settings.swarm.status.unavailable')} />
               </If>
-              <If when={st().servicesPhase !== 'unavailable' && st().services.length === 0}>
+              <If when={st().servicesPhase === 'ready' && st().services.length === 0}>
                 <SettingsRow layout="stacked">
                   <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
                     {t('settings.swarm.services.empty')}
@@ -1855,12 +1364,11 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   <SettingsRow
                     testID={`settings-swarm-offer-${offer().service}-${offer().deviceId}`}
                     separated={idx() > 0}
-                    label={offer().service}
+                    label={serviceLabel(offer().service)}
                     description={[
-                      offer().deviceName || offer().deviceId,
-                      t(TRANSPORT_LABEL_KEY[offer().transport]),
+                      offer().deviceName || t('settings.swarm.devices.unknown'),
+                      offer().transport === 'unknown' ? undefined : t(TRANSPORT_LABEL_KEY[offer().transport]),
                       offer().latencyMs !== undefined ? `${Math.round(offer().latencyMs!)} ms` : undefined,
-                      offer().revision || undefined,
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -1882,9 +1390,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
 
             <SettingsGroup label={t('settings.swarm.traffic.section')}>
               <If when={st().trafficPhase === 'unavailable'}>
-                <SettingsRow label={t('settings.swarm.status.unavailable')}>
-                  <StatusPill label={t('settings.swarm.status.unavailable')} tone="neutral" />
-                </SettingsRow>
+                <SettingsRow label={t('settings.swarm.status.unavailable')} />
               </If>
 
               <If when={Boolean(st().traffic?.summary)}>
@@ -1914,7 +1420,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                 </SettingsRow>
               </If>
 
-              <If when={st().trafficPhase !== 'unavailable' && (st().traffic?.entries.length ?? 0) === 0}>
+              <If when={st().trafficPhase === 'ready' && (st().traffic?.entries.length ?? 0) === 0}>
                 <SettingsRow separated={Boolean(st().traffic?.summary)} layout="stacked">
                   <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
                     {t('settings.swarm.traffic.empty')}
@@ -1928,7 +1434,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   const routeLine = () => {
                     const hop = [entry().sourceDevice, entry().targetDevice].filter(Boolean).join(' → ');
                     const via = t(TRANSPORT_LABEL_KEY[entry().transport]);
-                    return [hop, via, entry().reason].filter(Boolean).join(' · ');
+                    return [hop, via].filter(Boolean).join(' · ');
                   };
                   return (
                     <View>
@@ -1943,7 +1449,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                           accessibilityState={{ expanded: expanded() }}
                           onPress={() => setUi('expandedCallId', expanded() ? null : entry().callId)}
                           class="flex-row items-center min-w-0 active:bg-accent"
-                          style={{ paddingHorizontal: 15, paddingVertical: 11, gap: 10 }}
+                          style={{ ...settingsRowGeometry(), gap: 10 }}
                           hoverStyle={{ backgroundColor: p().rowHover }}
                         >
                           <View class="flex-1 min-w-0" style={{ gap: 2 }}>
@@ -2013,34 +1519,22 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
           </SettingsTarget>
         </If>
 
-        {/* TAB 3: FOLIO SYNC & HOSTING POLICY */}
+        {/* SECONDARY VIEW: SYNC */}
         <If when={ui.tab() === 'sync'}>
           <SettingsTarget id="swarm.sync" target={props.target} onReveal={reveal}>
-            {/* Unavailable when neither sync/status nor workspaceReady is active */}
             <If when={st().syncPhase === 'unavailable' && !workspaceReady()}>
               <SettingsGroup label={t('settings.swarm.sync.section')}>
-                <SettingsRow label={t('settings.swarm.status.unavailable')}>
-                  <StatusPill label={t('settings.swarm.status.unavailable')} tone="neutral" />
-                </SettingsRow>
+                <SettingsRow label={t('settings.swarm.status.unavailable')} />
               </SettingsGroup>
             </If>
 
-            {/* Real mounted POST /api/yuri/swarm/sync/trigger when sync/status is not mounted yet */}
+            {/* Fallback manual trigger when /sync/status is unavailable */}
             <If when={st().syncPhase === 'unavailable' && workspaceReady()}>
-              <SettingsGroup
-                label={t('settings.swarm.sync.section')}
-                description={t('settings.swarm.sync.policyUnavailableHint')}
-              >
+              <SettingsGroup label={t('settings.swarm.sync.section')}>
                 <If when={st().lastSyncTrigger !== null}>
                   <SettingsRow
                     testID="settings-swarm-sync-trigger-summary"
-                    label={t(
-                      st().lastSyncTrigger!.state === 'synced'
-                        ? 'settings.swarm.sync.state.idle'
-                        : st().lastSyncTrigger!.state === 'offline'
-                          ? 'settings.swarm.sync.state.offline'
-                          : 'settings.swarm.sync.state.syncing',
-                    )}
+                    label={t('settings.swarm.sync.section')}
                     description={t('settings.swarm.sync.triggerSummary', {
                       succeeded: st().lastSyncTrigger!.peersSucceeded,
                       attempted: st().lastSyncTrigger!.peersAttempted,
@@ -2048,10 +1542,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                       pulled: st().lastSyncTrigger!.pulledOps,
                     })}
                   >
-                    <StatusPill
-                      label={st().lastSyncTrigger!.state}
-                      tone={st().lastSyncTrigger!.state === 'synced' ? 'online' : 'neutral'}
-                    />
+                    <StatusPill label={syncDisplay().label} tone={syncDisplay().tone} />
                   </SettingsRow>
                 </If>
                 <SettingsRow separated={st().lastSyncTrigger !== null} layout="stacked">
@@ -2070,17 +1561,14 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
               </SettingsGroup>
             </If>
 
-            {/* Full Folio sync status & policies when /sync/status is mounted */}
+            {/* Full sync status & policy */}
             <If when={st().syncPhase !== 'unavailable' && st().sync !== null}>
-              <SettingsGroup label={t('settings.swarm.sync.section')}>
+              <SettingsGroup>
                 <SettingsRow
-                  label={t(`settings.swarm.sync.state.${st().sync!.state === 'unavailable' ? 'offline' : st().sync!.state}` as I18nKey)}
+                  label={t('settings.swarm.sync.section')}
                   description={st().sync!.lastSyncedAt ? formatRelativeShort(st().sync!.lastSyncedAt!) : undefined}
                 >
-                  <StatusPill
-                    label={t(`settings.swarm.sync.state.${st().sync!.state === 'unavailable' ? 'offline' : st().sync!.state}` as I18nKey)}
-                    tone={st().sync!.state === 'idle' ? 'online' : st().sync!.state === 'syncing' ? 'warn' : 'neutral'}
-                  />
+                  <StatusPill label={syncDisplay().label} tone={syncDisplay().tone} />
                 </SettingsRow>
 
                 <If when={st().sync!.missingSources.length > 0}>
@@ -2116,7 +1604,6 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                 <SettingsToggleRow
                   testID="settings-swarm-sync-hosted"
                   label={t('settings.swarm.sync.hosted')}
-                  description={t('settings.swarm.sync.hostedDescription')}
                   checked={st().sync!.hosted.enabled}
                   disabled={busy()}
                   onChange={next => { void handleHostedToggle(next); }}
@@ -2125,331 +1612,174 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   testID="settings-swarm-sync-relay-transit"
                   separated
                   label={t('settings.swarm.sync.relayTransit')}
-                  description={t('settings.swarm.sync.relayTransitDescription')}
                   checked={st().sync!.allowRelayTransit}
                   disabled={busy()}
                   onChange={next => { void handleRelayTransitToggle(next); }}
                 />
               </SettingsGroup>
 
-              <SettingsGroup label={t('settings.swarm.sync.scopesSection')}>
-                <If when={st().sync!.scopes.length === 0}>
-                  <SettingsRow layout="stacked">
-                    <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
-                      {t('settings.swarm.sync.scopesEmpty')}
-                    </Text>
-                  </SettingsRow>
-                </If>
-                <Each of={st().sync!.scopes} key={sc => sc.scope}>
-                  {(scope, idx) => {
-                    const meta = () => {
-                      const parts: string[] = [];
-                      if (scope().appliedEntries !== undefined && scope().totalEntries !== undefined) {
-                        parts.push(`${scope().appliedEntries}/${scope().totalEntries}`);
-                      }
-                      if (scope().remainingBytes !== undefined && scope().remainingBytes! > 0) {
-                        parts.push(t('settings.swarm.sync.remainingBytes', { size: formatSwarmBytes(scope().remainingBytes) }));
-                      }
-                      if (scope().reason) parts.push(scope().reason!);
-                      return parts.join(' · ') || undefined;
-                    };
-                    return (
-                      <SettingsRow
-                        testID={`settings-swarm-scope-${scope().scope}`}
-                        separated={idx() > 0}
-                        label={scope().label || scope().scope}
-                        description={meta()}
-                      >
-                        <StatusPill
-                          label={t(SCOPE_STATE_LABEL_KEY[scope().state])}
-                          tone={
-                            scope().state === 'synced'
-                              ? 'online'
-                              : scope().state === 'syncing' || scope().state === 'stale'
-                                ? 'warn'
-                                : 'neutral'
-                          }
-                        />
-                      </SettingsRow>
-                    );
-                  }}
-                </Each>
-              </SettingsGroup>
+              <If when={st().sync!.scopes.length > 0}>
+                <SettingsGroup label={t('settings.swarm.sync.scopesSection')}>
+                  <Each of={st().sync!.scopes} key={sc => sc.scope}>
+                    {(scope, idx) => {
+                      const meta = () => {
+                        const parts: string[] = [];
+                        if (scope().appliedEntries !== undefined && scope().totalEntries !== undefined) {
+                          parts.push(`${scope().appliedEntries}/${scope().totalEntries}`);
+                        }
+                        if (scope().remainingBytes !== undefined && scope().remainingBytes! > 0) {
+                          parts.push(t('settings.swarm.sync.remainingBytes', { size: formatSwarmBytes(scope().remainingBytes) }));
+                        }
+                        return parts.join(' · ') || undefined;
+                      };
+                      return (
+                        <SettingsRow
+                          testID={`settings-swarm-scope-${scope().scope}`}
+                          separated={idx() > 0}
+                          label={serviceLabel(scope().scope.split(':')[0]!, scope().label)}
+                          description={meta()}
+                        >
+                          <StatusPill
+                            label={t(SCOPE_STATE_LABEL_KEY[scope().state])}
+                            tone={
+                              scope().state === 'synced'
+                                ? 'online'
+                                : scope().state === 'syncing' || scope().state === 'stale' || scope().state === 'error'
+                                  ? 'warn'
+                                  : 'neutral'
+                            }
+                          />
+                        </SettingsRow>
+                      );
+                    }}
+                  </Each>
+                </SettingsGroup>
+              </If>
             </If>
           </SettingsTarget>
         </If>
 
-        {/* TAB 4: SHARED yuri.jsonc CONFIG & ONE-WAY OPENCODE IMPORT (YQ-api.md) */}
+        {/* SECONDARY VIEW: SHARED CONFIG */}
         <If when={ui.tab() === 'config'}>
           <SettingsTarget id="swarm.config" target={props.target} onReveal={reveal}>
             <If when={st().configPhase === 'unavailable'}>
               <SettingsGroup label={t('settings.swarm.config.section')}>
-                <SettingsRow label={t('settings.swarm.status.unavailable')}>
-                  <StatusPill label={t('settings.swarm.status.unavailable')} tone="neutral" />
-                </SettingsRow>
+                <SettingsRow label={t('settings.swarm.status.unavailable')} />
               </SettingsGroup>
             </If>
 
             <If when={st().configPhase !== 'unavailable' && st().config !== null}>
-              <SettingsGroup
-                label={t('settings.swarm.config.section')}
-                description={st().config!.lastError || st().config!.reason || undefined}
-              >
-                <SettingsRow label={t('settings.swarm.config.status')}>
-                  <StatusPill
-                    label={t(CONFIG_STATE_LABEL_KEY[st().config!.state])}
-                    tone={st().config!.state === 'synced' ? 'online' : 'warn'}
-                  />
-                </SettingsRow>
-                <If when={Boolean(st().config!.appliedRevision || st().config!.desiredRevision)}>
-                  <SettingsRow testID="settings-swarm-config-revision" separated label={t('settings.swarm.config.revision')}>
-                    <SettingsValue numeric>
-                      {st().config!.appliedRevision && st().config!.desiredRevision && st().config!.appliedRevision !== st().config!.desiredRevision
-                        ? `${st().config!.appliedRevision} → ${st().config!.desiredRevision}`
-                        : st().config!.appliedRevision || st().config!.desiredRevision}
-                    </SettingsValue>
-                  </SettingsRow>
-                </If>
-                <If when={st().config!.servingInstances.length > 0}>
-                  <SettingsRow separated label={t('settings.swarm.config.servingInstances')}>
-                    <SettingsValue numeric>{String(st().config!.servingInstances.length)}</SettingsValue>
-                  </SettingsRow>
-                </If>
-                <If when={st().config!.pendingRebuild}>
-                  <SettingsRow separated label={t('settings.swarm.config.pendingRebuild')}>
-                    <StatusPill label={t('settings.swarm.config.pendingRebuild')} tone="warn" />
-                  </SettingsRow>
-                </If>
-                <SettingsRow separated layout="stacked">
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <SettingsActionButton
-                      testID="settings-swarm-config-reconcile"
-                      compact
-                      disabled={busy()}
-                      spinning={st().busyAction === 'config:reconcile'}
-                      active={pageActive()}
-                      label={t('settings.swarm.config.reconcile')}
-                      onPress={() => { void handleReconcileConfig(); }}
-                    />
-                  </View>
-                </SettingsRow>
-                <Each of={st().config!.conflicts} key={c => c.key}>
-                  {conflict => (
-                    <SettingsRow
-                      testID={`settings-swarm-conflict-${conflict().key}`}
-                      separated
-                      layout="stacked"
-                      label={`${t('settings.swarm.config.conflicts')}: ${conflict().key}`}
-                      description={conflict().reason}
-                    >
-                      <View class="flex-row flex-wrap items-center gap-2">
-                        <SettingsActionButton
-                          compact
-                          disabled={busy()}
-                          label={t('settings.swarm.config.conflictKeepFirst')}
-                          onPress={() => { void handleResolveConflict(conflict().key, 'keep_first'); }}
-                        />
-                        <SettingsActionButton
-                          compact
-                          disabled={busy()}
-                          label={t('settings.swarm.config.conflictKeepSecond')}
-                          onPress={() => { void handleResolveConflict(conflict().key, 'keep_second'); }}
-                        />
-                        <SettingsActionButton
-                          compact
-                          destructive
-                          disabled={busy()}
-                          label={t('settings.swarm.config.conflictDisable')}
-                          onPress={() => { void handleResolveConflict(conflict().key, 'disable'); }}
-                        />
-                      </View>
-                    </SettingsRow>
-                  )}
-                </Each>
-              </SettingsGroup>
-
-              <SettingsGroup
-                label={t('settings.swarm.config.secretsSection')}
-                description={t('settings.swarm.config.secretsDescription')}
-              >
-                <If when={providerSecrets().length === 0}>
-                  <SettingsRow layout="stacked">
-                    <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
-                      {t('settings.swarm.config.secretsEmpty')}
-                    </Text>
-                  </SettingsRow>
-                </If>
-                <Each of={providerSecrets()} key={entry => entry.secretRef}>
-                  {(entry, idx) => {
-                    const key = () => secretTestKey(entry().secretRef);
-                    const draft = () => ui.secretDrafts()[entry().secretRef] ?? '';
-                    const showWriteForm = () => !entry().hasLocalValue || ui.editingSecretRef() === entry().secretRef;
-                    const summary = () =>
-                      [entry().secretRef, entry().baseURL].filter(Boolean).join(' · ') || undefined;
-                    return (
-                      <View testID={`settings-swarm-secret-${key()}`}>
-                        <SettingsRow
-                          separated={idx() > 0}
-                          label={entry().providerIds.length ? entry().providerIds.join(', ') : entry().secretRef}
-                          description={summary()}
-                        >
-                          <View class="flex-row items-center gap-2">
-                            <StatusPill
-                              label={
-                                entry().hasLocalValue
-                                  ? t('settings.swarm.config.secretStored', { version: entry().credentialVersion })
-                                  : t('settings.swarm.config.secretMissing')
-                              }
-                              tone={entry().hasLocalValue ? 'online' : 'warn'}
-                            />
-                            <If when={entry().hasLocalValue}>
-                              <SettingsActionButton
-                                testID={`settings-swarm-secret-edit-${key()}`}
-                                compact
-                                disabled={busy()}
-                                label={t('settings.swarm.config.secretWriteLabel')}
-                                onPress={() =>
-                                  setUi(
-                                    'editingSecretRef',
-                                    ui.editingSecretRef() === entry().secretRef ? null : entry().secretRef,
-                                  )
+              {/* Provider secrets & per-device grants */}
+              <If when={providerSecrets().length > 0}>
+                <SettingsGroup label={t('settings.swarm.config.providers')}>
+                  <Each of={providerSecrets()} key={entry => entry.secretRef}>
+                    {(entry, idx) => {
+                      const key = () => secretTestKey(entry().secretRef);
+                      const draft = () => ui.secretDrafts()[entry().secretRef] ?? '';
+                      const showWriteForm = () => !entry().hasLocalValue || ui.editingSecretRef() === entry().secretRef;
+                      return (
+                        <View testID={`settings-swarm-secret-${key()}`}>
+                          <SettingsRow
+                            separated={idx() > 0}
+                            label={entry().providerIds.length ? entry().providerIds.join(', ') : entry().secretRef}
+                            description={entry().baseURL || undefined}
+                          >
+                            <View class="flex-row items-center gap-2">
+                              <StatusPill
+                                label={
+                                  entry().hasLocalValue
+                                    ? t('settings.swarm.config.secretStored', { version: entry().credentialVersion })
+                                    : t('settings.swarm.config.secretMissing')
                                 }
+                                tone={entry().hasLocalValue ? 'online' : 'warn'}
                               />
-                            </If>
-                          </View>
-                        </SettingsRow>
-
-                        <If when={showWriteForm()}>
-                          <SettingsInputRow
-                            testID={`settings-swarm-secret-input-${key()}`}
-                            separated
-                            layout={authInputLayout()}
-                            fullWidth={narrow()}
-                            bordered={narrow()}
-                            inputStyle={narrow() ? { textAlign: 'left' } : undefined}
-                            masked
-                            label={t('settings.swarm.config.secretWriteLabel')}
-                            value={draft()}
-                            placeholder={t('settings.swarm.config.secretWritePlaceholder')}
-                            disabled={busy()}
-                            onChange={value =>
-                              setUi('secretDrafts', { ...ui.secretDrafts(), [entry().secretRef]: value })
-                            }
-                          />
-                          <SettingsRow separated layout="stacked">
-                            <View class="flex-row items-center justify-end">
-                              <SettingsActionButton
-                                testID={`settings-swarm-secret-save-${key()}`}
-                                compact
-                                desktopPrimary
-                                disabled={busy() || !draft().trim()}
-                                spinning={st().busyAction === `config:secret:put:${entry().secretRef}`}
-                                active={pageActive()}
-                                label={t('settings.swarm.config.secretWriteAction')}
-                                onPress={() => { void handleSaveSecret(entry()); }}
-                              />
+                              <If when={entry().hasLocalValue}>
+                                <SettingsActionButton
+                                  testID={`settings-swarm-secret-edit-${key()}`}
+                                  compact
+                                  disabled={busy()}
+                                  label={t('settings.swarm.config.secretWriteLabel')}
+                                  onPress={() =>
+                                    setUi(
+                                      'editingSecretRef',
+                                      ui.editingSecretRef() === entry().secretRef ? null : entry().secretRef,
+                                    )
+                                  }
+                                />
+                              </If>
                             </View>
                           </SettingsRow>
-                        </If>
 
-                        <SettingsRow
-                          separated
-                          layout="stacked"
-                          label={t('settings.swarm.config.secretGrantDevices')}
-                          description={
-                            !entry().hasLocalValue
-                              ? t('settings.swarm.config.secretGrantNeedsLocal')
-                              : undefined
-                          }
-                        >
-                          <If when={grantableDevices().length === 0}>
-                            <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
-                              {t('settings.swarm.config.secretGrantNoDevices')}
-                            </Text>
+                          <If when={showWriteForm()}>
+                            <SettingsInputRow
+                              testID={`settings-swarm-secret-input-${key()}`}
+                              separated
+                              layout={authInputLayout()}
+                              fullWidth={narrow()}
+                              bordered={narrow()}
+                              inputStyle={narrow() ? { textAlign: 'left' } : undefined}
+                              masked
+                              label={t('settings.swarm.config.secretWriteLabel')}
+                              value={draft()}
+                              placeholder={t('settings.swarm.config.secretWritePlaceholder')}
+                              disabled={busy()}
+                              onChange={value =>
+                                setUi('secretDrafts', { ...ui.secretDrafts(), [entry().secretRef]: value })
+                              }
+                            />
+                            <SettingsRow separated layout="stacked">
+                              <View class="flex-row items-center justify-end">
+                                <SettingsActionButton
+                                  testID={`settings-swarm-secret-save-${key()}`}
+                                  compact
+                                  desktopPrimary
+                                  disabled={busy() || !draft().trim()}
+                                  spinning={st().busyAction === `config:secret:put:${entry().secretRef}`}
+                                  active={pageActive()}
+                                  label={t('settings.swarm.config.secretWriteAction')}
+                                  onPress={() => { void handleSaveSecret(entry()); }}
+                                />
+                              </View>
+                            </SettingsRow>
                           </If>
+
                           <If when={grantableDevices().length > 0}>
-                            <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
-                              <Each of={grantableDevices()} key={d => d.deviceId}>
-                                {device => {
-                                  const granted = () => entry().authorizedDevices.includes(device().deviceId);
-                                  const disabled = () => busy() || !entry().hasLocalValue;
-                                  const deviceLabel = () =>
-                                    device().platform ? `${device().name} · ${device().platform}` : device().name;
-                                  return (
-                                    <Button
-                                      testID={`settings-swarm-secret-grant-${key()}-${device().deviceId}`}
-                                      role="switch"
-                                      accessibilityLabel={deviceLabel()}
-                                      accessibilityState={{ checked: granted(), disabled: disabled() }}
-                                      disabled={disabled()}
-                                      onPress={() => { void handleToggleSecretDeviceGrant(entry(), device()); }}
-                                      class="flex-row items-center active:opacity-70 disabled:opacity-40"
-                                      style={{
-                                        minHeight: compact() ? 28 : 34,
-                                        paddingHorizontal: 10,
-                                        borderRadius: 999,
-                                        gap: 5,
-                                        borderWidth: 0.5,
-                                        borderColor: granted() ? p().accentLine : p().cardBorder,
-                                        backgroundColor: granted() ? p().onlineBg : p().inset,
-                                      }}
-                                    >
-                                      <If when={granted()}>
-                                        <Icon name="check" size={12} color={p().onlineText} strokeWidth={2.4} />
-                                      </If>
-                                      <Text
-                                        style={{
-                                          fontSize: 12,
-                                          fontWeight: granted() ? '600' : '400',
-                                          color: granted() ? p().onlineText : p().secondaryLabel,
-                                          numberOfLines: 1,
-                                        }}
-                                      >
-                                        {deviceLabel()}
-                                      </Text>
-                                    </Button>
-                                  );
-                                }}
-                              </Each>
-                            </View>
+                            <SettingsRow
+                              separated
+                              layout="stacked"
+                              label={t('settings.swarm.config.secretGrantDevices')}
+                            >
+                              <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
+                                <Each of={grantableDevices()} key={d => d.deviceId}>
+                                  {device => {
+                                    const granted = () => entry().authorizedDevices.includes(device().deviceId);
+                                    const disabled = () => busy() || !entry().hasLocalValue;
+                                    const deviceLabel = () => device().name?.trim() || t('settings.swarm.devices.unknown');
+                                    return (
+                                      <ToggleChip
+                                        testID={`settings-swarm-secret-grant-${key()}-${device().deviceId}`}
+                                        label={deviceLabel()}
+                                        checked={granted()}
+                                        disabled={disabled()}
+                                        compact={compact()}
+                                        accessibilityHint={!entry().hasLocalValue ? t('settings.swarm.config.secretGrantNeedsLocal') : undefined}
+                                        onPress={() => { void handleToggleSecretDeviceGrant(entry(), device()); }}
+                                      />
+                                    );
+                                  }}
+                                </Each>
+                              </View>
+                            </SettingsRow>
                           </If>
-                        </SettingsRow>
-                      </View>
-                    );
-                  }}
-                </Each>
-              </SettingsGroup>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </SettingsGroup>
+              </If>
 
-              <SettingsGroup
-                label={t('settings.swarm.config.editorSection')}
-                description={!configValid() ? t('settings.swarm.config.invalidJson') : t('settings.swarm.config.editorDescription')}
-              >
-                <SettingsRow label={st().config!.fileName}>
-                  <SettingsValue>{configValid() ? 'JSONC' : '!'}</SettingsValue>
-                </SettingsRow>
-                <SettingsRow separated layout="flush">
-                  <SettingsCodeEditor
-                    testID="settings-swarm-config-editor"
-                    accessibilityLabel={st().config!.fileName}
-                    value={ui.configDraft()}
-                    language="json"
-                    variant="flush"
-                    minRows={10}
-                    maxRows={20}
-                    maxHeight={400}
-                    disabled={busy()}
-                    fontFamily={nativeEditorTextStyle().fontFamily}
-                    fontSize={nativeEditorTextStyle().fontSize}
-                    lineHeight={nativeEditorTextStyle().lineHeight}
-                    onChange={next => setUi('configDraft', next)}
-                  />
-                </SettingsRow>
-              </SettingsGroup>
-
-              <SettingsGroup
-                label={t('settings.swarm.config.importSection')}
-                description={t('settings.swarm.config.importDescription')}
-              >
+              {/* One-way import from native OpenCode */}
+              <SettingsGroup label={t('settings.swarm.config.importSection')}>
                 <SettingsRow layout="stacked">
                   <View class="flex-row flex-wrap items-center gap-2">
                     <SettingsActionButton
@@ -2487,7 +1817,6 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     const selected = () => ui.selectedImportIds().includes(item().id);
                     const desc = () =>
                       [
-                        item().category,
                         item().summary,
                         item().stripsCredentials ? t('settings.swarm.config.importStripsCredentials') : undefined,
                       ]
@@ -2503,7 +1832,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                           accessibilityState={{ checked: selected() }}
                           onPress={() => toggleImportSelection(item().id)}
                           class="flex-row items-center min-w-0 active:bg-accent"
-                          style={{ paddingHorizontal: 15, paddingVertical: 11, gap: 10 }}
+                          style={{ ...settingsRowGeometry(), gap: 10 }}
                           hoverStyle={{ backgroundColor: p().rowHover }}
                         >
                           <View class="flex-1 min-w-0" style={{ gap: 2 }}>
@@ -2522,6 +1851,95 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     );
                   }}
                 </Each>
+              </SettingsGroup>
+
+              {/* Shared yuri.jsonc file status, conflicts, reconcile & on-demand editor */}
+              <SettingsGroup
+                label={t('settings.swarm.config.section')}
+                description={ui.configEditorOpen() && !configValid() ? t('settings.swarm.config.invalidJson') : undefined}
+              >
+                <SettingsRow label={st().config!.fileName}>
+                  <StatusPill
+                    label={t(CONFIG_STATE_LABEL_KEY[st().config!.state])}
+                    tone={st().config!.state === 'synced' ? 'online' : 'warn'}
+                  />
+                </SettingsRow>
+                <If when={st().config!.pendingRebuild}>
+                  <SettingsRow separated label={t('settings.swarm.config.pendingRebuild')}>
+                    <StatusPill label={t('settings.swarm.config.pendingRebuild')} tone="warn" />
+                  </SettingsRow>
+                </If>
+                <Each of={st().config!.conflicts} key={c => c.key}>
+                  {conflict => (
+                    <SettingsRow
+                      testID={`settings-swarm-conflict-${conflict().key}`}
+                      separated
+                      layout="stacked"
+                      label={`${t('settings.swarm.config.conflicts')}: ${conflict().key}`}
+                    >
+                      <View class="flex-row flex-wrap items-center gap-2">
+                        <SettingsActionButton
+                          compact
+                          disabled={busy()}
+                          label={t('settings.swarm.config.conflictKeepFirst')}
+                          onPress={() => { void handleResolveConflict(conflict().key, 'keep_first'); }}
+                        />
+                        <SettingsActionButton
+                          compact
+                          disabled={busy()}
+                          label={t('settings.swarm.config.conflictKeepSecond')}
+                          onPress={() => { void handleResolveConflict(conflict().key, 'keep_second'); }}
+                        />
+                        <SettingsActionButton
+                          compact
+                          destructive
+                          disabled={busy()}
+                          label={t('settings.swarm.config.conflictDisable')}
+                          onPress={() => { void handleResolveConflict(conflict().key, 'disable'); }}
+                        />
+                      </View>
+                    </SettingsRow>
+                  )}
+                </Each>
+                <SettingsRow separated layout="stacked">
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <SettingsActionButton
+                      testID="settings-swarm-config-edit"
+                      compact
+                      disabled={busy()}
+                      label={t('settings.swarm.config.edit')}
+                      onPress={() => setUi('configEditorOpen', !ui.configEditorOpen())}
+                    />
+                    <SettingsActionButton
+                      testID="settings-swarm-config-reconcile"
+                      compact
+                      disabled={busy()}
+                      spinning={st().busyAction === 'config:reconcile'}
+                      active={pageActive()}
+                      label={t('settings.swarm.config.reconcile')}
+                      onPress={() => { void handleReconcileConfig(); }}
+                    />
+                  </View>
+                </SettingsRow>
+                <If when={ui.configEditorOpen()}>
+                  <SettingsRow separated layout="flush">
+                    <SettingsCodeEditor
+                      testID="settings-swarm-config-editor"
+                      accessibilityLabel={st().config!.fileName}
+                      value={ui.configDraft()}
+                      language="json"
+                      variant="flush"
+                      minRows={10}
+                      maxRows={20}
+                      maxHeight={400}
+                      disabled={busy()}
+                      fontFamily={nativeEditorTextStyle().fontFamily}
+                      fontSize={nativeEditorTextStyle().fontSize}
+                      lineHeight={nativeEditorTextStyle().lineHeight}
+                      onChange={next => setUi('configDraft', next)}
+                    />
+                  </SettingsRow>
+                </If>
               </SettingsGroup>
             </If>
           </SettingsTarget>

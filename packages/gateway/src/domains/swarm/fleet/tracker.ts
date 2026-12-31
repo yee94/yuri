@@ -6,6 +6,7 @@ export interface TrackedSwarmDelegation {
   readonly id: string;
   readonly remoteDelegationId: string;
   readonly deviceId: string;
+  readonly instanceId: string;
   readonly hostId: string;
   readonly hostName: string;
   readonly hostAlias?: string;
@@ -28,6 +29,7 @@ interface TrackerRow {
   id: string;
   remote_delegation_id: string;
   device_id: string;
+  instance_id: string;
   host_id: string;
   host_name: string;
   host_alias: string | null;
@@ -46,6 +48,7 @@ function rowToEntry(row: TrackerRow): TrackedSwarmDelegation | undefined {
       id: row.id,
       remoteDelegationId: row.remote_delegation_id,
       deviceId: row.device_id,
+      instanceId: row.instance_id,
       hostId: row.host_id,
       hostName: row.host_name,
       ...(row.host_alias ? { hostAlias: row.host_alias } : {}),
@@ -89,6 +92,7 @@ export function createSwarmDelegationTracker(db?: SqliteDb): SwarmDelegationTrac
       id TEXT PRIMARY KEY,
       remote_delegation_id TEXT NOT NULL,
       device_id TEXT NOT NULL,
+      instance_id TEXT NOT NULL,
       host_id TEXT NOT NULL,
       host_name TEXT NOT NULL,
       host_alias TEXT,
@@ -105,9 +109,9 @@ export function createSwarmDelegationTracker(db?: SqliteDb): SwarmDelegationTrac
 
   const upsertStmt = db.prepare(`
     INSERT INTO swarm_fleet_delegations (
-      id, remote_delegation_id, device_id, host_id, host_name, host_alias,
+      id, remote_delegation_id, device_id, instance_id, host_id, host_name, host_alias,
       parent_kind, parent_id, launch_key, last_record_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       host_name = excluded.host_name,
       host_alias = excluded.host_alias,
@@ -129,6 +133,7 @@ export function createSwarmDelegationTracker(db?: SqliteDb): SwarmDelegationTrac
         entry.id,
         entry.remoteDelegationId,
         entry.deviceId,
+        entry.instanceId,
         entry.hostId,
         entry.hostName,
         entry.hostAlias ?? null,

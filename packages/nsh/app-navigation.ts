@@ -38,7 +38,7 @@ export const appClass = {
 
 export type TourOwner = { id: string; hostID: string; identity: string; directory?: string; controller: ReturnType<typeof createNativeSetupTour> };
 export type Route =
-  | { kind: 'root' } | { kind: 'connect'; link?: string; edit?: ConnectionEditorMutation } | { kind: 'connection-editor'; id: string }
+  | { kind: 'root' } | { kind: 'connect'; initialPanel?: 'swarm'; edit?: ConnectionEditorMutation } | { kind: 'connection-editor'; id: string }
   | { kind: 'project'; project: Project; createWorktree?: boolean } | { kind: 'project-directory' } | { kind: 'remote-desktop' }
   | { kind: 'chat'; target: ChatTarget; messageID?: string; handoff?: NativeNewSessionPageHandoff; firstSend?: NativeFirstSendPresentation; forked?: boolean }
   | { kind: 'new-session'; project?: Project; directory?: string; initialPrompt?: string; remote?: import('./projects-remote-catalog').RemoteProjectDraftTarget }

@@ -1,39 +1,24 @@
 ---
 title: Relais privé
-description: Joignez votre serveur Yuri depuis n’importe où via un relais chiffré de bout en bout — sans ports, sans tunnels, sans configuration.
+description: Comprendre quand un appareil connecté utilise un relais chiffré de bout en bout et quel hôte doit rester en ligne.
 ---
 
 # Relais privé
 
-Le relais privé Yuri (Private Relay) permet à vos appareils associés de joindre votre serveur depuis n’importe où — réseau cellulaire, Wi-Fi de café, autre ville — sans ouvrir de ports, sans configurer de tunnel et sans exposer votre machine à internet. Il se gère tout seul : associer un appareil avec **Partout** dans [Connecter un appareil](/connect-devices/) suffit.
+Le Relais privé Yuri fournit une route chiffrée de bout en bout vers un hôte Yuri existant en ligne. Il n’exécute pas vos projets et ne remplace pas l’authentification de compte.
 
-## Comment ça marche
-
-Votre serveur ouvre une connexion sortante vers l’infrastructure de relais d’Yuri et la maintient active. Quand l’un de vos appareils est hors de votre réseau, il se connecte lui aussi au relais, et le relais fait transiter le trafic chiffré entre les deux. Rien sur votre machine n’écoute de connexions entrantes depuis internet.
-
-Quand une connexion directe est disponible — vous êtes de retour à la maison sur le même Wi-Fi — vos appareils la préfèrent et contournent complètement le relais.
+Pour ajouter un appareil, passez par la [connexion de compte](/connect-devices/) sur un annuaire de confiance déjà configuré (confirmation par QR code ou lien profond `yuri://login` suivie d’une approbation sur un appareil déjà connecté, ou connexion manuelle). Aucun annuaire public n’est supposé disponible par défaut.
 
 ## Ce que le relais peut et ne peut pas voir
 
-Le relais est un coursier aveugle, pas un intermédiaire :
+- **Chiffrement de bout en bout.** Le trafic est chiffré de bout en bout ; le relais ne dispose pas des clés et ne peut lire ni votre code, ni vos prompts, ni vos identifiants.
+- **Le transport ne vaut pas autorisation.** Un nouvel appareil n’obtient aucun accès ni aucune ressource avant l’approbation de sa demande en attente par un appareil déjà connecté.
+- **L’hôte doit rester en ligne.** Un hôte en veille ou arrêté ne peut pas répondre via le relais. Lorsqu’une route directe joignable existe, elle peut être préférée au relais.
 
-- **Chiffré de bout en bout.** Votre appareil et votre serveur négocient les clés de chiffrement directement entre eux. Le relais transmet un trafic scellé dont il n’a pas les clés — il ne peut lire ni votre code, ni vos prompts, ni vos mots de passe.
-- **Seuls vos appareils peuvent se connecter.** Un appareil doit détenir un token émis par *votre* serveur via l’[association à usage unique](/connect-devices/). Personne ne peut découvrir votre serveur via le relais ni s’y connecter sans un token que vous avez créé — et vous pouvez révoquer n’importe quel token à tout moment.
-- **Les liens d’association sont à usage unique.** Un QR code d’association fonctionne exactement une fois et expire s’il n’est pas utilisé ; un vieux lien qui fuite ne vaut donc rien.
-- **Rien n’est partagé sans votre accord.** Le relais reste éteint tant que vous ne l’activez pas ou que vous n’associez pas d’appareil via celui-ci, et vous pouvez le désactiver à tout moment — les appareils connectés à travers lui sont coupés immédiatement.
-
-## Quand il s’exécute
-
-Le relais gère son propre cycle de vie — aucun interrupteur à retenir :
-
-- **Il démarre à la demande.** Créer une association **Partout** active le relais, et il revient après un redémarrage tant qu’un appareil associé en dépend encore.
-- **Il s’arrête tout seul.** Dès qu’aucun appareil ni aucune association en attente n’utilise le relais — par exemple après avoir révoqué le dernier appareil associé via le relais — il s’éteint automatiquement.
-
-**Paramètres → Instances distantes → Yuri Relay** affiche l’état en direct (Connecté, Reconnexion, …) et le nombre d’appareils connectés à travers lui en ce moment. Vous pouvez aussi y presser **Désactiver** pour couper immédiatement l’accès via le relais ; les appareils sur votre réseau local ne sont pas affectés.
+Pour couper l’accès d’un appareil, révoquez-le depuis un appareil déjà connecté.
 
 ## Pages liées
 
-- [Connecter un appareil](/connect-devices/) — associer un appareil avec un QR code à usage unique
-- [Applications mobiles](/mobile/) — installer l’application iOS ou Android
-- [Sécurité](/security/) — mots de passe, passkeys et bases de l’exposition
-- [Accès distant](/troubleshooting/remote-access/) — quand une connexion ne se termine pas
+- [Connecter un appareil](/connect-devices/) — connexion par QR/lien profond avec confirmation, approbation et connexion manuelle
+- [Sécurité](/security/) — authentification et contrôle d’accès
+- [Accès distant](/troubleshooting/remote-access/) — en cas d’échec de connexion

@@ -118,6 +118,8 @@ export class ReplicaAuthController {
   private readonly pinnedByActor = new Map<string, string>();
   private readonly pinnedByPubKey = new Map<string, string>();
   private readonly invalidationListeners = new Set<(event: PolicyInvalidationEvent) => void>();
+  private policyVersionCounter = 1;
+  private pinnedKeysVersionCounter = 0;
 
   constructor(params: {
     readonly self: Identity;
@@ -261,6 +263,14 @@ export class ReplicaAuthController {
     return this.currentPolicyEpoch;
   }
 
+  get policyVersion(): number {
+    return this.policyVersionCounter;
+  }
+
+  get pinnedKeysVersion(): number {
+    return this.pinnedKeysVersionCounter;
+  }
+
   getCheckpointSigningMaterial(): { readonly signer: string; readonly privateKey: string } {
     return {
       signer: this.localPublicKey,
@@ -274,9 +284,18 @@ export class ReplicaAuthController {
 
   private indexPinnedKey(rec: PeerKeyRecord): void {
     const pub = rec.publicKey.toLowerCase();
+    const prev = this.pinnedByDevice.get(rec.deviceId);
+    const changed =
+      !prev ||
+      prev.publicKey !== pub ||
+      prev.actor !== rec.actor ||
+      prev.instanceId !== rec.instanceId;
     this.pinnedByDevice.set(rec.deviceId, { ...rec, publicKey: pub });
     this.pinnedByActor.set(rec.actor, rec.deviceId);
     this.pinnedByPubKey.set(pub, rec.deviceId);
+    if (changed) {
+      this.pinnedKeysVersionCounter += 1;
+    }
   }
 
   onInvalidation(listener: (event: PolicyInvalidationEvent) => void): () => void {
@@ -878,6 +897,7 @@ export class ReplicaAuthController {
    */
   invalidatePeerAccess(deviceId: string): void {
     if (!deviceId) return;
+    this.policyVersionCounter += 1;
     this.emitInvalidation({ deviceIds: [deviceId] });
   }
 
@@ -888,16 +908,27 @@ export class ReplicaAuthController {
       }
       this.currentPolicyEpoch = options.policyEpoch;
     }
+    this.policyVersionCounter += 1;
+    let pinVisibilityChanged = false;
     if (target.deviceId) {
       this.revokedDeviceIds.add(target.deviceId);
       const pinned = this.pinnedByDevice.get(target.deviceId);
       if (pinned) {
         this.revokedActors.add(pinned.actor);
+        pinVisibilityChanged = true;
       }
     }
     if (target.instanceId) this.revokedInstanceIds.add(target.instanceId);
-    if (target.actorId) this.revokedActors.add(target.actorId);
+    if (target.actorId) {
+      this.revokedActors.add(target.actorId);
+      if (this.pinnedByActor.has(target.actorId)) {
+        pinVisibilityChanged = true;
+      }
+    }
     if (target.grantId) this.revokedGrantIds.add(target.grantId);
+    if (pinVisibilityChanged) {
+      this.pinnedKeysVersionCounter += 1;
+    }
 
     this.emitInvalidation({
       ...(target.deviceId ? { deviceIds: [target.deviceId] } : {}),
@@ -924,10 +955,14 @@ export class ReplicaAuthController {
       this.localGrant = options.localGrant;
     }
 
-    this.revokedDeviceIds.delete(rule.deviceId);
+    this.policyVersionCounter += 1;
+    const wasRevoked = this.revokedDeviceIds.delete(rule.deviceId);
     const pinned = this.pinnedByDevice.get(rule.deviceId);
     if (pinned) {
-      this.revokedActors.delete(pinned.actor);
+      const actorUnrevoked = this.revokedActors.delete(pinned.actor);
+      if (wasRevoked || actorUnrevoked) {
+        this.pinnedKeysVersionCounter += 1;
+      }
     }
     if (rule.instanceId) {
       this.revokedInstanceIds.delete(rule.instanceId);
@@ -964,6 +999,7 @@ export class ReplicaAuthController {
       epochChanged = patch.policyEpoch !== this.currentPolicyEpoch;
       this.currentPolicyEpoch = patch.policyEpoch;
     }
+    this.policyVersionCounter += 1;
     if (patch.trustedIssuers !== undefined) {
       if (patch.trustedIssuers.length === 0) {
         throw new FolioError(FOLIO_STATUS.ERR_INVALID_ARG, 'trustedIssuers cannot be empty');
@@ -973,6 +1009,7 @@ export class ReplicaAuthController {
     if (patch.revokedDeviceIds !== undefined) {
       this.revokedDeviceIds.clear();
       for (const id of patch.revokedDeviceIds) this.revokedDeviceIds.add(id);
+      this.pinnedKeysVersionCounter += 1;
     }
     if (patch.revokedInstanceIds !== undefined) {
       this.revokedInstanceIds.clear();
@@ -981,6 +1018,7 @@ export class ReplicaAuthController {
     if (patch.revokedActors !== undefined) {
       this.revokedActors.clear();
       for (const id of patch.revokedActors) this.revokedActors.add(id);
+      this.pinnedKeysVersionCounter += 1;
     }
     if (patch.revokedGrantIds !== undefined) {
       this.revokedGrantIds.clear();

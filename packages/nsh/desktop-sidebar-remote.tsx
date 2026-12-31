@@ -87,6 +87,7 @@ export type RemoteSidebarSessionRow = Readonly<{
   branch?: string;
   model?: { providerID: string; id: string; variant?: string };
   metadata?: Record<string, unknown>;
+  sourceDeviceName?: string;
 }>;
 
 export type RemoteProjectStateLike = Readonly<{
@@ -573,6 +574,8 @@ export type RemoteSidebarStatusProjection = Readonly<{
 export type DesktopRemoteSidebarControllerOptions = {
   hostLane: ScopeLaneController;
   alive: () => boolean;
+  /** Disables legacy Hub `/api/hosts` catalog fetching, caching, SSE observation, and layout syncing (e.g., while Swarm is resolving or authenticated). */
+  enabled?: () => boolean;
   searchQuery: () => string;
   onOpenRemoteSession: (target: RemoteProjectSessionTarget, entry: RemoteProjectEntry) => void;
   onNewRemoteSession: (draft: RemoteProjectDraftTarget) => void;
@@ -588,6 +591,7 @@ export type DesktopRemoteSidebarControllerOptions = {
 export function createDesktopRemoteSidebarController(options: DesktopRemoteSidebarControllerOptions) {
   const { desktopClearSidebarEnterRename, desktopShowToast, desktopState, runInWindow } = useDesktopWindowActions();
   const { hostLane, alive } = options;
+  const isEnabled = () => (options.enabled ? options.enabled() : true);
   const revision = signal(0);
   const catalogMeta = signal<RemoteCatalogMeta | null>(null);
   const [ui, setUi] = createStore({
@@ -660,10 +664,11 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   });
 
   const scheduleRefresh = createDebouncedCallback(() => {
-    if (hostLane.current()) void catalog.refresh(false);
+    if (untracked(isEnabled) && hostLane.current()) void catalog.refresh(false);
   }, 150);
 
   const invalidate = () => {
+    if (!untracked(isEnabled)) return;
     catalog.invalidate();
     if (hostLane.current()) scheduleRefresh.run();
   };
@@ -671,7 +676,8 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   const desktopWindow = useDesktopWindowState();
   let wasFocused = false;
   effect(() => {
-    const focused = desktopWindow.windowFocused() && lifecycle() === 'active';
+    const enabled = isEnabled();
+    const focused = enabled && desktopWindow.windowFocused() && lifecycle() === 'active';
     if (focused && !wasFocused && catalog.observationHub()) scheduleRefresh.run();
     wasFocused = focused;
   });
@@ -679,7 +685,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   createRuntimeEvent(
     {
       events: ['reconnected', 'yuri:event-stream-ready', 'yuri:projects-changed', 'yuri:project-order-changed'],
-      active: hostLane.displayCurrent,
+      active: () => isEnabled() && hostLane.displayCurrent(),
     },
     invalidate,
   );
@@ -691,7 +697,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     untracked(() => {
       if (rev === seenCatalogSyncRevision) return;
       seenCatalogSyncRevision = rev;
-      if (!hostLane.current()) return;
+      if (!untracked(isEnabled) || !hostLane.current()) return;
       // invalidate() makes an in-flight refresh queue a follow-up read instead of dropping this one.
       catalog.invalidate();
       void catalog.refresh(true);
@@ -700,7 +706,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
 
   cleanup(
     subscribeRemoteSessionActivity(() => {
-      if (!hostLane.current()) return;
+      if (!untracked(isEnabled) || !hostLane.current()) return;
       catalog.invalidate();
       void catalog.refresh(true);
     }),
@@ -708,10 +714,30 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
 
   let boundHostID: string | null = null;
   effect(() => {
+    const enabled = isEnabled();
     const op = hostLane.lane();
     const scope = op?.scope;
     untracked(() => {
       scheduleRefresh.cancel();
+      if (!enabled) {
+        stopCatalog?.();
+        stopCatalog = undefined;
+        observedLane = null;
+        observedHub = undefined;
+        activeCacheScope = null;
+        activeCacheLease = null;
+        boundHostID = null;
+        projectStateCache.clear();
+        orderedRowsCache.clear();
+        hydratedLayoutHub = null;
+        clearRemoteOrderWriteTimers();
+        remoteOrderWriteSeqByKey.clear();
+        remoteOrderWriteQueueByKey.clear();
+        confirmedRemoteOrderByKey.clear();
+        catalogMeta.set(null);
+        catalog.bind(undefined);
+        return;
+      }
       const hostChanged = !scope || scope.hostID !== boundHostID;
       boundHostID = scope?.hostID ?? null;
       if (hostChanged) {
@@ -770,6 +796,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   });
 
   const observationHub = computed(() => {
+    if (!isEnabled()) return undefined;
     revision();
     const meta = catalogMeta();
     return catalog.observationHub() ?? (meta?.supported && meta.hosts.length > 0 ? meta.hubId : undefined);
@@ -933,7 +960,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       const override = titleOverrides[identity];
       return override !== undefined && override !== row.title ? { ...row, title: override } : row;
     };
-    if (!meta || !meta.supported || !hostLane.displayCurrent()) {
+    if (!isEnabled() || !meta || !meta.supported || !hostLane.displayCurrent()) {
       return {
         projects: [] as RemoteProjectSourceInput[],
         projectById: new Map<string, RemoteProjectSourceInput>(),
@@ -1043,6 +1070,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
             pinned: isPinned,
             ...(branch ? { branch } : {}),
             ...(worktreeLabel ? { worktreeLabel } : {}),
+            ...(row.sourceDeviceName ? { sourceDeviceName: row.sourceDeviceName } : {}),
             stamp,
           });
         }
@@ -1575,11 +1603,16 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     const stamp = row.activity;
     const wtBranch = worktreeBranchFor(entry.key, row.directory);
     const workspacePaths = getWorkspacePaths(entry.project);
+    const rawDir = row.directory.trim();
+    const displayDirectory =
+      rawDir && !rawDir.startsWith('wsref_') && !rawDir.startsWith('swarm://') && (rawDir.includes('/') || rawDir.includes('\\'))
+        ? rawDir
+        : '';
     return resolveDesktopSessionHoverModel({
       sessionId: row.id,
       title: row.title || t('sessions.switcher.draftTitle'),
       time: stamp > 0 ? formatTime(stamp) : '',
-      directory: row.directory,
+      directory: displayDirectory,
       projectLabel,
       branch: wtBranch || row.branch || null,
       model: row.model ?? null,

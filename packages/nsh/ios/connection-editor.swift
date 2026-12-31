@@ -194,7 +194,9 @@ struct ConnectionEditorRecords: Codable {
         if let label = input["label"] {
             _ = try ConnectionEditorInput(["id": id, "version": version, "label": label])
         }
-        if let pairing = input["pairingLink"] as? String, !pairing.isEmpty { return }
+        if let pairing = input["pairingLink"] as? String, !pairing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ConnectionEditorFailure.invalid
+        }
         if let password = input["password"] as? String, !password.isEmpty { return }
         guard let token = input["token"] as? String, !token.isEmpty,
               previous.relay == nil, !connections.contains(where: { $0.token == token }) else { throw ConnectionEditorFailure.pairingRequired }

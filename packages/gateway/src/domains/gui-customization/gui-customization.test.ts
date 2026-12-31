@@ -23,8 +23,6 @@ import {
   PROJECTS_SKILL_PATH,
   registerCustomizationSessionSkill,
   registerGuiCustomizationRoutes,
-  registerRemoteConnectionsSkill,
-  REMOTE_CONNECTIONS_SKILL_PATH,
   resolveHostOrigin,
   type RemoteHostGatewayLike,
   type SkillSessionClient,
@@ -149,11 +147,6 @@ describe('gui-customization session-skills', () => {
   let remoteLeaseRequest: ReturnType<typeof vi.fn<(routePath: string, init?: RequestInit) => Promise<Response>>>;
   let remoteLeaseJson: ReturnType<typeof vi.fn<(routePath: string, init?: RequestInit) => Promise<any>>>;
   let remoteLeaseRelease: ReturnType<typeof vi.fn<() => void>>;
-  let remoteConnectionsAdapter: {
-    list: ReturnType<typeof vi.fn<(input?: Record<string, unknown>) => Promise<unknown>>>;
-    setup: ReturnType<typeof vi.fn<(input: { id?: string; sshCommand?: string; nickname?: string }) => Promise<unknown>>>;
-    pair: ReturnType<typeof vi.fn<(input: { id?: string; relayUrl?: string; label?: string }) => Promise<unknown>>>;
-  };
   let sqliteDb: SqliteDb | null;
 
   beforeEach(async () => {
@@ -384,12 +377,6 @@ describe('gui-customization session-skills', () => {
       })),
     };
 
-    remoteConnectionsAdapter = {
-      list: vi.fn<(input?: Record<string, unknown>) => Promise<unknown>>(async () => ({ instances: [{ id: 'ssh_1', phase: 'ready', running: false }] })),
-      setup: vi.fn<(input: { id?: string; sshCommand?: string; nickname?: string }) => Promise<unknown>>(async (input) => ({ id: input.id ?? 'ssh_new', running: true })),
-      pair: vi.fn<(input: { id?: string; relayUrl?: string; label?: string }) => Promise<unknown>>(async () => ({ url: 'yuri://connect?v=2&p=fixture', expiresAt: '2099-01-01T00:00:00Z' })),
-    };
-
     const lifecycle = createProjectSessionLifecycle({
       sessionIndexService: sessionIndex,
       sessionMetadata,
@@ -448,7 +435,6 @@ describe('gui-customization session-skills', () => {
       remoteHostGateway: remoteGateway,
       sessionLifecycle: lifecycle,
       onImported: (session) => sessionIndex.upsert(session),
-      adapter: remoteConnectionsAdapter,
     });
 
     httpServer = await startRouterHttpServer(router, peerIps);
@@ -521,7 +507,6 @@ describe('gui-customization session-skills', () => {
     const unbound = await installer.resolve({ sessionID: 'ses_bound' });
     expect(unbound.file).toContain('yuri-customization-');
     expect(unbound.projectsCommand).toBeNull();
-    expect(unbound.remoteCommand).toBeNull();
     expect(await fs.readFile(unbound.file!, 'utf8')).toContain(`name: ${YURI_SKILL_ID}`);
     expect(await fs.readFile(path.join(path.dirname(unbound.file!), 'references/projects.md'), 'utf8')).toContain('# Projects');
 
@@ -529,13 +514,10 @@ describe('gui-customization session-skills', () => {
     const assistantSkill = await installer.resolveForAssistant('ast_live', {
       hostOrigin: httpServer!.origin,
       authHeaders: { 'X-Yuri-Skill-Token': skillToken },
-      hasRemoteConnections: true,
     });
     expect(assistantSkill.projectsCommand).toBeTruthy();
-    expect(assistantSkill.remoteCommand).toBeTruthy();
     // Credentials must NEVER appear in formatted commands!
     expect(assistantSkill.projectsCommand).not.toContain(skillToken);
-    expect(assistantSkill.remoteCommand).not.toContain(skillToken);
     expect(assistantSkill.file).not.toBe(unbound.file);
 
     await installer.injectSessionInstructions(mockClient, 'ses_bound', {
@@ -548,7 +530,7 @@ describe('gui-customization session-skills', () => {
     expect(entry).not.toContain('SKILL.md');
     expect(entry).toContain('Bound project helper:');
     expect(entry).toContain('move-session');
-    expect(entry).toContain('No bound SSH/Relay command is provided.');
+    expect(entry).not.toContain('remote-connections.mjs');
     expect(entry).not.toContain(password);
     // Both operations and GUI skills are staged in Yuri's private runtime skills path even without global install.
     expect(await fs.readFile(path.join(root, 'runtime', 'opencode', 'skills', YURI_SKILL_ID, 'SKILL.md'), 'utf8')).toContain(`name: ${YURI_SKILL_ID}`);
@@ -822,73 +804,12 @@ describe('gui-customization session-skills', () => {
     expect(removed.value.removed).toBe(true);
   });
 
-  it('executes staged remote-connections.mjs end-to-end and supports local-gateway tokenFile auth', async () => {
-    // Test with a separate router using local-gateway X-Yuri-Skill-Token auth (builtin mode without service.json)
-    const localToken = `yuri_skill_${randomUUID()}`;
-    const localRouter = new GatewayRouter();
-    const localPeerIps = new WeakMap<Request, string>();
-    registerRemoteConnectionsSkill(localRouter, {
-      adapter: remoteConnectionsAdapter,
-      createClient: () => mockClient,
-      hasAssistant: (id) => id === 'ast_live',
-      getAuthHeaders: () => ({ 'X-Yuri-Skill-Token': localToken }),
-      getClientIp: (req) => localPeerIps.get(req),
+  it('removes the SSH setup route and protects the projects bridge', async () => {
+    const retired = await fetch(`${httpServer!.origin}/api/yuri/session-skills/remote-connections`, {
+      method: 'POST', headers: { ...basicAuth, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionID: 'ses_bound', operation: 'setup' }),
     });
-    const localServer = await startRouterHttpServer(localRouter, localPeerIps);
-    try {
-      const installer = createCustomizationSkillInstaller({ yuriDataDir: root });
-      const assistantSkill = await installer.resolveForAssistant('ast_live', {
-        hostOrigin: localServer.origin,
-        authHeaders: { 'X-Yuri-Skill-Token': localToken },
-        hasRemoteConnections: true,
-      });
-
-      const described = await runCommand(assistantSkill.remoteCommand!);
-      expect(described.code).toBe(0);
-      expect(described.value.supported).toBe(true);
-      const cmds = described.value.commands as Record<string, string>;
-
-      const listed = await runCommand(cmds.list!);
-      expect(listed.code).toBe(0);
-      expect(listed.value.instances).toHaveLength(1);
-
-      const setup = await runCommand(cmds.setup!, { sshCommand: 'ssh user@build-box', nickname: 'Build' });
-      expect(setup.code).toBe(0);
-      expect(setup.value.running).toBe(true);
-
-      const paired = await runCommand(cmds.pair!, { relayUrl: 'wss://relay.example.com/ws', label: 'Phone' });
-      expect(paired.code).toBe(0);
-      expect(paired.value.url).toContain('yuri://connect');
-
-      // Invalid relayUrl rejected with 400
-      const badPair = await runCommand(cmds.pair!, { relayUrl: 'https://not-ws.example.com' });
-      expect(badPair.code).toBe(1);
-      expect(badPair.value.status).toBe(400);
-      expect(badPair.value.code).toBe('invalid_input');
-    } finally {
-      await localServer.close();
-    }
-  });
-
-  it('returns 501 unsupported when remoteConnectionsAdapter is absent and enforces no-store & auth guards', async () => {
-    const noAdapterRouter = new GatewayRouter();
-    registerRemoteConnectionsSkill(noAdapterRouter, {
-      adapter: null,
-      createClient: () => mockClient,
-      getAuthHeaders: () => basicAuth,
-    });
-    const res = await Effect.runPromise(
-      noAdapterRouter.handle(
-        new Request(`http://127.0.0.1:9999${REMOTE_CONNECTIONS_SKILL_PATH}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', ...basicAuth },
-          body: JSON.stringify({ sessionID: 'ses_bound', operation: 'describe', input: {} }),
-        }),
-      ),
-    );
-    expect(res.status).toBe(501);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect((await res.json()).code).toBe('remote_connections_unsupported');
+    expect(retired.status).toBe(404);
 
     // Direct unauthenticated request to projects bridge returns 403 + no-store
     const unauth = await fetch(`${httpServer!.origin}${PROJECTS_SKILL_PATH}`, {

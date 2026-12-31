@@ -215,6 +215,7 @@ export function createRemoteDesktopSession(options: {
   subscribe: (listener: (event: unknown) => void) => () => void;
   changed: (state: RemoteDesktopState) => void;
   hostId?: string;
+  swarmTarget?: Record<string, unknown>;
   viewport?: RemoteDesktopViewportSpec;
   deviceKind?: RemoteDesktopDeviceKind;
   cursorMode?: RemoteDesktopCursorMode;
@@ -224,6 +225,8 @@ export function createRemoteDesktopSession(options: {
   onOwnerChange?: (owner: string | undefined) => void;
 }) {
   let owner: string | undefined, active = false, disposed = false, changedHost = false, terminal = false, zoomed = false, acknowledged: string | undefined;
+  let currentHostId: string | undefined = options.hostId;
+  let currentSwarmTarget: Record<string, unknown> | undefined = options.swarmTarget;
   let currentViewport: RemoteDesktopViewportSpec | undefined = options.viewport;
   let currentDeviceKind: RemoteDesktopDeviceKind | undefined = options.deviceKind;
   let currentCursorMode: RemoteDesktopCursorMode | undefined = options.cursorMode;
@@ -247,7 +250,8 @@ export function createRemoteDesktopSession(options: {
   };
   const buildOpenPayload = (id: string): Record<string, unknown> => {
     const body: Record<string, unknown> = { owner: id, zoomed };
-    if (options.hostId !== undefined) body.hostId = options.hostId;
+    if (currentHostId !== undefined) body.hostId = currentHostId;
+    if (currentSwarmTarget !== undefined) body.swarmTarget = currentSwarmTarget;
     if (currentViewport !== undefined) body.viewport = currentViewport;
     if (currentDeviceKind !== undefined) body.deviceKind = currentDeviceKind;
     if (currentCursorMode !== undefined) body.cursorMode = currentCursorMode;
@@ -375,6 +379,17 @@ export function createRemoteDesktopSession(options: {
       if (!value) { stop(); if (!terminal) publish({ phase: 'paused' }); } else start();
     },
     retry() { if (active && !changedHost && !disposed) { terminal = false; stop(); start(); } },
+    selectTarget(next: { hostId?: string; swarmTarget?: Record<string, unknown> } | undefined) {
+      if (disposed) return;
+      currentHostId = next?.hostId;
+      currentSwarmTarget = next?.swarmTarget;
+      changedHost = false;
+      terminal = false;
+      acknowledged = undefined;
+      stop();
+      if (active) start();
+      else publish({ phase: 'paused' });
+    },
     setZoomed(value: boolean) { if (zoomed === value) return; zoomed = value; const id = owner; if (id && current(id)) void options.call('remoteDesktop.view', { owner: id, zoomed: value }).catch(() => { if (current(id)) failClose(); }); },
     async resize(viewport: { width: number; height: number; scale: number; deviceKind?: RemoteDesktopDeviceKind }): Promise<boolean> {
       const width = Math.max(200, Math.min(7680, Math.round(viewport.width)));

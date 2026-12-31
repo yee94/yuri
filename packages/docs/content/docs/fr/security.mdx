@@ -25,19 +25,19 @@ Une fois un mot de passe défini, vous pouvez ajouter des passkeys (Face ID, Tou
 
 Les passkeys sont liées au mot de passe actuel. Si vous changez ou supprimez le mot de passe, les passkeys enregistrées sont effacées et vous devrez les ajouter à nouveau.
 
-## Tokens d’appareil
+## Appareils approuvés par compte
 
-Les appareils associés via [Connecter un appareil](/connect-devices/) s’authentifient avec leurs propres tokens par appareil, pas avec le mot de passe UI. Les liens d’association sont à usage unique et expirent s’ils ne sont pas utilisés ; chaque appareil associé est listé dans **Paramètres → Instances distantes → Se connecter à ce serveur**, où vous pouvez révoquer n’importe lequel à tout moment. Les connexions hors du domicile passent par le [Relais privé](/private-relay/), qui est chiffré de bout en bout et ne peut pas lire votre trafic.
+L’accès entre appareils utilise la connexion sur un annuaire de confiance déjà configuré (aucun annuaire public n’est supposé disponible par défaut). Un QR code ou lien profond `yuri://login?issuer=<64-hex>&ticket=<64-hex>` ne remplace jamais l’annuaire ni l’émetteur, est vérifié avant soumission, reste uniquement en mémoire (jamais sur disque, dans les journaux ni l’historique), exige une confirmation explicite, refuse de basculer silencieusement un compte déjà connecté et soumet seulement une demande en attente qui doit être approuvée sur un appareil déjà connecté avant tout accès aux ressources.
 
 ## Avant de l’exposer
 
 - Par défaut, Yuri n’écoute que sur votre propre machine (`127.0.0.1`). Écouter plus largement demande un changement volontaire, et vous devriez définir un mot de passe d’abord.
-- Pour vos propres appareils, préférez l’[association](/connect-devices/) avec le [Relais privé](/private-relay/) — rien n’est exposé publiquement du tout.
+- Pour vos propres appareils, utilisez la [connexion de compte](/connect-devices/) sur un annuaire de confiance configuré ou un accès explicite par [SSH](/remote-instances/).
 - S’il vous faut une URL publique, préférez un réseau privé (comme un VPN) ou votre propre [reverse proxy](/reverse-proxy/) plutôt que d’ouvrir un port sur internet.
 - Si vous placez Yuri derrière votre propre serveur HTTPS, consultez [Reverse proxy](/reverse-proxy/).
 
 ## Pages liées
 
-- [Connecter un appareil](/connect-devices/) — association à usage unique et tokens par appareil
-- [Relais privé](/private-relay/) — accès chiffré de bout en bout depuis n’importe où
+- [Connecter un appareil](/connect-devices/) — connexion par QR/lien profond, approbation et connexion manuelle
+- [Relais privé](/private-relay/) — transport chiffré de bout en bout
 - [Reverse proxy](/reverse-proxy/) — exécuter Yuri derrière votre propre serveur

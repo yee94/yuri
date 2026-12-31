@@ -152,7 +152,7 @@ test('landscape keeps the fitted sheet centered clear of hardware insets', async
 test('focused link blurs before options exit and focus returns to the trigger', async () => {
   const app = await setup();
   await app.press('id:welcome-more-options');
-  expect(app.accessibility('id:welcome-pairing-link')).toMatchObject({ label: 'Pairing link' });
+  expect(app.accessibility('id:welcome-pairing-link')).toMatchObject({ label: 'Login link' });
   await app.type('id:welcome-pairing-link', 'fixture');
   expect(app.value('id:welcome-pairing-link')).toBe('fixture');
   await app.press('id:welcome-sheet-close');
@@ -242,7 +242,7 @@ test('history gesture, cancel priority, one connection attempt and route retirem
     expect(trigger).not.toBeNull();
     const metadata = closeTrace.split('\n').find(line => line.includes('ComponentProps') && line.includes('"inputID": String("welcome-pairing-link")'));
     expect(metadata).toContain('"expectedKind": String("singleline")');
-    expect(metadata).toContain('"label": String("Pairing link")');
+    expect(metadata).toContain('"label": String("Login link")');
     expect(metadata).toContain('"active": Bool(false)');
     const blur = closeTrace.indexOf(`Command { id: ${editor![1]}, command: Blur }`);
     const exit = /Animation\(Start \{ node: (\d+), .*Timing \{ to: 0\.0, duration_ms: 200\.0/.exec(closeTrace);

@@ -1,25 +1,65 @@
 import { Clipboard, cleanup, colorScheme, computed, createAnimatedValue, effect, keyboardFrame, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, setAccessibilityFocus, signal, Text, untracked, View, windowSize, type GestureResponderEvent, type JSX, type ViewRef } from 'nsh';
 import { Button, Input, MenuButton } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
+import { formatTandemLogin } from '../ui/src/lib/tandemLogin';
 import { Icon } from './Icon';
 import { YuriMark, YuriWordmark } from './branding';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import { t } from './i18n';
-import { createActive, createStore } from './kit';
+import { createActive, createInterval, createStore } from './kit';
 import type { Connection } from './model';
-import { parseDirectOrPairingScan, type HomeSurfacePhase } from './mobile-init-model';
+import { parseLoginLink, type HomeSurfacePhase } from './mobile-init-model';
 import { MobileWelcomeArt, welcomePalette } from './mobile-welcome-art';
 import { NativeInputMetadata } from './native-input-metadata';
 import { NativeSheet } from './native-sheet';
 import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 
-export type WelcomePanel = 'more' | 'rename' | 'remove' | null;
+import { parseSwarmRecovery } from './swarm-account-input';
+import type { SwarmStatus } from './swarm-types';
+
+export type WelcomePanel = 'more' | 'rename' | 'remove' | 'swarm' | null;
+export type SwarmWelcomeMode = 'signIn' | 'register' | 'recover' | 'directory';
 export type PendingWelcomeConnection = { id: string; label: string; reason: 'pairing' | 'password' } | null;
+export type MobileWelcomeSwarmProps = Readonly<{
+  status: () => SwarmStatus;
+  mode: () => SwarmWelcomeMode;
+  setMode: (mode: SwarmWelcomeMode) => void;
+  busy: () => boolean;
+  error: () => string | null;
+  setError: (message: string | null) => void;
+  pendingJoinRequestId: () => string | null;
+  recoveryBundle: () => string | null;
+  inviteInput: () => string;
+  setInviteInput: (value: string) => void;
+  accountId: () => string;
+  setAccountId: (value: string) => void;
+  recoveryInput: () => string;
+  setRecoveryInput: (value: string) => void;
+  directoryUrl: () => string;
+  setDirectoryUrl: (value: string) => void;
+  issuerId: () => string;
+  setIssuerId: (value: string) => void;
+  relayUrl: () => string;
+  setRelayUrl: (value: string) => void;
+  onSaveDirectory: () => Promise<void>;
+  onUseBuiltIn: () => Promise<void>;
+  onSaveCustomDirectory?: () => Promise<void>;
+  onSignIn: () => Promise<void>;
+  onRegister: () => Promise<void>;
+  onRecover: () => Promise<void>;
+  onConfirmRecovery: () => void;
+  onClaimDecision: (current: () => boolean) => Promise<void>;
+  onCancelPending: () => void;
+  onSignOut: () => Promise<void>;
+  onRefresh: () => Promise<void>;
+}>;
 export type MobileConnectionWelcomeProps = {
   connections: () => readonly Connection[]; isBusy: () => boolean; error: () => string | null; setError: (message: string | null) => void;
   pendingConnection: () => PendingWelcomeConnection; canScanQr?: () => boolean; onCancelPending: () => void;
   onScanQr: () => Promise<void>; onRedeemPairing: (link: string) => Promise<void>; onConnectSaved: (saved: Connection) => Promise<string | void>;
   onSubmitPassword: (password: string) => Promise<void>; onRenameConnection: (id: string, label: string) => Promise<boolean>;
   onRemoveConnection: (id: string) => Promise<boolean>; controller: WelcomeUiController; testIDPrefix?: string;
+  swarm?: MobileWelcomeSwarmProps;
 };
 type WelcomeHistoryPhase = 'closed' | 'opening' | 'open' | 'dragging' | 'returning' | 'closing';
 export type WelcomeUiController = ReturnType<typeof createWelcomeUiController>;
@@ -36,7 +76,7 @@ export function createWelcomeUiController() {
     isScanning: bind('isScanning'), isPasting: bind('isPasting'), menuId: bind('menuId'), menuAnchor: bind('menuAnchor'),
     name: bind('name'), password: bind('password'), pairingLink: bind('pairingLink'), pasteError: bind('pasteError'), historyPhase: bind('historyPhase'),
     setConnectionError(id: string, message?: string) { if (state.connectionErrors().get(id) === message) return; const next = new Map(state.connectionErrors()); if (message) next.set(id, message); else next.delete(id); setState('connectionErrors', next); },
-    resetAll() { setState.reset({ connectionErrors: new Map(), pairingLink: state.pairingLink() }); },
+    resetAll() { setState.reset({ connectionErrors: new Map(), pairingLink: '' }); },
   };
 }
 
@@ -87,8 +127,22 @@ const checkSwipeIntent = (g: { id: number; x: number; y: number } | null, e: Ges
   if (match(dx, dy)) return true;
   onReject(); return false;
 };
+const hasVerifiedSwarmDirectory = (st: SwarmStatus) =>
+  st.hasBuiltInProfile === true || Boolean(st.directoryUrl && st.issuerId);
+const effectiveSwarmMode = (sw: MobileWelcomeSwarmProps): SwarmWelcomeMode =>
+  hasVerifiedSwarmDirectory(sw.status()) ? sw.mode() : 'directory';
+const swarmSheetTitle = (sw: MobileWelcomeSwarmProps) => {
+  if (sw.recoveryBundle()) return t('settings.swarm.recovery.section');
+  if (!sw.status().connected && sw.pendingJoinRequestId()) return t('settings.swarm.joinPending.section');
+  const mode = effectiveSwarmMode(sw);
+  if (mode === 'register') return t('settings.swarm.account.register');
+  if (mode === 'recover') return t('settings.swarm.account.recover');
+  if (mode === 'directory') return t('settings.swarm.account.directory');
+  return t('settings.swarm.account.signIn');
+};
 const sheetTitleText = (pending: PendingWelcomeConnection, panel: WelcomePanel) =>
-  t(pending ? (pending.reason === 'pairing' ? 'mobile.connect.pairing.expired' : 'mobile.connect.password.label') : panel === 'rename' ? 'mobile.connect.history.rename' : panel === 'remove' ? 'mobile.connect.history.remove' : 'mobile.connect.welcome.moreOptions');
+  panel === 'swarm' && !pending ? t('settings.swarm.account.signIn')
+  : t(pending ? (pending.reason === 'pairing' ? 'mobile.connect.pairing.expired' : 'mobile.connect.password.label') : panel === 'rename' ? 'mobile.connect.history.rename' : panel === 'remove' ? 'mobile.connect.history.remove' : 'mobile.connect.welcome.moreOptions');
 const savedRowStatus = (saved: Connection, latest: Connection | undefined, props: MobileConnectionWelcomeProps) => {
   const c = props.controller;
   return c.attemptId() === saved.id && props.isBusy() && props.pendingConnection() === null && c.panel() !== 'rename' && c.panel() !== 'remove'
@@ -111,7 +165,7 @@ function WelcomeScanButton(props: { testID: string; disabled: boolean; primary: 
   return <Button testID={props.testID} disabled={props.disabled} onPress={props.onPress}
     style={{ ...(props.fullWidth ? { width: '100%' } : {}), minHeight: props.primary ? 56 : 40, borderRadius: props.primary ? 999 : 12, ...(props.primary ? { backgroundColor: p().foreground, paddingHorizontal: 20 } : props.fullWidth ? {} : { paddingHorizontal: 16 }), flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: props.primary ? 12 : 8, opacity: props.disabled ? 0.5 : 1 }}>
     <View class={props.isScanning && props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name={props.isScanning ? 'loader-4' : 'scan-2'} size={20} color={fg()} /></View>
-    <Text style={{ color: fg(), fontSize: props.primary ? 17 : 13, fontWeight: '500' }}>{t(props.isScanning && props.isBusy ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')}</Text>
+    <Text style={{ color: fg(), fontSize: props.primary ? 17 : 13, fontWeight: '500' }}>{t(props.isScanning && props.isBusy ? 'mobile.connect.connecting' : 'settings.swarm.login.scan')}</Text>
   </Button>;
 }
 function WelcomeActionButton(props: { testID: string; label: string; variant: 'primary' | 'primaryCompact' | 'muted' | 'ghost' | 'destructive'; disabled?: boolean; fullWidth?: boolean; fontSize?: number; textColor?: string; ref?: (ref: ViewRef | null) => void; onPress: () => void }) {
@@ -191,7 +245,12 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
   cleanup(() => { generation++; });
 
   const openPanel = (next: WelcomePanel) => openWelcomePanel(props, next);
-  const closeSheet = () => { if (disabled()) return; if (props.pendingConnection()) { props.onCancelPending(); c.password.set(''); } else openPanel(null); };
+  const closeSheet = () => {
+    if (disabled()) return;
+    if (/^yuri:\/\/(?:login|connect)\b/i.test(c.pairingLink().trim())) c.pairingLink.set('');
+    props.swarm?.setInviteInput('');
+    if (props.pendingConnection()) { props.onCancelPending(); c.password.set(''); } else openPanel(null);
+  };
   const commitHeight = (next: boolean) => { if (!reduceMotion()) surface?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 }); setUi({ expanded: next, previewHeight: null }); };
   function startDrag(e: GestureResponderEvent, source: 'surface' | 'body' | 'handle') {
     if (e.touches.length !== 1) { finishDrag(false); return; }
@@ -233,19 +292,49 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
   const pasteLink = async () => {
     if (disabled() || c.isPasting()) return;
     c.isPasting.set(true); c.pasteError.set('');
-    try { const value = await Clipboard.readText(); c.pairingLink.set(value); props.setError(null); if (value.trim() && parseDirectOrPairingScan(value).kind !== 'pairing') props.setError(t('mobile.connect.link.invalid')); }
+    try { const value = await Clipboard.readText(); c.pairingLink.set(value); props.setError(null); if (value.trim() && parseLoginLink(value).kind !== 'login') props.setError(t('settings.swarm.login.invalid')); }
     catch { c.pasteError.set(t('mobile.connect.link.pasteFallback')); } finally { c.isPasting.set(false); }
   };
   const submitPairingLink = async () => {
     if (!sheetOpen() || props.pendingConnection() || c.panel() !== 'more' || disabled() || c.isPasting() || !c.pairingLink().trim()) return;
-    const parsed = parseDirectOrPairingScan(c.pairingLink());
-    if (parsed.kind !== 'pairing') { props.setError(t('mobile.connect.link.invalid')); return; }
-    c.attemptId.set(null); await props.onRedeemPairing(parsed.link);
+    const parsed = parseLoginLink(c.pairingLink());
+    if (parsed.kind !== 'login') { props.setError(t('settings.swarm.login.invalid')); return; }
+    c.attemptId.set(null);
+    await props.onRedeemPairing(formatTandemLogin(parsed.login));
+    if (!props.error()) {
+      c.pairingLink.set('');
+      if (props.swarm && (props.swarm.pendingJoinRequestId() || props.swarm.status().pendingJoinRequestId)) {
+        c.panel.set(null);
+      }
+    }
   };
   const submitPassword = () => { if (sheetOpen() && props.pendingConnection()?.reason === 'password' && !disabled() && c.password().trim()) void props.onSubmitPassword(c.password()); };
   const submitRename = () => { const target = editing(); if (sheetOpen() && !props.pendingConnection() && c.panel() === 'rename' && target && !disabled() && c.name().trim()) void props.onRenameConnection(target.id, c.name()).then(saved => { if (saved && c.panel() === 'rename' && c.editingId() === target.id) c.panel.set(null); }); };
-  const title = computed(() => (panel() === 'more' && !pending() && !props.onOpenHistory ? t('mobile.connect.link.useLink') : sheetTitleText(pending(), panel())));
+  const title = computed(() => {
+    if (!pending() && panel() === 'swarm' && props.swarm) return swarmSheetTitle(props.swarm);
+    return panel() === 'more' && !pending() && !props.onOpenHistory ? t('settings.swarm.login.paste') : sheetTitleText(pending(), panel());
+  });
+  const swarmPrimaryInSheet = () => Boolean(props.swarm && props.swarm.status().hasBuiltInProfile === true && props.connections().length === 0);
   const cardInputStyle = () => ({ height: 36, borderRadius: 8, paddingHorizontal: 12, backgroundColor: p().card, color: p().foreground, borderWidth: 1, borderColor: p().border, fontSize: 16 });
+  const sheetFieldStyle = (flex = false) => ({ ...(flex ? { flex: 1, minWidth: 0 } : {}), height: 42, borderRadius: 8, paddingHorizontal: 12, backgroundColor: p().muted, color: p().foreground, fontSize: 16 });
+  const pasteSwarmField = async (sw: MobileWelcomeSwarmProps, kind: 'invite' | 'recovery') => {
+    if (disabled() || sw.busy() || c.isPasting()) return;
+    c.isPasting.set(true);
+    try {
+      const value = await Clipboard.readText();
+      if (kind === 'invite') {
+        sw.setInviteInput(value);
+        sw.setError(value.trim() && parseLoginLink(value).kind !== 'login' ? t('settings.swarm.login.invalid') : null);
+      } else {
+        sw.setRecoveryInput(value);
+        sw.setError(value.trim() && !parseSwarmRecovery(value) ? t('settings.swarm.account.invalidRecovery') : null);
+      }
+    } catch {
+      sw.setError(t('mobile.connect.link.pasteFallback'));
+    } finally {
+      c.isPasting.set(false);
+    }
+  };
   const content = () => <>
     <View testID="welcome-sheet-header" style={{ flexDirection: 'row', alignItems: 'center', height: optionsHeaderHeight, flexShrink: 0, paddingLeft: Math.max(20, safeArea().left - sideMargin()), paddingRight: Math.max(20, safeArea().right - sideMargin()), paddingBottom: 4, gap: 8 }}>
       <Text role="header" ref={ref => { topHeading = ref; if (ref) focusLater(() => topHeading === ref && sheetOpen(), () => ref); }} class="flex-1 font-semibold" style={{ color: p().foreground, fontSize: 16, lineHeight: 22, numberOfLines: 1 }}>{title()}</Text>
@@ -260,7 +349,7 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
           <Text style={{ color: p()['muted-foreground'], fontSize: 13 }}>{t('mobile.connect.pairing.reconnectHint')}</Text>
           <WelcomeErrorText testID="welcome-sheet-error" message={props.error()} />
           <If when={scanSupported()}><WelcomeScanButton testID="welcome-pairing-scan" disabled={disabled()} primary active={props.active()} isScanning={c.isScanning()} isBusy={props.isBusy()} onPress={() => { void runWelcomeScan(props, disabled(), true); }} /></If>
-          <Button testID="welcome-pairing-use-link" disabled={disabled()} style={{ minHeight: scanSupported() ? 40 : 48, borderRadius: scanSupported() ? 12 : 999, backgroundColor: scanSupported() ? undefined : p().foreground, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 }} onPress={() => { props.onCancelPending(); openPanel('more'); }}><Text style={{ color: scanSupported() ? p().foreground : p().background, fontSize: scanSupported() ? 15 : 19, fontWeight: '500' }}>{t('mobile.connect.link.useLink')}</Text></Button>
+          <Button testID="welcome-pairing-use-link" disabled={disabled()} style={{ minHeight: scanSupported() ? 40 : 48, borderRadius: scanSupported() ? 12 : 999, backgroundColor: scanSupported() ? undefined : p().foreground, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 }} onPress={() => { props.onCancelPending(); openPanel('more'); }}><Text style={{ color: scanSupported() ? p().foreground : p().background, fontSize: scanSupported() ? 15 : 19, fontWeight: '500' }}>{t('settings.swarm.login.paste')}</Text></Button>
         </View></If>
         <If when={pending()?.reason === 'password'}><View class="gap-4">
           <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500', numberOfLines: 1 }}>{pending()?.label ?? ''}</Text>
@@ -281,28 +370,113 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
           <WelcomeActionButton testID="welcome-remove-cancel" variant="ghost" disabled={props.isBusy()} label={t('mobile.instances.cancelEdit')} onPress={closeSheet} />
         </View></If>
         <If when={!pending() && panel() === 'more'}><View style={{ gap: 24 }}>
-          <View panActivation={bodyPan()} {...bodyResponder}><If when={!!props.onOpenHistory}><Text role="header" style={{ color: p().foreground, fontSize: 17, lineHeight: 24, fontWeight: '600', marginBottom: 8 }}>{t('mobile.connect.link.useLink')}</Text></If><Text testID="welcome-pairing-help" style={{ color: p()['muted-foreground'], fontSize: 16, lineHeight: 25 }}>{t('mobile.connect.link.help')}</Text></View>
+          <View panActivation={bodyPan()} {...bodyResponder}><If when={!!props.onOpenHistory}><Text role="header" style={{ color: p().foreground, fontSize: 17, lineHeight: 24, fontWeight: '600', marginBottom: 8 }}>{t('settings.swarm.login.paste')}</Text></If><Text testID="welcome-pairing-help" style={{ color: p()['muted-foreground'], fontSize: 16, lineHeight: 25 }}>{t('settings.swarm.login.confirmHint')}</Text></View>
           <View style={{ gap: 14 }}>
             <View testID={pairingInputRowID} class="flex-row items-center" style={{ gap: 10 }}>
-              <Input testID={pairingInputID} class="android:placeholder:text-foreground/70" {...inputCommon} value={c.pairingLink()} onChange={e => { c.pairingLink.set(e.value); c.pasteError.set(''); props.setError(null); }} placeholder={t('mobile.connect.link.placeholder')} accessibilityLabel={t('mobile.connect.link.label')} keyboardType="url" autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="default" onSubmit={() => { void submitPairingLink(); }} disabled={disabled() || c.isPasting()} style={{ flex: 1, minWidth: 0, height: 42, borderRadius: 8, paddingHorizontal: 12, backgroundColor: p().muted, color: p().foreground, borderWidth: ui.inputFocused() ? 2 : 0, borderColor: p().ring, fontSize: 16 }} />
-              <If when={platform.os === 'ios'}><NativeInputMetadata ownerID={pairingInputRowID} inputID={pairingInputID} expectedKind="singleline" label={t('mobile.connect.link.label')} active={sheetOpen()} /></If>
-              <Button testID="welcome-pairing-paste" disabled={disabled() || c.isPasting()} accessibilityLabel={t('mobile.connect.link.paste')} style={iconBox(42, 42, { backgroundColor: p().muted, opacity: disabled() || c.isPasting() ? 0.5 : 1 })} onPress={() => { void pasteLink(); }}><Icon name="clipboard" size={20} color={p().foreground} /></Button>
+              <Input testID={pairingInputID} class="android:placeholder:text-foreground/70" {...inputCommon} value={c.pairingLink()} onChange={e => { c.pairingLink.set(e.value); c.pasteError.set(''); props.setError(null); }} placeholder={t('settings.swarm.login.paste')} accessibilityLabel={t('settings.swarm.login.link')} keyboardType="url" autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="default" onSubmit={() => { void submitPairingLink(); }} disabled={disabled() || c.isPasting()} style={{ flex: 1, minWidth: 0, height: 42, borderRadius: 8, paddingHorizontal: 12, backgroundColor: p().muted, color: p().foreground, borderWidth: ui.inputFocused() ? 2 : 0, borderColor: p().ring, fontSize: 16 }} />
+              <If when={platform.os === 'ios'}><NativeInputMetadata ownerID={pairingInputRowID} inputID={pairingInputID} expectedKind="singleline" label={t('settings.swarm.login.link')} active={sheetOpen()} /></If>
+              <Button testID="welcome-pairing-paste" disabled={disabled() || c.isPasting()} accessibilityLabel={t('settings.swarm.login.paste')} style={iconBox(42, 42, { backgroundColor: p().muted, opacity: disabled() || c.isPasting() ? 0.5 : 1 })} onPress={() => { void pasteLink(); }}><Icon name="clipboard" size={20} color={p().foreground} /></Button>
             </View>
             <WelcomeErrorText testID="welcome-sheet-error" message={props.error() || c.pasteError()} />
-            <WelcomeActionButton testID="welcome-pairing-submit" variant="primaryCompact" disabled={disabled() || c.isPasting() || !c.pairingLink().trim()} label={t(props.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.connectButton')} onPress={() => { void submitPairingLink(); }} />
+            <WelcomeActionButton testID="welcome-pairing-submit" variant="primaryCompact" disabled={disabled() || c.isPasting() || !c.pairingLink().trim()} label={t(props.isBusy() ? 'mobile.connect.connecting' : 'settings.swarm.login.confirm')} onPress={() => { void submitPairingLink(); }} />
           </View>
+          <If when={swarmPrimaryInSheet() && scanSupported()}>
+            <Button testID="welcome-more-scan-qr" disabled={disabled()} onPress={() => { if (!sheetOpen() || disabled() || props.pendingConnection() || c.panel() !== 'more') return; openPanel(null); void runWelcomeScan(props, disabled(), true); }} style={{ minHeight: 52, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 10, backgroundColor: p().muted, flexDirection: 'row', alignItems: 'center', gap: 16, opacity: disabled() ? 0.5 : 1 }}><Icon name="scan-2" size={22} color={p().foreground} /><Text class="flex-1" style={{ color: p().foreground, fontSize: 16, fontWeight: '500' }}>{t('mobile.connect.scanQr')}</Text><Icon name="arrow-right-s" size={20} color={p().foreground} /></Button>
+          </If>
+          <If when={!!props.swarm}>
+            <Button testID={swarmPrimaryInSheet() ? 'welcome-open-swarm-directory' : 'welcome-open-swarm'} disabled={disabled()} onPress={() => {
+              if (!sheetOpen() || disabled() || props.pendingConnection() || c.panel() !== 'more' || !props.swarm) return;
+              const sw = props.swarm;
+              sw.setError(null);
+              sw.setMode(swarmPrimaryInSheet() || !hasVerifiedSwarmDirectory(sw.status()) ? 'directory' : 'signIn');
+              openPanel('swarm');
+              void sw.onRefresh();
+            }} style={{ minHeight: 52, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 10, backgroundColor: p().muted, flexDirection: 'row', alignItems: 'center', gap: 16, opacity: disabled() ? 0.5 : 1 }}><Icon name="computer" size={22} color={p().foreground} /><Text class="flex-1" style={{ color: p().foreground, fontSize: 16, fontWeight: '500' }}>{swarmPrimaryInSheet() || !(props.swarm && hasVerifiedSwarmDirectory(props.swarm.status())) ? t('settings.swarm.account.directory') : t('settings.swarm.account.signIn')}</Text><Icon name="arrow-right-s" size={20} color={p().foreground} /></Button>
+          </If>
           <If when={!!props.onOpenHistory}><View panActivation={bodyPan()} {...bodyResponder} style={{ gap: 24 }}>
             <Button testID="welcome-open-history" disabled={disabled()} onPress={() => { if (!sheetOpen() || disabled() || props.pendingConnection() || c.panel() !== 'more') return; props.setError(null); c.pasteError.set(''); props.onOpenHistory?.(); }} style={{ minHeight: 52, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 10, backgroundColor: p().muted, flexDirection: 'row', alignItems: 'center', gap: 16, opacity: disabled() ? 0.5 : 1 }}><Icon name="history" size={24} color={p().foreground} /><Text class="flex-1" style={{ color: p().foreground, fontSize: 16, fontWeight: '500' }}>{t('mobile.connect.history.title')}</Text><Icon name="arrow-right-s" size={20} color={p().foreground} /></Button>
             <Text style={{ color: p()['muted-foreground'], fontSize: 16, lineHeight: 26 }}>{t('mobile.connect.welcome.scanHint')}</Text>
           </View></If>
         </View></If>
+        <If when={!pending() && panel() === 'swarm' && !!props.swarm}>{(() => {
+          const sw = props.swarm;
+          if (!sw) return null;
+          const st = () => sw.status();
+          const swBusy = () => disabled() || sw.busy();
+          const pendingId = () => sw.pendingJoinRequestId();
+          const recoveryBundle = () => sw.recoveryBundle();
+          const hasBuiltIn = () => st().hasBuiltInProfile === true;
+          const directoryReady = () => hasVerifiedSwarmDirectory(st());
+          const mode = () => effectiveSwarmMode(sw);
+          const customIssuerValid = () => /^[0-9a-f]{64}$/i.test(sw.issuerId().trim());
+          const switchMode = (next: SwarmWelcomeMode) => { sw.setError(null); sw.setMode(next); };
+          const modeLink = (testID: string, label: string, next: SwarmWelcomeMode) => (
+            <Button testID={testID} disabled={swBusy()} onPress={() => switchMode(next)} style={{ minHeight: 36, paddingHorizontal: 6, justifyContent: 'center', opacity: swBusy() ? 0.5 : 1 }}>
+              <Text style={{ color: p()['muted-foreground'], fontSize: 13, fontWeight: '500' }}>{label}</Text>
+            </Button>
+          );
+          return <View testID="welcome-swarm-panel" style={{ gap: 16 }}>
+            <If when={!!recoveryBundle()}>
+              <View testID="swarm-recovery-confirm-card" style={{ gap: 14 }}>
+                <Text testID="swarm-recovery-hint" style={{ color: p()['muted-foreground'], fontSize: 15, lineHeight: 22 }}>{t('settings.swarm.account.recoveryHint')}</Text>
+                <View style={{ padding: 14, borderRadius: 10, backgroundColor: p().muted }}>
+                  <Text testID="swarm-recovery-key" style={{ color: p().foreground, fontSize: 13, lineHeight: 20 }}>{recoveryBundle() ?? ''}</Text>
+                </View>
+                <WelcomeErrorText testID="swarm-sheet-error" message={sw.error()} />
+                <WelcomeActionButton testID="swarm-copy-recovery-btn" variant="muted" fullWidth disabled={swBusy()} label={t('settings.swarm.recovery.copyAll')} onPress={() => { const bundle = recoveryBundle(); if (bundle) void Clipboard.writeText(bundle).catch(() => {}); }} />
+                <WelcomeActionButton testID="swarm-confirm-recovery-btn" variant="primaryCompact" fullWidth disabled={swBusy()} label={t('settings.swarm.recovery.confirmSaved')} onPress={() => sw.onConfirmRecovery()} />
+              </View>
+            </If>
+            <If when={!recoveryBundle() && st().connected}>
+              <View testID="swarm-connected-view" style={{ gap: 14 }}>
+                <If when={!!st().self?.accountId}><Text style={{ color: p().foreground, fontSize: 15, fontWeight: '500' }}>{st().self?.accountId ?? ''}</Text></If>
+                <WelcomeErrorText testID="swarm-sheet-error" message={sw.error()} />
+                <WelcomeActionButton testID="swarm-signout-btn" variant="destructive" fullWidth disabled={swBusy()} label={t('settings.swarm.account.signOut')} onPress={() => { void sw.onSignOut(); }} />
+              </View>
+            </If>
+            <If when={!recoveryBundle() && !st().connected && !pendingId()}>
+              <If when={mode() === 'signIn'}>
+                <View testID="swarm-signin-view" style={{ gap: 14 }}>
+                  <View testID="swarm-invite-input-row" class="flex-row items-center" style={{ backgroundColor: p().muted, borderRadius: 16, paddingLeft: 16, paddingRight: 5, minHeight: 52 }}>
+                    <Icon name="lock" size={19} color={p()['muted-foreground']} />
+                    <Input masked testID="swarm-invite-input" class="android:placeholder:text-foreground/70" {...inputCommon} value={sw.inviteInput()} onChange={e => { sw.setInviteInput(e.value); sw.setError(null); }} placeholder={t('settings.swarm.login.paste')} accessibilityLabel={t('settings.swarm.login.link')} autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="go" onSubmit={() => { void sw.onSignIn(); }} disabled={swBusy() || c.isPasting()} style={{ ...sheetFieldStyle(true), backgroundColor: 'transparent' }} />
+                    <Button testID="swarm-invite-paste" disabled={swBusy() || c.isPasting()} accessibilityLabel={t('settings.swarm.login.paste')} style={iconBox(42, 42, { backgroundColor: p().muted, opacity: swBusy() || c.isPasting() ? 0.5 : 1 })} onPress={() => { void pasteSwarmField(sw, 'invite'); }}><Icon name="clipboard" size={20} color={p().foreground} /></Button>
+                  </View>
+                  <WelcomeErrorText testID="swarm-sheet-error" message={sw.error()} />
+                  <WelcomeActionButton testID="swarm-signin-btn" variant="primaryCompact" fullWidth disabled={swBusy() || c.isPasting() || !directoryReady() || !sw.inviteInput().trim()} label={sw.busy() ? t('common.loading') : t('settings.swarm.account.signIn')} onPress={() => { void sw.onSignIn(); }} />
+                  <If when={scanSupported()}>
+                    <WelcomeScanButton testID="swarm-scan-login-btn" disabled={swBusy()} primary={false} active={props.active()} isScanning={c.isScanning()} isBusy={props.isBusy()} onPress={() => { void runWelcomeScan(props, swBusy()); }} />
+                  </If>
+                  <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 16 }}>
+                    {modeLink('swarm-mode-directory', t('settings.swarm.account.directory'), 'directory')}
+                  </View>
+                </View>
+              </If>
+              <If when={mode() === 'directory'}>
+                <View testID="swarm-directory-view" style={{ gap: 12 }}>
+                  <Input testID="swarm-directory-url" class="android:placeholder:text-foreground/70" {...inputCommon} value={sw.directoryUrl()} onChange={e => { sw.setDirectoryUrl(e.value); sw.setError(null); }} placeholder={t('settings.swarm.account.directoryUrl')} accessibilityLabel={t('settings.swarm.account.directoryUrl')} keyboardType="url" autoCapitalize="none" autoCorrect={false} autoComplete="off" disabled={swBusy()} style={sheetFieldStyle()} />
+                  <Input testID="swarm-issuer-id" class="android:placeholder:text-foreground/70" {...inputCommon} value={sw.issuerId()} onChange={e => { sw.setIssuerId(e.value); sw.setError(null); }} placeholder={t('settings.swarm.account.issuer')} accessibilityLabel={t('settings.swarm.account.issuer')} autoCapitalize="none" autoCorrect={false} autoComplete="off" disabled={swBusy()} style={sheetFieldStyle()} />
+                  <Input testID="swarm-relay-url" class="android:placeholder:text-foreground/70" {...inputCommon} value={sw.relayUrl()} onChange={e => { sw.setRelayUrl(e.value); sw.setError(null); }} placeholder={t('settings.swarm.account.relay')} accessibilityLabel={t('settings.swarm.account.relay')} keyboardType="url" autoCapitalize="none" autoCorrect={false} autoComplete="off" disabled={swBusy()} style={sheetFieldStyle()} />
+                  <WelcomeErrorText testID="swarm-sheet-error" message={sw.error()} />
+                  <WelcomeActionButton testID="swarm-directory-save-btn" variant="primaryCompact" fullWidth disabled={swBusy() || !sw.directoryUrl().trim() || !customIssuerValid()} label={sw.busy() ? t('common.loading') : t('mobile.instances.saveEdit')} onPress={() => { void sw.onSaveDirectory(); }} />
+                  <If when={hasBuiltIn()}>
+                    <WelcomeActionButton testID="swarm-use-builtin-btn" variant="ghost" fullWidth disabled={swBusy()} label={t('settings.swarm.account.builtin')} onPress={() => { void sw.onUseBuiltIn(); }} />
+                  </If>
+                  <If when={directoryReady()}>
+                    <WelcomeActionButton testID="swarm-directory-back" variant="ghost" fullWidth disabled={swBusy()} label={t('mobile.instances.cancelEdit')} onPress={() => switchMode('signIn')} />
+                  </If>
+                </View>
+              </If>
+            </If>
+          </View>;
+        })()}</If>
       </View>
     </Scroll>
   </>;
 
   if (android) {
     const canDismiss = () => !props.isBusy() && !c.isScanning();
-    return <NativeSheet open={sheetOpen() && !!ui.displayed()} testID="welcome-options-sheet" accessibilityLabel={title()} popupClass="bg-background overflow-hidden" detents={androidDetents} grabberAccessibilityLabel={t('mobile.connect.options.resize')} onDetentChange={({ detent }) => { if (typeof detent === 'object' && 'fraction' in detent) setUi('expanded', detent.fraction > .8); }} closeOnSwipe={canDismiss()} closeOnBackdropPress={canDismiss()} closeOnEscape={canDismiss()} onOpenChange={e => { if (!e.open) closeSheet(); }} onClose={() => { if (!sheetOpen()) hide(props.active()); }}>{content()}</NativeSheet>;
+    return <NativeSheet open={sheetOpen() && !!ui.displayed()} testID="welcome-options-sheet" accessibilityLabel={title()} popupClass="bg-background overflow-hidden" detents={androidDetents} grabberAccessibilityLabel={t('mobile.connect.options.resize')} onDetentChange={({ detent }) => { if (typeof detent === 'object' && 'fraction' in detent) setUi('expanded', detent.fraction > .8); }} closeOnSwipe={canDismiss()} closeOnBackdropPress={canDismiss()} closeOnEscape={canDismiss()} onOpenChange={e => { if (!e.open) closeSheet(); }} onClose={() => { if (!sheetOpen()) hide(props.active()); }}>{content()}<If when={sheetOpen() && !!ui.displayed()}><NativeConfirmDialogHost /></If></NativeSheet>;
   }
   return <If when={!!ui.displayed()}><Overlay margin={0} onCancel={closeSheet} style={absoluteFill}>
     <View testID="welcome-sheet-backdrop" onPress={closeSheet} accessible={false} focusable={false} accessibilityElementsHidden style={{ ...absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)', opacity: progress }} />
@@ -324,9 +498,11 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
 
 export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { visible?: () => boolean }) {
   const c = props.controller, p = computed(colors), latest = computed(() => props.connections()[0]), latestError = () => c.connectionErrors().get(latest()?.id ?? '');
-  const scanSupported = () => scanSupportedOf(props), linkPrimary = () => !latest() && !scanSupported(), sheetOpen = computed(() => c.panel() !== null || props.pendingConnection() !== null);
+  const swarmPrimary = () => Boolean(props.swarm && hasVerifiedSwarmDirectory(props.swarm.status()) && !latest());
+  const scanSupported = () => scanSupportedOf(props), linkPrimary = () => !latest() && !scanSupported() && !swarmPrimary(), sheetOpen = computed(() => c.panel() !== null || props.pendingConnection() !== null);
   const [overlay, setOverlay] = createStore({ sheetPresent: false, waitingForSheet: false }), historyOpen = computed(() => c.historyPhase() !== 'closed'), visible = createActive(() => props.visible?.() ?? true, false);
   let moreButton: ViewRef | null = null, linkButton: ViewRef | null = null, optionsTrigger: ViewRef | null = null, historyBackButton: ViewRef | null = null;
+  const waiting = computed(() => props.swarm?.pendingJoinRequestId() ?? null);
   const covered = () => !visible() || sheetOpen() || overlay.sheetPresent() || historyOpen() || overlay.waitingForSheet(), disabled = () => covered() || props.isBusy() || c.isScanning();
   const progress = createAnimatedValue(0), slide = computed(() => progress.interpolate({ inputRange: [0, 1], outputRange: [windowSize().width, 0] }));
   const canDrag = () => visible() && lifecycle() === 'active' && !sheetOpen() && !overlay.sheetPresent() && !c.menuId() && !c.isScanning();
@@ -357,6 +533,19 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
     else { progress.set(1); c.historyPhase.set('open'); if (from === 0) focusLater(() => visible() && c.historyPhase() === 'open' && !sheetOpen(), () => historyBackButton); }
   }
   const openHistory = () => { if (!disabled() && !overlay.waitingForSheet()) { props.setError(null); void settleHistory(1, 0); } };
+  // Follow each new request once. Going back must never reopen the list on a status refresh.
+  let openedRequest: string | null = null;
+  effect(() => {
+    const id = waiting();
+    if (!id) { openedRequest = null; return; }
+    if (!visible() || openedRequest === id) return;
+    openedRequest = id;
+    untracked(() => {
+      c.pairingLink.set('');
+      c.panel.set(null);
+      if (!historyOpen()) void settleHistory(1, 0);
+    });
+  });
   const backHistory = () => { if (!visible() || sheetOpen() || overlay.sheetPresent() || !historyOpen() || c.historyPhase() === 'closing') return; if (c.menuId()) { clearMenu(c); return; } gesture = null; void settleHistory(0, 1, c.historyPhase() !== 'open'); };
   const updateDrag = (e: GestureResponderEvent) => { if (!gesture || e.identifier !== gesture.id) return; updateDragVelocity(gesture, e.pageX, e.timestamp); gesture.distance = Math.max(0, e.pageX - gesture.x); progress.set(1 - Math.min(1, gesture.distance / gesture.width)); };
   const finishDrag = (release: boolean, e?: GestureResponderEvent) => {
@@ -385,6 +574,13 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
             </View>
           </View>
           <View class="w-full" style={{ flexDirection: 'column', gap: linkPrimary() ? 16 : 12, paddingBottom: linkPrimary() ? 4 : 0 }}>
+            <If when={!!waiting() && !latest()}>
+              <Button testID="welcome-pending-devices" disabled={disabled()} onPress={openHistory} class="flex-row items-center justify-center gap-2" style={{ minHeight: 44 }}>
+                <Icon name="computer" size={18} color={p().foreground} />
+                <Text style={{ color: p().foreground, fontSize: 15 }}>{t('settings.swarm.devices.section')}</Text>
+                <Icon name="arrow-right-s" size={16} color={p()['muted-foreground']} />
+              </Button>
+            </If>
             <If when={!!latest()}>
               <View style={{ marginBottom: 8 }}>
                 <Button testID="welcome-saved-device" disabled={disabled()} onPress={openHistory} style={{ minHeight: 76, padding: 16, borderRadius: 10, backgroundColor: p().muted, flexDirection: 'row', alignItems: 'center', gap: 16, opacity: disabled() ? 0.5 : 1 }}><Icon name="computer" size={28} color={p().foreground} /><WelcomeDeviceMeta label={latest()?.label ?? ''} status={latest() ? savedRowStatus(latest()!, latest(), props) : ''} padRight={latestError() ? 40 : 0} /><Icon name="arrow-right-s" size={20} color={p()['muted-foreground']} /></Button>
@@ -392,8 +588,11 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
               </View>
               <WelcomeActionButton testID="welcome-continue" variant="primary" disabled={disabled()} label={props.isBusy() && c.attemptId() === latest()?.id ? t('mobile.connect.connecting') : t('mobile.connect.history.continue')} onPress={() => { const target = latest(); if (target && !disabled()) void connectWelcomeSaved(props, target); }} />
             </If>
+            <If when={swarmPrimary() && !scanSupported()}>
+              <WelcomeActionButton testID="welcome-tandem-login" variant="primary" fullWidth disabled={disabled()} label={t('settings.swarm.account.signIn')} onPress={() => { optionsTrigger = moreButton; props.swarm?.setError(null); props.swarm?.setMode('signIn'); openWelcomePanel(props, 'swarm'); void props.swarm?.onRefresh(); }} />
+            </If>
             <If when={scanSupported()}><WelcomeScanButton testID="welcome-scan-qr" disabled={disabled()} primary={!latest()} active={visible()} isScanning={c.isScanning()} isBusy={props.isBusy()} onPress={() => { void runWelcomeScan(props, disabled()); }} /></If>
-            <If when={linkPrimary()}><WelcomeActionButton testID="welcome-use-link" variant="primaryCompact" disabled={disabled()} ref={ref => { linkButton = ref; }} label={t('mobile.connect.link.useLink')} onPress={() => { optionsTrigger = linkButton; openWelcomePanel(props, 'more'); }} /></If>
+            <If when={linkPrimary()}><WelcomeActionButton testID="welcome-use-link" variant="primaryCompact" disabled={disabled()} ref={ref => { linkButton = ref; }} label={t('settings.swarm.login.paste')} onPress={() => { optionsTrigger = linkButton; openWelcomePanel(props, 'more'); }} /></If>
             <WelcomeErrorText testID="welcome-error" message={!sheetOpen() && !historyOpen() ? props.error() : null} />
             <Button testID="welcome-more-options" ref={ref => { moreButton = ref; }} disabled={disabled()} onPress={() => { optionsTrigger = moreButton; openWelcomePanel(props, 'more'); }} style={{ alignSelf: 'center', minHeight: 40, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center', opacity: disabled() ? 0.5 : 1 }}><Text style={{ color: p()['muted-foreground'], fontSize: 15, fontWeight: '500' }}>{t('mobile.connect.welcome.moreOptions')}</Text></Button>
           </View>
@@ -402,7 +601,7 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
     </View>
     <If when={historyOpen() && visible()}><Overlay testID="welcome-history-overlay" margin={0} onCancel={backHistory} style={absoluteFill}>
       <View accessibilityElementsHidden style={{ ...absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)', opacity: progress, pointerEvents: 'none' }} />
-      <View testID="welcome-history-motion" role="dialog" accessibilityLabel={t('mobile.connect.history.title')} accessibilityElementsHidden={sheetOpen() || overlay.sheetPresent() || c.historyPhase() === 'closing'}
+      <View testID="welcome-history-motion" role="dialog" accessibilityLabel={t(waiting() ? 'settings.swarm.devices.section' : 'mobile.connect.history.title')} accessibilityElementsHidden={sheetOpen() || overlay.sheetPresent() || c.historyPhase() === 'closing'}
         class="flex-1" style={{ opacity: progress, transform: [{ translateX: slide() }] }} panActivation={{ direction: 'right', activeOffsetX: 8 }}
         onTouchStartCapture={e => { if (e.touches.length !== 1) { finishDrag(false); return; } if (canDrag() && historyOpen() && c.historyPhase() !== 'closing' && e.pointerType === 'touch') gesture = { id: e.identifier, x: e.pageX, y: e.pageY, width: Math.max(1, windowSize().width), lastPos: e.pageX, lastTime: e.timestamp, lastMove: e.timestamp, velocity: 0, distance: 0 }; }}
         onMoveShouldSetResponderCapture={e => checkSwipeIntent(gesture, e, canDrag(), (dx, dy) => dx > 0 && Math.abs(dy) < dx, () => { gesture = null; })} {...historyResponder}>
@@ -418,6 +617,15 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
 function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & { active: () => boolean; onBackRef: (ref: ViewRef | null) => void; onCloseHistory: () => void }) {
   const c = props.controller, nativeBack = hasUIKitNavigation(), p = computed(colors), latest = computed(() => props.connections()[0]);
   const disabled = computed(() => !props.active() || props.isBusy() || c.isScanning()), sheetOpen = computed(() => c.panel() !== null || props.pendingConnection() !== null);
+  const pending = () => props.swarm?.pendingJoinRequestId();
+  const title = () => t(pending() ? 'settings.swarm.devices.section' : 'mobile.connect.history.title');
+  createInterval(() => {
+    const sw = props.swarm;
+    const id = pending();
+    if (id && sw && !sw.busy() && !disabled()) {
+      void sw.onClaimDecision(() => pending() === id && lifecycle() === 'active' && !disabled());
+    }
+  }, () => pending() ? 1500 : false, { active: props.active });
   const selectedMenuConnection = computed(() => props.connections().find(item => item.id === c.menuId()) ?? null);
   const systemMenu = platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0, historyActionStyle = () => iconBox(36, 36, { opacity: disabled() ? 0.5 : 1 });
   const selectHistoryAction = (connectionID: string | undefined, id: string) => {
@@ -432,12 +640,25 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & { active: () =
     <View class="flex-1" style={{ backgroundColor: p().background, paddingTop: nativeBack ? safeArea().top + 44 : 0 }}>
       <If when={!nativeBack}><View style={{ paddingTop: Math.max(4, safeArea().top), paddingHorizontal: 16, minHeight: Math.max(4, safeArea().top) + 56, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
         <Button testID="welcome-history-back" ref={props.onBackRef} accessibilityLabel={t('header.actions.backAria')} style={iconBox(40, 40, { borderRadius: 999, backgroundColor: p().muted })} onPress={props.onCloseHistory}><Icon name="arrow-left-s" size={20} color={p().foreground} /></Button>
-        <View class="flex-1 items-center justify-center px-1"><Text style={{ color: p().foreground, fontSize: 15, fontWeight: '600', numberOfLines: 1 }}>{t('mobile.connect.history.title')}</Text></View>
+        <View class="flex-1 items-center justify-center px-1"><Text style={{ color: p().foreground, fontSize: 15, fontWeight: '600', numberOfLines: 1 }}>{title()}</Text></View>
         <View style={{ width: 40, height: 40 }} />
       </View></If>
       <Scroll class="flex-1" contentStyle={{ paddingHorizontal: 24, paddingVertical: 24 }}>
-        <If when={!nativeBack}><Text style={{ color: p().foreground, fontSize: 15, fontWeight: '600', marginBottom: 12 }}>{t('mobile.connect.history.title')}</Text></If>
-        <If when={props.connections().length === 0}><Text style={{ color: p()['muted-foreground'], fontSize: 13, fontWeight: '400', lineHeight: 19 }}>{t('mobile.connect.saved.empty')}</Text></If>
+        <If when={!!pending()}>
+          <View testID="swarm-pending-view" style={{ borderBottomWidth: 1, borderBottomColor: p().border, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View class="flex-1 flex-row items-center" style={{ minHeight: 68, gap: 16 }}>
+              <Icon name="computer" size={28} color={p().foreground} />
+              <WelcomeDeviceMeta label={props.swarm?.status().accountId || t('settings.swarm.devices.unknown')} status={t('settings.swarm.joinPending.section')} />
+            </View>
+            <Button testID="welcome-remove-pending" accessibilityLabel={t('mobile.instances.cancelEdit')} accessibilityHint={t('mobile.connect.history.remove')}
+              disabled={disabled()} class="shrink-0 justify-center active:opacity-70 disabled:opacity-40" style={{ minHeight: 44 }} onPress={() => props.swarm?.onCancelPending()}>
+              <View class="items-center justify-center" style={{ minHeight: 34, paddingHorizontal: 16, borderRadius: 999, backgroundColor: p().muted }}>
+                <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground }}>{t('mobile.instances.cancelEdit')}</Text>
+              </View>
+            </Button>
+          </View>
+        </If>
+        <If when={!pending() && props.connections().length === 0}><Text style={{ color: p()['muted-foreground'], fontSize: 13, fontWeight: '400', lineHeight: 19 }}>{t('mobile.connect.saved.empty')}</Text></If>
         <Each of={props.connections()}>{saved => {
           const rowBusy = () => props.isBusy() && c.attemptId() === saved().id && !sheetOpen(), rowError = () => c.connectionErrors().get(saved().id);
           let anchorNode: ViewRef | null = null;
@@ -454,10 +675,10 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & { active: () =
       <View style={{ paddingTop: 16, paddingHorizontal: 24, paddingBottom: Math.max(16, safeArea().bottom), alignItems: 'center' }}>
         <View style={{ marginBottom: 20 }}><YuriMark pixelSize={36} opacity={0.4} decorative /></View>
         <If when={scanSupportedOf(props)}><WelcomeScanButton testID="welcome-history-scan" disabled={disabled()} primary={false} fullWidth active={props.active()} isScanning={c.isScanning()} isBusy={props.isBusy()} onPress={() => { void runWelcomeScan(props, disabled()); }} /></If>
-        <WelcomeActionButton testID="welcome-history-use-link" variant="ghost" fullWidth disabled={disabled()} label={t('mobile.connect.link.useLink')} onPress={() => openWelcomePanel(props, 'more')} />
+        <WelcomeActionButton testID="welcome-history-use-link" variant="ghost" fullWidth disabled={disabled()} label={t('settings.swarm.login.paste')} onPress={() => openWelcomePanel(props, 'more')} />
       </View>
     </View>
     <If when={!!selectedMenuConnection() && !!c.menuAnchor()}><Overlay testID="welcome-history-menu" anchor={c.menuAnchor()!} placement="bottom" align="end" offset={6} margin={12} onPressOutside={() => c.menuId.set(null)} onCancel={() => c.menuId.set(null)}><View style={{ minWidth: 180, borderRadius: 12, backgroundColor: p().card, borderWidth: 1, borderColor: p().border, padding: 4, gap: 2 }}>{menuItem('welcome-history-menu-rename', 'edit', t('mobile.connect.history.rename'), p().foreground, 'rename')}{menuItem('welcome-history-menu-remove', 'delete-bin', t('mobile.connect.history.remove'), p().destructive, 'remove')}</View></Overlay></If>
   </View>;
-  return nativeBack ? <SubviewNavigation transparent title={t('mobile.connect.history.title')} backID="welcome-history-back" onBack={props.onCloseHistory} titleView={<View ref={props.onBackRef} accessible role="header" accessibilityLabel={t('mobile.connect.history.title')}><Text class="text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t('mobile.connect.history.title')}</Text></View>}>{content}</SubviewNavigation> : content;
+  return nativeBack ? <SubviewNavigation transparent title={title()} backID="welcome-history-back" onBack={props.onCloseHistory} titleView={<View ref={props.onBackRef} accessible role="header" accessibilityLabel={title()}><Text class="text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{title()}</Text></View>}>{content}</SubviewNavigation> : content;
 }

@@ -225,11 +225,6 @@ export function createRelayHostService(config: GatewayConfigData, engine: Native
     };
   };
 
-  const candidate = async (relayUrl: string) => {
-    const { serverId, hostEncPubJwk } = await identity();
-    return { type: 'relay' as const, relayUrl, serverId, hostEncPubJwk, priority: 30 };
-  };
-
   const assertAllowed = () => {
     if (!allowed) throw httpError(403, RELAY_HOST_UNAVAILABLE_MESSAGE, 'RELAY_HOST_UNAVAILABLE');
   };
@@ -240,27 +235,10 @@ export function createRelayHostService(config: GatewayConfigData, engine: Native
     return url;
   };
 
-  /** Creating a relay pairing link is the demand signal. A new endpoint is appended, never replaces. */
-  const ensureEnabledForPairing = async (requested?: string) => {
-    assertAllowed();
-    const current = await readConfig();
-    const target = requested === undefined ? current.relayUrl : requireUrl(requested);
-    const extraRelayUrls = current.relayUrls.includes(target) ? current.extraRelayUrls : [...current.extraRelayUrls, target];
-    await writeConfig({ enabled: true, relayUrl: current.relayUrl, extraRelayUrls });
-    await start((await readConfig()).relayUrls, true);
-    return candidate(target);
-  };
-
-  const getPairingCandidates = async () => {
-    if (!allowed) return [];
-    const current = await readConfig();
-    return current.enabled ? Promise.all(current.relayUrls.map(candidate)) : [];
-  };
-
-  /** Runs the host only while a paired device or pending pairing uses the relay. */
+  /** Runs the host only while an active relay client or SSH-remote opt-in uses the relay. */
   const reconcile = async () => {
     if (!allowed) return;
-    const demand = (await auth.clients.hasActiveRelayClients()) || (await auth.pairing.hasActiveRelaySession());
+    const demand = await auth.clients.hasActiveRelayClients();
     const current = await readConfig();
     // SSH-managed remotes keep an explicit opt-in even without a paired device.
     if (demand || (current.enabled && config.runtime === 'ssh-remote')) {
@@ -276,12 +254,6 @@ export function createRelayHostService(config: GatewayConfigData, engine: Native
     isHostAllowed: () => allowed,
     getStatus,
     getServerId: async () => (allowed ? (await identity()).serverId : null),
-    getPairingCandidates,
-    getPairingCandidate: async (input: { ensureEnabled: boolean; relayUrl?: string }) => {
-      if (input.ensureEnabled) return ensureEnabledForPairing(input.relayUrl);
-      return (await getPairingCandidates())[0] ?? null;
-    },
-    ensureEnabledForPairing,
     reconcile,
     async enable(relayUrl?: unknown) {
       assertAllowed();
@@ -337,12 +309,10 @@ export const RelayHostServiceLive = (options: Omit<RelayHostOptions, 'auth'> = {
     }),
   );
 
-/** Also connects pairing, `/health` and device revocation to the relay. */
+/** Also connects `/health` and device revocation to the relay. */
 export function registerRelayRoutes(router: GatewayRouter, service: RelayHost, auth: AuthSecurity): void {
   const tier = RouteTier.YURI_CORE_AND_REALTIME;
   auth.setRelayHooks({
-    getPairingCandidate: service.getPairingCandidate,
-    getPairingCandidates: service.getPairingCandidates,
     getStatus: service.getStatus,
     reconcile: service.reconcile,
     getServerId: service.getServerId,

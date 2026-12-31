@@ -21,6 +21,7 @@ import {
   unifiedOrderableItems,
   unifiedRowsForDragScope,
   toLocalSessionRecord,
+  toRemoteSessionRecord,
   type RemoteProjectSourceInput,
   type RemoteTaskSourceInput,
   type UnifiedSidebarRow,
@@ -761,6 +762,160 @@ describe('unified rows, structural sharing and drag scopes', () => {
       expect(unifiedDragRowIdentity(header, 'project:proj-a')).toBeNull();
       const local = toLocalSessionRecord(sessionsA[0]!);
       expect(unifiedOrderableItems([local])).toEqual([{ id: 'a1', updated: 300 }]);
+    });
+  });
+
+  describe('sourceDeviceName projection and single-machine noise suppression', () => {
+    it('keeps local single-machine rows unpolluted while preserving explicit or verified remote source names without altering identity', () => {
+      const plain = toLocalSessionRecord(makeLocalSession('loc-1', 'Local chat', 1000));
+      expect(plain.sourceDeviceName).toBeUndefined();
+      expect(plain.entityKey).toBe('local:loc-1');
+      expect(plain.orderId).toBe('loc-1');
+
+      const withExplicit = toLocalSessionRecord(
+        Object.assign(makeLocalSession('loc-2', 'Swarm chat', 1000), { sourceDeviceName: '  Mac Studio  ' }),
+      );
+      expect(withExplicit.sourceDeviceName).toBe('Mac Studio');
+      expect(withExplicit.entityKey).toBe('local:loc-2');
+      expect(withExplicit.orderId).toBe('loc-2');
+      expect(withExplicit.origin.kind).toBe('local');
+
+      const remoteRec = toRemoteSessionRecord({
+        entry: agentEntry,
+        row: remoteRow('r1', 900, '/data/workspace/agent'),
+        hostName: 'dev@build-01',
+        projectLabel: 'Agent 项目',
+        online: true,
+      });
+      expect(remoteRec.sourceDeviceName).toBe('build-01');
+      expect(remoteRec.entityKey).toBe(
+        remoteSessionEntityKey(remoteSessionLocationIdentity(agentEntry, '/data/workspace/agent', 'r1')),
+      );
+
+      const remoteExplicit = toRemoteSessionRecord({
+        entry: agentEntry,
+        row: remoteRow('r2', 900, '/data/workspace/agent', { sourceDeviceName: 'GPU Box' }),
+        hostName: 'dev@build-01',
+        projectLabel: 'Agent 项目',
+        online: true,
+      });
+      expect(remoteExplicit.sourceDeviceName).toBe('GPU Box');
+    });
+
+    it('suppresses local device name on single-machine task/pinned lists and shows names when multiple devices are present', () => {
+      const localA = Object.assign(makeLocalSession('l1', 'Local 1', 1000), { sourceDeviceName: 'MacBook Pro' });
+      const localB = Object.assign(makeLocalSession('l2', 'Local 2', 900), { sourceDeviceName: 'MacBook Pro' });
+      const otherDev = Object.assign(makeLocalSession('l3', 'Studio chat', 800), { sourceDeviceName: 'Mac Studio' });
+
+      // Single-machine list -> local device name suppressed (no noise).
+      const singleTasks = projectUnifiedActiveTasks({
+        localActive: [localA, localB],
+        remoteTasks: [],
+        pendingRequestSessionIds: new Set(),
+        sessionOrder: null,
+        sourceDisplayContext: { localDeviceName: 'MacBook Pro' },
+      });
+      expect(singleTasks.map(item => item.sourceDeviceName)).toEqual([undefined, undefined]);
+
+      // Multi-device Swarm list -> both computers labeled cleanly.
+      const multiTasks = projectUnifiedActiveTasks({
+        localActive: [localA, otherDev],
+        remoteTasks: [],
+        pendingRequestSessionIds: new Set(),
+        sessionOrder: null,
+        sourceDisplayContext: { localDeviceName: 'MacBook Pro' },
+      });
+      expect(multiTasks.map(item => item.sourceDeviceName)).toEqual(['MacBook Pro', 'Mac Studio']);
+
+      // Mixed local + remote pinned list -> plain local stays clean, remote shows verified host name.
+      const mixedPinned = projectUnifiedPinned({
+        localPinned: [makeLocalSession('plain-pin', 'Plain local', 1000)],
+        remoteTasks: [makeRemoteTask(agentEntry, 'rem-pin', 900, { pinned: true })],
+        sessionOrder: null,
+      });
+      expect(mixedPinned.map(item => item.sourceDeviceName)).toEqual([undefined, '构建机 C++ 模块']);
+    });
+
+    it('suppresses redundant container host names under remote project headers while showing distinct device names and invalidating structural sharing on change', () => {
+      const localSwarm = Object.assign(makeLocalSession('ls1', 'Cross-device under local project', 1000), {
+        sourceDeviceName: 'Mac Studio',
+      });
+      const localPlain = makeLocalSession('ls2', 'Plain local', 900);
+      const remoteSameHost = remoteRow('rs1', 800, '/data/workspace/agent');
+      const remoteDistinctHost = remoteRow('rs2', 700, '/data/workspace/agent', { sourceDeviceName: 'GPU Box' });
+      const remote = remoteSource(agentEntry, [remoteSameHost, remoteDistinctHost], { hostName: 'dev@build-01' });
+      const projects = projectUnifiedProjects({
+        localGroups: [{ project: projectA, sessions: [localSwarm, localPlain], allSessions: [localSwarm, localPlain] }],
+        remoteProjects: [remote],
+      });
+
+      const buildRows = (overrideLocalSource?: string) =>
+        buildUnifiedSidebarRows({
+          view: 'projects',
+          pinnedLabel: 'Pinned',
+          searchQuery: '',
+          pinned: [],
+          activeTasks: [],
+          projects,
+          localSessionsByProjectId: new Map([
+            [
+              'proj-a',
+              [
+                overrideLocalSource
+                  ? Object.assign(makeLocalSession('ls1', 'Cross-device under local project', 1000), {
+                      sourceDeviceName: overrideLocalSource,
+                    })
+                  : localSwarm,
+                localPlain,
+              ],
+            ],
+          ]),
+          remoteSourceByProjectId: new Map([['remote-agent', remote]]),
+          collapsedProjects: new Set(),
+          localVisibleLimits: {},
+          remoteVisibleLimitFor: () => 5,
+          alwaysVisibleLocalIds: null,
+          activeRemoteSessionMatchKey: null,
+          worktreeBranchForRemote: () => '',
+        });
+
+      const rows = buildRows();
+      const rowById = (id: string) =>
+        rows.find(r => r.kind === 'session-row' && r.item.sessionId === id);
+
+      // Local project tree: cross-device row shows its source, plain local row has no noise.
+      const ls1 = rowById('ls1');
+      const ls2 = rowById('ls2');
+      expect(ls1?.kind === 'session-row' ? ls1.item.sourceDeviceName : 'missing').toBe('Mac Studio');
+      expect(ls2?.kind === 'session-row' ? ls2.item.sourceDeviceName : 'missing').toBeUndefined();
+
+      // Remote project tree: row matching project header host suppresses redundant label; distinct device stays visible.
+      const rs1 = rowById('rs1');
+      const rs2 = rowById('rs2');
+      expect(rs1?.kind === 'session-row' ? rs1.item.sourceDeviceName : 'missing').toBeUndefined();
+      expect(rs2?.kind === 'session-row' ? rs2.item.sourceDeviceName : 'missing').toBe('GPU Box');
+
+      // Structural sharing swaps the row reference when sourceDeviceName changes.
+      const s1 = stabilizeUnifiedSidebarRows([], new Map(), rows);
+      const s2 = stabilizeUnifiedSidebarRows(s1.rows, s1.byKey, buildRows('Linux Dev'));
+      expect(s2.unchanged).toBe(false);
+      expect(s2.byKey.get('ses:ls1')).not.toBe(s1.byKey.get('ses:ls1'));
+      expect(s2.byKey.get('ses:ls2')).toBe(s1.byKey.get('ses:ls2'));
+    });
+
+    it('preserves optional top-level sourceDeviceName in readRemoteSessionPage without altering plain payloads', () => {
+      const page = readRemoteSessionPage(
+        {
+          data: [
+            { id: 'r-with', title: 'With device', time: { updated: 100 }, sourceDeviceName: '  Mac Mini  ' },
+            { id: 'r-plain', title: 'Plain', time: { updated: 90 } },
+          ],
+        },
+        '/srv/app',
+      );
+      expect(page.rows[0]?.sourceDeviceName).toBe('Mac Mini');
+      expect(page.rows[1]?.sourceDeviceName).toBeUndefined();
+      expect('sourceDeviceName' in (page.rows[1] ?? {})).toBe(false);
     });
   });
 });

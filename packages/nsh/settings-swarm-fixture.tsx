@@ -39,6 +39,22 @@ function SettingsSwarmFixtureApp() {
             <Text>Unavailable</Text>
           </Button>
           <Button
+            testID="swarm-fixture-short-ttl"
+            onPress={() => {
+              void host.call('swarm.fixture.mode', { mode: 'normal', ticketTtlMs: 1200 });
+            }}
+          >
+            <Text>ShortTTL</Text>
+          </Button>
+          <Button
+            testID="swarm-fixture-long-ttl"
+            onPress={() => {
+              void host.call('swarm.fixture.mode', { mode: 'normal', ticketTtlMs: 120000 });
+            }}
+          >
+            <Text>LongTTL</Text>
+          </Button>
+          <Button
             testID="swarm-fixture-audit"
             onPress={() => {
               void host.call('swarm.fixture.calls', {}).then(res => auditText.set(JSON.stringify(res)));

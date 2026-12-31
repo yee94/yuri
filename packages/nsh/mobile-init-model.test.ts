@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'vitest';
-import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan, scanConnectingLabel } from './mobile-init-model';
+import {
+  connectErrorKey,
+  homeSurfacePhase,
+  isCameraScanCancelled,
+  isLoginUrlAttempt,
+  isSwarmAccountSignedIn,
+  loginTicketErrorKey,
+  parseLoginLink,
+} from './mobile-init-model';
 
 const conn = { id: 'h1', label: 'Mac Studio', url: 'wss://relay.example/ws', lastUsedAt: 1000, transport: 'relay' as const };
+const ISSUER = '0123456789abcdef'.repeat(4);
+const TICKET = 'fedcba9876543210'.repeat(4);
 
 describe('mobile initialization state machine & connect error mapping', () => {
   test('separates cold startup splash, 8s recovery, relayAuthFailed, transient reconnects, welcome, and connected states', () => {
@@ -42,22 +52,40 @@ describe('mobile initialization state machine & connect error mapping', () => {
     expect(connectErrorKey(new Error('connection_editor_stale'))).toBe('mobile.instances.nativeEditor.stale');
   });
 
-  test('parses pairing links and direct origin QR values strictly', () => {
-    expect(parseDirectOrPairingScan('  yuri://connect?v=2&p=abc123  ')).toEqual({ kind: 'pairing', link: 'yuri://connect?v=2&p=abc123' });
-    expect(parseDirectOrPairingScan('https://yuri.local:2606/')).toEqual({ kind: 'url', url: 'https://yuri.local:2606' });
-    expect(parseDirectOrPairingScan('http://192.168.1.10:3000')).toEqual({ kind: 'url', url: 'http://192.168.1.10:3000' });
-    expect(parseDirectOrPairingScan('yuri://connect?v=1&p=abc')).toEqual({ kind: 'invalid' });
-    expect(parseDirectOrPairingScan('https://user:secret@bad.example')).toEqual({ kind: 'invalid' });
-    expect(parseDirectOrPairingScan('not-a-valid-code')).toEqual({ kind: 'invalid' });
+  test('parses strict Tandem login links via shared parser and rejects legacy connect and plain URLs', () => {
+    expect(parseLoginLink(`  yuri://login?issuer=${ISSUER}&ticket=${TICKET}\n`)).toEqual({
+      kind: 'login',
+      login: { issuerId: ISSUER, ticket: TICKET },
+    });
+    expect(parseLoginLink(`yuri://login?ticket=${TICKET}&issuer=${ISSUER}`)).toEqual({
+      kind: 'login',
+      login: { issuerId: ISSUER, ticket: TICKET },
+    });
+    expect(parseLoginLink('yuri://connect?v=2&p=abc123')).toEqual({ kind: 'invalid' });
+    expect(parseLoginLink('https://yuri.local:2606/')).toEqual({ kind: 'invalid' });
+    expect(parseLoginLink('http://192.168.1.10:3000')).toEqual({ kind: 'invalid' });
+    expect(parseLoginLink(`yuri://login?issuer=${ISSUER}&ticket=${TICKET}&extra=1`)).toEqual({ kind: 'invalid' });
+    expect(parseLoginLink(`yuri://login?issuer=${ISSUER.toUpperCase()}&ticket=${TICKET}`)).toEqual({ kind: 'invalid' });
+    expect(parseLoginLink('not-a-valid-code')).toEqual({ kind: 'invalid' });
+    expect(isLoginUrlAttempt('yuri://login?bad=1')).toBe(true);
+    expect(isLoginUrlAttempt('yuri://session/s1')).toBe(false);
   });
 
-  test('extracts connecting labels from UTF-8 pairing payloads and direct origins', () => {
-    const encoded = Buffer.from(JSON.stringify({ v: 2, label: '工作室 Mac Studio', pairingId: 'p1', secret: 's1' }), 'utf8').toString('base64url');
-    expect(scanConnectingLabel(parseDirectOrPairingScan(`yuri://connect?v=2&p=${encoded}`))).toBe('工作室 Mac Studio');
-    const noLabel = Buffer.from(JSON.stringify({ v: 2, pairingId: 'p1', secret: 's1' }), 'utf8').toString('base64url');
-    expect(scanConnectingLabel(parseDirectOrPairingScan(`yuri://connect?v=2&p=${noLabel}`))).toBeNull();
-    expect(scanConnectingLabel(parseDirectOrPairingScan('yuri://connect?v=2&p=%%%invalid'))).toBeNull();
-    expect(scanConnectingLabel(parseDirectOrPairingScan('http://192.168.1.10:3000/'))).toBe('192.168.1.10:3000');
-    expect(scanConnectingLabel(parseDirectOrPairingScan('invalid'))).toBeNull();
+  test('maps login ticket errors and detects already-signed-in Swarm accounts', () => {
+    expect(loginTicketErrorKey(new Error('already_signed_in'))).toBe('settings.swarm.login.alreadySignedIn');
+    expect(loginTicketErrorKey({ code: 'already_signed_in', message: 'already signed in' })).toBe('settings.swarm.login.alreadySignedIn');
+    expect(loginTicketErrorKey(new Error('issuer_mismatch'))).toBe('settings.swarm.login.invalid');
+    expect(loginTicketErrorKey(new Error('ticket_expired'))).toBe('settings.swarm.login.invalid');
+    expect(loginTicketErrorKey({ code: 'denied', message: 'denied' })).toBe('settings.swarm.login.invalid');
+    expect(loginTicketErrorKey(new Error('camera_denied'))).toBe('mobile.connect.scan.permissionDenied');
+    expect(loginTicketErrorKey(new Error('camera_unavailable'))).toBe('mobile.connect.scan.unsupported');
+    expect(loginTicketErrorKey(new Error('network timeout'))).toBe('settings.swarm.toast.actionFailed');
+
+    expect(isSwarmAccountSignedIn({ available: true, connected: true, accountState: 'active', devices: [] })).toBe(true);
+    expect(isSwarmAccountSignedIn({ available: true, connected: false, accountState: 'active', devices: [] })).toBe(true);
+    expect(isSwarmAccountSignedIn({ available: true, connected: false, accountState: 'pending', devices: [] })).toBe(false);
+    expect(isSwarmAccountSignedIn({ available: true, connected: false, accountState: 'signed_out', devices: [] })).toBe(false);
+    expect(isSwarmAccountSignedIn({ available: true, connected: false, accountState: 'revoked', devices: [] })).toBe(false);
+    expect(isSwarmAccountSignedIn(null)).toBe(false);
   });
 });

@@ -32,9 +32,57 @@ describe('ensurePersistentInstanceId', () => {
     expect(secondA).toBe(firstA);
     expect(firstB).not.toBe(firstA);
   });
+
+  it('preserves an unrecognized identity file without adopting it or allocating a replacement', async () => {
+    const dir = await makeTempDir();
+    const instanceId = await ensurePersistentInstanceId(dir, 'yuri');
+    const file = path.join(dir, 'swarm', 'network', 'instance.json');
+    for (const entry of [
+      { version: 1, appId: 'another-app', instanceId },
+      { version: 2, appId: 'yuri', instanceId },
+      { version: 1, appId: 'yuri', instanceId: '' },
+    ]) {
+      const data = JSON.stringify(entry);
+      await writeFile(file, data);
+      await expect(ensurePersistentInstanceId(dir, 'yuri')).rejects.toMatchObject({ code: 'keystore_corrupt' });
+      expect(await readFile(file, 'utf8')).toBe(data);
+    }
+  });
+
+  it('does not silently reassign an existing credential store if its identity file is lost', async () => {
+    const dir = await makeTempDir();
+    const instanceId = await ensurePersistentInstanceId(dir, 'yuri');
+    const store = createEncryptedFileKeyStore({ dataDir: dir, appId: 'yuri', instanceId });
+    await store.set('sample', Uint8Array.of(1, 2, 3));
+    const file = path.join(dir, 'swarm', 'network', 'instance.json');
+    const original = await readFile(file);
+    await rm(file);
+    await expect(ensurePersistentInstanceId(dir, 'yuri')).rejects.toMatchObject({ code: 'keystore_corrupt' });
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    await writeFile(file, original);
+    expect(await ensurePersistentInstanceId(dir, 'yuri')).toBe(instanceId);
+    expect(await store.get('sample')).toEqual(Uint8Array.of(1, 2, 3));
+  });
 });
 
 describe('EncryptedFileKeyStore', () => {
+  it('does not read or overwrite credentials owned by another instance or replace a lost key', async () => {
+    const dataDir = await makeTempDir();
+    const instanceId = await ensurePersistentInstanceId(dataDir, 'yuri');
+    const options = { dataDir, appId: 'yuri', instanceId };
+    await createEncryptedFileKeyStore(options).set('sample', Uint8Array.of(1));
+    const other = createEncryptedFileKeyStore({ ...options, instanceId: 'inst_anotherdevice' });
+    await expect(other.get('sample')).rejects.toMatchObject({ code: 'keystore_corrupt' });
+    await expect(other.clear()).rejects.toMatchObject({ code: 'keystore_corrupt' });
+    const key = path.join(dataDir, 'swarm', 'network', '.master.bin');
+    const backup = await readFile(key);
+    await rm(key);
+    const reopened = createEncryptedFileKeyStore(options);
+    await expect(reopened.set('second', Uint8Array.of(2))).rejects.toMatchObject({ code: 'keystore_corrupt' });
+    await expect(stat(key)).rejects.toMatchObject({ code: 'ENOENT' });
+    await writeFile(key, backup);
+    expect(await reopened.get('sample')).toEqual(Uint8Array.of(1));
+  });
   it('encrypts secrets at rest with 0600 permissions and never writes plaintext credentials to disk', async () => {
     const dir = await makeTempDir();
     const instanceId = await ensurePersistentInstanceId(dir, 'yuri');

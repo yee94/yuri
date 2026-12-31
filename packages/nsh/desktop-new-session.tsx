@@ -118,7 +118,16 @@ import { configuredProjectIcon } from './projects-presentation';
 import { requestWorktree } from './projects-worktree-form';
 import { bindRemoteRequest, native, query, sessionDraftHost, sessionPath } from './runtime';
 import { compactRemoteHostName } from './desktop-sidebar-model';
+import type { DesktopSwarmCatalogController } from './desktop-swarm-controller';
 import { remoteProjectDraft, remoteProjectEntries } from './projects-remote-catalog';
+import {
+  buildSwarmDraftHostKey,
+  buildSwarmProjectDraftTarget,
+  createSwarmSession,
+  encodeSwarmScopeGeneration,
+  isSwarmRemoteTarget,
+  parseSwarmScopeGeneration,
+} from './swarm-catalog-client';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { app, createSession, refresh, run, sessionIndexCheckouts } from './state';
 import { desktopHostPool, runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
@@ -650,6 +659,7 @@ export type DesktopNewSessionWelcomeProps = {
   windowId?: string;
   initialDirectory?: string;
   initialProjectId?: string | null;
+  swarmCatalog?: DesktopSwarmCatalogController;
   /** The host shows the created session itself; the main window is not navigated. */
   onSessionCreated?: (session: Session) => void;
   registerStarPromptBlocker?: (blocked: () => boolean) => () => void;
@@ -705,6 +715,7 @@ export function DesktopNewSessionWelcome(props?: DesktopNewSessionWelcomeProps) 
           initialProjectId={props?.initialProjectId}
           onSessionCreated={props?.onSessionCreated}
           registerStarPromptBlocker={props?.registerStarPromptBlocker}
+          swarmCatalog={props?.swarmCatalog}
         />
       )}
     </Each>
@@ -743,12 +754,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const hostLane = createDesktopNewSessionHostLane();
   const alive = createActive(undefined, false);
   const remoteDraft = computed(() => draftState.draftRemoteProject());
-  // Host lane whose request is routed through the Hub to the remote machine while a remote project draft is active.
+  // Host lane whose request is routed through the Hub to the remote machine while a legacy Hub remote project draft is active.
+  // Cross-device Swarm drafts talk directly to the local gateway's `/api/yuri/swarm/catalog/*` routes.
   const lane = {
     lane: computed<ScopeLane | null>(() => {
       const base = hostLane.lane();
       const remote = remoteDraft()?.remote;
-      if (!base || !remote) return base;
+      if (!base || !remote || isSwarmRemoteTarget(remote)) return base;
       const send = bindRemoteRequest(base.scope, remote);
       const request: ScopeLaneRequest = async (path, method, body) => {
         if (!base.current()) throw new Error('page_operation_stale');
@@ -873,12 +885,26 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (!conn) return '';
     const remote = remoteDraft()?.remote;
     const base = `${conn.id}:${conn.authorizationID ?? ''}`;
-    return remote ? `${base}|remote:${remote.hubId}:${remote.hostId}:${remote.instanceId}` : base;
+    if (!remote) return base;
+    if (isSwarmRemoteTarget(remote)) {
+      const accountScope =
+        parseSwarmScopeGeneration(remote.scopeGeneration).accountScope ||
+        props?.swarmCatalog?.accountScopeKey() ||
+        '';
+      return `${base}|${buildSwarmDraftHostKey({
+        connectionId: conn.id,
+        accountScope,
+        deviceId: remote.hostId,
+        instanceId: remote.instanceId,
+      })}`;
+    }
+    return `${base}|remote:${remote.hubId}:${remote.hostId}:${remote.instanceId}`;
   });
 
   const catalogScope = computed(() => {
     const conn = app.connection();
-    const scope = stableCatalogScope(conn, remoteDraft()?.remote);
+    const remote = remoteDraft()?.remote;
+    const scope = stableCatalogScope(conn, isSwarmRemoteTarget(remote) ? undefined : remote);
     if (scope) return scope;
     const rt = app.runtimeScope();
     return rt ? JSON.stringify(rt) : undefined;
@@ -984,7 +1010,16 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     scope: () =>
       resolveDesktopNewSessionDraftScope({
         connectionId: remoteDraft()?.remote
-          ? sessionDraftHost(app.connection(), app.connection()?.id ?? '', remoteDraft()!.remote)
+          ? isSwarmRemoteTarget(remoteDraft()!.remote)
+            ? buildSwarmDraftHostKey({
+                connectionId: app.connection()?.id ?? 'local',
+                accountScope:
+                  parseSwarmScopeGeneration(remoteDraft()!.remote.scopeGeneration).accountScope ||
+                  props?.swarmCatalog?.accountScopeKey(),
+                deviceId: remoteDraft()!.remote.hostId,
+                instanceId: remoteDraft()!.remote.instanceId,
+              })
+            : sessionDraftHost(app.connection(), app.connection()?.id ?? '', remoteDraft()!.remote)
           : app.connection()?.id,
         projectId: selectedProject()?.id ?? null,
         directory: directory(),
@@ -1198,7 +1233,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const draftQuotes = () => desktopConversationQuotes('draft', quoteWindowId);
   const hasComposerContent = computed(() => !!newSessionDraft.text().trim() || !!newSessionDraft.attachments().length || !!draftQuotes().length);
   const dictation = createDesktopDictation({
-    remote: () => remoteDraft()?.remote,
+    remote: () => (isSwarmRemoteTarget(remoteDraft()?.remote) ? undefined : remoteDraft()?.remote),
     getText: () => newSessionDraft.text(),
     setText: next => newSessionDraft.setText(next),
     scope: () => lane.lane()?.scope,
@@ -1862,22 +1897,43 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     return `…/${parts.slice(-2).join('/')}`;
   }
 
+  function formatDisplayProjectPath(path: string): string {
+    const trimmed = path.trim();
+    if (!trimmed || trimmed.startsWith('wsref_') || trimmed.startsWith('swarm://')) return '';
+    if (!trimmed.includes('/') && !trimmed.includes('\\')) return '';
+    return formatShortProjectPath(trimmed);
+  }
+
   function syncRemoteDraftDirectory(dir: string) {
     const remote = untracked(remoteDraft);
     if (remote) draftState.draftRemoteProject.set({ ...remote, directory: dir, folderId: undefined });
   }
 
-  // Online remote projects offered next to local ones; read from the Hub catalog each time the picker opens.
+  const swarmAuthenticated = () => Boolean(props?.swarmCatalog?.authenticated());
+  const legacyRemoteEnabled = () => !props?.swarmCatalog || props.swarmCatalog.allowLegacyPairing();
+
+  // Online legacy-Hub remote projects offered next to local ones only when Swarm is not resolving or authenticated.
   const remoteProjectOptions = signal<DraftRemoteProjectOption[]>([]);
   let remoteOptionsSerial = 0;
+  effect(() => {
+    if (!legacyRemoteEnabled()) {
+      remoteOptionsSerial++;
+      if (untracked(remoteProjectOptions).length > 0) remoteProjectOptions.set([]);
+    }
+  });
   function loadRemoteProjectOptions() {
+    if (!untracked(legacyRemoteEnabled)) {
+      remoteOptionsSerial++;
+      if (untracked(remoteProjectOptions).length > 0) remoteProjectOptions.set([]);
+      return;
+    }
     const hostOp = untracked(hostLane.lane);
     if (!hostOp?.current()) return;
     const serial = ++remoteOptionsSerial;
     void hostOp
       .request('/api/hosts')
       .then(payload => {
-        if (!alive() || serial !== remoteOptionsSerial || !hostOp.current()) return;
+        if (!alive() || serial !== remoteOptionsSerial || !hostOp.current() || !untracked(legacyRemoteEnabled)) return;
         const options: DraftRemoteProjectOption[] = [];
         for (const entry of remoteProjectEntries(payload).entries) {
           if (!entry.online || !entry.target) continue;
@@ -1929,7 +1985,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   function openProjectPicker() {
     const projects = app.projects();
-    if (!projects.length && !directory()) {
+    const hasSwarmProjects = (props?.swarmCatalog?.projection().remoteProjects.length ?? 0) > 0;
+    if (!projects.length && !hasSwarmProjects && !directory()) {
       desktopState.addProjectDialogOpen.set(true);
       return;
     }
@@ -1972,10 +2029,31 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const filteredProjects = computed<DraftProjectOption[]>(() => {
     const q = pickers.projectSearch().trim();
-    const all: DraftProjectOption[] = [
-      ...app.projects().map(project => ({ key: project.id, project })),
-      ...remoteProjectOptions().map(option => ({ key: option.key, project: option.remote.project, remote: option.remote })),
-    ];
+    const swarmProj = props?.swarmCatalog?.projection();
+    const swarmOptions: DraftProjectOption[] = swarmProj
+      ? swarmProj.remoteProjects
+          .filter(source => source.entry.online)
+          .map(source => {
+            const loc = swarmProj.locationByRemoteProjectId.get(source.entry.project.id);
+            const remote = buildSwarmProjectDraftTarget(source, loc);
+            return {
+              key: `swarm:${source.entry.project.id}`,
+              project: remote.project,
+              remote,
+            };
+          })
+      : [];
+    const all: DraftProjectOption[] = swarmAuthenticated()
+      ? [
+          ...app.projects().map(project => ({ key: project.id, project })),
+          ...swarmOptions,
+        ]
+      : legacyRemoteEnabled()
+        ? [
+            ...app.projects().map(project => ({ key: project.id, project })),
+            ...remoteProjectOptions().map(option => ({ key: option.key, project: option.remote.project, remote: option.remote })),
+          ]
+        : [...app.projects().map(project => ({ key: project.id, project }))];
     if (!q) return all;
     return scoreByFuzzyQuery(all, q, option => [
       option.project.name,
@@ -2356,8 +2434,22 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (!hostID) return false;
     // Same durable-draft host key `DesktopChat` (state.ts `openChat`) derives for a remote session target.
     const submitRemote = untracked(remoteDraft);
+    if (submitRemote && isSwarmRemoteTarget(submitRemote.remote) && props?.swarmCatalog && untracked(props.swarmCatalog.offline)) {
+      return false;
+    }
+    const submitSwarmAccountScope = submitRemote && isSwarmRemoteTarget(submitRemote.remote)
+      ? parseSwarmScopeGeneration(submitRemote.remote.scopeGeneration).accountScope ||
+        (props?.swarmCatalog ? untracked(props.swarmCatalog.accountScopeKey) : undefined)
+      : undefined;
     const draftHostKey = submitRemote
-      ? sessionDraftHost(app.connection(), app.connection()?.id ?? hostID, submitRemote.remote)
+      ? isSwarmRemoteTarget(submitRemote.remote)
+        ? buildSwarmDraftHostKey({
+            connectionId: app.connection()?.id ?? hostID,
+            accountScope: submitSwarmAccountScope,
+            deviceId: submitRemote.remote.hostId,
+            instanceId: submitRemote.remote.instanceId,
+          })
+        : sessionDraftHost(app.connection(), app.connection()?.id ?? hostID, submitRemote.remote)
       : hostID;
 
     const submittedBackdropId = activeBackdropId;
@@ -2704,7 +2796,50 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               path: targetDir,
             };
         let remoteCreated: ChatTarget | null = null;
-        if (submitRemote) {
+        const isSwarmCreate = Boolean(submitRemote && isSwarmRemoteTarget(submitRemote.remote));
+        if (submitRemote && isSwarmCreate) {
+          const scopeMeta = parseSwarmScopeGeneration(submitRemote.remote.scopeGeneration);
+          const createdSwarm = await createSwarmSession(req, {
+            projectId: submitRemote.hubProjectId || submitRemote.project.id,
+            ...(scopeMeta.locationId ? { locationId: scopeMeta.locationId } : {}),
+            commandId: generateId(),
+            directory: targetDir,
+            ...(sel.agent ? { agent: sel.agent } : {}),
+            ...(sel.model
+              ? {
+                  model: {
+                    providerID: sel.model.providerID,
+                    id: sel.model.id,
+                    ...(sel.model.variant ? { variant: sel.model.variant } : {}),
+                  },
+                }
+              : {}),
+          });
+          if (!isStillCurrent()) return;
+          const nextRemote = {
+            ...submitRemote.remote,
+            scopeGeneration: encodeSwarmScopeGeneration(
+              scopeMeta.runtimeId,
+              createdSwarm.writerEpoch,
+              scopeMeta.locationId,
+              submitSwarmAccountScope,
+            ),
+          };
+          remoteCreated = {
+            kind: 'session',
+            id: createdSwarm.sid,
+            title: createdSwarm.title || submitRemote.project.name,
+            directory: createdSwarm.directory || targetDir,
+            remote: nextRemote,
+            remoteProject: {
+              ...submitRemote,
+              remote: nextRemote,
+              directory: createdSwarm.directory || targetDir,
+              folderId: undefined,
+            },
+          };
+          void props?.swarmCatalog?.refresh();
+        } else if (submitRemote) {
           const metadata = buildSessionWorkspaceMetadataPatch(submitRemote.project.id);
           const response = record(
             unwrap(
@@ -2733,7 +2868,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         bindChatAmbientBackdropSession((remoteCreated ?? created).id, submittedBackdropId);
         if (!isStillCurrent()) return;
 
-        if (sel.agent) {
+        if (!isSwarmCreate && sel.agent) {
           await req(
             `${sessionPath(created.id, 'agent')}?${query(created.directory)}`,
             'POST',
@@ -2741,7 +2876,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           );
           if (!isStillCurrent()) return;
         }
-        if (sel.model) {
+        if (!isSwarmCreate && sel.model) {
           await req(
             `${sessionPath(created.id, 'model')}?${query(created.directory)}`,
             'POST',
@@ -3791,7 +3926,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     )}
                   >
                     <NativeProjectIcon
-                      project={remoteDraft() ? { ...remoteDraft()!.project, remote: remoteDraft()!.remote } : selectedProject()!}
+                      project={
+                        remoteDraft()
+                          ? isSwarmRemoteTarget(remoteDraft()!.remote)
+                            ? remoteDraft()!.project
+                            : { ...remoteDraft()!.project, remote: remoteDraft()!.remote }
+                          : selectedProject()!
+                      }
                       active={true}
                       size={14}
                       fallback={
@@ -3912,18 +4053,24 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                               >
                                 {proj().name}
                               </Text>
-                              <Text
-                                style={{
-                                  fontSize: 10.5,
-                                  color: p().mutedForeground,
-                                  numberOfLines: 1,
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {option().remote
-                                  ? `${compactRemoteHostName(option().remote!.hostLabel, true)} · ${formatShortProjectPath(proj().path)}`
-                                  : formatShortProjectPath(proj().path)}
-                              </Text>
+                              {(() => {
+                                const shortPath = formatDisplayProjectPath(proj().path);
+                                const subtitle = option().remote
+                                  ? [compactRemoteHostName(option().remote!.hostLabel, true), shortPath].filter(Boolean).join(' · ')
+                                  : shortPath;
+                                return subtitle ? (
+                                  <Text
+                                    style={{
+                                      fontSize: 10.5,
+                                      color: p().mutedForeground,
+                                      numberOfLines: 1,
+                                      textOverflow: 'ellipsis',
+                                    }}
+                                  >
+                                    {subtitle}
+                                  </Text>
+                                ) : null;
+                              })()}
                             </View>
                             <If when={isSelected()}>
                               <Icon name="check" size={13} color={p().primary} />

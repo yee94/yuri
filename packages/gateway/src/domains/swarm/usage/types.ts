@@ -5,7 +5,7 @@ export type CallStatus = 'pending' | 'settled' | 'failed_unsent' | 'failed_error
 
 export type TokenAccountingMode = 'separate' | 'openai' | 'anthropic' | 'gemini';
 
-export type UsagePurpose = 'chat' | 'summary' | 'memory' | 'matter' | 'automation' | 'plugin' | 'legacy_import' | (string & {});
+export type UsagePurpose = 'chat' | 'summary' | 'memory' | 'matter' | 'automation' | 'plugin' | (string & {});
 
 export interface RawTokenParts {
   input?: number;
@@ -172,7 +172,6 @@ export interface CoverageCheckpoint {
     calls: number;
     byLedger: Record<string, number>;
   };
-  pendingReconciliation: number;
   vector: Record<string, number>;
 }
 
@@ -234,75 +233,6 @@ export interface HandoffBundle {
   exportedAt: number;
 }
 
-export interface LegacyImportOptions {
-  sourceId?: string;
-  cutoverTs?: number;
-  dbPaths?: readonly string[];
-  purpose?: UsagePurpose;
-}
-
-export interface LegacyRecordInput {
-  recordId?: string;
-  sid?: string;
-  turnId?: string;
-  providerRequestId?: string;
-  projectId?: string;
-  provider: string;
-  model: string;
-  agent?: string;
-  purpose?: UsagePurpose;
-  observedAt: number;
-  tokens?: RawTokenParts;
-  tokenAccounting?: TokenAccountingMode;
-  costMicros?: number;
-  costUsd?: number;
-  currency?: string;
-  priceVersion?: string;
-  errors?: number;
-  /** 仅汇总来源无原始消息 ID 时设为 true，若与其他来源在同时间桶冲突则单列待核对 */
-  summaryOnly?: boolean;
-}
-
-export interface LegacyMigrationReport {
-  sourceId: string;
-  importerLedgerId: string;
-  cutoverTs: number;
-  status: 'completed' | 'already_claimed_by_other' | 'no_sources';
-  importedCount: number;
-  skippedManagedCount: number;
-  skippedDuplicateCount: number;
-  skippedAfterCutoverCount: number;
-  conflictCount: number;
-  bucketCount: number;
-}
-
-export interface ReconciliationItem {
-  id: string;
-  sourceId: string;
-  bucketKey: string;
-  intervalStartUtc: number;
-  intervalEndUtc: number;
-  projectId: string;
-  provider: string;
-  model: string;
-  agent: string;
-  purpose: string;
-  currency: string;
-  priceVersion: string;
-  inputTokens: number;
-  outputTokens: number;
-  reasoningTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  costMicros: number;
-  calls: number;
-  errors: number;
-  reason: string;
-  status: 'pending_review' | 'accepted' | 'discarded';
-  createdAt: number;
-  resolvedAt: number | null;
-}
-
 export interface UsageOptions {
   /** 'full'（默认，桌面/Linux Host 持完整账本与明细）或 'light'（手机轻客户端，不落明细，经网络查聚合） */
   mode?: 'full' | 'light';
@@ -322,8 +252,6 @@ export interface UsageOptions {
   exchangeRates?: Readonly<Record<string, number>>;
   /** 注入已知成员账本 ID（用于离线缺口报告） */
   knownLedgers?: () => readonly string[];
-  /** 注入旧 OpenCode SQLite 数据源解析器 */
-  resolveLegacySources?: () => string[];
   /** 注入项目 ID → 友好名称/路径映射（供原 UI 展示） */
   resolveProjectLabel?: (projectId: string) => string | undefined;
   /** 注入跨机调用方细粒度授权钩子 */
@@ -341,6 +269,7 @@ export interface SwarmAnalyticsMetaExtension {
 }
 
 export interface SwarmUsageAnalyticsResponse {
+  agents: Array<{ label: string; totalTokens: number; costUsd: number }>;
   summary: {
     costUsd: number;
     totalTokens: number;
@@ -464,13 +393,7 @@ export interface SwarmUsageFeature extends Feature {
   getSummary(query?: SummaryQuery): Promise<UsageSummaryResult>;
   getCheckpoint(query?: SummaryQuery): Promise<CoverageCheckpoint>;
   getAnalytics(input?: AnalyticsOptions & { ledgerSet?: readonly string[]; coveredThroughByLedger?: Readonly<Record<string, number>> }): Promise<SwarmUsageAnalyticsResponse>;
-  isManagedMessage(msg: { msgId?: string; sessionId?: string; providerRequestId?: string }): boolean;
-  isLegacyMigrationComplete(dbPaths?: readonly string[]): boolean;
   syncFromReplica(): number;
   exportHandoff(): Promise<HandoffBundle>;
   acceptHandoff(bundle: HandoffBundle): Promise<LedgerManifest>;
-  migrateLegacyOpenCode(options?: LegacyImportOptions): Promise<LegacyMigrationReport>;
-  migrateLegacyRecords(sourceId: string, records: readonly LegacyRecordInput[], options?: { cutoverTs?: number }): Promise<LegacyMigrationReport>;
-  listReconciliation(): ReconciliationItem[];
-  resolveReconciliation(id: string, decision: 'accept' | 'discard'): Promise<ReconciliationItem>;
 }

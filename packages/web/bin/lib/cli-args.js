@@ -63,9 +63,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     all: false,
     follow: true,
     lines: DEFAULT_TAIL_LINES,
-    name: undefined,
     hostname: undefined,
-    server: undefined,
     qr: false,
     explicitQr: false,
     plain: false,
@@ -160,26 +158,10 @@ function parseArgs(argv = process.argv.slice(2)) {
         options.explicitUiPassword = true;
         break;
       }
-      case 'name': {
-        const { value, nextIndex } = consumeValue(i, inlineValue);
-        i = nextIndex;
-        options.name = typeof value === 'string' ? value : options.name;
-        break;
-      }
       case 'hostname': {
         const { value, nextIndex } = consumeValue(i, inlineValue);
         i = nextIndex;
         options.hostname = typeof value === 'string' ? value : options.hostname;
-        break;
-      }
-      case 'server':
-      case 'server-url': {
-        const { value, nextIndex } = consumeValue(i, inlineValue);
-        i = nextIndex;
-        if (typeof value !== 'string' || value.trim().length === 0) {
-          throw new TunnelCliError('Missing value for --server.', EXIT_CODE.USAGE_ERROR);
-        }
-        options.server = value.trim();
         break;
       }
       case 'json':
@@ -203,9 +185,6 @@ function parseArgs(argv = process.argv.slice(2)) {
         }
         break;
       }
-      case 'relay':
-        options.relay = true;
-        break;
       case 'relay-host': {
         // Optional value: `--relay-host` enables with default/stored URL;
         // `--relay-host wss://…` (or `=`) pins a custom endpoint.
@@ -262,7 +241,7 @@ function parseArgs(argv = process.argv.slice(2)) {
       case 'tunnel-token':
       case 'tunnel-hostname':
       case 'tunnel':
-        removedFlagErrors.push(`\`--${name}\` was removed. Use LAN pairing (\`yuri connect-url\`) or private relay instead.`);
+        removedFlagErrors.push(`\`--${name}\` was removed.`);
         break;
       default:
         if (!long && name.length === 1) {
@@ -309,7 +288,7 @@ COMMANDS:
   status         Show server status
   startup        Manage launch at system startup
   logs           Tail Yuri logs
-  connect-url    Generate URL/QR for connecting another client
+  login-invite   Create a short-lived login invite link/QR from a signed-in local instance
   update         Check for and install updates
 
 OPTIONS:
@@ -317,14 +296,13 @@ OPTIONS:
   --host                  Bind address (default: 127.0.0.1)
   --hostname              Alias for --host
   --lan                   Bind to 0.0.0.0 for LAN access
-  --server <url>          Public/server URL for connect-url links
-  --relay                 connect-url: also include the end-to-end-encrypted relay transport
   --relay-host [url]      serve: enable the private relay host on startup.
                           Optional ws(s) URL pins the relay endpoint.
   --ui-password           Protect browser UI with single password
   --api-only              Start API routes only, without serving browser UI assets
   --foreground            Run server in foreground (use with systemd/process managers)
   --no-daemon             Alias for --foreground
+  --qr                    login-invite: print a QR code for the invite link
   -h, --help              Show help
   -v, --version           Show version
 
@@ -346,8 +324,7 @@ EXAMPLES:
   yuri serve --foreground # Start in foreground (for systemd Type=simple)
   yuri serve --relay-host # Enable private relay host on startup
   yuri serve --relay-host wss://relay.example/ws
-  yuri connect-url --port 3000 --qr
-  yuri connect-url --server https://yuri.example.com
+  yuri login-invite --qr  # Generate a short-lived login invite link & QR code
   yuri startup enable     # Start Yuri at user login
   yuri logs               # Follow logs for latest running instance
 `);
@@ -382,42 +359,34 @@ EXAMPLES:
 `);
 }
 
-function showConnectUrlHelp() {
+function showLoginInviteHelp() {
   console.log(`
- Yuri Connect URL
+ Yuri Login Invite
 
 USAGE:
-  yuri connect-url [OPTIONS]
+  yuri login-invite [OPTIONS]
 
 DESCRIPTION:
-  Generate an yuri:// connection link for adding this server to another
-  Yuri app. If no server is running on the selected port, it starts one.
+  Create a short-lived, single-use yuri://login invite link from a running,
+  signed-in local Yuri instance using existing local owner authentication.
+  Another Yuri device can scan or open the link to submit an approval request
+  to this signed-in account.
 
 OPTIONS:
-  -p, --port <port>       Server port to use or start (default: ${DEFAULT_PORT})
-  --host <address>        Bind address when starting the server
+  -p, --port <port>       Port of the running local Yuri instance
+  --host <address>        Local bind address of the running instance
   --hostname <address>    Alias for --host
-  --lan                   Bind to 0.0.0.0 for LAN access when starting
-  --server <url>          Public URL saved into the connection link
-  --server-url <url>      Alias for --server
-  --relay                 Also include the end-to-end-encrypted relay transport
-                          so the link works away from the local network. The
-                          device prefers the direct connection when reachable;
-                          the instance brings the relay up on its own. Set
-                          YURI_RELAY_URL to use a self-hosted relay.
-  --name <label>          Instance name stored on the connecting device
-  --ui-password <value>   Protect browser access when UI routes are enabled
-  --api-only              Start in headless/API-only mode when starting
-  --qr                    Print a QR code for the connection link
+  --ui-password <value>   UI password for local owner authentication if enabled
+  --qr                    Print a QR code for the login invite link
   --json                  Output machine-readable JSON
-  -q, --quiet             Print only the connection link
+  -q, --quiet             Print only the login invite link
   -h, --help              Show this help
 
 EXAMPLES:
-  yuri connect-url --port 3000 --qr
-  yuri connect-url --port 3000 --api-only --lan --server http://workstation.local:3000 --qr
-  yuri connect-url --server https://yuri.example.com --name Workstation
-  yuri connect-url --relay --name "My laptop"
+  yuri login-invite
+  yuri login-invite --qr
+  yuri login-invite --port 3000 --qr
+  yuri login-invite --port 3000 --json
 `);
 }
 
@@ -426,6 +395,6 @@ export {
   parseArgs,
   showHelp,
   showStartupHelp,
-  showConnectUrlHelp,
+  showLoginInviteHelp,
   findClosestMatch,
 };

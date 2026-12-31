@@ -64,7 +64,7 @@ export interface GatewayConfigData {
   readonly onDesktopNotification?: (payload: Record<string, unknown>) => void;
   readonly settingsPersistLock?: <T>(work: () => Promise<T> | T) => Promise<T>;
   readonly remoteHostsAdapter?: {
-    listHosts: () => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+    listHosts: (source?: 'ssh') => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
     prepareHost?: (hostId: string) => Promise<Record<string, unknown>>;
     subscribe?: (listener: () => void) => () => void;
   };

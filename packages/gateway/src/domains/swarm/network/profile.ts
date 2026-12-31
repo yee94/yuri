@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SwarmNetworkErrorCode } from './errors.ts';
 
-export type ProfileSource = 'explicit_profile' | 'env' | 'packaged_vendor';
+export type ProfileSource = 'explicit_profile' | 'env' | 'packaged_vendor' | 'deployment';
 
 export interface DirectoryProfileInput {
   readonly directoryUrl?: string;
@@ -161,7 +161,7 @@ export function resolveTrustedVendorDir(): string | null {
   }
 }
 
-function readTrustedPackagedProfile(trustedVendorDir: string):
+function readTrustedProfile(trustedVendorDir: string, source: 'packaged_vendor' | 'deployment'):
   | { readonly found: false }
   | { readonly found: true; readonly result: ResolveDirectoryProfileResult } {
   const candidate = path.join(trustedVendorDir, 'profile.json');
@@ -269,7 +269,7 @@ function readTrustedPackagedProfile(trustedVendorDir: string):
 
     return {
       found: true,
-      result: validateCompleteSource('packaged_vendor', {
+      result: validateCompleteSource(source, {
         directoryUrl: typeof record.directoryUrl === 'string' ? record.directoryUrl : undefined,
         issuerId: typeof record.issuerId === 'string' ? record.issuerId : undefined,
         relayUrl: typeof record.relayUrl === 'string' ? record.relayUrl : undefined,
@@ -305,6 +305,7 @@ function hasAnyDirectoryField(raw?: DirectoryProfileInput): boolean {
  * Fields are NEVER mixed across sources (preventing cross-issuer trust confusion).
  */
 export function resolveDirectoryProfile(options: {
+  readonly dataDir?: string;
   readonly profile?: DirectoryProfileInput;
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Strictly for internal/unit-test isolation of the fixed trusted vendor directory. */
@@ -329,12 +330,17 @@ export function resolveDirectoryProfile(options: {
   // 3. Trusted packaged vendor/tandem/profile.json
   const vendorDir = options.trustedVendorDir ?? resolveTrustedVendorDir();
   if (vendorDir) {
-    const packaged = readTrustedPackagedProfile(vendorDir);
+    const packaged = readTrustedProfile(vendorDir, 'packaged_vendor');
     if (packaged.found) {
       return packaged.result;
     }
   }
 
+  // Written locally by the installer. A link or login payload can never select this path.
+  if (options.dataDir) {
+    const deployed = readTrustedProfile(path.join(options.dataDir, 'tandem-deployment'), 'deployment');
+    if (deployed.found) return deployed.result;
+  }
   return {
     ok: false,
     reason: 'profile_unconfigured',

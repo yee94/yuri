@@ -4,6 +4,7 @@ import com.yee94.yuri.nsh.ConnectionEditorInput;
 import com.yee94.yuri.nsh.ConnectionEditorRecords;
 import com.yee94.yuri.nsh.ConnectionEditorRelay;
 import com.yee94.yuri.nsh.ConnectionEditorRetirement;
+import com.yee94.yuri.nsh.DeepLinkInbox;
 import com.yee94.yuri.nsh.RelayTunnel;
 import com.yee94.yuri.nsh.RelayTunnelCrypto;
 import com.yee94.yuri.nsh.RelayTunnelFailure;
@@ -203,6 +204,26 @@ public final class CoreRuntimeTest {
         ConnectionEditorRecords dropped = rotated.copy();
         dropped.pending.clear();
         check("pending preserved", rotated.commit(dropped, null, data -> { }).pending.size() == 1);
+
+        // Replacement rejects legacy pairingLink while preserving password/fresh-token replacement.
+        fails("replacement rejects pairingLink", () -> primary.validateReplacement("c1", "v1",
+            mapOf("pairingLink", "yuri://connect?v=2&p=legacy")));
+        primary.validateReplacement("c1", "v1", mapOf("password", "explicit-password"));
+        primary.validateReplacement("c1", "v1", mapOf("token", "fresh-token"));
+
+        // DeepLinkInbox: cold/hot delivery of valid login links, rejection of legacy connect & malformed links.
+        String issuer = "1".repeat(64);
+        String ticket = "2".repeat(64);
+        String loginUrl = "yuri://login?issuer=" + issuer + "&ticket=" + ticket;
+        DeepLinkInbox inbox = new DeepLinkInbox();
+        check("deeplink rejects legacy connect", !inbox.receive("yuri://connect?v=2&p=abc"));
+        check("deeplink rejects wrong scheme login", !inbox.receive("otherapp://login?issuer=" + issuer + "&ticket=" + ticket));
+        check("deeplink rejects extra login params", !inbox.receive(loginUrl + "&directory=https://evil.example"));
+        check("deeplink accepts valid login", inbox.receive(loginUrl));
+        check("deeplink waits for visible+ready", inbox.takeReady() == null);
+        inbox.setVisible(true);
+        inbox.markReady();
+        check("deeplink delivers verbatim once", loginUrl.equals(inbox.takeReady()) && inbox.takeReady() == null);
 
         // A replacement candidate needs a token, a fresh version and a unique transport.
         fails("replacement needs token", () -> primary.replacing("c1", "v1",

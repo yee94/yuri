@@ -1,21 +1,14 @@
-import { describe, expect, test } from 'bun:test';
-
-import { buildPairingConnectionPayload, encodePairingConnectionPayload } from '@/lib/connectionPayload';
+import { describe, expect, test } from 'vitest';
 
 import { buildDeepLink, parseDeepLink } from './deepLinks';
 
-const pairing = buildPairingConnectionPayload({
-  pairingId: 'pair_deep_link',
-  secret: 'one-time-secret',
-  candidates: [{ type: 'lan', url: 'http://192.168.1.20:4096' }],
-});
+const login = { issuerId: 'a'.repeat(64), ticket: 'b'.repeat(64) };
+const link = `yuri://login?issuer=${login.issuerId}&ticket=${login.ticket}`;
 
 describe('parseDeepLink (OpenCode-aligned)', () => {
-  test('reads historical schemes through the same v2 validation but emits only Yuri links', () => {
-    const current = encodePairingConnectionPayload(pairing);
-    expect(current.startsWith('yuri://')).toBe(true);
+  test('allows historical schemes for navigation only', () => {
     for (const scheme of ['openchamber', 'openchambery']) {
-      expect(parseDeepLink(current.replace('yuri:', `${scheme}:`))).toEqual({ type: 'connect', pairing });
+      expect(parseDeepLink(link.replace('yuri:', `${scheme}:`))).toBeNull();
       expect(parseDeepLink(`${scheme}://connect?v=1&token=secret`)).toBeNull();
       expect(parseDeepLink(`${scheme}://session/session_1`)).toEqual(parseDeepLink('yuri://session/session_1'));
       for (const route of ['new-session?directory=%2Frepo&prompt=hello%20world', 'open-project?directory=%2Frepo', 'settings/appearance', 'assistant/asst_1']) {
@@ -26,11 +19,13 @@ describe('parseDeepLink (OpenCode-aligned)', () => {
       expect(parseDeepLink(`${scheme}://unknown-route`)).toBeNull();
     }
   });
-  test('parses a v2 connect link into a validated pairing intent', () => {
-    expect(parseDeepLink(encodePairingConnectionPayload(pairing))).toEqual({
-      type: 'connect',
-      pairing,
-    });
+  test('accepts only a bounded Tandem login with an issuer and one ticket', () => {
+    expect(parseDeepLink(link)).toEqual({ type: 'login', login });
+    expect(parseDeepLink(`yuri://login?ticket=${login.ticket}&issuer=${login.issuerId}`)).toEqual({ type: 'login', login });
+    for (const raw of [link + '#', link + '&ticket=' + login.ticket, link + '&directoryUrl=https://invalid.test',
+      link + '\n', link.slice(0, -1), link.replace('login', 'user@login'), link.replace('login', 'login/path'),
+      link.replace('login', 'login:42'), link.replace('issuer', '%69ssuer'), link.replace('ticket', 'issuer'),
+      link.replace(login.ticket, 'x'.repeat(64)), link.replace('login', 'connect')]) expect(parseDeepLink(raw)).toBeNull();
   });
 
   test('rejects malformed and legacy connect links', () => {
@@ -96,8 +91,9 @@ describe('parseDeepLink (OpenCode-aligned)', () => {
 });
 
 describe('buildDeepLink (OpenCode-aligned)', () => {
-  test('rebuilds a canonical v2 connect link', () => {
-    expect(buildDeepLink({ type: 'connect', pairing })).toBe(encodePairingConnectionPayload(pairing));
+  test('encodes a canonical login URL and refuses malformed credentials', () => {
+    expect(buildDeepLink({ type: 'login', login })).toBe(link);
+    expect(() => buildDeepLink({ type: 'login', login: { ...login, ticket: 'bad' } })).toThrow();
   });
 
   test('emits assistant/<id>', () => {

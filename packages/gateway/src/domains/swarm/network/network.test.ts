@@ -696,6 +696,25 @@ describe('Swarm NetworkService (YN full contract)', () => {
     await svc.close();
   });
 
+  it('reports an unavailable account without replacing invalid local identity data', async () => {
+    const dir = await makeTempDir();
+    const harness = createContractHarness();
+    const start = () => createNetworkService({ dataDir: dir,
+      sdkLoader: async () => ({ ok: true, driver: harness.driver, source: 'test-identity' }) });
+    const initial = start();
+    await initial.status();
+    await initial.close();
+    const file = path.join(dir, 'swarm', 'network', 'instance.json');
+    await writeFile(file, '{}');
+    const restarted = start();
+    try {
+      expect(await restarted.status()).toMatchObject({ available: false, connected: false, reason: 'keystore_corrupt' });
+      expect(await readFile(file, 'utf8')).toBe('{}');
+    } finally {
+      await restarted.close();
+    }
+  });
+
   it('rejects incompatible ABI major, missing required capabilities, and any VPN requirement', async () => {
     const dir1 = await makeTempDir();
     const badAbi = createContractHarness({ abiMajor: 2 });
@@ -740,7 +759,7 @@ describe('Swarm NetworkService (YN full contract)', () => {
     const svcB = createNetworkService({
       dataDir: dirB,
       deviceName: 'Desktop-B',
-      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId },
+      profile: { directoryUrl: 'http://127.0.0.1:8780', relayUrl: 'wss://relay.example.test/stream?key=private', issuerId: harness.issuerId },
       sdkLoader: async () => ({ ok: true, driver: harness.driver, source: 'harness' }),
     });
     const svcC = createNetworkService({
@@ -755,6 +774,7 @@ describe('Swarm NetworkService (YN full contract)', () => {
 
     // Fresh state: available=true, connected=false
     expect(await svcA.status()).toMatchObject({ available: true, connected: false, devices: [], reason: 'not_signed_in' });
+    expect((await svcA.status()).directoryUrl).toBeUndefined();
 
     // 1) Idempotent register on A via HTTP route
     const regRes = await svcA.handleHttp(
@@ -825,6 +845,9 @@ describe('Swarm NetworkService (YN full contract)', () => {
 
     // 6) Revoke device B from A
     const statusBeforeRevoke = await svcA.status();
+    expect(statusBeforeRevoke.directoryUrl).toBe('http://127.0.0.1:8780');
+    expect(statusBeforeRevoke.relayUrl).toBe('ws://127.0.0.1:8780/v1/relay/service-v1');
+    expect((await svcB.status()).relayUrl).toBe('wss://relay.example.test/stream');
     expect(statusBeforeRevoke.devices.length).toBe(2);
     const devBId = svcB.getNetwork()!.self.deviceId;
     const revResult = await svcA.account.revoke({

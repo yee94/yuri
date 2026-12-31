@@ -3,7 +3,6 @@ import type { FleetSkillAdapter, FleetSkillCaller } from '../../gui-customizatio
 import type {
   AgentHostAccess,
   FleetHostNode,
-  FleetSnapshot,
   HostAnnotations,
   HostFleetCapabilities,
   MachineProfile,
@@ -28,6 +27,15 @@ export type FleetOperation =
   | 'grep'
   | 'exec';
 
+export interface FleetLocalSelfProfile {
+  readonly name?: string;
+  readonly version?: string;
+  readonly machine?: MachineProfile;
+  readonly fleetCapabilities?: HostFleetCapabilities;
+  readonly annotations?: HostAnnotations;
+  readonly projects?: ReadonlyArray<{ readonly id: string; readonly path: string; readonly label?: string }>;
+}
+
 export interface FleetLocalDelegation {
   readonly delegate: RemoteDelegationService['delegate'];
   readonly get: RemoteDelegationService['get'];
@@ -36,29 +44,25 @@ export interface FleetLocalDelegation {
 }
 
 export interface SwarmFleetOptions {
-  /** Existing FleetSkillAdapter to decorate; when omitted, only swarm peers are served. */
-  readonly base?: FleetSkillAdapter & { readonly formatFleetContext?: () => Promise<string> | string };
-  /** Local gateway hubId used for deduplication against remote-hosts and profile publication. */
-  readonly hubId?: string;
-  /** Local display name advertised in metadata/profile fallback. */
+  /** Local display name fallback when getSelfProfile() does not supply one. */
   readonly selfName?: string;
   /** Local gateway version advertised in profile. */
   readonly version?: string;
-  /** Full local FleetSnapshot (including agentAccess='off' entries) for deduplication and profile. */
-  readonly getLocalFleet?: () => Promise<FleetSnapshot>;
-  /** Authoritative local self access level; defaults to getLocalFleet().self.annotations.agentAccess or fail-closed 'off'. */
+  /** Local machine profile, annotations and local projects (no legacy remote host list). */
+  readonly getSelfProfile?: () => Promise<FleetLocalSelfProfile> | FleetLocalSelfProfile;
+  /** Authoritative local self access level; defaults to getSelfProfile().annotations.agentAccess or fail-closed 'off'. */
   readonly getSelfAccess?: () => AgentHostAccess | Promise<AgentHostAccess>;
-  /** Local connected model IDs for /api/yuri/host/profile?includeModels=1. */
+  /** Local connected model IDs for self model discovery and /api/yuri/host/profile?includeModels=1. */
   readonly listLocalModels?: (directory?: string, signal?: AbortSignal) => Promise<readonly string[]>;
   /** Local shell execution runner; defaults to remote-hosts/host-exec.ts runHostExec. */
   readonly runLocalExec?: (input: HostExecLocalInput, signal?: AbortSignal) => Promise<HostExecResultLike>;
   /** Local file tool runner; defaults to remote-hosts/host-files.ts runHostFile. */
   readonly runLocalFile?: (tool: FileTool, input: HostFileInput, signal?: AbortSignal) => Promise<unknown>;
-  /** Local delegation engine; host handler strictly binds calls to host: 'self'. */
+  /** Local delegation engine for host: 'self' (both local callers and inbound swarm peer callers). */
   readonly localDelegation?: FleetLocalDelegation;
   /** Anti-loop guard: returns true if the local session was created by a remote delegation. */
   readonly isDelegatedSession?: (sessionID: string) => Promise<boolean>;
-  /** Resolves default model from a local session/assistant caller for cross-machine coding-agent delegation. */
+  /** Resolves default model from a local session/assistant caller for coding-agent delegation. */
   readonly resolveCallerModel?: (
     caller: FleetSkillCaller,
     signal?: AbortSignal,
@@ -90,7 +94,6 @@ export interface SwarmFleet extends SwarmFleetAdapter, Feature {
 export interface RemoteHostProfilePayload {
   readonly deviceId: string;
   readonly instanceId: string;
-  readonly hubId?: string;
   readonly name: string;
   readonly version?: string;
   readonly machine?: MachineProfile;
@@ -104,7 +107,6 @@ export interface RemoteHostProfilePayload {
 export interface DiscoveredSwarmPeer {
   readonly deviceId: string;
   readonly instanceId: string;
-  readonly hubId?: string;
   readonly offers: readonly Offer[];
   readonly node: FleetHostNode;
 }

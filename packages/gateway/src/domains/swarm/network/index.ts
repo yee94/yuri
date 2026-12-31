@@ -23,6 +23,8 @@ export {
   SwarmNetworkError,
   isSwarmNetworkError,
   normalizeSdkError,
+  normalizeLoginTicketError,
+  redactLoginTicketText,
   swarmErrorHttpStatus,
   type SwarmNetworkErrorCode,
 } from './errors.ts';

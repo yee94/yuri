@@ -390,9 +390,14 @@ public final class RemoteDesktopBridge {
         }
     }
 
+    public interface SwarmTransportFactory {
+        RemoteDesktopTransport open(Map<?, ?> swarmTarget) throws RemoteDesktopFailure;
+    }
+
     private final Activity activity;
     private final HostLeaseProvider leases;
     private final NshView view;
+    private volatile SwarmTransportFactory swarmTransportFactory;
     private final Object lock = new Object();
     private final ExecutorService io;
     private final ScheduledExecutorService scheduler;
@@ -501,6 +506,10 @@ public final class RemoteDesktopBridge {
         this.io = Executors.newCachedThreadPool(daemon("yuri-desktop"));
         this.scheduler = Executors.newScheduledThreadPool(2, daemon("yuri-desktop-scheduler"));
         observeReachability();
+    }
+
+    public void setSwarmTransportFactory(SwarmTransportFactory factory) {
+        this.swarmTransportFactory = factory;
     }
 
     private static ThreadFactory daemon(String name) {
@@ -813,15 +822,27 @@ public final class RemoteDesktopBridge {
             quality = (String) rawQuality;
         }
 
+        Object rawSwarmTarget = args.get("swarmTarget");
+        Object rawHostId = args.get("hostId");
+        boolean wantsSwarm = rawSwarmTarget instanceof Map
+                || (rawHostId instanceof String && ((String) rawHostId).startsWith("swarm:"));
         RemoteDesktopTransport transport;
-        try {
-            HostLease lease = leases.capture(null);
-            if (lease == null) throw RemoteDesktopFailure.of("authentication_required");
-            transport = RemoteDesktopTransport.of(lease);
-        } catch (RemoteDesktopFailure failure) {
-            throw failure;
-        } catch (Exception error) {
-            throw RemoteDesktopFailure.of("authentication_required");
+        if (wantsSwarm) {
+            SwarmTransportFactory factory = this.swarmTransportFactory;
+            if (factory == null || !(rawSwarmTarget instanceof Map)) {
+                throw RemoteDesktopFailure.of("unsupported");
+            }
+            transport = factory.open((Map<?, ?>) rawSwarmTarget);
+        } else {
+            try {
+                HostLease lease = leases.capture(null);
+                if (lease == null) throw RemoteDesktopFailure.of("authentication_required");
+                transport = RemoteDesktopTransport.of(lease);
+            } catch (RemoteDesktopFailure failure) {
+                throw failure;
+            } catch (Exception error) {
+                throw RemoteDesktopFailure.of("authentication_required");
+            }
         }
         if (transport == null || !transport.isCurrent()) throw RemoteDesktopFailure.of("connection_failed");
         String ownerStr = (String) owner;
@@ -1066,7 +1087,18 @@ public final class RemoteDesktopBridge {
                 try {
                     RemoteDesktopTransport.Response capability = value.transport.capability();
                     if (!current(value, attempt)) break;
-                    if (capability.status == 401 || capability.status == 403) {
+                    if (capability.status == 401) {
+                        throw RemoteDesktopFailure.of("authentication_required");
+                    }
+                    if (capability.status == 403) {
+                        Object rawCode = capability.body.get("code");
+                        if ("permission_denied".equals(rawCode) || "forbidden".equals(rawCode)
+                                || "access_revoked".equals(rawCode) || "self_control_denied".equals(rawCode)) {
+                            throw RemoteDesktopFailure.of("permission_denied");
+                        }
+                        if ("disabled".equals(rawCode)) {
+                            throw RemoteDesktopFailure.of("disabled");
+                        }
                         throw RemoteDesktopFailure.of("authentication_required");
                     }
                     if (capability.status == 501) throw RemoteDesktopFailure.of("unsupported");
@@ -1364,6 +1396,7 @@ public final class RemoteDesktopBridge {
         if (!(type instanceof String)) throw RemoteDesktopFailure.of("invalid_message");
         if (type.equals("error")) {
             Object code = signal.get("code");
+            if ("clipboard_denied".equals(code)) return;
             throw RemoteDesktopFailure.of(code instanceof String ? (String) code : "connection_failed");
         }
         if (type.equals("ready")) {

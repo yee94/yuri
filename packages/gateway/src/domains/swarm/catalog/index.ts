@@ -26,7 +26,6 @@ import { createCatalogStore, type CatalogStore } from './store.ts';
 import {
   createReplicaBridge,
   ingestLocalSourceEvent,
-  migrateLegacyEntries,
   syncLocalAuthority,
   syncProjectsOnly,
   type ReplicaBridge,
@@ -41,7 +40,6 @@ import {
   type CatalogSourceEvent,
   type DelegationHop,
   type InstanceRef,
-  type LegacyMigrationEntry,
   type VectorClock,
 } from './types.ts';
 
@@ -97,7 +95,6 @@ const LOCAL_UI_ALLOWLIST: ReadonlyArray<{ readonly canonical: string; readonly m
   { canonical: '/watch', methods: ['GET', 'POST'] },
   { canonical: '/mutate', methods: ['POST'] },
   { canonical: '/sync', methods: ['POST'] },
-  { canonical: '/migrate', methods: ['POST'] },
   { canonical: '/policy', methods: ['POST'] },
   { canonical: '/session/open', methods: ['POST'] },
   { canonical: '/session/watch', methods: ['GET', 'POST'] },
@@ -335,7 +332,56 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     return res;
   };
 
+  const renameLocks = new Map<string, Promise<unknown>>();
+  const activeRenameEvents = new Map<string, { readonly targetTitle: string; deferredEvents: CatalogSourceEvent[] }>();
+
+  const withRenameLock = async <T>(sid: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = renameLocks.get(sid) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    renameLocks.set(sid, next);
+    try {
+      return await next;
+    } finally {
+      if (renameLocks.get(sid) === next) {
+        renameLocks.delete(sid);
+      }
+    }
+  };
+
+  const resolveSourceEventSid = (s: CatalogStore, event: CatalogSourceEvent): string | null => {
+    const props = isRecord(event.properties) ? event.properties : undefined;
+    const info =
+      (props && isRecord(props.info) ? props.info : undefined) ??
+      (props && isRecord(props.session) ? props.session : undefined);
+    const nativeSessionId =
+      event.sessionId ??
+      (props && typeof props.sessionID === 'string' ? props.sessionID : undefined) ??
+      (props && typeof props.sessionId === 'string' ? props.sessionId : undefined) ??
+      (info && typeof info.sessionID === 'string' ? info.sessionID : undefined) ??
+      (info && typeof info.id === 'string' ? info.id : undefined);
+    if (!nativeSessionId) return null;
+    return s.findSidByNativeSessionId(nativeSessionId);
+  };
+
+  const isRenameEchoEvent = (event: CatalogSourceEvent, targetTitle: string): boolean => {
+    if (event.type !== 'session.updated' && event.type !== 'session.renamed') return false;
+    const props = isRecord(event.properties) ? event.properties : undefined;
+    if (event.type === 'session.renamed') {
+      return typeof props?.title === 'string' && props.title === targetTitle;
+    }
+    const info =
+      (props && isRecord(props.info) ? props.info : undefined) ??
+      (props && isRecord(props.session) ? props.session : undefined);
+    return typeof info?.title === 'string' && info.title === targetTitle;
+  };
+
   const enqueueSourceEvent = (s: CatalogStore, event: CatalogSourceEvent): Promise<void> => {
+    const eventSid = resolveSourceEventSid(s, event);
+    const activeRename = eventSid ? activeRenameEvents.get(eventSid) : undefined;
+    if (activeRename) {
+      activeRename.deferredEvents.push(event);
+      return Promise.resolve();
+    }
     eventQueue = eventQueue
       .then(async () => {
         if (closed) return;
@@ -915,17 +961,6 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       return envelope(requestId, selfInstance, { revision: s.getCatalogRevision(), data: result });
     }
 
-    // ---- Legacy migration (local owner only) ----
-    if (routePath === '/migrate') {
-      const ownerDenied = requireLocalOwner();
-      if (ownerDenied) return ownerDenied;
-      const denied = await checkAuth('catalog.write');
-      if (denied) return denied;
-      const entries = Array.isArray(payload.entries) ? (payload.entries as LegacyMigrationEntry[]) : [];
-      const result = migrateLegacyEntries({ store: s, entries, now });
-      return envelope(requestId, selfInstance, { revision: s.getCatalogRevision(), data: result });
-    }
-
     // ---- Catalog mutate ----
     if (routePath === '/mutate') {
       const projectId = typeof payload.projectId === 'string' ? payload.projectId : undefined;
@@ -1028,14 +1063,206 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         if (!sid) {
           return envelope(requestId, selfInstance, { error: { code: 'validation_error', message: 'sid required' } }, 400);
         }
-        const res = s.renameSession(sid, title);
-        if (!res.ok) {
-          const status = res.code === 'not_found' ? 404 : 409;
-          return envelope(requestId, selfInstance, { error: { code: res.code ?? 'conflict', message: 'Cannot rename session' } }, status);
-        }
-        if (res.session) await replicaBridge?.publishSession(res.session);
-        refreshPublishedMetadata(s);
-        return envelope(requestId, selfInstance, { revision: s.getCatalogRevision(), data: { session: res.session } });
+        return await withRenameLock(sid, async () => {
+          if (caller.signal.aborted) {
+            return envelope(requestId, selfInstance, { error: { code: 'aborted', message: 'Request aborted' } }, 499);
+          }
+
+          // 1. Inspect target and enforce resource-scoped write permission BEFORE touching upstream or DB
+          const inspect = s.inspectSessionForRename(sid);
+          if (inspect.status === 'ok' || inspect.status === 'read_only') {
+            const scopedDenied = await checkAuth('catalog.write', {
+              projectId: inspect.session.projectId,
+              locationId: inspect.session.locationId,
+              sid,
+            });
+            if (scopedDenied) return scopedDenied;
+          }
+          if (inspect.status === 'not_found') {
+            return envelope(requestId, selfInstance, { error: { code: 'not_found', message: 'Session not found' } }, 404);
+          }
+          if (inspect.status === 'deleted') {
+            return envelope(requestId, selfInstance, { error: { code: 'session_deleted', message: 'Cannot rename deleted session' } }, 409);
+          }
+          if (inspect.status === 'read_only') {
+            return envelope(requestId, selfInstance, { error: { code: 'read_only_session', message: 'Cannot rename read-only session' } }, 409);
+          }
+
+          const targetSession = inspect.session;
+          const isLocalWriter =
+            targetSession.writer.deviceId === selfInstance.deviceId &&
+            (targetSession.writer.gatewayId === selfInstance.gatewayId ||
+              targetSession.writer.gatewayId === self.instanceId);
+
+          // 2. Enforce authoritative writer ownership (no non-writer local mutation, no 3rd hop!)
+          if (!isLocalWriter) {
+            if (serviceNamespace !== undefined || !isSelfCaller) {
+              return envelope(
+                requestId,
+                selfInstance,
+                {
+                  error: {
+                    code: 'read_only_instance',
+                    message: 'Target session is owned by another writer instance; third-hop forwarding is forbidden',
+                  },
+                },
+                409,
+              );
+            }
+            let writerOffers = filterOffers({
+              offers: context.network.list('catalog'),
+              spaceId,
+              targetDeviceId: targetSession.writer.deviceId,
+              targetInstanceId: targetSession.writer.gatewayId,
+              now: now(),
+            });
+            if (writerOffers.length === 0 && typeof context.network.syncService === 'function') {
+              try {
+                await context.network.syncService('catalog');
+              } catch {
+                // ignore discovery failure; handled below as read_only_instance
+              }
+              writerOffers = filterOffers({
+                offers: context.network.list('catalog'),
+                spaceId,
+                targetDeviceId: targetSession.writer.deviceId,
+                targetInstanceId: targetSession.writer.gatewayId,
+                now: now(),
+              });
+            }
+            if (writerOffers.length === 0) {
+              return envelope(
+                requestId,
+                selfInstance,
+                {
+                  error: {
+                    code: 'read_only_instance',
+                    message: 'Authoritative writer instance is offline; cannot rename session on non-writer replica',
+                  },
+                },
+                409,
+              );
+            }
+            try {
+              const fwdReq = new Request('http://yuri.internal/mutate', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ requestId, action: 'renameSession', sid, title }),
+                signal: caller.signal,
+              });
+              return await context.network.request(writerOffers, fwdReq);
+            } catch (error) {
+              return envelope(
+                requestId,
+                selfInstance,
+                {
+                  error: {
+                    code: 'writer_unreachable',
+                    message: error instanceof Error ? error.message : 'Authoritative writer unreachable',
+                  },
+                },
+                503,
+              );
+            }
+          }
+
+          // 3. Authoritative local writer execution:
+          //    - If options.sessionSource is attached (engine-backed): upstream PATCH MUST succeed BEFORE catalog commit & Replica publish!
+          //    - If options.sessionSource is undefined (explicit standalone catalog-only mode): catalog-only commit & single Replica publish.
+          if (options.sessionSource !== undefined) {
+            if (typeof options.sessionSource.renameSession !== 'function') {
+              return envelope(
+                requestId,
+                selfInstance,
+                {
+                  error: {
+                    code: 'rename_not_supported',
+                    message: 'Attached session source does not implement upstream renameSession',
+                  },
+                },
+                501,
+              );
+            }
+            const sourceMap = s.getSourceMapBySid(sid);
+            if (!sourceMap) {
+              return envelope(
+                requestId,
+                selfInstance,
+                {
+                  error: {
+                    code: 'source_map_missing',
+                    message: 'Local native session source map not found for rename',
+                  },
+                },
+                409,
+              );
+            }
+
+            const deferBucket = { targetTitle: title, deferredEvents: [] as CatalogSourceEvent[] };
+            activeRenameEvents.set(sid, deferBucket);
+            let upstreamSucceeded = false;
+            try {
+              let upstreamRes: import('./types.ts').RenameNativeSessionResult;
+              try {
+                upstreamRes = await options.sessionSource.renameSession({
+                  nativeSessionId: sourceMap.nativeSessionId,
+                  title,
+                  runtimeId: sourceMap.runtimeId,
+                  directory: sourceMap.localDirectory || undefined,
+                  signal: caller.signal,
+                });
+              } catch (error) {
+                upstreamRes = {
+                  ok: false,
+                  status: caller.signal.aborted ? 499 : 503,
+                  code: caller.signal.aborted ? 'aborted' : 'upstream_unreachable',
+                  message: error instanceof Error ? error.message : 'Upstream rename failed',
+                };
+              }
+
+              if (!upstreamRes.ok) {
+                return envelope(
+                  requestId,
+                  selfInstance,
+                  { error: { code: upstreamRes.code, message: upstreamRes.message } },
+                  upstreamRes.status,
+                );
+              }
+
+              upstreamSucceeded = true;
+              const res = s.renameSession(sid, title);
+              if (!res.ok) {
+                const status = res.code === 'not_found' ? 404 : 409;
+                return envelope(requestId, selfInstance, { error: { code: res.code ?? 'conflict', message: 'Cannot rename session' } }, status);
+              }
+              if (res.changed && res.session) {
+                await replicaBridge?.publishSession(res.session);
+                refreshPublishedMetadata(s);
+              }
+              return envelope(requestId, selfInstance, { revision: s.getCatalogRevision(), data: { session: res.session } });
+            } finally {
+              activeRenameEvents.delete(sid);
+              for (const deferred of deferBucket.deferredEvents) {
+                if (!upstreamSucceeded && isRenameEchoEvent(deferred, title)) {
+                  continue;
+                }
+                void enqueueSourceEvent(s, deferred);
+              }
+            }
+          }
+
+          // Standalone catalog-only mode (no options.sessionSource attached)
+          const res = s.renameSession(sid, title);
+          if (!res.ok) {
+            const status = res.code === 'not_found' ? 404 : 409;
+            return envelope(requestId, selfInstance, { error: { code: res.code ?? 'conflict', message: 'Cannot rename session' } }, status);
+          }
+          if (res.changed && res.session) {
+            await replicaBridge?.publishSession(res.session);
+            refreshPublishedMetadata(s);
+          }
+          return envelope(requestId, selfInstance, { revision: s.getCatalogRevision(), data: { session: res.session } });
+        });
       }
 
       if (action === 'hideSession') {
@@ -1550,6 +1777,11 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
   return {
     spaceId,
     selfInstance,
+    resolveKnowledgeSource(nativeId) {
+      const sid = store?.findSidByNativeSessionId(nativeId);
+      const session = sid && store?.getSession(sid);
+      return session ? { catalogSid: session.sid, catalogProjectId: session.projectId } : undefined;
+    },
     async ready() {
       await ensureStore();
     },

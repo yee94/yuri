@@ -332,7 +332,7 @@ describe('Y1 identity, space isolation, authorization and revocation', () => {
   });
 });
 
-describe('Y2 projects, locations, 20+ full catalog sync, visibility, partial failure and legacy migration (S02)', () => {
+describe('Y2 projects, locations, 20+ full catalog sync, visibility, partial failure and source-instance dedup (S02)', () => {
   it('preserves stable projectId on rename, keeps same-path projects on different devices separate, and supports explicit multi-location', async () => {
     const self = makeIdentity({ deviceId: 'dev-a', instanceId: 'inst-a' });
     const ctx: Context = {
@@ -515,130 +515,184 @@ describe('Y2 projects, locations, 20+ full catalog sync, visibility, partial fai
     expect(syncLoop.complete).toBe(false);
   });
 
-  it('deduplicates verified legacy imports across multiple hubs, keeps unverified read-only, and distinguishes hide vs delete', async () => {
-    const self = makeIdentity({ deviceId: 'dev-a', instanceId: 'inst-a' });
-    const ctx: Context = {
-      network: new InMemoryBusNetwork(self),
-      replica: new InMemoryReplica('a'),
-      dataDir: makeTempDir(),
-    };
-    const catalog = createCatalog(ctx, { deviceName: 'Mac A' });
-    cleanups.push(() => catalog.close());
-    await catalog.ready();
+  it('removes /migrate protocol and legacy table, deduplicates by real source instance, isolates distinct instances, handles conflicts/pagination, and distinguishes hide vs delete', async () => {
+    const idB = makeIdentity({ deviceId: 'dev-b', instanceId: 'inst-b' });
+    const idC = makeIdentity({ deviceId: 'dev-c', instanceId: 'inst-c' });
+    const dataDirB = makeTempDir();
+    const sharedReplica = new InMemoryReplica('shared');
 
-    const migrateRes = await catalog.handle(
-      jsonPost('/api/yuri/swarm/catalog/migrate', {
-        entries: [
-          {
-            legacyHubId: 'hub-1',
-            legacyHostId: 'host-b',
-            legacyResourceId: 'legacy-s-1',
-            resourceKind: 'session',
-            verified: true,
-            gatewayId: 'gw-b',
-            runtimeId: 'default',
-            deviceId: 'dev-b',
-            deviceName: 'Server B',
-            nativeWorkspaceId: 'ws-orders',
-            nativeSessionId: 'ns-42',
-            localDirectory: '/srv/orders',
-            projectName: 'Orders',
-            title: 'Checkout bug',
-            activityUpdatedAt: 5000,
-          },
-          // Same verified source imported from a second old hub -> must deduplicate to same sid
-          {
-            legacyHubId: 'hub-2',
-            legacyHostId: 'host-b-alt',
-            legacyResourceId: 'legacy-s-1-copy',
-            resourceKind: 'session',
-            verified: true,
-            gatewayId: 'gw-b',
-            runtimeId: 'default',
-            deviceId: 'dev-b',
-            deviceName: 'Server B',
-            nativeWorkspaceId: 'ws-orders',
-            nativeSessionId: 'ns-42',
-            localDirectory: '/srv/orders',
-            projectName: 'Orders',
-            title: 'Checkout bug',
-            activityUpdatedAt: 5000,
-          },
-          // Same directory path on a different verified server C -> must NOT merge
-          {
-            legacyHubId: 'hub-1',
-            legacyHostId: 'host-c',
-            legacyResourceId: 'legacy-s-c',
-            resourceKind: 'session',
-            verified: true,
-            gatewayId: 'gw-c',
-            runtimeId: 'default',
-            deviceId: 'dev-c',
-            deviceName: 'Server C',
-            nativeWorkspaceId: 'ws-orders',
-            nativeSessionId: 'ns-42',
-            localDirectory: '/srv/orders',
-            projectName: 'Orders',
-            title: 'Checkout bug on C',
-            activityUpdatedAt: 5100,
-          },
-          // Unverified legacy entry -> readOnly: true, cannot be used for grants
-          {
-            legacyHubId: 'hub-old',
-            legacyHostId: 'host-unknown',
-            legacyResourceId: 'legacy-unverified',
-            resourceKind: 'session',
-            verified: false,
-            projectName: 'Legacy Ghost',
-            title: 'Unverified Old Chat',
-            activityUpdatedAt: 4000,
-          },
-        ],
-      }),
-      { principal: self, signal: new AbortController().signal },
+    const catB = createCatalog(
+      { network: new InMemoryBusNetwork(idB), replica: sharedReplica, dataDir: dataDirB },
+      {
+        deviceName: 'Server B',
+        autoSyncOnStart: false,
+        listLocalProjects: async () => [{ id: 'p-orders-b', path: '/srv/orders', label: 'Orders' }],
+        sessionSource: {
+          listSessionsPage: async () => ({
+            items: [
+              {
+                id: 'ns-42',
+                projectID: 'ws-orders',
+                directory: '/srv/orders',
+                title: 'Checkout bug',
+                time: { created: 4900, updated: 5000 },
+              },
+            ],
+            nextCursor: null,
+          }),
+        },
+      },
     );
-    expect(migrateRes.status).toBe(200);
-    const migBody = (await migrateRes.json()) as {
-      data: { migrated: number; deduplicated: number; readOnlyUnverified: number };
-    };
-    expect(migBody.data.deduplicated).toBe(1);
-    expect(migBody.data.readOnlyUnverified).toBe(1);
+    const catC = createCatalog(
+      { network: new InMemoryBusNetwork(idC), replica: sharedReplica, dataDir: makeTempDir() },
+      {
+        deviceName: 'Server C',
+        autoSyncOnStart: false,
+        listLocalProjects: async () => [{ id: 'p-orders-c', path: '/srv/orders', label: 'Orders' }],
+        sessionSource: {
+          listSessionsPage: async () => ({
+            items: [
+              {
+                id: 'ns-42',
+                projectID: 'ws-orders',
+                directory: '/srv/orders',
+                title: 'Checkout bug on C',
+                time: { created: 5000, updated: 5100 },
+              },
+            ],
+            nextCursor: null,
+          }),
+        },
+      },
+    );
+    cleanups.push(() => catB.close(), () => catC.close());
+    await Promise.all([catB.ready(), catC.ready()]);
 
-    const sessions = (await (await catalog.handle(
+    // 1. Legacy /migrate protocol MUST be gone (404) and legacy table MUST NOT be created
+    const migrateRes = await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/migrate', { entries: [] }),
+      { principal: idB, signal: new AbortController().signal },
+    );
+    expect(migrateRes.status).toBe(404);
+
+    const { openSqliteDb } = await import('../../../core/sqlite.ts');
+    const inspectDb = await openSqliteDb(path.join(dataDirB, 'swarm-catalog.sqlite'));
+    try {
+      const legacyTable = inspectDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'catalog_legacy_migration'")
+        .get<{ name: string }>();
+      expect(legacyTable).toBeUndefined();
+    } finally {
+      inspectDb.close();
+    }
+
+    // 2. Repeated sync from the same real source instance B deduplicates to exact same projectId/locationId/sid
+    await catB.syncFromLocal();
+    const firstPageB = (await (await catB.handle(
       jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions', limit: 20 }),
-      { principal: self, signal: new AbortController().signal },
-    )).json()) as { data: { items: Array<{ sid: string; title: string; readOnly?: boolean; sourceDeviceName?: string }> } };
-    expect(sessions.data.items.length).toBe(3); // B (deduped), C (separate), unverified
-    const unverified = sessions.data.items.find((s) => s.title === 'Unverified Old Chat');
-    expect(unverified?.readOnly).toBe(true);
+      { principal: idB, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; projectId: string; locationId: string; title: string; sourceDeviceName?: string }> } };
+    const sidBFirst = firstPageB.data.items.find((s) => s.title === 'Checkout bug')!;
+    expect(sidBFirst).toBeTruthy();
 
-    const itemB = sessions.data.items.find((s) => s.title === 'Checkout bug')!;
-    expect(itemB.sourceDeviceName).toBe('Server B');
+    await catB.syncFromLocal();
+    const secondPageB = (await (await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions', limit: 20 }),
+      { principal: idB, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; projectId: string; locationId: string; title: string }> } };
+    expect(secondPageB.data.items.filter((s) => s.title === 'Checkout bug').length).toBe(1);
+    expect(secondPageB.data.items.find((s) => s.title === 'Checkout bug')?.sid).toBe(sidBFirst.sid);
 
-    // Closing an entry (hideSession) only hides it, does not delete source
-    const hideRes = await catalog.handle(
-      jsonPost('/api/yuri/swarm/catalog/mutate', { action: 'hideSession', sid: itemB.sid }),
-      { principal: self, signal: new AbortController().signal },
+    // 3. Same directory path & nativeSessionId on distinct real instance Server C -> MUST NOT merge
+    await catC.syncFromLocal();
+    const allProjects = (await (await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/page', { collection: 'projects', limit: 20 }),
+      { principal: idB, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ projectId: string; name: string }> } };
+    expect(allProjects.data.items.length).toBe(2);
+
+    // Conflicting non-writer Replica write for C's session at same epoch MUST be ignored (no hijack!)
+    const allSessions = (await (await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions', limit: 20 }),
+      { principal: idB, signal: new AbortController().signal },
+    )).json()) as { data: { items: Array<{ sid: string; projectId: string; locationId: string; title: string; partitionScope: string }> } };
+    const itemC = allSessions.data.items.find((s) => s.title === 'Checkout bug on C')!;
+    expect(itemC).toBeTruthy();
+    expect(itemC.sid).not.toBe(sidBFirst.sid);
+
+    await sharedReplica.write(itemC.partitionScope, [
+      {
+        key: `session/${itemC.sid}`,
+        value: JSON.stringify({
+          kind: 'session',
+          sid: itemC.sid,
+          projectId: itemC.projectId,
+          locationId: itemC.locationId,
+          title: 'Hijacked by wrong writer',
+          sourceDeviceName: 'Server B',
+          writer: { deviceId: 'dev-b', gatewayId: 'inst-b', runtimeId: 'default', epoch: 1 },
+          contentRevision: 99,
+          activityUpdatedAt: 9999,
+          createdAt: 5000,
+          updatedAt: 9999,
+          archivedAt: 0,
+          partitionScope: itemC.partitionScope,
+        }),
+      },
+    ]);
+
+    // 4. Paginate sessions with limit=1 across both distinct real source instances; C's title stays intact!
+    const page1 = (await (await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions', limit: 1 }),
+      { principal: idB, signal: new AbortController().signal },
+    )).json()) as {
+      data: {
+        items: Array<{ sid: string; title: string; sourceDeviceName?: string }>;
+        nextAnchor?: string;
+      };
+    };
+    expect(page1.data.items.length).toBe(1);
+    expect(page1.data.items[0]!.title).toBe('Checkout bug on C');
+    expect(page1.data.items[0]!.sourceDeviceName).toBe('Server C');
+    expect(page1.data.nextAnchor).toBeTruthy();
+
+    const page2 = (await (await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/page', {
+        collection: 'sessions',
+        limit: 1,
+        afterAnchor: page1.data.nextAnchor,
+      }),
+      { principal: idB, signal: new AbortController().signal },
+    )).json()) as {
+      data: { items: Array<{ sid: string; title: string; sourceDeviceName?: string }> };
+    };
+    expect(page2.data.items.length).toBe(1);
+    expect(page2.data.items[0]!.title).toBe('Checkout bug');
+    expect(page2.data.items[0]!.sourceDeviceName).toBe('Server B');
+
+    // 5. Closing an entry (hideSession) only hides it, does not delete source
+    const hideRes = await catB.handle(
+      jsonPost('/api/yuri/swarm/catalog/mutate', { action: 'hideSession', sid: sidBFirst.sid }),
+      { principal: idB, signal: new AbortController().signal },
     );
     expect(hideRes.status).toBe(200);
-    const afterHide = (await (await catalog.handle(
+    const afterHide = (await (await catB.handle(
       jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions', limit: 20 }),
-      { principal: self, signal: new AbortController().signal },
+      { principal: idB, signal: new AbortController().signal },
     )).json()) as { data: { items: Array<{ sid: string }> } };
-    expect(afterHide.data.items.some((s) => s.sid === itemB.sid)).toBe(false);
+    expect(afterHide.data.items.some((s) => s.sid === sidBFirst.sid)).toBe(false);
 
     // Explicit delete propagates tombstone and rejects resurrection
-    const itemC = sessions.data.items.find((s) => s.title === 'Checkout bug on C')!;
-    const delRes = await catalog.handle(
+    const delRes = await catB.handle(
       jsonPost('/api/yuri/swarm/catalog/mutate', { action: 'deleteSession', sid: itemC.sid }),
-      { principal: self, signal: new AbortController().signal },
+      { principal: idB, signal: new AbortController().signal },
     );
     expect(delRes.status).toBe(200);
 
     // Attempting to update deleted session is rejected
-    const resurrect = await catalog.handle(
+    const resurrect = await catB.handle(
       jsonPost('/api/yuri/swarm/catalog/mutate', { action: 'renameSession', sid: itemC.sid, title: 'Zombie' }),
-      { principal: self, signal: new AbortController().signal },
+      { principal: idB, signal: new AbortController().signal },
     );
     expect(resurrect.status).toBe(409);
   });

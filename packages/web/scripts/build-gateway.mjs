@@ -121,7 +121,6 @@ fs.mkdirSync(sessionSkillsOutDir, { recursive: true });
 const sessionSkillAssets = [
   path.join(gatewayDir, 'src/domains/gui-customization/session-skill-command.mjs'),
   path.join(gatewayDir, 'src/domains/gui-customization/projects-client.mjs'),
-  path.join(gatewayDir, 'src/domains/gui-customization/remote-connections-client.mjs'),
   path.join(gatewayDir, 'src/domains/gui-customization/fleet-client.mjs'),
   path.join(gatewayDir, 'src/domains/automation/scheduled-task-client.mjs'),
 ];

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import type { Network } from './contracts.ts';
+import type { Handler, Network } from './contracts.ts';
 import { openDevicePolicies } from './permissions.ts';
 import { startFeatures } from './features.ts';
 import type { SwarmUsageFeature } from './usage/index.ts';
@@ -10,10 +10,12 @@ import type { SwarmUsageFeature } from './usage/index.ts';
 it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoint and releases published services on shutdown', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'swarm-features-'));
   const published = new Set<string>();
+  let knowledge!: Handler;
   const network: Network = {
     self: { issuerId: 'issuer', networkId: 'n', accountId: 'a', appId: 'yuri', deviceId: 'local', instanceId: 'server' },
     list: () => [],
-    publish(name) {
+    publish(name, _metadata, handler) {
+      if (name === 'knowledge') knowledge = handler;
       if (published.has(name)) throw new Error('duplicate service');
       published.add(name);
       return () => { published.delete(name); };
@@ -28,6 +30,15 @@ it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoin
     try {
       expect(published.has('folio')).toBe(true);
       expect(published.has('usage')).toBe(true);
+      const peer = { principal: { ...network.self, deviceId: 'phone', instanceId: 'mobile' }, signal };
+      const send = (path: string) => knowledge(new Request(`http://local/api/yuri/swarm/automation/${path}`), peer);
+      expect((await send('knowledge/policy')).status).toBe(403);
+      const grant = { deviceId: 'phone', access: 'off', allowedServices: ['knowledge'], expectedRevision: 0 };
+      policy.update(grant);
+      expect((await send('jobs')).status).toBe(404);
+      expect(await (await send('knowledge/timeline?type=all')).json()).toMatchObject({ items: [], total: 0 });
+      policy.update({ ...grant, expectedRevision: 1, allowedServices: [] });
+      expect((await send('knowledge/timeline?type=all')).status).toBe(403);
       for (const name of ['catalog', 'workspace', 'session']) expect(published.has(name)).toBe(true);
       const page = await features.handle(new Request('http://local/api/yuri/swarm/catalog/page?collection=projects'), { principal: network.self, signal });
       expect(page.status).toBe(200);

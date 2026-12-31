@@ -9,6 +9,8 @@ import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { archiveMobileSources, stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 import { assertNshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
+import { stageTandemBuildProfile } from './tandem-build-profile.mjs';
+import { resolveTandemNativeSdk } from './tandem-native-sdk.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -63,6 +65,13 @@ if (store) {
 // The Dev framework adds NshAppView.connectDevServer; production keeps the release framework.
 const frameworkDir = path.join(dist, `embed/ios/${dev ? 'NativeShellDev' : 'NativeShell'}.xcframework`, device ? 'ios-arm64' : 'ios-arm64-simulator');
 await access(path.join(frameworkDir, 'NativeShell.framework/NativeShell'));
+const tandemSdkRoot = await resolveTandemNativeSdk('ios');
+const tandemSliceDir = path.join(tandemSdkRoot, 'libtandem_sdk.xcframework', device ? 'ios-arm64' : 'ios-arm64-simulator');
+const tandemHeadersDir = path.join(tandemSliceDir, 'Headers');
+const tandemStaticLib = path.join(tandemSliceDir, 'libtandem_sdk.a');
+await access(path.join(tandemHeadersDir, 'tandem.h'));
+await access(path.join(tandemHeadersDir, 'module.modulemap'));
+await access(tandemStaticLib);
 if (!dev) await assertOtaSdk(dist, 'ios');
 const output = process.env.NSH_IOS_BUILD_OUTPUT ? path.resolve(process.env.NSH_IOS_BUILD_OUTPUT) : path.join(packageRoot, '.nsh/out');
 const app = path.join(output, dev ? 'YuriNative-Dev.app' : 'YuriNative.app');
@@ -154,7 +163,7 @@ try {
     await cp(source, destination);
     return destination;
   }));
-  run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...(dev ? ['-D', 'YURI_NSH_DEV'] : []), ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...swiftSources, '-o', path.join(staging, 'YuriNative')]);
+  run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', '-I', tandemHeadersDir, ...(dev ? ['-D', 'YURI_NSH_DEV'] : []), ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...swiftSources, tandemStaticLib, '-o', path.join(staging, 'YuriNative')]);
 } finally {
   await rm(swiftStage, { recursive: true, force: true });
 }
@@ -166,6 +175,10 @@ if (device) {
 const photoUsage = JSON.parse(await readFile(path.join(packageRoot, 'ios/PhotoLibraryUsage.json'), 'utf8'));
 const { schemes } = JSON.parse(await readFile(path.join(packageRoot, 'nsh.json'), 'utf8'));
 await cp(path.join(packageRoot, 'RuntimeRecovery.json'), path.join(staging, 'RuntimeRecovery.json'));
+const stagedTandemProfile = await stageTandemBuildProfile(staging);
+if (stagedTandemProfile) {
+  console.log(`Embedded Tandem build profile: ${stagedTandemProfile.profile.directoryUrl} (issuer=${stagedTandemProfile.profile.issuerId.slice(0, 12)}…)`);
+}
 const photoLocales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];
 if (Object.keys(photoUsage).length !== photoLocales.length || photoLocales.some(locale => typeof photoUsage[locale] !== 'string' || !photoUsage[locale].trim())) throw new Error('Missing localized photo library usage description');
 for (const locale of photoLocales) {
@@ -202,7 +215,7 @@ const plist = {
   NSAppTransportSecurity: { NSAllowsArbitraryLoads: true },
   UIBackgroundModes: ['audio'],
   NSSupportsLiveActivities: !device || !process.env.NSH_SIGN_IDENTITY || Boolean(process.env.NSH_WIDGET_PROVISIONING_PROFILE),
-  CFBundleURLTypes: [{ CFBundleURLName: 'com.yee94.yuri.nsh.pairing', CFBundleURLSchemes: schemes },
+  CFBundleURLTypes: [{ CFBundleURLName: 'com.yee94.yuri.nsh', CFBundleURLSchemes: schemes },
     { CFBundleURLName: widgetBundleID, CFBundleURLSchemes: ['yuri-nsh'] }],
 };
 const info = path.join(staging, 'Info.plist');

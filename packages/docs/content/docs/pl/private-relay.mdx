@@ -1,39 +1,24 @@
 ---
 title: Private Relay
-description: Dotrzyj do swojego serwera Yuri z dowolnego miejsca przez szyfrowany end-to-end relay — bez portów, tuneli i konfiguracji.
+description: Dowiedz się, kiedy zalogowane urządzenie korzysta z szyfrowanego end-to-end relaya i który host musi pozostać online.
 ---
 
 # Private Relay
 
-Yuri Private Relay pozwala Twoim sparowanym urządzeniom dotrzeć do serwera z dowolnego miejsca — z sieci komórkowej, kawiarnianego Wi-Fi, innego miasta — bez otwierania portów, konfigurowania tunelu czy wystawiania maszyny do internetu. Zarządza sobą sam: wystarczy sparować urządzenie z opcją **Wszędzie** w [Połącz urządzenie](/pl/connect-devices/).
+Yuri Private Relay zapewnia szyfrowaną end-to-end trasę do istniejącego hosta Yuri będącego online. Nie uruchamia projektów za hosta i nie zastępuje uwierzytelniania konta.
 
-## Jak to działa
-
-Twój serwer otwiera wychodzące połączenie do infrastruktury relay Yuri i utrzymuje je aktywne. Gdy jedno z Twoich urządzeń jest poza Twoją siecią, również łączy się z relayem, a relay przekazuje zaszyfrowany ruch między nimi. Nic na Twojej maszynie nie nasłuchuje na połączenia przychodzące z internetu.
-
-Gdy dostępne jest połączenie bezpośrednie — jesteś z powrotem w domu, w tej samej sieci Wi-Fi — Twoje urządzenia wybierają je i całkowicie pomijają relay.
+Aby dodać urządzenie, użyj [logowania do konta](/pl/connect-devices/) w wcześniej skonfigurowanym zaufanym katalogu (potwierdzenie kodu QR lub linku głębokiego `yuri://login` z zatwierdzeniem na zalogowanym urządzeniu albo logowanie ręczne). Nie zakłada się istnienia domyślnego publicznego katalogu.
 
 ## Co relay może, a czego nie może zobaczyć
 
-Relay to ślepy kurier, a nie pośrednik:
+- **Szyfrowanie end-to-end.** Ruch jest szyfrowany end-to-end; relay nie ma kluczy i nie może odczytać kodu, promptów ani poświadczeń.
+- **Szyfrowany transport nie oznacza autoryzacji.** Nowe urządzenie nie otrzymuje dostępu ani zasobów, dopóki już zalogowane urządzenie nie zatwierdzi jego prośby o dołączenie.
+- **Host musi pozostać online.** Uśpiony lub zatrzymany host nie obsłuży żądań przez relay. Gdy dostępna jest bezpośrednia osiągalna trasa, może mieć pierwszeństwo przed relayem.
 
-- **Szyfrowanie end-to-end.** Twoje urządzenie i Twój serwer uzgadniają klucze szyfrujące bezpośrednio między sobą. Relay przekazuje zapieczętowany ruch, do którego nie ma kluczy — nie może odczytać Twojego kodu, promptów ani haseł.
-- **Połączyć się mogą tylko Twoje urządzenia.** Urządzenie musi mieć token wydany przez *Twój* serwer w ramach [jednorazowego parowania](/pl/connect-devices/). Nikt nie odkryje Twojego serwera przez relay ani nie połączy się bez tokenu, który sam utworzyłeś — a każdy token możesz unieważnić w dowolnej chwili.
-- **Linki parowania są jednorazowe.** Kod QR do parowania działa dokładnie raz i wygasa, jeśli nie zostanie użyty, więc stary link, który wyciekł, jest bezwartościowy.
-- **Nic nie jest udostępniane, dopóki się nie zdecydujesz.** Relay pozostaje wyłączony, dopóki go nie włączysz lub nie sparujesz przez niego urządzenia, i możesz wyłączyć go w każdej chwili — urządzenia połączone przez relay są odcinane natychmiast.
-
-## Kiedy działa
-
-Relay sam zarządza swoim cyklem życia — nie ma przełącznika, o którym trzeba pamiętać:
-
-- **Uruchamia się na żądanie.** Utworzenie parowania **Wszędzie** włącza relay, a po restarcie wraca on tak długo, jak długo korzysta z niego jakiekolwiek sparowane urządzenie.
-- **Zatrzymuje się sam.** Gdy żadne urządzenie ani oczekujące parowanie nie używa relaya — na przykład po unieważnieniu ostatniego sparowanego przez relay urządzenia — wyłącza się automatycznie.
-
-**Settings → Remote Instances → Yuri Relay** pokazuje bieżący stan (Połączono, Ponowne łączenie, …) oraz liczbę aktualnie połączonych przez relay urządzeń. Możesz tam też nacisnąć **Wyłącz**, aby natychmiast odciąć dostęp przez relay; urządzenia w Twojej sieci lokalnej pozostają bez zmian.
+Aby odciąć urządzenie, unieważnij je z zalogowanego urządzenia.
 
 ## Powiązane
 
-- [Połącz urządzenie](/pl/connect-devices/) — sparuj urządzenie jednorazowym kodem QR
-- [Aplikacje mobilne](/pl/mobile/) — zainstaluj aplikację na iOS lub Androida
-- [Bezpieczeństwo](/pl/security/) — hasła, klucze dostępu i podstawy udostępniania
-- [Dostęp zdalny](/pl/troubleshooting/remote-access/) — gdy połączenie nie chce się nawiązać
+- [Połącz urządzenie](/pl/connect-devices/) — logowanie z potwierdzeniem QR/linku głębokiego, zatwierdzaniem i logowaniem ręcznym
+- [Bezpieczeństwo](/pl/security/) — uwierzytelnianie i kontrola dostępu
+- [Dostęp zdalny](/pl/troubleshooting/remote-access/) — gdy połączenie zawodzi

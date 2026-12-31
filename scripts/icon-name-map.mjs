@@ -362,6 +362,8 @@ export const ICON_NAME_MAP = {
   "device-ios": { custom: ROUND_DEVICE_IOS_SVG },
   "device-tablet": { custom: ROUND_DEVICE_TABLET_SVG },
   "device-desktop": { custom: ROUND_DEVICE_DESKTOP_SVG },
+  "device-mini": { custom: `<rect x="2.5" y="7.5" width="19" height="9" rx="2.5" /><path d="M6 10.5h12M6 13.5h2m2 0h2m5 0h.1" stroke-width="1.5" />` },
+  "device-studio": { custom: `<rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M4 9h16M7 15h4m2.5 0h1m2.5 0h.1" stroke-width="1.5" />` },
   "device-macos": { custom: ROUND_DEVICE_DESKTOP_SVG },
   "device-windows": { custom: ROUND_DEVICE_DESKTOP_SVG },
   "device-linux": { custom: ROUND_DEVICE_TERMINAL_SVG },

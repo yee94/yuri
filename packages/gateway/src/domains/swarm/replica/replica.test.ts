@@ -27,6 +27,10 @@ import {
 } from './index.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RELEASE_PLATFORM_KEY = `${
+  process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : process.platform
+}-${process.arch}`;
+const EVIDENCE_FOLIO_ROOT = path.resolve(HERE, '../../../../../../../evidence/folio-release/unpacked');
 
 function resolveReplicaTestLibPath(): string | null {
   if (process.env.YURI_FOLIO_LIB_PATH !== undefined) {
@@ -39,6 +43,7 @@ function resolveReplicaTestLibPath(): string | null {
   const candidates = [
     process.env.FOLIO_LIB_PATH,
     path.resolve(HERE, '../../../../native', platformKey, filename),
+    path.resolve(EVIDENCE_FOLIO_ROOT, RELEASE_PLATFORM_KEY, 'lib', filename),
   ];
   for (const c of candidates) {
     if (c && existsSync(c)) return path.resolve(c);

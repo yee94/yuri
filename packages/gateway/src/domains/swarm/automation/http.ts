@@ -9,11 +9,11 @@ import type {
   KnowledgeMutateInput,
   NeedsReviewResolution,
   RestoreMemoryInput,
-  RunmarkImportPayload,
   ScheduledTriggerInput,
   SwarmContext,
 } from './contracts.ts';
 import { asString, isRecord } from './engine.ts';
+import { memoryKey, memoryPolicy, memoryScope } from './memory-policy.ts';
 
 const PREFIX = '/api/yuri/swarm/automation';
 
@@ -138,6 +138,33 @@ export function createAutomationHttpHandler(
         return Response.json(receipt);
       }
 
+      if (sub === '/knowledge/policy' && (method === 'GET' || method === 'POST')) {
+        if (method === 'POST') {
+          const body = await readJsonBody(request);
+          if (typeof body?.enabled !== 'boolean') return Response.json({ error: 'invalid_policy' }, { status: 400 });
+          if (memoryPolicy(context).enabled !== body.enabled) {
+            await context.replica.write(memoryScope, [{ key: memoryKey, value: body.enabled ? `on:${Date.now()}` : 'off' }]);
+          }
+        }
+        return Response.json({ enabled: memoryPolicy(context).enabled }, { headers: { 'cache-control': 'private, no-store' } });
+      }
+      if (method === 'GET' && sub === '/knowledge/timeline') {
+        const p = url.searchParams;
+        const type = p.get('type');
+        if (type !== 'all' && type !== 'memory' && type !== 'matter' && type !== 'summary') return Response.json({ error: 'invalid_type' }, { status: 400 });
+        const result = await feature.knowledge.list(caller, {
+          entityTypes: type === 'all' ? undefined : [type], projectId: p.get('projectId') || undefined, sid: p.get('sid') || undefined,
+          agentKey: p.get('agentKey') || undefined,
+          timeline: {
+            query: (p.get('q') ?? '').trim().toLowerCase(), status: p.get('status') ?? '',
+            start: Number(p.get('start')) || 0, end: Number(p.get('end')) || Infinity,
+            offset: Math.max(0, Math.floor(Number(p.get('offset')) || 0)),
+            limit: Math.min(50, Math.max(1, Math.floor(Number(p.get('limit')) || 30))),
+          },
+        });
+        return Response.json(result, { headers: { 'cache-control': 'private, no-store' } });
+      }
+
       // GET /knowledge (list short index)
       if (method === 'GET' && sub === '/knowledge') {
         const typesParam = url.searchParams.get('entityTypes');
@@ -176,7 +203,7 @@ export function createAutomationHttpHandler(
         const body = await readJsonBody(request);
         if (
           !body ||
-          !asString(body.entityType) ||
+          !['memory', 'matter', 'summary'].includes(asString(body.entityType) ?? '') ||
           !asString(body.id) ||
           !asString(body.operationId) ||
           typeof body.expectedRevision !== 'number' ||
@@ -200,6 +227,7 @@ export function createAutomationHttpHandler(
         if (action === 'forget') {
           const report = await feature.knowledge.forget(caller, {
             id,
+            ...(typeof body.expectedRevision === 'number' ? { expectedRevision: body.expectedRevision } : {}),
             operationId: body.operationId as string,
             ...(asString(body.reason) ? { reason: asString(body.reason) } : {}),
           } satisfies ForgetMemoryInput);
@@ -230,25 +258,10 @@ export function createAutomationHttpHandler(
         return Response.json({ record: res.record });
       }
 
-      // POST /import/runmark
-      if (method === 'POST' && sub === '/import/runmark') {
-        const body = await readJsonBody(request);
-        if (!body || !asString(body.sourceSystem) || !asString(body.watermark) || !Array.isArray(body.items)) {
-          return Response.json({ error: 'validation_error' }, { status: 400 });
-        }
-        const report = await feature.knowledge.importRunmark(caller, body as unknown as RunmarkImportPayload);
-        return Response.json(report);
-      }
-
-      // GET /import/runmark/conflicts
-      if (method === 'GET' && sub === '/import/runmark/conflicts') {
-        const conflicts = await feature.knowledge.listImportConflicts();
-        return Response.json({ conflicts });
-      }
-
       return Response.json({ error: 'not_found' }, { status: 404 });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'internal_error';
+      if (message === 'stale_revision') return Response.json({ error: message }, { status: 409 });
       if (message.startsWith('forbidden')) {
         return Response.json({ error: message }, { status: 403 });
       }

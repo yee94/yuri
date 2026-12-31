@@ -244,8 +244,13 @@ export function createRemoteDelegationStore(db: SqliteDb, clock: () => number = 
     getByLaunchKey,
 
     list(filter = {}) {
+      if (filter.hostIds?.length === 0) return [];
       const where: string[] = [];
       const params: unknown[] = [];
+      if (filter.hostIds) {
+        where.push('host_id IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(filter.hostIds));
+      }
       if (filter.parentKind) {
         where.push('parent_kind = ?');
         params.push(filter.parentKind);

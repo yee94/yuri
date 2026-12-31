@@ -271,6 +271,25 @@ export interface TandemAccountClient {
     readonly confirmRecoveryOrTransfer?: boolean;
   }): Promise<void>;
 
+  createLoginTicket?(): Promise<{
+    readonly ticket: string;
+    readonly expiresAt: number;
+  }>;
+
+  redeemLoginTicket?(params: {
+    readonly ticket: string;
+    readonly requestId: string;
+    readonly displayName?: string;
+  }): Promise<{
+    readonly state: 'active' | 'pending' | 'rejected' | 'expired';
+    readonly accountId: string;
+    readonly networkId: string;
+    readonly membership?: TandemMembership;
+    readonly joinRequest?: TandemJoinRequest;
+    readonly decision?: TandemJoinDecision;
+    readonly appInstanceGrant?: string;
+  }>;
+
   status(): Promise<TandemAccountStatus>;
 }
 

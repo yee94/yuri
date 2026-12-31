@@ -13,7 +13,9 @@ import {
 } from './adapter.ts';
 import {
   isSwarmNetworkError,
+  normalizeLoginTicketError,
   normalizeSdkError,
+  redactLoginTicketText,
   swarmErrorHttpStatus,
   SwarmNetworkError,
   type SwarmNetworkErrorCode,
@@ -103,6 +105,8 @@ export type AccountLifecycleState =
 export interface NetworkStatus {
   readonly available: boolean;
   readonly connected: boolean;
+  readonly directoryUrl?: string;
+  readonly relayUrl?: string;
   readonly self?: Identity;
   readonly devices: readonly SwarmDeviceSummary[];
   readonly reason?: string;
@@ -218,6 +222,31 @@ export interface NetworkAccountService {
   signOut(input?: {
     readonly confirmRecoveryOrTransfer?: boolean;
   }): Promise<{ readonly signedOut: true }>;
+
+  createLoginTicket(): Promise<{
+    readonly ticket: string;
+    readonly expiresAt: number;
+    readonly issuerId: string;
+  }>;
+
+  redeemLoginTicket(input: {
+    readonly ticket: string;
+    readonly issuerId: string;
+    readonly displayName?: string;
+    readonly requestId?: string;
+  }): Promise<{
+    readonly state: 'active' | 'pending' | 'rejected' | 'expired';
+    readonly accountId: string;
+    readonly networkId: string;
+    readonly self?: Identity;
+    readonly membershipEpoch?: number;
+    readonly joinRequest?: TandemJoinRequest;
+    readonly decision?: {
+      readonly requestId: string;
+      readonly decision: 'approved' | 'rejected' | 'expired';
+      readonly membershipEpoch: number;
+    };
+  }>;
 }
 
 export interface NetworkService {
@@ -279,6 +308,9 @@ function makeRequestId(prefix: string, explicit?: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }
 
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const ALLOWED_REDEEM_TICKET_KEYS = new Set(['ticket', 'issuerId', 'displayName', 'requestId']);
+
 export function createNetworkService(
   args: CreateNetworkServiceArgs,
 ): NetworkService & { readonly getRelayTransit: () => boolean } {
@@ -302,6 +334,9 @@ export function createNetworkService(
   let capabilities: readonly TandemCapability[] = [];
 
   let sdkHandle: TandemNetworkHandle | null = null;
+  let configuredIssuerId: string | null = null;
+  let deploymentProfile: { directoryUrl: string; relayUrl?: string; issuerId: string } | undefined;
+  let displayEndpoints: Pick<NetworkStatus, 'directoryUrl' | 'relayUrl'> = {};
   let keyStore: TandemKeyStore | null = args.keyStore ?? null;
   let activeNetwork: InternalSwarmNetwork | null = null;
   let currentIdentity: Identity | null = null;
@@ -766,7 +801,15 @@ export function createNetworkService(
     abiVersion = validation.abiVersion;
     capabilities = validation.capabilities;
 
-    const instanceId = await ensurePersistentInstanceId(args.dataDir, appId, args.profile?.instanceId);
+    let instanceId: string;
+    try {
+      instanceId = await ensurePersistentInstanceId(args.dataDir, appId, args.profile?.instanceId);
+    } catch (error) {
+      const failure = normalizeSdkError(error, 'keystore_corrupt');
+      unavailableReason = failure.code;
+      unavailableMessage = 'Cannot load the local Swarm instance identity';
+      return;
+    }
     if (!keyStore) {
       keyStore = createEncryptedFileKeyStore({
         dataDir: args.dataDir,
@@ -775,7 +818,7 @@ export function createNetworkService(
       });
     }
 
-    const resolvedProfile = resolveDirectoryProfile({ profile: args.profile });
+    const resolvedProfile = resolveDirectoryProfile({ profile: args.profile, dataDir: args.dataDir });
     if (!resolvedProfile.ok) {
       sdkAvailable = false;
       unavailableReason = resolvedProfile.reason;
@@ -785,6 +828,18 @@ export function createNetworkService(
     }
 
     const { directoryUrl, relayUrl, issuerId } = resolvedProfile.profile;
+    configuredIssuerId = issuerId;
+    // Match the Tandem SDK's default service relay. Never expose URL query credentials in status.
+    const directory = new URL(directoryUrl);
+    const relay = relayUrl ? new URL(relayUrl) : new URL('/v1/relay/service-v1', directory);
+    if (!relayUrl) relay.protocol = directory.protocol === 'https:' ? 'wss:' : 'ws:';
+    displayEndpoints = {
+      directoryUrl: directory.origin + (directory.pathname === '/' ? '' : directory.pathname),
+      relayUrl: relay.origin + (relay.pathname === '/' ? '' : relay.pathname),
+    };
+    if (![directoryUrl,relayUrl].some(url => url && new URL(url).search)) {
+      deploymentProfile = { directoryUrl, relayUrl, issuerId };
+    }
 
     try {
       sdkHandle = await loaded.driver.open(
@@ -1018,7 +1073,7 @@ export function createNetworkService(
       return {
         available: true,
         connected: isConnected,
-        ...(isConnected && currentIdentity ? { self: currentIdentity } : {}),
+        ...(isConnected && currentIdentity ? { self: currentIdentity, ...displayEndpoints } : {}),
         devices,
         ...(reason ? { reason } : {}),
         accountState,
@@ -1258,6 +1313,180 @@ export function createNetworkService(
       await keyStore?.clear?.();
       return { signedOut: true };
     },
+
+    async createLoginTicket() {
+      const handle = await requireSdkHandle();
+      if (!activeNetwork || !currentIdentity || accountState !== 'active') {
+        throw new SwarmNetworkError({
+          code: 'not_signed_in',
+          message: 'Sign in before creating a login ticket',
+        });
+      }
+      const issuerId = currentIdentity.issuerId || configuredIssuerId || '';
+      if (!HEX64_RE.test(issuerId)) {
+        throw new SwarmNetworkError({
+          code: 'invalid_profile',
+          message: 'Configured directory issuerId is invalid',
+        });
+      }
+      if (configuredIssuerId && currentIdentity.issuerId && configuredIssuerId !== currentIdentity.issuerId) {
+        throw new SwarmNetworkError({
+          code: 'issuer_mismatch',
+          message: 'Active identity issuer does not match the configured directory issuer',
+        });
+      }
+      if (typeof handle.account.createLoginTicket !== 'function') {
+        throw new SwarmNetworkError({
+          code: 'unsupported',
+          message: 'Loaded Tandem SDK does not support login tickets',
+        });
+      }
+      try {
+        const res = await handle.account.createLoginTicket();
+        if (
+          !res ||
+          typeof res.ticket !== 'string' ||
+          !HEX64_RE.test(res.ticket) ||
+          typeof res.expiresAt !== 'number' ||
+          !Number.isSafeInteger(res.expiresAt) ||
+          res.expiresAt <= 0
+        ) {
+          throw new SwarmNetworkError({
+            code: 'protocol_error',
+            message: 'Directory returned an invalid login ticket response',
+          });
+        }
+        return {
+          ticket: res.ticket,
+          expiresAt: res.expiresAt,
+          issuerId,
+        };
+      } catch (error) {
+        const normalized = normalizeLoginTicketError(error);
+        if (normalized.code === 'revoked') {
+          await handleSelfRevoked();
+        }
+        throw normalized;
+      }
+    },
+
+    async redeemLoginTicket(input) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new SwarmNetworkError({
+          code: 'invalid_argument',
+          message: 'Request body must be a JSON object',
+        });
+      }
+      for (const key of Object.keys(input)) {
+        if (!ALLOWED_REDEEM_TICKET_KEYS.has(key)) {
+          throw new SwarmNetworkError({
+            code: 'invalid_argument',
+            message: `Unsupported field for redeemLoginTicket: ${key}`,
+          });
+        }
+      }
+      if (typeof input.ticket !== 'string' || !HEX64_RE.test(input.ticket)) {
+        throw new SwarmNetworkError({
+          code: 'invalid_argument',
+          message: 'ticket must be a 64-character lowercase hex string',
+        });
+      }
+      if (typeof input.issuerId !== 'string' || !HEX64_RE.test(input.issuerId)) {
+        throw new SwarmNetworkError({
+          code: 'invalid_argument',
+          message: 'issuerId must be a 64-character lowercase hex string',
+        });
+      }
+      if (input.displayName !== undefined && typeof input.displayName !== 'string') {
+        throw new SwarmNetworkError({
+          code: 'invalid_argument',
+          message: 'displayName must be a string',
+        });
+      }
+      if (input.requestId !== undefined && typeof input.requestId !== 'string') {
+        throw new SwarmNetworkError({
+          code: 'invalid_argument',
+          message: 'requestId must be a string',
+        });
+      }
+
+      const handle = await requireSdkHandle();
+
+      // Verify issuerId BEFORE submitting the ticket to the directory or SDK.
+      if (!configuredIssuerId || !HEX64_RE.test(configuredIssuerId)) {
+        throw new SwarmNetworkError({
+          code: 'profile_unconfigured',
+          message: 'Tandem directory issuer is not configured',
+        });
+      }
+      if (input.issuerId !== configuredIssuerId) {
+        throw new SwarmNetworkError({
+          code: 'issuer_mismatch',
+          message: 'Login ticket issuer does not match the configured directory issuer',
+        });
+      }
+
+      // Refuse implicit account switching BEFORE submitting the ticket to the SDK.
+      if (
+        activeNetwork !== null ||
+        currentIdentity !== null ||
+        accountState === 'active' ||
+        accountState === 'offline' ||
+        pendingSessionRestore ||
+        directoryOffline ||
+        (await resolvePersistedGrant()).length > 0
+      ) {
+        throw new SwarmNetworkError({
+          code: 'already_signed_in',
+          message: 'Already signed in; sign out before redeeming a login ticket',
+        });
+      }
+
+      if (typeof handle.account.redeemLoginTicket !== 'function') {
+        throw new SwarmNetworkError({
+          code: 'unsupported',
+          message: 'Loaded Tandem SDK does not support login tickets',
+        });
+      }
+
+      try {
+        const res = await handle.account.redeemLoginTicket({
+          ticket: input.ticket,
+          requestId: makeRequestId('ticket', input.requestId),
+          displayName: input.displayName?.trim() || deviceName,
+        });
+
+        // Defense in depth: ticket redemption may only initiate a pending join request.
+        if (res.state === 'active' || res.membership || res.appInstanceGrant) {
+          throw new SwarmNetworkError({
+            code: 'protocol_error',
+            message: 'Login ticket redemption must remain pending approval',
+          });
+        }
+        if (
+          typeof res.accountId !== 'string' ||
+          !res.accountId.trim() ||
+          typeof res.networkId !== 'string' ||
+          !res.networkId.trim()
+        ) {
+          throw new SwarmNetworkError({
+            code: 'protocol_error',
+            message: 'Directory returned missing accountId or networkId for login ticket',
+          });
+        }
+
+        accountState = res.state;
+        return {
+          state: res.state,
+          accountId: res.accountId,
+          networkId: res.networkId,
+          ...(res.joinRequest ? { joinRequest: res.joinRequest } : {}),
+          ...(res.decision ? { decision: sanitizeDecision(res.decision) } : {}),
+        };
+      } catch (error) {
+        throw normalizeLoginTicketError(error, { secretTicket: input.ticket });
+      }
+    },
   };
 
   function getNetwork(): SwarmNetwork | null {
@@ -1320,6 +1549,10 @@ export function createNetworkService(
       if (method === 'GET' && pathname.endsWith('/swarm/account/pending')) {
         return noStoreJson({ requests: await account.listPending() }, 200);
       }
+      if (method === 'GET' && pathname.endsWith('/swarm/account/deploymentProfile')) {
+        if (!deploymentProfile || !getNetwork()) return noStoreJson({ code: 'profile_unavailable' }, 409);
+        return noStoreJson(deploymentProfile, 200);
+      }
       if (method === 'POST') {
         const match = pathname.match(/\/swarm\/account\/([A-Za-z]+)$/);
         if (match) {
@@ -1342,6 +1575,32 @@ export function createNetworkService(
               return noStoreJson(await account.recover(payload as Parameters<NetworkAccountService['recover']>[0]));
             case 'signOut':
               return noStoreJson(await account.signOut(payload as Parameters<NetworkAccountService['signOut']>[0]));
+            case 'createLoginTicket': {
+              if (url.search !== '') {
+                throw new SwarmNetworkError({
+                  code: 'invalid_argument',
+                  message: 'Query parameters are not allowed on login ticket endpoints',
+                });
+              }
+              if (Object.keys(payload).length > 0) {
+                throw new SwarmNetworkError({
+                  code: 'invalid_argument',
+                  message: 'createLoginTicket does not accept request parameters',
+                });
+              }
+              return noStoreJson(await account.createLoginTicket());
+            }
+            case 'redeemLoginTicket': {
+              if (url.search !== '') {
+                throw new SwarmNetworkError({
+                  code: 'invalid_argument',
+                  message: 'Query parameters are not allowed on login ticket endpoints',
+                });
+              }
+              return noStoreJson(
+                await account.redeemLoginTicket(payload as Parameters<NetworkAccountService['redeemLoginTicket']>[0]),
+              );
+            }
             default:
               return noStoreJson({ error: `Unknown swarm account action: ${action}`, code: 'NOT_FOUND' }, 404);
           }
@@ -1352,7 +1611,7 @@ export function createNetworkService(
       const normalized = normalizeSdkError(error, 'protocol_error');
       return noStoreJson(
         {
-          error: normalized.message,
+          error: redactLoginTicketText(normalized.message),
           code: normalized.code,
           ...(normalized.latestEpoch !== undefined ? { latestEpoch: normalized.latestEpoch } : {}),
         },

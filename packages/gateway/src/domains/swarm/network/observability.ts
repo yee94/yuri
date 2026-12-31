@@ -51,9 +51,9 @@ export interface ObservationBus {
   close(): void;
 }
 
-const URL_PATTERN = /\bhttps?:\/\/[^\s"'<>]+|\bwss?:\/\/[^\s"'<>]+/gi;
+const URL_PATTERN = /\b(?:https?|wss?|yuri):\/\/[^\s"'<>]+/gi;
 const BEARER_PATTERN = /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
-const SECRET_KV_PATTERN = /\b(?:token|api[_-]?key|secret|password|passwd|grant|credential|authorization)\s*[=:]\s*[^\s,;'"&]+/gi;
+const SECRET_KV_PATTERN = /\b(?:token|ticket|api[_-]?key|secret|password|passwd|grant|credential|authorization|recovery[_-]?key)\s*[=:]\s*[^\s,;'"&]+/gi;
 const UNIX_PATH_PATTERN = /(?:\/[A-Za-z0-9._-]+){2,}/g;
 const WIN_PATH_PATTERN = /[A-Za-z]:\\(?:[^\s"'<>\\]+\\?)+/g;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g;

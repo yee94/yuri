@@ -31,6 +31,7 @@ import * as readSWR from './read-swr';
 import * as runtimeScope from './runtime-scope';
 import * as sessionCatalog from './session-catalog';
 import * as sessionIndexRead from './session-index-read';
+import * as sessionSourceDevice from './session-source-device';
 import * as sessionTitleActions from './session-title-actions';
 import * as textMotionModel from './text-motion-model';
 import { emptySessionWork } from './session-work';
@@ -104,6 +105,7 @@ beforeEach(() => {
         './navigation-actions': {},
         './session-catalog': sessionCatalog,
         './session-index-read': sessionIndexRead,
+        './session-source-device': sessionSourceDevice,
         './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
         './session-title-actions': sessionTitleActions,
         './text-motion': { NativeShimmerText: 'NativeShimmerText' },
@@ -1394,5 +1396,21 @@ describe('native projects authority', () => {
     effects.forEach(work => work());
     await vi.advanceTimersByTimeAsync(50);
     expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['recovered']);
+  });
+
+  it('preserves optional top-level sourceDeviceName in projectsSessionPage without polluting plain local rows', () => {
+    const page = module.projectsSessionPage(
+      {
+        data: [
+          { ...row('s-swarm'), sourceDeviceName: '  Mac Studio  ' },
+          { ...row('s-local'), title: 'From @NotADevice local chat' },
+        ],
+        cursor: { next: null },
+      },
+      '/repo',
+    );
+    expect(page.sessions[0]?.sourceDeviceName).toBe('Mac Studio');
+    expect(page.sessions[1]?.sourceDeviceName).toBeUndefined();
+    expect('sourceDeviceName' in (page.sessions[1] ?? {})).toBe(false);
   });
 });

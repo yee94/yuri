@@ -17,8 +17,14 @@ const gateway = await startGatewayServer({
   opencodeMode: 'shared-service', opencodeUrl: 'http://127.0.0.1:1', attachSignals: false,
 });
 const bot = gateway.assistants.assistants.createAssistant({ name: 'Relay fixture', providerID: 'fixture', modelID: 'fixture' });
-const { pairing } = await gateway.auth.pairing.create({ usesRelay: true, relayUrl: 'wss://relay.example/ws' });
-const mobile = await gateway.auth.pairing.redeem({ pairingId: pairing.id, secret: pairing.secret, clientKind: 'mobile', label: 'Fixture' });
+const mobile = await gateway.auth.clients.createClient({
+  authMethod: 'pairing',
+  pairingId: 'relay-fixture',
+  usesRelay: true,
+  relayUrl: 'wss://relay.example/ws',
+  clientKind: 'mobile',
+  label: 'Fixture',
+});
 const configPath = `/config/${crypto.randomUUID()}`;
 const credential = 'Bearer native-relay-test-only';
 const encoder = new TextEncoder();

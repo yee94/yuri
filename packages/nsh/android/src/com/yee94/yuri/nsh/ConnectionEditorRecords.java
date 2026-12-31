@@ -108,7 +108,9 @@ public final class ConnectionEditorRecords {
             ConnectionEditorInput.parse(probe, false);
         }
         Object pairing = input.get("pairingLink");
-        if (pairing instanceof String && !((String) pairing).isEmpty()) return;
+        if (pairing instanceof String && !((String) pairing).trim().isEmpty()) {
+            throw new ConnectionEditorFailure(ConnectionEditorFailure.INVALID);
+        }
         Object password = input.get("password");
         if (password instanceof String && !((String) password).isEmpty()) return;
         Object token = input.get("token");

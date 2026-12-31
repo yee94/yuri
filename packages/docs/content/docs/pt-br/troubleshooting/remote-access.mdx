@@ -1,6 +1,6 @@
 ---
 title: Acesso Remoto
-description: Resolva instâncias remotas, emparelhamento e o acesso ao Yuri de outro dispositivo.
+description: Resolva problemas de instâncias SSH, login entre dispositivos e acesso ao Yuri de outro equipamento.
 ---
 
 # Acesso Remoto
@@ -12,14 +12,15 @@ Quando você não consegue alcançar o Yuri pelo seu celular ou outra máquina, 
 - abra `http://localhost:3000` no mesmo computador primeiro — se isso falhar, não é um problema remoto; veja [Conexão com o OpenCode](/pt-br/troubleshooting/opencode-connection/)
 - confirme que o servidor está em execução com `yuri status`
 
-## O dispositivo pareado não conecta
+## O login do dispositivo falha ou fica pendente
 
-- o código QR / link de pareamento é de **uso único** — se já foi escaneado (ou expirou), crie um novo em **Adicionar um dispositivo**
-- se o dispositivo foi pareado com **Somente rede doméstica**, ele não consegue conectar de fora dessa rede — pareie-o de novo com **Em qualquer lugar**
-- para pareamentos **Em qualquer lugar**, verifique **Settings → Remote Instances → Yuri Relay** no servidor: deve dizer **Conectado**; se não, desative e reative o relay
-- se um dispositivo foi **revogado**, o token dele se perdeu de vez — pareie-o de novo com um novo código QR
+- confirme que o diretório confiável correspondente já está configurado no novo dispositivo; o QR code ou link de login nunca configura nem sobrescreve o diretório ou o emissor
+- apenas links `yuri://login?issuer=<64-hex>&ticket=<64-hex>` são aceitos; parâmetros duplicados, outros esquemas/hosts/caminhos, links antigos de conexão e endereços em texto puro são rejeitados
+- o ticket é de uso único, expira rapidamente e é invalidado se o dispositivo emissor for revogado, sair da conta ou o `epoch` de associação mudar; emita um novo ticket em um dispositivo já conectado
+- confirmar o ticket cria apenas uma solicitação pendente: aprove-a em um dispositivo já conectado e reivindique a decisão, ou use o login manual / chave de recuperação de uso único
+- se o dispositivo já estiver conectado a outra conta, saia primeiro; escanear um link nunca troca de conta silenciosamente
 
-Veja [Conectar um Dispositivo](/pt-br/connect-devices/) e [Private Relay](/pt-br/private-relay/) para entender como essas conexões funcionam.
+Veja [Conectar um Dispositivo](/pt-br/connect-devices/) e [Private Relay](/pt-br/private-relay/) para mais detalhes.
 
 ## A instância remota não conecta (desktop)
 

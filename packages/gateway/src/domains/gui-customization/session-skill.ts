@@ -21,7 +21,6 @@ export const SCHEDULED_TASK_SKILL_REFERENCE = 'references/scheduled-tasks.md';
 const LEGACY_MANAGED_SKILL_IDS = ['yuri-customization', 'yuri-gui-customization'] as const;
 
 const SCRIPTS: Record<string, string> = {
-  'remote-connections.mjs': 'remote-connections-client.mjs',
   'projects.mjs': 'projects-client.mjs',
   'fleet.mjs': 'fleet-client.mjs',
   'session-skill-command.mjs': 'session-skill-command.mjs',
@@ -85,7 +84,6 @@ export interface CustomizationSkill {
   readonly guiFile?: string | null;
   readonly privateSkillsRoot?: string | null;
   readonly projectsCommand?: string | null;
-  readonly remoteCommand?: string | null;
   readonly fleetCommand?: string | null;
 }
 
@@ -114,13 +112,11 @@ export interface ResolveAssistantSkillOptions {
   readonly tokenFile?: string | null;
   /** Auth headers for local-gateway token mode; written to a `0600` file, never embedded in commands. */
   readonly authHeaders?: Record<string, string> | null;
-  readonly hasRemoteConnections?: boolean;
   readonly hasProjects?: boolean;
   readonly hasFleet?: boolean;
 }
 
 export interface CustomizationResolveOptions {
-  readonly remoteBinding?: SkillBinding | null;
   readonly projectBinding?: SkillBinding | null;
   readonly fleetBinding?: SkillBinding | null;
   readonly fleetContextXml?: string | null;
@@ -470,18 +466,17 @@ export function createCustomizationSkillInstaller({
     return guiResource;
   };
 
-  const prepare = (withRemote: boolean, withProjects: boolean, withFleet: boolean): Promise<string> => {
-    const key = `${withRemote}:${withProjects}:${withFleet}`;
+  const prepare = (withProjects: boolean, withFleet: boolean): Promise<string> => {
+    const key = `${withProjects}:${withFleet}`;
     if (!resources.has(key)) {
       resources.set(
         key,
         (async () => {
           const stagedFiles = [...OPERATIONS_SKILL_DOCUMENTS, ...Object.keys(SCRIPTS)].filter(
             (name) =>
-              (name !== 'remote-connections.mjs' || withRemote)
-              && (name !== 'projects.mjs' || withProjects)
+              (name !== 'projects.mjs' || withProjects)
               && (name !== 'fleet.mjs' || withFleet)
-              && (name !== 'session-skill-command.mjs' || withRemote || withProjects || withFleet),
+              && (name !== 'session-skill-command.mjs' || withProjects || withFleet),
           );
           const contents = await Promise.all(
             stagedFiles.map((name) => readFile(resolveAssetPath(name, sourceDir), 'utf8')),
@@ -522,10 +517,10 @@ export function createCustomizationSkillInstaller({
   /** Stage the resource set and format the bound helper commands for one caller (`{sessionID}` or `{assistantID}`). */
   const resolve: CustomizationSkillInstaller['resolve'] = async (
     caller,
-    { remoteBinding = null, projectBinding = null, fleetBinding = null } = {},
+    { projectBinding = null, fleetBinding = null } = {},
   ) => {
     const [file, guiFile, privateSkillsRoot] = await Promise.all([
-      prepare(Boolean(remoteBinding), Boolean(projectBinding), Boolean(fleetBinding)),
+      prepare(Boolean(projectBinding), Boolean(fleetBinding)),
       prepareGui(),
       ensurePrivateSkills(),
     ]);
@@ -536,9 +531,6 @@ export function createCustomizationSkillInstaller({
       privateSkillsRoot,
       projectsCommand: projectBinding
         ? formatSessionSkillCommand(executable, path.join(path.dirname(file), 'projects.mjs'), encode(projectBinding), 'describe')
-        : null,
-      remoteCommand: remoteBinding
-        ? formatSessionSkillCommand(executable, path.join(path.dirname(file), 'remote-connections.mjs'), encode(remoteBinding), 'describe')
         : null,
       fleetCommand: fleetBinding
         ? formatSessionSkillCommand(executable, path.join(path.dirname(file), 'fleet.mjs'), encode(fleetBinding), 'describe')
@@ -567,9 +559,8 @@ export function createCustomizationSkillInstaller({
       }
     }
     const projectBinding = binding && options.hasProjects !== false ? binding : null;
-    const remoteBinding = binding && options.hasRemoteConnections === true ? binding : null;
     const fleetBinding = binding && options.hasFleet === true ? binding : null;
-    return resolve({ assistantID }, { projectBinding, remoteBinding, fleetBinding });
+    return resolve({ assistantID }, { projectBinding, fleetBinding });
   };
 
   const injectSessionInstructions: CustomizationSkillInstaller['injectSessionInstructions'] = async (
@@ -578,13 +569,10 @@ export function createCustomizationSkillInstaller({
     options = {},
   ) => {
     const skill = await resolve({ sessionID }, options);
-    const { projectsCommand, remoteCommand, fleetCommand } = skill;
+    const { projectsCommand, fleetCommand } = skill;
     const projects = projectsCommand
       ? `\nBound project helper: ${projectsCommand}\n`
       : ' No bound project helper is provided.';
-    const remote = remoteCommand
-      ? ` Bound local desktop helper: ${remoteCommand}`
-      : ' No bound SSH/Relay command is provided.';
     const put = client?.session?.instructions?.entry?.put;
     if (typeof put !== 'function') {
       throw new Error('OpenCode client does not support session.instructions.entry.put');
@@ -598,7 +586,7 @@ export function createCustomizationSkillInstaller({
     await put({
       sessionID,
       key: CUSTOMIZATION_SKILL_KEY,
-      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) (or skill({"id":"${YURI_GUI_SKILL_ID}"}) for GUI customization) before using these session-bound helpers.${privateSkillsHint}${moveHint}${projects}${remote}`,
+      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) (or skill({"id":"${YURI_GUI_SKILL_ID}"}) for GUI customization) before using these session-bound helpers.${privateSkillsHint}${moveHint}${projects}`,
     });
     if (fleetCommand) {
       const fleetLines = [

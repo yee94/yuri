@@ -70,7 +70,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
     async () => {
       const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
         TandemDirectoryServer: {
-          start(opts: { host: string; port: number }): Promise<{
+          start(opts: { allowSelfRegistration?: boolean; host: string; port: number }): Promise<{
             directoryUrl: string;
             relayUrl: string;
             issuerId: string;
@@ -79,7 +79,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         };
       };
 
-      const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+      const server = await sdkMod.TandemDirectoryServer.start({ allowSelfRegistration: true, host: '127.0.0.1', port: 0 });
       const dirHost = await makeTempDir('yuri-rd-real-host-');
       const dirDesktop = await makeTempDir('yuri-rd-real-desk-');
       const dirMobile = await makeTempDir('yuri-rd-real-mob-');
@@ -473,7 +473,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
     async () => {
       const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
         TandemDirectoryServer: {
-          start(opts: { host: string; port: number }): Promise<{
+          start(opts: { allowSelfRegistration?: boolean; host: string; port: number }): Promise<{
             directoryUrl: string;
             relayUrl: string;
             issuerId: string;
@@ -482,7 +482,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         };
       };
 
-      const server = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0 });
+      const server = await sdkMod.TandemDirectoryServer.start({ allowSelfRegistration: true, host: '127.0.0.1', port: 0 });
       const dirViewer = await makeTempDir('yuri-rd-gw-viewer-');
       const dirDirectHost = await makeTempDir('yuri-rd-gw-direct-');
       const dirRelayHost = await makeTempDir('yuri-rd-gw-relay-');

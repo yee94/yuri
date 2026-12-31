@@ -15,11 +15,7 @@
  * context — including, eventually, a tiny encoder shared with the native widget/extension.
  */
 
-import {
-  encodePairingConnectionPayload,
-  parsePairingConnectionPayload,
-  type PairingConnectionPayload,
-} from '../lib/connectionPayload';
+import { formatTandemLogin, parseTandemLogin, type TandemLogin } from '../lib/tandemLogin';
 
 export const DEEP_LINK_SCHEME = 'yuri';
 
@@ -33,7 +29,7 @@ export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
  * leaking ad-hoc URL parsing into features.
  */
 export type DeepLinkIntent =
-  | { type: 'connect'; pairing: PairingConnectionPayload }
+  | { type: 'login'; login: TandemLogin }
   | { type: 'session'; sessionId: string; directory?: string }
   | { type: 'assistant'; assistantId: string }
   | { type: 'new-session'; directory?: string; projectId?: string; agent?: string; model?: string; prompt?: string }
@@ -100,9 +96,9 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
   const query = url.searchParams;
 
   switch (route) {
-    case 'connect': {
-      const pairing = parsePairingConnectionPayload(raw);
-      return pairing ? { type: 'connect', pairing } : null;
+    case 'login': {
+      const login = parseTandemLogin(raw);
+      return login ? { type: 'login', login } : null;
     }
 
     case 'session': {
@@ -202,8 +198,8 @@ export function buildDeepLink(intent: DeepLinkIntent): string {
   };
 
   switch (intent.type) {
-    case 'connect':
-      return encodePairingConnectionPayload(intent.pairing);
+    case 'login':
+      return formatTandemLogin(intent.login);
     case 'session':
       // Emit OpenCode-aligned `directory=` (parse still accepts legacy `dir` / `path`).
       return withQuery(`session/${encodeURIComponent(intent.sessionId)}`, { directory: intent.directory });

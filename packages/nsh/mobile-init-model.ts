@@ -1,6 +1,8 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { parseTandemLogin, type TandemLogin } from '../ui/src/lib/tandemLogin';
 import { connectionEditorFailureKey } from './connection-editor-core';
 import type { Connection } from './model';
+import type { SwarmStatus } from './swarm-types';
 
 export type HomeSurfacePhase =
   | { phase: 'splash'; connectingLabel: string | null; recovery: 'none' | 'network' }
@@ -40,36 +42,69 @@ export function connectErrorKey(error: unknown): I18nKey {
   return CONNECT_ERROR_KEYS[msg] ?? (msg.startsWith('connection_editor_') ? connectionEditorFailureKey(error) : 'mobile.connect.error.unreachable');
 }
 
-const queryParam = (query: string, key: string): string => {
-  const found = query.split('&').find(pair => pair.startsWith(`${key}=`));
-  return found ? found.slice(key.length + 1) : '';
+const LOGIN_TICKET_ERROR_KEYS: Readonly<Record<string, I18nKey>> = {
+  already_signed_in: 'settings.swarm.login.alreadySignedIn',
+  alreadysignedin: 'settings.swarm.login.alreadySignedIn',
+  account_already_active: 'settings.swarm.login.alreadySignedIn',
+  invalid_login_ticket: 'settings.swarm.login.invalid',
+  invalid_ticket: 'settings.swarm.login.invalid',
+  invalid_argument: 'settings.swarm.login.invalid',
+  ticket_invalid: 'settings.swarm.login.invalid',
+  ticket_expired: 'settings.swarm.login.invalid',
+  ticket_used: 'settings.swarm.login.invalid',
+  expired: 'settings.swarm.login.invalid',
+  not_found: 'settings.swarm.login.invalid',
+  issuer_mismatch: 'settings.swarm.login.invalid',
+  untrusted_issuer: 'settings.swarm.login.invalid',
+  denied: 'settings.swarm.login.invalid',
+  camera_denied: 'mobile.connect.scan.permissionDenied',
+  camera_permission_denied: 'mobile.connect.scan.permissionDenied',
+  camera_unavailable: 'mobile.connect.scan.unsupported',
 };
 
-export function parseDirectOrPairingScan(raw: string): { kind: 'pairing'; link: string } | { kind: 'url'; url: string } | { kind: 'invalid' } {
+export function loginTicketErrorKey(error: unknown): I18nKey {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code.trim().toLowerCase()
+    : '';
+  const msg = errorMessage(error).trim().toLowerCase();
+  if (code && LOGIN_TICKET_ERROR_KEYS[code]) return LOGIN_TICKET_ERROR_KEYS[code];
+  if (msg && LOGIN_TICKET_ERROR_KEYS[msg]) return LOGIN_TICKET_ERROR_KEYS[msg];
+  if (msg.includes('already_signed_in') || msg.includes('already signed in') || msg.includes('sign out')) {
+    return 'settings.swarm.login.alreadySignedIn';
+  }
+  if (
+    msg.includes('ticket') ||
+    msg.includes('issuer') ||
+    msg.includes('expired') ||
+    msg.includes('invalid')
+  ) {
+    return 'settings.swarm.login.invalid';
+  }
+  if (code === 'unavailable' || msg.includes('unreachable') || msg.includes('network')) {
+    return 'settings.swarm.toast.actionFailed';
+  }
+  return 'settings.swarm.toast.actionFailed';
+}
+
+export function isSwarmAccountSignedIn(status?: SwarmStatus | null): boolean {
+  if (!status) return false;
+  if (status.accountState === 'revoked' || status.accountState === 'signed_out' || status.accountState === 'expired' || status.accountState === 'rejected') {
+    return false;
+  }
+  return status.connected === true || status.accountState === 'active';
+}
+
+export type ParsedLoginLink = { kind: 'login'; login: TandemLogin } | { kind: 'invalid' };
+
+export function parseLoginLink(raw: string): ParsedLoginLink {
+  if (typeof raw !== 'string') return { kind: 'invalid' };
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 16384 || /[\s\u0000-\u001f]/.test(trimmed)) return { kind: 'invalid' };
-  const pairingMatch = /^yuri:\/\/connect\?(.*)$/i.exec(trimmed);
-  if (pairingMatch) return queryParam(pairingMatch[1]!, 'v') === '2' && queryParam(pairingMatch[1]!, 'p').length > 0 ? { kind: 'pairing', link: trimmed } : { kind: 'invalid' };
-  if (/^(https?):\/\/([^/?#@]+)(\/?)$/i.test(trimmed) && !trimmed.includes('\\')) return { kind: 'url', url: trimmed.replace(/\/+$/, '') };
-  return { kind: 'invalid' };
+  if (!trimmed || trimmed.length > 16384) return { kind: 'invalid' };
+  const login = parseTandemLogin(trimmed);
+  return login ? { kind: 'login', login } : { kind: 'invalid' };
 }
 
-function decodeBase64UrlUtf8(encoded: string): string | null {
-  try {
-    const norm = encoded.replace(/-/g, '+').replace(/_/g, '/');
-    const binary = atob(norm + '='.repeat((4 - (norm.length % 4)) % 4));
-    return decodeURIComponent(Array.from(binary, ch => '%' + ch.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
-  } catch { return null; }
-}
-
-export function scanConnectingLabel(parsed: ReturnType<typeof parseDirectOrPairingScan>): string | null {
-  if (parsed.kind === 'url') return parsed.url.replace(/^https?:\/\//i, '').replace(/\/+$/, '') || null;
-  if (parsed.kind !== 'pairing') return null;
-  const q = parsed.link.indexOf('?'), encoded = q >= 0 ? queryParam(parsed.link.slice(q + 1), 'p') : '';
-  if (!encoded) return null;
-  try {
-    const raw = decodeBase64UrlUtf8(decodeURIComponent(encoded));
-    const payload = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
-    return typeof payload?.label === 'string' && payload.label.trim() ? payload.label.trim() : null;
-  } catch { return null; }
+export function isLoginUrlAttempt(raw: string): boolean {
+  const trimmed = raw.trim();
+  return /^yuri:\/\/login(?:$|[/?#])/i.test(trimmed);
 }

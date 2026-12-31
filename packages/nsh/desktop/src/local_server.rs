@@ -1,17 +1,12 @@
-use std::collections::{HashMap, VecDeque};
-use std::future::Future;
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use nsh_engine::HostChannel;
 use serde_json::{Value, json};
-use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::Notify;
 
 use crate::os::app_data_dir;
@@ -19,16 +14,6 @@ use crate::os::app_data_dir;
 const EVENT_PREFIX: &str = "__YURI_LOCAL_SERVER__ ";
 const MAX_LOG_LINES: usize = 80;
 
-pub type HostRpcFuture = Pin<Box<dyn Future<Output = Result<Value, (String, u16)>> + Send>>;
-pub type HostRpcHandler = Arc<dyn Fn(String, Value) -> HostRpcFuture + Send + Sync + 'static>;
-pub type RelayStreamOpenResult = (
-    u16,
-    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
-    tokio::sync::oneshot::Receiver<Result<crate::relay::RelayHttpResponse, String>>,
-    crate::relay::SseLease,
-);
-pub type RelayStreamFuture = Pin<Box<dyn Future<Output = Result<RelayStreamOpenResult, (String, u16)>> + Send>>;
-pub type RelayStreamHandler = Arc<dyn Fn(String, Value) -> RelayStreamFuture + Send + Sync + 'static>;
 pub type OpenRemoteDesktopHandler =
     Arc<dyn Fn() -> Result<crate::remote_desktop::RemoteDesktopTicket, (String, u16)> + Send + Sync + 'static>;
 pub type DesktopNotificationHandler = Arc<dyn Fn(Value) + Send + Sync + 'static>;
@@ -76,6 +61,21 @@ struct Inner {
     shutting_down: bool,
 }
 
+fn sanitize_local_server_log_line(line: String) -> String {
+    // Never retain bearer tokens, client tokens, login links, or login tickets in diagnostic logs.
+    let lower = line.to_ascii_lowercase();
+    if line.contains("clientToken")
+        || line.contains("Bearer ")
+        || line.contains("\"ticket\"")
+        || lower.contains("yuri://login")
+        || lower.contains("ticket=")
+    {
+        "[redacted]".to_owned()
+    } else {
+        line
+    }
+}
+
 impl Inner {
     fn new() -> Self {
         Self {
@@ -94,13 +94,7 @@ impl Inner {
         if self.logs.len() >= MAX_LOG_LINES {
             self.logs.pop_front();
         }
-        // Never retain bearer tokens or client tokens in diagnostic logs.
-        let safe = if line.contains("clientToken") || line.contains("Bearer ") || line.contains("\"ticket\"") {
-            "[redacted]".to_owned()
-        } else {
-            line
-        };
-        self.logs.push_back(safe);
+        self.logs.push_back(sanitize_local_server_log_line(line));
     }
 
     fn status_json(&self) -> Value {
@@ -137,8 +131,6 @@ pub struct LocalServerManager {
     inner: Arc<Mutex<Inner>>,
     startup: tokio::sync::Mutex<()>,
     notify: Arc<Notify>,
-    rpc_handler: Arc<Mutex<Option<(TokioHandle, HostRpcHandler)>>>,
-    relay_stream_handler: Arc<Mutex<Option<(TokioHandle, RelayStreamHandler)>>>,
     remote_desktop_handler: Arc<Mutex<Option<OpenRemoteDesktopHandler>>>,
     remote_desktop_state: Arc<Mutex<(bool, bool)>>,
     notification_handler: Arc<Mutex<Option<DesktopNotificationHandler>>>,
@@ -167,8 +159,6 @@ impl LocalServerManager {
             inner: Arc::new(Mutex::new(Inner::new())),
             startup: tokio::sync::Mutex::new(()),
             notify: Arc::new(Notify::new()),
-            rpc_handler: Arc::new(Mutex::new(None)),
-            relay_stream_handler: Arc::new(Mutex::new(None)),
             remote_desktop_handler: Arc::new(Mutex::new(None)),
             remote_desktop_state: Arc::new(Mutex::new((false, false))),
             notification_handler: Arc::new(Mutex::new(None)),
@@ -195,24 +185,6 @@ impl LocalServerManager {
                 call.reject("desktop_update_gateway_retired");
             }
         });
-    }
-
-    pub fn set_host_rpc_handler(
-        &self,
-        rt: TokioHandle,
-        handler: HostRpcHandler,
-    ) {
-        let mut guard = self.rpc_handler.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some((rt, handler));
-    }
-
-    pub fn set_relay_stream_handler(
-        &self,
-        rt: TokioHandle,
-        handler: RelayStreamHandler,
-    ) {
-        let mut guard = self.relay_stream_handler.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some((rt, handler));
     }
 
     pub fn set_open_remote_desktop_handler(&self, handler: OpenRemoteDesktopHandler) {
@@ -252,10 +224,6 @@ impl LocalServerManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *guard = Some(handler);
-    }
-
-    pub fn notify_hosts_changed(&self) {
-        write_stdin_json(&self.inner, None, &json!({ "type": "hostsChanged" }));
     }
 
     pub fn is_disabled() -> bool {
@@ -415,16 +383,12 @@ impl LocalServerManager {
         if let Some(out) = stdout {
             let inner = Arc::clone(&self.inner);
             let notify = Arc::clone(&self.notify);
-            let rpc_handler = Arc::clone(&self.rpc_handler);
-            let relay_stream_handler = Arc::clone(&self.relay_stream_handler);
             let remote_desktop_handler = Arc::clone(&self.remote_desktop_handler);
             let notification_handler = Arc::clone(&self.notification_handler);
             let updater_host = self.desktop_updater.get().map(|(host, _)| host.clone());
             std::thread::Builder::new()
                 .name("yuri-local-server-stdout".into())
                 .spawn(move || {
-                    let active_relay_streams: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
-                        Arc::new(Mutex::new(HashMap::new()));
                     let reader = BufReader::new(out);
                     for line in reader.lines().map_while(Result::ok) {
                         if let Some(raw_json) = line.strip_prefix(EVENT_PREFIX) {
@@ -523,176 +487,7 @@ impl LocalServerManager {
                                             .and_then(Value::as_str)
                                             .unwrap_or("")
                                             .to_owned();
-                                        let host_id = val
-                                            .get("hostId")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .trim()
-                                            .to_owned();
-                                        if !req_id.is_empty() && matches!(method.as_str(), "prepareSshHost" | "relayRequest") {
-                                            let registered = rpc_handler
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .clone();
-                                            if let Some((rt_handle, handler)) = registered {
-                                                let inner_reply = Arc::clone(&inner);
-                                                rt_handle.spawn(async move {
-                                                    let resp = match handler(host_id, val).await {
-                                                        Ok(mut result) => {
-                                                            result["type"] = json!("rpcResponse");
-                                                            result["id"] = json!(req_id);
-                                                            result["ok"] = json!(true);
-                                                            result
-                                                        }
-                                                        Err((code, status)) => json!({
-                                                            "type": "rpcResponse",
-                                                            "id": req_id,
-                                                            "ok": false,
-                                                            "code": code,
-                                                            "status": status,
-                                                        }),
-                                                    };
-                                                    write_stdin_json(&inner_reply, Some(gen_id), &resp);
-                                                });
-                                            } else {
-                                                write_stdin_json(
-                                                    &inner,
-                                                    Some(gen_id),
-                                                    &json!({
-                                                        "type": "rpcResponse",
-                                                        "id": req_id,
-                                                        "ok": false,
-                                                        "code": "host_unavailable",
-                                                        "status": 503,
-                                                    }),
-                                                );
-                                            }
-                                        } else if !req_id.is_empty() && method == "relayStreamOpen" {
-                                            let registered = relay_stream_handler
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .clone();
-                                            if let Some((rt_handle, handler)) = registered {
-                                                let inner_reply = Arc::clone(&inner);
-                                                let streams_map = Arc::clone(&active_relay_streams);
-                                                let stream_id = req_id.clone();
-                                                let stream_id_task = req_id.clone();
-                                                let handle = rt_handle.spawn(async move {
-                                                    match handler(host_id, val).await {
-                                                        Ok((status, mut chunk_rx, mut done_rx, _lease)) => {
-                                                            let ok_write = write_stdin_json(
-                                                                &inner_reply,
-                                                                Some(gen_id),
-                                                                &json!({
-                                                                    "type": "rpcResponse",
-                                                                    "id": stream_id_task,
-                                                                    "ok": true,
-                                                                    "status": status,
-                                                                    "contentType": "text/event-stream",
-                                                                }),
-                                                            );
-                                                            if !ok_write {
-                                                                streams_map
-                                                                    .lock()
-                                                                    .unwrap_or_else(|e| e.into_inner())
-                                                                    .remove(&stream_id_task);
-                                                                return;
-                                                            }
-                                                            if (200..300).contains(&status) {
-                                                                loop {
-                                                                    tokio::select! {
-                                                                        chunk = chunk_rx.recv() => {
-                                                                            let Some(bytes) = chunk else { break; };
-                                                                            if bytes.is_empty() { continue; }
-                                                                            if !write_stdin_json(
-                                                                                &inner_reply,
-                                                                                Some(gen_id),
-                                                                                &json!({
-                                                                                    "type": "relayStreamChunk",
-                                                                                    "id": stream_id_task,
-                                                                                    "chunk": STANDARD.encode(&bytes),
-                                                                                }),
-                                                                            ) {
-                                                                                break;
-                                                                            }
-                                                                        }
-                                                                        _ = &mut done_rx => {
-                                                                            while let Ok(bytes) = chunk_rx.try_recv() {
-                                                                                if !bytes.is_empty() {
-                                                                                    let _ = write_stdin_json(
-                                                                                        &inner_reply,
-                                                                                        Some(gen_id),
-                                                                                        &json!({
-                                                                                            "type": "relayStreamChunk",
-                                                                                            "id": stream_id_task,
-                                                                                            "chunk": STANDARD.encode(&bytes),
-                                                                                        }),
-                                                                                    );
-                                                                                }
-                                                                            }
-                                                                            break;
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            let _ = write_stdin_json(
-                                                                &inner_reply,
-                                                                Some(gen_id),
-                                                                &json!({
-                                                                    "type": "relayStreamEnd",
-                                                                    "id": stream_id_task,
-                                                                }),
-                                                            );
-                                                        }
-                                                        Err((code, status)) => {
-                                                            write_stdin_json(
-                                                                &inner_reply,
-                                                                Some(gen_id),
-                                                                &json!({
-                                                                    "type": "rpcResponse",
-                                                                    "id": stream_id_task,
-                                                                    "ok": false,
-                                                                    "code": code,
-                                                                    "status": status,
-                                                                }),
-                                                            );
-                                                        }
-                                                    }
-                                                    streams_map
-                                                        .lock()
-                                                        .unwrap_or_else(|e| e.into_inner())
-                                                        .remove(&stream_id_task);
-                                                });
-                                                active_relay_streams
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner())
-                                                    .insert(stream_id, handle);
-                                            } else {
-                                                write_stdin_json(
-                                                    &inner,
-                                                    Some(gen_id),
-                                                    &json!({
-                                                        "type": "rpcResponse",
-                                                        "id": req_id,
-                                                        "ok": false,
-                                                        "code": "host_unavailable",
-                                                        "status": 503,
-                                                    }),
-                                                );
-                                            }
-                                        } else if method == "relayStreamClose" {
-                                            let stream_id = val
-                                                .get("streamId")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or(&req_id);
-                                            if let Some(handle) = active_relay_streams
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .remove(stream_id)
-                                            {
-                                                handle.abort();
-                                            }
-                                        } else if !req_id.is_empty() && method == "openRemoteDesktop" {
+                                        if !req_id.is_empty() && method == "openRemoteDesktop" {
                                             let handler = remote_desktop_handler
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner())
@@ -732,6 +527,14 @@ impl LocalServerManager {
                                                     "type": "rpcResponse", "id": req_id, "ok": false,
                                                 }));
                                             }
+                                        } else if !req_id.is_empty() {
+                                            write_stdin_json(&inner, Some(gen_id), &json!({
+                                                "type": "rpcResponse",
+                                                "id": req_id,
+                                                "ok": false,
+                                                "code": "unsupported",
+                                                "status": 501,
+                                            }));
                                         }
                                     }
                                     _ => {}
@@ -743,15 +546,6 @@ impl LocalServerManager {
                                 g.push_log(line);
                             }
                         }
-                    }
-
-                    // Stdout closed: abort any active relay SSE streams owned by this child generation.
-                    for (_, handle) in active_relay_streams
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .drain()
-                    {
-                        handle.abort();
                     }
 
                     // Stdout closed: if server never reached ready, report unexpected exit.
@@ -1234,6 +1028,19 @@ fn find_local_server_entry() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacts_login_links_tickets_and_tokens_in_diagnostic_logs() {
+        let issuer = "0123456789abcdef".repeat(4);
+        let ticket = "fedcba9876543210".repeat(4);
+        let login_url = format!("yuri://login?issuer={issuer}&ticket={ticket}");
+        assert_eq!(sanitize_local_server_log_line(format!("opened {login_url}")), "[redacted]");
+        assert_eq!(sanitize_local_server_log_line(format!("query ticket={ticket}")), "[redacted]");
+        assert_eq!(sanitize_local_server_log_line(format!("YURI://LOGIN?issuer={issuer}")), "[redacted]");
+        assert_eq!(sanitize_local_server_log_line("{\"ticket\":\"abc\"}".to_owned()), "[redacted]");
+        assert_eq!(sanitize_local_server_log_line("Authorization: Bearer secret".to_owned()), "[redacted]");
+        assert_eq!(sanitize_local_server_log_line("gateway ready on 127.0.0.1:3000".to_owned()), "gateway ready on 127.0.0.1:3000");
+    }
 
     #[test]
     fn boots_vnext_gateway_end_to_end_and_shuts_down_cleanly() {

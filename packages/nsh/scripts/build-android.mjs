@@ -10,6 +10,8 @@ import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { archiveMobileSources, stageNativeApplication } from './stage-native-application.mjs';
 import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 import { assertNshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
+import { stageTandemBuildProfile } from './tandem-build-profile.mjs';
+import { resolveTandemNativeSdk } from './tandem-native-sdk.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -134,6 +136,10 @@ try {
   const assets = path.join(work, 'assets');
   await cp(bundle, path.join(assets, 'nsh'), { recursive: true });
   await cp(path.join(packageRoot, 'RuntimeRecovery.json'), path.join(assets, 'RuntimeRecovery.json'));
+  const stagedTandemProfile = await stageTandemBuildProfile(assets);
+  if (stagedTandemProfile) {
+    console.log(`Embedded Tandem build profile: ${stagedTandemProfile.profile.directoryUrl} (issuer=${stagedTandemProfile.profile.issuerId.slice(0, 12)}…)`);
+  }
   await writeShellOtaConfig(release, dist, 'android', assets);
   await stageTerminalOfflineResources(assets, workspaceRoot);
   run(process.execPath, [path.join(packageRoot, 'scripts/build-gui-plugin-preview.mjs'),
@@ -216,13 +222,46 @@ try {
   const staged = path.join(work, 'lib', abi, 'libnsh.so');
   const ndkVersion = newest(path.join(sdk, 'ndk'));
   const ndk = process.env.ANDROID_NDK_HOME || (ndkVersion && path.join(sdk, 'ndk', ndkVersion));
-  const strip = ndk && path.join(ndk, 'toolchains/llvm/prebuilt', `${process.platform}-x86_64`, 'bin/llvm-strip');
+  const ndkPrebuilt = ndk && path.join(ndk, 'toolchains/llvm/prebuilt', `${process.platform}-x86_64`);
+  const strip = ndkPrebuilt && path.join(ndkPrebuilt, 'bin/llvm-strip');
+  const androidClang = ndkPrebuilt && path.join(ndkPrebuilt, 'bin/aarch64-linux-android28-clang');
   if (!strip && process.env.NSH_ANDROID_KEYSTORE) throw new Error('Android release builds require ANDROID_NDK_HOME');
+  if (!androidClang || !(await access(androidClang).then(() => true, () => false))) {
+    throw new Error('Android NDK (aarch64-linux-android28-clang) is required to link official Tandem SDK JNI bridge');
+  }
   await mkdir(path.dirname(staged), { recursive: true });
   if (strip) {
     await cp(library, path.join(symbols, abi, 'libnsh.so'));
     run(strip, ['--strip-unneeded', '-o', staged, library]);
   } else await cp(library, staged);
+
+  // Stage official Tandem arm64-v8a SDK (.so) and compile thin JNI bridge forwarding crypto/frame ops to libtandem_sdk.so.
+  const tandemSdkRoot = await resolveTandemNativeSdk('android');
+  const tandemLibDir = path.join(tandemSdkRoot, 'jniLibs', abi);
+  const tandemIncludeDir = path.join(tandemSdkRoot, 'include');
+  const tandemSdkSo = path.join(tandemLibDir, 'libtandem_sdk.so');
+  const tandemJniSo = path.join(tandemLibDir, 'libtandem_jni.so');
+  await access(tandemSdkSo);
+  await access(tandemJniSo);
+  await access(path.join(tandemIncludeDir, 'tandem.h'));
+
+  const stagedTandemSdk = path.join(work, 'lib', abi, 'libtandem_sdk.so');
+  const stagedTandemJni = path.join(work, 'lib', abi, 'libtandem_jni.so');
+  const stagedYuriTandemJni = path.join(work, 'lib', abi, 'libyuri_tandem_jni.so');
+  await cp(tandemSdkSo, stagedTandemSdk);
+  await cp(tandemJniSo, stagedTandemJni);
+  run(androidClang, [
+    '-shared', '-fPIC', '-O2',
+    `-I${tandemIncludeDir}`,
+    path.join(packageRoot, 'android/jni/yuri_tandem_jni.c'),
+    `-L${tandemLibDir}`, '-ltandem_sdk',
+    '-Wl,-soname,libyuri_tandem_jni.so',
+    '-o', stagedYuriTandemJni,
+  ]);
+  if (strip) {
+    await cp(stagedYuriTandemJni, path.join(symbols, abi, 'libyuri_tandem_jni.so'));
+    run(strip, ['--strip-unneeded', stagedYuriTandemJni]);
+  }
 
   // 7. Sign with the release key when configured, or create a debug key on demand.
   const releaseKey = process.env.NSH_ANDROID_KEYSTORE;
@@ -239,7 +278,13 @@ try {
   }
   const archive = path.join(work, path.basename(apk));
   const aligned = `${archive}.aligned`;
-  run('zip', ['-q', '-X', '-0', unaligned, `lib/${abi}/libnsh.so`], { cwd: work });
+  run('zip', [
+    '-q', '-X', '-0', unaligned,
+    `lib/${abi}/libnsh.so`,
+    `lib/${abi}/libtandem_sdk.so`,
+    `lib/${abi}/libtandem_jni.so`,
+    `lib/${abi}/libyuri_tandem_jni.so`,
+  ], { cwd: work });
   run(tool('zipalign'), ['-P', '16', '-f', '4', unaligned, aligned]);
   run(tool('apksigner'), ['sign', '--ks', keystore, '--ks-pass', releaseKey ? 'env:NSH_ANDROID_STORE_PASSWORD' : 'pass:android',
     '--key-pass', releaseKey ? 'env:NSH_ANDROID_KEY_PASSWORD' : 'pass:android', '--ks-key-alias', alias, '--out', archive, aligned]);

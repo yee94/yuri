@@ -3,9 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   FOLIO_ABI_MAJOR,
+  FOLIO_ABI_MINOR,
   FOLIO_CAPS,
   FOLIO_CONTRACT_ID,
-  FOLIO_LEGACY_CONTRACT_ID,
   FOLIO_STATUS,
   FolioAbiError,
   FolioError,
@@ -43,12 +43,6 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 export interface LoadFolioEngineOptions {
   readonly folioLibPath?: string;
   readonly folioSdkPath?: string;
-  /**
-   * Require full `folio.replication/1` capabilities (`DELTA_TX` + `REPLICATION` + native auth signing).
-   * Defaults to `true`. Legacy ABI v1.0 libraries are rejected unless explicitly opted out for inspection,
-   * and even then never spoof `folio.replication/1`.
-   */
-  readonly requireReplication?: boolean;
 }
 
 interface BunFfiModule {
@@ -243,16 +237,6 @@ export function opsEquivalent(a: FolioOp, b: FolioOp): boolean {
   return vectorsEqual(a.deps, b.deps);
 }
 
-function headListsEqual(a: readonly FolioOp[] | undefined, b: readonly FolioOp[] | undefined): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (!opsEquivalent(a[i]!, b[i]!)) return false;
-  }
-  return true;
-}
-
 function checkTrap(lib: RawNativeLib, context: string): void {
   const trapCode = Number(lib.symbols.blood_last_trap_code!());
   if (trapCode !== 0) {
@@ -329,20 +313,8 @@ async function openRawNativeLib(libPath: string): Promise<RawNativeLib> {
     folio_abi_major: { args: [], returns: FFIType.u32 },
     folio_abi_minor: { args: [], returns: FFIType.u32 },
     folio_capabilities: { args: [], returns: FFIType.u64 },
-    folio_reduce_json: {
-      args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
-      returns: FFIType.i32,
-    },
     folio_open: {
       args: [FFIType.ptr, FFIType.u64, FFIType.ptr],
-      returns: FFIType.i32,
-    },
-    folio_open_with_state: {
-      args: [FFIType.ptr, FFIType.u64, FFIType.ptr],
-      returns: FFIType.i32,
-    },
-    folio_submit_batch: {
-      args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
       returns: FFIType.i32,
     },
     folio_read_result: {
@@ -397,6 +369,8 @@ async function openRawNativeLib(libPath: string): Promise<RawNativeLib> {
     symbols: openedBase.symbols,
   };
 
+  const openedHandles: Array<{ close(): void }> = [openedBase];
+
   try {
     openedBase.symbols.blood_thread_enter!();
     checkTrap(probe, 'blood_thread_enter');
@@ -410,115 +384,107 @@ async function openRawNativeLib(libPath: string): Promise<RawNativeLib> {
     const caps = BigInt(openedBase.symbols.folio_capabilities!() as number | bigint);
     checkTrap(probe, 'folio_capabilities');
 
-    if (major !== FOLIO_ABI_MAJOR) {
+    if (major !== FOLIO_ABI_MAJOR || minor < FOLIO_ABI_MINOR) {
       throw new FolioAbiError(
-        `Incompatible Folio ABI major version: expected ${FOLIO_ABI_MAJOR}, got ${major}.${minor}`,
+        `Incompatible Folio ABI version: expected >= ${FOLIO_ABI_MAJOR}.${FOLIO_ABI_MINOR}, got ${major}.${minor}`,
         FOLIO_STATUS.ERR_UNSUPPORTED,
       );
     }
-    const missing = FOLIO_CAPS.REQUIRED_V1 & ~caps;
+    const missing = FOLIO_CAPS.REQUIRED_REPLICATION & ~caps;
     if (missing !== 0n) {
       throw new FolioAbiError(
-        `Folio library missing required base capabilities 0x${missing.toString(16)} (has 0x${caps.toString(16)})`,
+        `Folio library missing required folio.replication/1 capabilities 0x${missing.toString(16)} (has 0x${caps.toString(16)})`,
         FOLIO_STATUS.ERR_UNSUPPORTED,
       );
     }
 
-    const hasDeltaTx = (caps & FOLIO_CAPS.DELTA_TX) !== 0n;
-    const hasCheckpointStream = (caps & FOLIO_CAPS.CHECKPOINT_STREAM) !== 0n;
-    const hasReplication = (caps & FOLIO_CAPS.REPLICATION) !== 0n;
-
-    // Only resolve optional v1.1 symbols AFTER capability bits confirm they exist (Spec 006 §F1)
     const mergedSymbols: Record<string, (...args: unknown[]) => unknown> = { ...openedBase.symbols };
-    if (hasDeltaTx) {
-      try {
-        const deltaLib = ffi.dlopen(resolved, {
-          folio_restore_delta: {
-            args: [FFIType.ptr, FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_submit_delta: {
-            args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_read_key: {
-            args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-        });
-        Object.assign(mergedSymbols, deltaLib.symbols);
-      } catch (err) {
-        throw new FolioAbiError(
-          `Folio library advertises DELTA_TX but failed to bind delta symbols: ${err instanceof Error ? err.message : String(err)}`,
-          FOLIO_STATUS.ERR_UNSUPPORTED,
-        );
-      }
+    try {
+      const deltaLib = ffi.dlopen(resolved, {
+        folio_restore_delta: {
+          args: [FFIType.ptr, FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_submit_delta: {
+          args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_read_key: {
+          args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+      });
+      openedHandles.push(deltaLib);
+      Object.assign(mergedSymbols, deltaLib.symbols);
+    } catch (err) {
+      throw new FolioAbiError(
+        `Folio library failed to bind required ABI 1.1 delta symbols: ${err instanceof Error ? err.message : String(err)}`,
+        FOLIO_STATUS.ERR_UNSUPPORTED,
+      );
     }
 
-    if (hasReplication) {
-      try {
-        const repLib = ffi.dlopen(resolved, {
-          folio_covers: {
-            args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_auth_sign: {
-            args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_auth_verify: {
-            args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-        });
-        Object.assign(mergedSymbols, repLib.symbols);
-      } catch (err) {
-        throw new FolioAbiError(
-          `Folio library advertises REPLICATION but failed to bind auth/covers symbols: ${err instanceof Error ? err.message : String(err)}`,
-          FOLIO_STATUS.ERR_UNSUPPORTED,
-        );
-      }
+    try {
+      const repLib = ffi.dlopen(resolved, {
+        folio_covers: {
+          args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_auth_sign: {
+          args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_auth_verify: {
+          args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+      });
+      openedHandles.push(repLib);
+      Object.assign(mergedSymbols, repLib.symbols);
+    } catch (err) {
+      throw new FolioAbiError(
+        `Folio library failed to bind required ABI 1.1 auth/covers symbols: ${err instanceof Error ? err.message : String(err)}`,
+        FOLIO_STATUS.ERR_UNSUPPORTED,
+      );
     }
 
-    if (hasCheckpointStream) {
-      try {
-        const cpLib = ffi.dlopen(resolved, {
-          folio_checkpoint_export_begin: {
-            args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_checkpoint_export_manifest: {
-            args: [FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_checkpoint_export_part: {
-            args: [FFIType.u64, FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_checkpoint_import_begin: {
-            args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_checkpoint_import_part: {
-            args: [FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64],
-            returns: FFIType.i32,
-          },
-          folio_checkpoint_import_finish: {
-            args: [FFIType.u64, FFIType.ptr],
-            returns: FFIType.i32,
-          },
-          folio_checkpoint_close: {
-            args: [FFIType.u64],
-            returns: FFIType.i32,
-          },
-        });
-        Object.assign(mergedSymbols, cpLib.symbols);
-      } catch (err) {
-        throw new FolioAbiError(
-          `Folio library advertises CHECKPOINT_STREAM but failed to bind checkpoint symbols: ${err instanceof Error ? err.message : String(err)}`,
-          FOLIO_STATUS.ERR_UNSUPPORTED,
-        );
-      }
+    try {
+      const cpLib = ffi.dlopen(resolved, {
+        folio_checkpoint_export_begin: {
+          args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_checkpoint_export_manifest: {
+          args: [FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_checkpoint_export_part: {
+          args: [FFIType.u64, FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_checkpoint_import_begin: {
+          args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_checkpoint_import_part: {
+          args: [FFIType.u64, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64],
+          returns: FFIType.i32,
+        },
+        folio_checkpoint_import_finish: {
+          args: [FFIType.u64, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        folio_checkpoint_close: {
+          args: [FFIType.u64],
+          returns: FFIType.i32,
+        },
+      });
+      openedHandles.push(cpLib);
+      Object.assign(mergedSymbols, cpLib.symbols);
+    } catch (err) {
+      throw new FolioAbiError(
+        `Folio library failed to bind required ABI 1.1 checkpoint symbols: ${err instanceof Error ? err.message : String(err)}`,
+        FOLIO_STATUS.ERR_UNSUPPORTED,
+      );
     }
 
     const ready: RawNativeLib = {
@@ -526,19 +492,21 @@ async function openRawNativeLib(libPath: string): Promise<RawNativeLib> {
       abiMajor: major,
       abiMinor: minor,
       capabilities: caps,
-      hasDeltaTx,
-      hasCheckpointStream,
-      hasReplication,
+      hasDeltaTx: true,
+      hasCheckpointStream: true,
+      hasReplication: true,
       ffi,
       symbols: mergedSymbols,
     };
     nativeLibCache.set(resolved, ready);
     return ready;
   } catch (err) {
-    try {
-      openedBase.close();
-    } catch {
-      // ignore close error on failed handshake
+    for (const h of openedHandles) {
+      try {
+        h.close();
+      } catch {
+        // ignore close error on failed handshake
+      }
     }
     throw err;
   }
@@ -709,10 +677,7 @@ class NativeFolioScopeHandle implements FolioScopeHandle {
       throw new FolioError(FOLIO_STATUS.ERR_PENDING_EXISTS, 'pending batch already exists');
     }
 
-    if (this.lib.hasDeltaTx && typeof this.lib.symbols.folio_submit_delta === 'function') {
-      return this.stageNativeDelta(batchId, expectedVector, ops);
-    }
-    return this.stageLegacyBatch(batchId, expectedVector, ops);
+    return this.stageNativeDelta(batchId, expectedVector, ops);
   }
 
   private stageNativeDelta(
@@ -815,132 +780,6 @@ class NativeFolioScopeHandle implements FolioScopeHandle {
           vector: candidate.nextVector,
           heads: nextHeads,
         };
-      },
-      abort: () => {
-        if (settled) return;
-        settled = true;
-        this.pending = false;
-        const abortStatus = Number(this.lib.symbols.folio_abort!(this.handle));
-        checkTrap(this.lib, 'folio_abort');
-        if (abortStatus !== FOLIO_STATUS.OK && abortStatus !== FOLIO_STATUS.ERR_INVALID_HANDLE) {
-          throw new FolioError(abortStatus, statusMessage(abortStatus, 'folio_abort'));
-        }
-      },
-    };
-  }
-
-  private stageLegacyBatch(
-    batchId: string,
-    expectedVector: FolioVector,
-    ops: readonly FolioOp[],
-  ): FolioPendingBatch {
-    const baseVector = normalizeVector(this.committedState.vector);
-    if (!vectorsEqual(baseVector, expectedVector)) {
-      throw new FolioError(
-        FOLIO_STATUS.ERR_STALE_BASE,
-        `stale_base: expected vector does not match committed vector for scope '${this.scope}'`,
-        { expectedVector: normalizeVector(expectedVector), actualVector: baseVector },
-      );
-    }
-
-    const opsBytes = encoder.encode(JSON.stringify(ops));
-    const outTotal = new BigUint64Array(1);
-    const status = Number(
-      this.lib.symbols.folio_submit_batch!(
-        this.handle,
-        bufPtr(this.lib.ffi, opsBytes),
-        opsBytes.byteLength,
-        this.lib.ffi.ptr(outTotal),
-      ),
-    );
-    checkTrap(this.lib, 'folio_submit_batch');
-
-    if (status !== FOLIO_STATUS.OK) {
-      let detail = statusMessage(status, 'folio_submit_batch');
-      const total = u64ToSafeNumber(outTotal[0]!, 'out_total_len');
-      if (total > 0) {
-        try {
-          const errBytes = this.readChunked('result');
-          const parsed = JSON.parse(decoder.decode(errBytes)) as { error?: string };
-          if (typeof parsed.error === 'string' && parsed.error.length > 0) {
-            detail = parsed.error;
-          }
-        } catch {
-          // keep fallback detail
-        }
-      }
-      throw new FolioError(status, detail);
-    }
-
-    const resultBytes = this.readChunked('result');
-    const parsed = JSON.parse(decoder.decode(resultBytes)) as { state?: FolioState; error?: string };
-    if (parsed.error || !parsed.state) {
-      try {
-        this.lib.symbols.folio_abort!(this.handle);
-      } catch {
-        // ignore abort error
-      }
-      throw new FolioError(FOLIO_STATUS.ERR_INTERNAL, parsed.error || 'Malformed state returned from Folio core');
-    }
-
-    const nextState = parsed.state;
-    const touchedKeys = new Set<string>();
-    const accepted: Array<{ readonly actor: string; readonly seq: number }> = [];
-    const duplicates: Array<{ readonly actor: string; readonly seq: number }> = [];
-    const seenInBatch = new Set<string>();
-
-    for (const op of ops) {
-      touchedKeys.add(op.key);
-      const idKey = `${op.actor.length}:${op.actor}:${op.seq}`;
-      const baseSeq = Object.prototype.hasOwnProperty.call(baseVector, op.actor) ? baseVector[op.actor]! : 0;
-      if (op.seq <= baseSeq || seenInBatch.has(idKey)) {
-        duplicates.push({ actor: op.actor, seq: op.seq });
-      } else {
-        seenInBatch.add(idKey);
-        accepted.push({ actor: op.actor, seq: op.seq });
-      }
-    }
-
-    const changed: FolioChangedKey[] = [];
-    for (const key of [...touchedKeys].sort()) {
-      const prevHeads = Object.prototype.hasOwnProperty.call(this.committedState.heads, key)
-        ? this.committedState.heads[key]
-        : undefined;
-      const nextHeads = Object.prototype.hasOwnProperty.call(nextState.heads, key)
-        ? nextState.heads[key]
-        : undefined;
-      if (!headListsEqual(prevHeads, nextHeads)) {
-        changed.push({ key, heads: nextHeads ?? [] });
-      }
-    }
-
-    const candidate: FolioDeltaCandidate = {
-      batchId,
-      scope: this.scope,
-      baseVector,
-      nextVector: normalizeVector(nextState.vector),
-      changed,
-      accepted,
-      duplicates,
-    };
-
-    this.pending = true;
-    let settled = false;
-
-    return {
-      candidate,
-      commit: () => {
-        if (settled) {
-          throw new FolioError(FOLIO_STATUS.ERR_NO_PENDING, 'pending batch already settled');
-        }
-        settled = true;
-        this.pending = false;
-        const commitStatus = Number(this.lib.symbols.folio_commit!(this.handle));
-        checkTrap(this.lib, 'folio_commit');
-        if (commitStatus !== FOLIO_STATUS.OK) {
-          throw new FolioError(commitStatus, statusMessage(commitStatus, 'folio_commit'));
-        }
-        this.committedState = nextState;
       },
       abort: () => {
         if (settled) return;
@@ -1172,7 +1011,6 @@ function wrapUpstreamError(err: unknown): never {
 async function loadExplicitUpstreamSdk(
   sdkPath: string,
   libPath: string | undefined,
-  requireReplication: boolean,
 ): Promise<FolioEngineAdapter> {
   if (!fs.existsSync(sdkPath)) {
     throw new FolioAbiError(`Configured Folio SDK module not found at '${sdkPath}'`, FOLIO_STATUS.ERR_UNSUPPORTED);
@@ -1180,6 +1018,8 @@ async function loadExplicitUpstreamSdk(
   const mod = (await import(/* @vite-ignore */ sdkPath)) as UpstreamSdkModule;
   if (
     typeof mod.openReplica !== 'function' ||
+    typeof mod.importCheckpoint !== 'function' ||
+    typeof mod.covers !== 'function' ||
     typeof mod.generateKeyPair !== 'function' ||
     typeof mod.issueGrant !== 'function' ||
     typeof mod.signEnvelope !== 'function' ||
@@ -1187,7 +1027,7 @@ async function loadExplicitUpstreamSdk(
     typeof mod.verifyEnvelope !== 'function'
   ) {
     throw new FolioAbiError(
-      `Configured Folio SDK at '${sdkPath}' is missing required folio.replication/1 signing or delta bindings`,
+      `Configured Folio SDK at '${sdkPath}' is missing required folio.replication/1 incremental, checkpoint, covers, or signing bindings`,
       FOLIO_STATUS.ERR_UNSUPPORTED,
     );
   }
@@ -1207,88 +1047,115 @@ async function loadExplicitUpstreamSdk(
         );
       }
     } else if (typeof mod.getDefaultLibrary === 'function') {
-      sdkLib = mod.getDefaultLibrary();
+      try {
+        sdkLib = mod.getDefaultLibrary();
+      } catch (err) {
+        throw new FolioAbiError(
+          `Failed to load default native library via Folio SDK: ${err instanceof Error ? err.message : String(err)}`,
+          FOLIO_STATUS.ERR_UNSUPPORTED,
+        );
+      }
     }
-    if (sdkLib) {
-      upstreamSdkLibCache.set(cacheKey, sdkLib);
+    if (!sdkLib) {
+      throw new FolioAbiError(
+        `Configured Folio SDK at '${sdkPath}' did not provide a verifiable native library handle`,
+        FOLIO_STATUS.ERR_UNSUPPORTED,
+      );
     }
+
+    const libMajor = sdkLib.abiMajor;
+    const libMinor = sdkLib.abiMinor;
+    const libCaps = sdkLib.capabilities;
+    const missingCaps = FOLIO_CAPS.REQUIRED_REPLICATION & ~libCaps;
+    if (libMajor !== FOLIO_ABI_MAJOR || libMinor < FOLIO_ABI_MINOR || missingCaps !== 0n) {
+      try {
+        sdkLib.close();
+      } catch {
+        // ignore close error on rejected library
+      }
+      throw new FolioAbiError(
+        `Folio SDK underlying library (ABI ${libMajor}.${libMinor}, caps=0x${libCaps.toString(16)}) lacks required folio.replication/1 ABI >= ${FOLIO_ABI_MAJOR}.${FOLIO_ABI_MINOR} capabilities (missing 0x${missingCaps.toString(16)})`,
+        FOLIO_STATUS.ERR_UNSUPPORTED,
+      );
+    }
+
+    upstreamSdkLibCache.set(cacheKey, sdkLib);
   }
 
-  const abiMajor = sdkLib?.abiMajor ?? FOLIO_ABI_MAJOR;
-  const abiMinor = sdkLib?.abiMinor ?? 1;
-  const caps = sdkLib?.capabilities ?? FOLIO_CAPS.REQUIRED_REPLICATION;
-  const hasDeltaTx = (caps & FOLIO_CAPS.DELTA_TX) !== 0n;
-  const hasCheckpointStream = (caps & FOLIO_CAPS.CHECKPOINT_STREAM) !== 0n;
-  const hasReplication = (caps & FOLIO_CAPS.REPLICATION) !== 0n;
-  const supportsFullReplication = abiMajor === FOLIO_ABI_MAJOR && hasDeltaTx && hasReplication;
+  const abiMajor = sdkLib.abiMajor;
+  const abiMinor = sdkLib.abiMinor;
+  const caps = sdkLib.capabilities;
 
-  if (requireReplication && !supportsFullReplication) {
+  // Probe handshake to confirm native v1.1 incremental & checkpoint bindings are genuinely exported
+  try {
+    const probe = mod.openReplica({ scope: '__folio_probe__', formatEpoch: 1, lib: sdkLib, libPath: resolvedLib });
+    try {
+      if (typeof probe.exportCheckpoint !== 'function') {
+        throw new FolioAbiError(
+          `Folio SDK replica handle lacks required F5 checkpoint export binding`,
+          FOLIO_STATUS.ERR_UNSUPPORTED,
+        );
+      }
+    } finally {
+      probe.close();
+    }
+  } catch (err) {
+    if (err instanceof FolioAbiError) throw err;
     throw new FolioAbiError(
-      `Folio SDK underlying library (ABI ${abiMajor}.${abiMinor}, caps=0x${caps.toString(16)}) lacks required folio.replication/1 capabilities`,
+      `Folio SDK probe failed for '${sdkLib.path ?? resolvedLib ?? sdkPath}': ${err instanceof Error ? err.message : String(err)}`,
       FOLIO_STATUS.ERR_UNSUPPORTED,
     );
   }
 
-  if (!supportsFullReplication) {
-    // Legacy ABI v1.0 underlying library: never invoke v1.1 delta probe or spoof folio.replication/1
-    return await loadDirectNativeLib(sdkLib?.path ?? resolvedLib ?? sdkPath, false);
-  }
-
-  // Probe handshake (only valid when full DELTA_TX + REPLICATION capabilities are present)
-  const probe = mod.openReplica({ scope: '__folio_probe__', formatEpoch: 1, lib: sdkLib, libPath: resolvedLib });
-  probe.close();
-
-  const auth: FolioNativeAuth | undefined = supportsFullReplication
-    ? {
-        generateKeyPair: () => {
-          try {
-            return mod.generateKeyPair!(sdkLib);
-          } catch (err) {
-            wrapUpstreamError(err);
-          }
-        },
-        issueGrant: (grant, privKey) => {
-          try {
-            return mod.issueGrant!(grant, privKey, sdkLib);
-          } catch (err) {
-            wrapUpstreamError(err);
-          }
-        },
-        signEnvelope: (env, privKey) => {
-          try {
-            return mod.signEnvelope!(env, privKey, sdkLib);
-          } catch (err) {
-            wrapUpstreamError(err);
-          }
-        },
-        verifyGrant: (grant, policy) => {
-          try {
-            return mod.verifyGrant!(grant, policy, sdkLib);
-          } catch (err) {
-            wrapUpstreamError(err);
-          }
-        },
-        verifyEnvelope: (env, policy) => {
-          try {
-            return mod.verifyEnvelope!(env, policy, sdkLib);
-          } catch (err) {
-            wrapUpstreamError(err);
-          }
-        },
+  const auth: FolioNativeAuth = {
+    generateKeyPair: () => {
+      try {
+        return mod.generateKeyPair!(sdkLib);
+      } catch (err) {
+        wrapUpstreamError(err);
       }
-    : undefined;
+    },
+    issueGrant: (grant, privKey) => {
+      try {
+        return mod.issueGrant!(grant, privKey, sdkLib);
+      } catch (err) {
+        wrapUpstreamError(err);
+      }
+    },
+    signEnvelope: (env, privKey) => {
+      try {
+        return mod.signEnvelope!(env, privKey, sdkLib);
+      } catch (err) {
+        wrapUpstreamError(err);
+      }
+    },
+    verifyGrant: (grant, policy) => {
+      try {
+        return mod.verifyGrant!(grant, policy, sdkLib);
+      } catch (err) {
+        wrapUpstreamError(err);
+      }
+    },
+    verifyEnvelope: (env, policy) => {
+      try {
+        return mod.verifyEnvelope!(env, policy, sdkLib);
+      } catch (err) {
+        wrapUpstreamError(err);
+      }
+    },
+  };
 
   const info: FolioEngineInfo = {
-    contract: supportsFullReplication ? FOLIO_CONTRACT_ID : FOLIO_LEGACY_CONTRACT_ID,
-    mode: supportsFullReplication ? 'folio-sdk-replication' : 'native-ffi-v1-legacy',
+    contract: FOLIO_CONTRACT_ID,
+    mode: 'folio-sdk-replication',
     abiMajor,
     abiMinor,
     capabilities: caps,
-    hasDeltaTx,
-    hasCheckpointStream,
-    hasReplication,
-    hasNativeAuth: Boolean(auth),
-    libraryPath: sdkLib?.path ?? resolvedLib ?? sdkPath,
+    hasDeltaTx: true,
+    hasCheckpointStream: true,
+    hasReplication: true,
+    hasNativeAuth: true,
+    libraryPath: sdkLib.path ?? resolvedLib ?? sdkPath,
   };
 
   return {
@@ -1523,47 +1390,22 @@ async function loadExplicitUpstreamSdk(
       };
     },
     covers(have: FolioCoversInput, need: FolioCoversInput): FolioCoversResult {
-      if (typeof mod.covers === 'function') {
-        try {
-          return mod.covers(have, need, sdkLib);
-        } catch (err) {
-          wrapUpstreamError(err);
-        }
+      try {
+        return mod.covers!(have, need, sdkLib);
+      } catch (err) {
+        wrapUpstreamError(err);
       }
-      return fallbackPureCovers(have, need);
     },
   };
 }
 
-function fallbackPureCovers(have: FolioCoversInput, need: FolioCoversInput): FolioCoversResult {
-  const haveEpoch = have.formatEpoch ?? 1;
-  const needEpoch = need.formatEpoch ?? 1;
-  if (have.scope !== need.scope || haveEpoch !== needEpoch) {
-    return { covers: false, comparable: false, missing: [], reason: 'binding_mismatch' };
-  }
-  const missing: FolioMissingDep[] = [];
-  const normHave = normalizeVector(have.vector);
-  const normNeed = normalizeVector(need.vector);
-  for (const actor of Object.keys(normNeed).sort()) {
-    const n = normNeed[actor]!;
-    const h = Object.prototype.hasOwnProperty.call(normHave, actor) ? normHave[actor]! : 0;
-    if (n > h) {
-      missing.push({ actor, from: h + 1, through: n });
-    }
-  }
-  return { covers: missing.length === 0, comparable: true, missing };
-}
-
 export async function loadFolioEngine(options: LoadFolioEngineOptions = {}): Promise<FolioEngineAdapter> {
-  const requireReplication = options.requireReplication ?? true;
-
   // 1. Explicit SDK module path (option or YURI_FOLIO_SDK_PATH only)
   const sdkPath = resolveAllowedSdkPath(options);
   if (sdkPath) {
     return await loadExplicitUpstreamSdk(
       sdkPath,
       options.folioLibPath ?? process.env.YURI_FOLIO_LIB_PATH,
-      requireReplication,
     );
   }
 
@@ -1577,37 +1419,26 @@ export async function loadFolioEngine(options: LoadFolioEngineOptions = {}): Pro
     );
   }
 
-  return await loadDirectNativeLib(existingLib, requireReplication);
+  return await loadDirectNativeLib(existingLib);
 }
 
-async function loadDirectNativeLib(
-  existingLib: string,
-  requireReplication: boolean,
-): Promise<FolioEngineAdapter> {
+async function loadDirectNativeLib(existingLib: string): Promise<FolioEngineAdapter> {
   const rawLib = await openRawNativeLib(existingLib);
-  const supportsFullReplication = rawLib.hasDeltaTx && rawLib.hasReplication;
-
-  if (requireReplication && !supportsFullReplication) {
-    throw new FolioAbiError(
-      `Folio library at '${rawLib.path}' is ABI ${rawLib.abiMajor}.${rawLib.abiMinor} (caps=0x${rawLib.capabilities.toString(16)}) and lacks required folio.replication/1 capabilities (DELTA_TX + REPLICATION); refusing to spoof or downgrade`,
-      FOLIO_STATUS.ERR_UNSUPPORTED,
-    );
-  }
 
   const info: FolioEngineInfo = {
-    contract: supportsFullReplication ? FOLIO_CONTRACT_ID : FOLIO_LEGACY_CONTRACT_ID,
-    mode: supportsFullReplication ? 'native-ffi-v1.1-replication' : 'native-ffi-v1-legacy',
+    contract: FOLIO_CONTRACT_ID,
+    mode: 'native-ffi-v1.1-replication',
     abiMajor: rawLib.abiMajor,
     abiMinor: rawLib.abiMinor,
     capabilities: rawLib.capabilities,
-    hasDeltaTx: rawLib.hasDeltaTx,
-    hasCheckpointStream: rawLib.hasCheckpointStream,
-    hasReplication: rawLib.hasReplication,
-    hasNativeAuth: rawLib.hasReplication,
+    hasDeltaTx: true,
+    hasCheckpointStream: true,
+    hasReplication: true,
+    hasNativeAuth: true,
     libraryPath: rawLib.path,
   };
 
-  const auth = rawLib.hasReplication ? createNativeAuth(rawLib) : undefined;
+  const auth = createNativeAuth(rawLib);
 
   return {
     info,
@@ -1617,7 +1448,7 @@ async function loadDirectNativeLib(
         throw new FolioError(FOLIO_STATUS.ERR_INVALID_ARG, 'scope must be a nonempty string');
       }
       const outHandle = new BigUint64Array(1);
-      if (initialState && rawLib.hasDeltaTx && typeof rawLib.symbols.folio_restore_delta === 'function') {
+      if (initialState) {
         const reqBytes = encoder.encode(
           JSON.stringify({
             scope,
@@ -1635,24 +1466,6 @@ async function loadDirectNativeLib(
         checkTrap(rawLib, 'folio_restore_delta');
         if (status !== FOLIO_STATUS.OK) {
           throw new FolioError(status, statusMessage(status, 'folio_restore_delta'));
-        }
-        const handle = new NativeFolioScopeHandle(rawLib, scope, outHandle[0]!, initialState);
-        handle.readState();
-        return handle;
-      }
-
-      if (initialState) {
-        const stateBytes = encoder.encode(JSON.stringify(initialState));
-        const status = Number(
-          rawLib.symbols.folio_open_with_state!(
-            bufPtr(rawLib.ffi, stateBytes),
-            stateBytes.byteLength,
-            rawLib.ffi.ptr(outHandle),
-          ),
-        );
-        checkTrap(rawLib, 'folio_open_with_state');
-        if (status !== FOLIO_STATUS.OK) {
-          throw new FolioError(status, statusMessage(status, 'folio_open_with_state'));
         }
         const handle = new NativeFolioScopeHandle(rawLib, scope, outHandle[0]!, initialState);
         handle.readState();
@@ -1679,30 +1492,27 @@ async function loadDirectNativeLib(
     },
 
     covers(have: FolioCoversInput, need: FolioCoversInput): FolioCoversResult {
-      if (rawLib.hasReplication && typeof rawLib.symbols.folio_covers === 'function') {
-        const { status, json } = callOneshotJson(rawLib, 'folio_covers', {
-          have: {
-            scope: have.scope,
-            formatEpoch: have.formatEpoch ?? 1,
-            vector: normalizeVector(have.vector),
-          },
-          need: {
-            scope: need.scope,
-            formatEpoch: need.formatEpoch ?? 1,
-            vector: normalizeVector(need.vector),
-          },
-        });
-        if (status !== FOLIO_STATUS.OK) {
-          throw new FolioError(status, String(json.error ?? statusMessage(status, 'folio_covers')));
-        }
-        return {
-          covers: Boolean(json.covers),
-          comparable: Boolean(json.comparable),
-          missing: Array.isArray(json.missing) ? (json.missing as FolioMissingDep[]) : [],
-          ...(typeof json.reason === 'string' ? { reason: json.reason } : {}),
-        };
+      const { status, json } = callOneshotJson(rawLib, 'folio_covers', {
+        have: {
+          scope: have.scope,
+          formatEpoch: have.formatEpoch ?? 1,
+          vector: normalizeVector(have.vector),
+        },
+        need: {
+          scope: need.scope,
+          formatEpoch: need.formatEpoch ?? 1,
+          vector: normalizeVector(need.vector),
+        },
+      });
+      if (status !== FOLIO_STATUS.OK) {
+        throw new FolioError(status, String(json.error ?? statusMessage(status, 'folio_covers')));
       }
-      return fallbackPureCovers(have, need);
+      return {
+        covers: Boolean(json.covers),
+        comparable: Boolean(json.comparable),
+        missing: Array.isArray(json.missing) ? (json.missing as FolioMissingDep[]) : [],
+        ...(typeof json.reason === 'string' ? { reason: json.reason } : {}),
+      };
     },
 
     importCheckpoint(
@@ -1805,9 +1615,9 @@ async function loadDirectNativeLib(
 
 export {
   FOLIO_ABI_MAJOR,
+  FOLIO_ABI_MINOR,
   FOLIO_CAPS,
   FOLIO_CONTRACT_ID,
-  FOLIO_LEGACY_CONTRACT_ID,
   FOLIO_STATUS,
   FolioAbiError,
   FolioError,

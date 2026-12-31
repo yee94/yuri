@@ -1,17 +1,17 @@
 ---
 title: Control who can reach the workspace
-description: Match browser login, paired clients and passkeys to the access you actually use.
+description: Match browser login, approved account devices and passkeys to the access you actually use.
 ---
 
 # Control who can reach the workspace
 
 Access to a Yuri host can lead to file and tool operations on that computer. Choose the connection scope and credentials for the people and devices that should have that access.
 
-## Browser login and paired clients are different
+## Browser login and approved devices are different
 
 A terminal-hosted web UI can use `--ui-password` or `YURI_UI_PASSWORD`. Set your own password before making that UI reachable by other machines.
 
-A paired app uses its issued client credential. Manage and revoke those clients on the host through Remote Instances. A single-use pairing link authorizes enrollment; keep an unused one private until the intended device redeems it.
+Cross-device sign-in uses a pre-configured trusted directory (no public directory is assumed by default). A `yuri://login?issuer=<64-hex>&ticket=<64-hex>` QR code or deep link never configures or overrides your directory or issuer, is validated before submission, stays in memory only (never written to disk, logs, or navigation history), requires explicit user confirmation, refuses to silently switch an already signed-in account, and only submits a pending join request. No resources are granted until an already signed-in device approves the request. Unused tickets expire quickly and are invalidated if the issuing device is revoked, signs out, or the account's membership epoch changes. Manage and revoke approved devices from a signed-in device.
 
 ## Add a convenient sign-in method
 

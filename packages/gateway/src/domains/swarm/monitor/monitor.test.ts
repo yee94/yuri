@@ -517,6 +517,385 @@ describe('swarm monitor — Slice 2: traffic aggregation & redaction', () => {
       await monitor.close();
     }
   });
+
+  it('treats Tandem normal close reason="closed" as completed while preserving traffic counters and keeping real failures failed', async () => {
+    const dataDir = await makeTempDir();
+    let clock = 1_700_000_050_000;
+    const env = createStubEnv({
+      offersByService: {
+        folio: [
+          {
+            id: 'offer-desk-folio',
+            service: 'folio',
+            instanceId: 'inst-desk',
+            deviceId: 'dev-desk',
+            revision: 'rev-1',
+            expiresAt: clock + 60_000,
+            metadata: {},
+          },
+        ],
+        catalog: [
+          {
+            id: 'offer-desk-catalog',
+            service: 'catalog',
+            instanceId: 'inst-desk',
+            deviceId: 'dev-desk',
+            revision: 'rev-1',
+            expiresAt: clock + 60_000,
+            metadata: {},
+          },
+        ],
+        session: [
+          {
+            id: 'offer-desk-session',
+            service: 'session',
+            instanceId: 'inst-desk',
+            deviceId: 'dev-desk',
+            revision: 'rev-1',
+            expiresAt: clock + 60_000,
+            metadata: {},
+          },
+        ],
+      },
+    });
+    const monitor = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
+      { now: () => clock, maxTrafficEntries: 50 },
+    );
+
+    try {
+      // 1) Pure Tandem SDK normal close (reason: 'closed')
+      env.emitObservation({
+        streamId: 'stream-clean-1',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'folio',
+        peerAlias: 'dev-desk',
+        pathKind: 'local',
+        handshakeMs: 4,
+      });
+      clock += 12;
+      env.emitObservation({
+        streamId: 'stream-clean-1',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'folio',
+        peerAlias: 'dev-desk',
+        pathKind: 'local',
+        reason: 'closed',
+        businessBytesSent: 137,
+        businessBytesReceived: 16_160,
+        wireBytesSent: 164,
+        wireBytesReceived: 16_187,
+        retransmits: 0,
+      });
+
+      // 2) Dual-emit order: adapter emits 'ok' synchronously, then Tandem SDK observe() drains late 'ready' (zeros) + 'closed'
+      clock += 10;
+      env.emitObservation({
+        streamId: 'stream-dual-ok',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'folio',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        handshakeMs: 5,
+      });
+      clock += 8;
+      env.emitObservation({
+        streamId: 'stream-dual-ok',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'folio',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        reason: 'ok',
+        businessBytesSent: 500,
+        businessBytesReceived: 1000,
+        wireBytesSent: 540,
+        wireBytesReceived: 1040,
+      });
+      // Late SDK-polled ready event carrying zero counters must NOT wipe out bytes or reopen stream
+      clock += 20;
+      env.emitObservation({
+        streamId: 'stream-dual-ok',
+        kind: 'ready',
+        timestamp: clock - 28,
+        service: 'folio',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        businessBytesSent: 0,
+        businessBytesReceived: 0,
+        wireBytesSent: 0,
+        wireBytesReceived: 0,
+        retransmits: 0,
+      });
+      // Trailing SDK finishClose('closed') event
+      env.emitObservation({
+        streamId: 'stream-dual-ok',
+        kind: 'closed',
+        timestamp: clock - 20,
+        service: 'folio',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        reason: 'closed',
+        businessBytesSent: 540,
+        businessBytesReceived: 1040,
+        wireBytesSent: 620,
+        wireBytesReceived: 1120,
+        retransmits: 0,
+      });
+
+      // 3a) Real error followed by trailing Tandem stream.close() ('closed') MUST stay failed and keep byte counts + degraded health
+      clock += 10;
+      env.emitObservation({
+        streamId: 'stream-err-then-close',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'catalog',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+      });
+      clock += 15;
+      env.emitObservation({
+        streamId: 'stream-err-then-close',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'catalog',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        reason: 'denied',
+        businessBytesSent: 80,
+        businessBytesReceived: 0,
+        wireBytesSent: 96,
+        wireBytesReceived: 0,
+      });
+      clock += 20;
+      env.emitObservation({
+        streamId: 'stream-err-then-close',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'catalog',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        reason: 'closed',
+        businessBytesSent: 96,
+        businessBytesReceived: 32,
+        wireBytesSent: 128,
+        wireBytesReceived: 64,
+        retransmits: 1,
+      });
+
+      // 3b) Revoked stream followed by trailing 'closed' MUST stay failed with original reason and unavailable health
+      clock += 10;
+      env.emitObservation({
+        streamId: 'stream-revoked-then-close',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'session',
+        peerAlias: 'dev-desk',
+        pathKind: 'relay',
+      });
+      clock += 5;
+      env.emitObservation({
+        streamId: 'stream-revoked-then-close',
+        kind: 'revoked',
+        timestamp: clock,
+        service: 'session',
+        peerAlias: 'dev-desk',
+        pathKind: 'relay',
+        reason: 'device_revoked',
+      });
+      clock += 20;
+      env.emitObservation({
+        streamId: 'stream-revoked-then-close',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'session',
+        peerAlias: 'dev-desk',
+        pathKind: 'relay',
+        reason: 'closed',
+        businessBytesSent: 40,
+        businessBytesReceived: 10,
+      });
+
+      // 4) Out-of-order error: SDK 'closed' drained before adapter's 'delivery_unknown' MUST end as failed
+      clock += 10;
+      env.emitObservation({
+        streamId: 'stream-close-then-err',
+        kind: 'ready',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+      });
+      clock += 10;
+      env.emitObservation({
+        streamId: 'stream-close-then-err',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        reason: 'closed',
+        businessBytesSent: 200,
+        businessBytesReceived: 50,
+      });
+      clock += 2;
+      env.emitObservation({
+        streamId: 'stream-close-then-err',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-desk',
+        pathKind: 'direct_tcp',
+        reason: 'delivery_unknown',
+        businessBytesSent: 200,
+        businessBytesReceived: 50,
+      });
+
+      // 5) Real abnormal close reasons must ALWAYS be marked failed
+      const abnormalReasons = [
+        'cancelled',
+        'delivery_unknown',
+        'protocol_error',
+        'relay_transit_disabled',
+        'connection_reset',
+        'revoked',
+      ];
+      for (const reason of abnormalReasons) {
+        clock += 5;
+        env.emitObservation({
+          streamId: `stream-fail-${reason}`,
+          kind: 'closed',
+          timestamp: clock,
+          service: 'provider',
+          peerAlias: 'dev-desk',
+          pathKind: 'direct_tcp',
+          reason,
+          businessBytesSent: 10,
+          businessBytesReceived: 5,
+        });
+      }
+
+      // 6) Failed dial closing with reason: 'closed' must STILL be marked failed (a dial never closes cleanly without ready)
+      clock += 5;
+      env.emitObservation({
+        streamId: 'dial:inst-closed:offer-9',
+        kind: 'selected',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-offline',
+        pathKind: 'direct_tcp',
+      });
+      clock += 5;
+      env.emitObservation({
+        streamId: 'dial:inst-closed:offer-9',
+        kind: 'closed',
+        timestamp: clock,
+        service: 'provider',
+        peerAlias: 'dev-offline',
+        pathKind: 'direct_tcp',
+        reason: 'closed',
+      });
+
+      const caller = { principal: env.self, signal: new AbortController().signal };
+      const trafficRes = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic'), caller);
+      expect(trafficRes.status).toBe(200);
+      const trafficBody = (await trafficRes.json()) as {
+        summary: { activeStreams: number; bytesSent: number; bytesReceived: number; retransmits: number };
+        entries: Array<Record<string, unknown>>;
+      };
+
+      const byId = new Map(trafficBody.entries.map((e) => [e.callId as string, e]));
+
+      expect(byId.get('stream-clean-1')).toMatchObject({
+        status: 'completed',
+        bytesSent: 137,
+        bytesReceived: 16_160,
+        retransmits: 0,
+        detail: {
+          service: 'folio',
+          wireBytesSent: 164,
+          wireBytesReceived: 16_187,
+        },
+      });
+      expect(byId.get('stream-clean-1')!.reason).toBeUndefined();
+
+      expect(byId.get('stream-dual-ok')).toMatchObject({
+        status: 'completed',
+        bytesSent: 540,
+        bytesReceived: 1040,
+        retransmits: 0,
+        detail: {
+          service: 'folio',
+          wireBytesSent: 620,
+          wireBytesReceived: 1120,
+        },
+      });
+      expect(byId.get('stream-dual-ok')!.reason).toBeUndefined();
+
+      expect(byId.get('stream-err-then-close')).toMatchObject({
+        status: 'failed',
+        reason: 'denied',
+        bytesSent: 96,
+        bytesReceived: 32,
+        retransmits: 1,
+        detail: {
+          service: 'catalog',
+          wireBytesSent: 128,
+          wireBytesReceived: 64,
+        },
+      });
+
+      expect(byId.get('stream-revoked-then-close')).toMatchObject({
+        status: 'failed',
+        reason: 'device_revoked',
+        bytesSent: 40,
+        bytesReceived: 10,
+      });
+
+      expect(byId.get('stream-close-then-err')).toMatchObject({
+        status: 'failed',
+        reason: 'delivery_unknown',
+        bytesSent: 200,
+        bytesReceived: 50,
+      });
+
+      for (const reason of abnormalReasons) {
+        expect(byId.get(`stream-fail-${reason}`)).toMatchObject({
+          status: 'failed',
+          reason,
+          bytesSent: 10,
+          bytesReceived: 5,
+        });
+      }
+
+      expect(byId.get('dial:inst-closed:offer-9')).toMatchObject({
+        status: 'failed',
+        reason: 'closed',
+      });
+
+      expect(trafficBody.summary).toEqual({
+        activeStreams: 0,
+        bytesSent: 137 + 540 + 96 + 40 + 200 + abnormalReasons.length * 10,
+        bytesReceived: 16_160 + 1040 + 32 + 10 + 50 + abnormalReasons.length * 5,
+        retransmits: 1,
+      });
+
+      // Verify /services health reflects clean folio closes as healthy, while failed catalog/session are NOT healed by trailing 'closed'
+      const servicesRes = await monitor.handle(new Request('http://local/api/yuri/swarm/services'), caller);
+      expect(servicesRes.status).toBe(200);
+      const servicesBody = (await servicesRes.json()) as {
+        services: Array<{ service: string; deviceId: string; health: string }>;
+      };
+      expect(servicesBody.services.find((s) => s.service === 'folio' && s.deviceId === 'dev-desk')?.health).toBe('healthy');
+      expect(servicesBody.services.find((s) => s.service === 'catalog' && s.deviceId === 'dev-desk')?.health).toBe('degraded');
+      expect(servicesBody.services.find((s) => s.service === 'session' && s.deviceId === 'dev-desk')?.health).toBe('unavailable');
+    } finally {
+      await monitor.close();
+    }
+  });
 });
 
 describe('swarm monitor — Slice 3: sync status, policy persistence, confirmation gate & rollback', () => {
@@ -1131,7 +1510,7 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
     async () => {
       const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(TANDEM_SDK_PATH).href)) as {
         TandemDirectoryServer: {
-          start(opts: { host: string; port: number; nativeLibPath: string }): Promise<{
+          start(opts: { allowSelfRegistration?: boolean; host: string; port: number; nativeLibPath: string }): Promise<{
             directoryUrl: string;
             relayUrl: string;
             issuerId: string;
@@ -1140,7 +1519,7 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
         };
       };
 
-      const directoryServer = await sdkMod.TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: TANDEM_LIB_PATH });
+      const directoryServer = await sdkMod.TandemDirectoryServer.start({ allowSelfRegistration: true, host: '127.0.0.1', port: 0, nativeLibPath: TANDEM_LIB_PATH });
       const dirA = await makeTempDir();
       const dirB = await makeTempDir();
 
@@ -1262,6 +1641,18 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
         expect(summary.peersSucceeded, summary.results.map(peer => peer.error).join(', ')).toBeGreaterThanOrEqual(1);
         expect(replicaB.get('catalog', 'project/alpha')).toEqual([JSON.stringify({ name: 'Alpha' })]);
 
+        // Wait briefly for Tandem SDK's async observe() loop (20ms poll) to drain native finishClose('closed') events
+        const drainDeadline = Date.now() + 1000;
+        while (Date.now() < drainDeadline) {
+          if (svcA.getObservations().some((e) => e.service === 'folio' && e.kind === 'closed' && e.reason === 'closed')) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(
+          svcA.getObservations().some((e) => e.service === 'folio' && e.kind === 'closed' && e.reason === 'closed'),
+        ).toBe(true);
+
         // Verify GET /services sees real local & remote folio offers with real device names
         const servicesRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/services'), callerA);
         expect(servicesRes.status).toBe(200);
@@ -1279,16 +1670,21 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
           ),
         ).toBe(true);
 
-        // Verify GET /traffic has real observed Tandem streams + folio.sync entry
+        // Verify GET /traffic has real observed Tandem streams + folio.sync entry, all normal folio.stream closes completed with real byte counts
         const trafficRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/traffic'), callerA);
         expect(trafficRes.status).toBe(200);
         const trafficBody = (await trafficRes.json()) as {
           summary: { activeStreams: number; bytesSent: number; bytesReceived: number; retransmits: number };
-          entries: Array<{ operation: string; status: string }>;
+          entries: Array<{ operation: string; status: string; reason?: string; bytesSent?: number; bytesReceived?: number }>;
         };
         expect(trafficBody.summary.activeStreams).toBe(0);
+        expect(trafficBody.summary.bytesSent).toBeGreaterThan(0);
+        expect(trafficBody.summary.bytesReceived).toBeGreaterThan(0);
         expect(trafficBody.entries.some((e) => e.operation === 'folio.sync' && e.status === 'completed')).toBe(true);
-        expect(trafficBody.entries.some((e) => e.operation === 'folio.stream')).toBe(true);
+        const folioStreams = trafficBody.entries.filter((e) => e.operation === 'folio.stream');
+        expect(folioStreams.length).toBeGreaterThan(0);
+        expect(folioStreams.every((e) => e.status === 'completed' && e.reason !== 'closed')).toBe(true);
+        expect(folioStreams.some((e) => (e.bytesSent ?? 0) > 0 && (e.bytesReceived ?? 0) > 0)).toBe(true);
 
         // Verify GET /sync/status shows real synced catalog scope, real vector & estimatedBytes
         const syncStatusRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/sync/status'), callerA);

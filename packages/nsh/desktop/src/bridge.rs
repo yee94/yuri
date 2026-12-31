@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use chrono::{Datelike, Timelike};
 use nsh_engine::{HostCall, HostChannel};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use url::Url;
 use crate::local_server::LocalServerManager;
 use crate::os::{
     app_data_dir, choose_save_file_path, get_installed_apps, guess_mime, local_timezone_name,
-    open_in_external_app, pick_local_directory, pick_local_files, platform_name, random_uuid,
+    open_in_external_app, pick_local_directory, pick_local_files, random_uuid,
     reveal_in_file_manager, save_bytes_file, save_text_file, write_atomic_private,
 };
 use crate::relay::RelayTunnel;
@@ -26,13 +26,18 @@ use crate::resources::{
     materialize_lease, new_resource_lease, remote_headers_and_prefix, remove_lease_files, resource_leases_root,
     sanitize_file_name, sha256_hex, validate_resource_path,
 };
-use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_tokens};
+use crate::ssh::discover_ssh_config;
 use crate::store::{
     ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
     StagedAttachmentStore, staged_attachments_dir,
 };
 use crate::stream::{
     TerminalSession, open_terminal_socket, reset_shared_sse_agent, spawn_event_stream,
+};
+use crate::swarm_attachment::{
+    SwarmAttachmentTarget, build_swarm_attachment_upload_path, extract_upload_error_code,
+    is_swarm_auth_mutation, is_valid_swarm_attachment_id, parse_swarm_attachment_target,
+    verify_and_build_swarm_upload_response,
 };
 
 struct ActiveStream {
@@ -56,7 +61,6 @@ pub(crate) struct BridgeState {
     drafts: DraftFileStore,
     tunnels: HashMap<String, RelayTunnel>,
     streams: HashMap<(String, String), ActiveStream>,
-    ssh_reconnect_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
     terminals: HashMap<String, TerminalEntry>,
     staged_attachments: StagedAttachmentStore,
     resource_leases: HashMap<String, ResourceLease>,
@@ -106,17 +110,6 @@ fn reset_shared_http_agent() {
     *guard = build_http_agent();
 }
 
-fn is_non_retryable_ssh_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("password_required")
-        || lower.contains("ssh_auth_failed")
-        || lower.contains("ssh_host_not_found")
-        || lower.contains("invalid_ssh_host")
-        || lower.contains("permission denied")
-        || lower.contains("host key verification failed")
-        || lower.contains("authentication failed")
-}
-
 impl BridgeState {
     fn new(rt: Handle) -> Self {
         Self {
@@ -124,7 +117,6 @@ impl BridgeState {
             drafts: DraftFileStore::new(),
             tunnels: HashMap::new(),
             streams: HashMap::new(),
-            ssh_reconnect_tasks: HashMap::new(),
             terminals: HashMap::new(),
             staged_attachments: StagedAttachmentStore::load(),
             resource_leases: HashMap::new(),
@@ -237,13 +229,6 @@ impl BridgeState {
         let conn = self
             .store
             .get(trimmed)
-            .or_else(|| {
-                if !trimmed.starts_with("ssh:") {
-                    self.store.get(&format!("ssh:{trimmed}"))
-                } else {
-                    None
-                }
-            })
             .cloned()
             .ok_or_else(|| "host_unavailable".to_owned())?;
         conn.validate_security()?;
@@ -363,119 +348,19 @@ impl BridgeState {
         self.tunnels.drain().map(|(_, t)| t).collect()
     }
 
-    fn cancel_ssh_reconnect(&mut self, host_id: &str) {
-        if let Some(handle) = self.ssh_reconnect_tasks.remove(host_id) {
-            handle.abort();
-        }
-    }
-}
-
-fn spawn_ssh_auto_reconnect(
-    ssh: Arc<SshManager>,
-    st: Arc<Mutex<BridgeState>>,
-    rt: Handle,
-    srv: Arc<LocalServerManager>,
-    host_notify: HostChannel,
-    host_id: String,
-    immediate: bool,
-) {
-    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = guard.ssh_reconnect_tasks.get(&host_id)
-        && !existing.is_finished()
-    {
-        return;
-    }
-    let st_task = Arc::clone(&st);
-    let rt_task = rt.clone();
-    let id_key = host_id.clone();
-    let handle = rt.spawn(async move {
-        const BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15, 15, 30, 30];
-        let conn_id = format!("ssh:{host_id}");
-        for (attempt, &delay_secs) in BACKOFF_SECS.iter().enumerate() {
-            if attempt > 0 || !immediate {
-                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-            }
-            if ssh.is_disconnected(&host_id) || ssh.get_host(&host_id).is_none() {
-                break;
-            }
-            if ssh.healthy_active_tunnel(&host_id).await.is_some() {
-                break;
-            }
-            let mut candidate_tokens: Vec<String> = Vec::new();
-            if let Some(stored) = {
-                let guard = st_task.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .store
-                    .get(&conn_id)
-                    .map(|c| c.token.clone())
-                    .filter(|t| !t.is_empty())
-            } {
-                candidate_tokens.push(stored);
-            }
-            for legacy in lookup_legacy_ssh_tokens(&host_id) {
-                if !candidate_tokens.contains(&legacy) {
-                    candidate_tokens.push(legacy);
-                }
-            }
-            match ssh.establish_tunnel(&host_id, None, &candidate_tokens).await {
-                Ok((cfg, local_url, token, remote_version)) => {
-                    let store_res = {
-                        let mut guard = st_task.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.store.upsert_ssh(
-                            &cfg.id,
-                            cfg.label.clone(),
-                            local_url.clone(),
-                            token.clone(),
-                            false,
-                        ).map(|(conn, _, credentials_changed)| {
-                            let old = if credentials_changed {
-                                guard.stop_streams_for_host(&conn.id)
-                            } else {
-                                Vec::new()
-                            };
-                            let has_pending = !guard.store.pending_retirements().is_empty();
-                            (conn, old, has_pending)
-                        })
-                    };
-                    if let Ok((conn, old_tunnels, has_pending)) = store_res {
-                        if !old_tunnels.is_empty() {
-                            close_tunnels(&rt_task, old_tunnels);
-                        }
-                        if has_pending {
-                            let _ = host_notify.send("authorization.cache.pending", json!({}));
-                        }
-                        let _ = ssh.mark_connected(&host_id, &local_url, &conn.id, remote_version);
-                        ssh.spawn_auto_check_if_enabled(host_id.clone(), token, rt_task.clone());
-                        srv.notify_hosts_changed();
-                    }
-                    break;
-                }
-                Err(err) => {
-                    if is_non_retryable_ssh_error(&err) {
-                        break;
-                    }
-                }
-            }
-        }
-        let mut guard = st_task.lock().unwrap_or_else(|e| e.into_inner());
-        guard.ssh_reconnect_tasks.remove(&host_id);
-    });
-    guard.ssh_reconnect_tasks.insert(id_key, handle);
 }
 
 fn handle_system_resume(
     reason: &'static str,
-    ssh: &Arc<SshManager>,
     st: &Arc<Mutex<BridgeState>>,
     rt: &Handle,
-    srv: &Arc<LocalServerManager>,
     host: &HostChannel,
 ) {
     // Drop pooled idle keep-alive sockets so subsequent HTTP/SSE calls never hit half-open TCP.
     reset_shared_http_agent();
     reset_shared_sse_agent();
 
-    let (tunnels_to_reset, streams_to_restart, active_ssh_ids) = {
+    let (tunnels_to_reset, streams_to_restart) = {
         let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
         let tunnels: Vec<RelayTunnel> = guard.tunnels.values().cloned().collect();
         let mut restart = Vec::new();
@@ -522,38 +407,13 @@ fn handle_system_resume(
                 },
             );
         }
-        let mut ssh_ids: HashSet<String> = ssh.active_or_errored_host_ids().into_iter().collect();
-        for active in guard.streams.values() {
-            if let Some(ssh_id) = active.host_id.strip_prefix("ssh:")
-                && !ssh.is_disconnected(ssh_id)
-            {
-                ssh_ids.insert(ssh_id.to_owned());
-            }
-        }
-        (tunnels, restart.len(), ssh_ids)
+        (tunnels, restart.len())
     };
     let _ = streams_to_restart;
 
     // Tear down stale half-open Relay WebSockets immediately and warm up fresh tunnels.
     for tunnel in tunnels_to_reset {
         tunnel.reset_and_warmup(rt);
-    }
-
-    // Verify every active/errored SSH tunnel and auto-reconnect any dead tunnel immediately.
-    for ssh_id in active_ssh_ids {
-        let ssh = Arc::clone(ssh);
-        let st = Arc::clone(st);
-        let rt_clone = rt.clone();
-        let srv = Arc::clone(srv);
-        let host_notify = host.clone();
-        rt.spawn(async move {
-            if ssh.is_disconnected(&ssh_id) {
-                return;
-            }
-            if ssh.healthy_active_tunnel(&ssh_id).await.is_none() {
-                spawn_ssh_auto_reconnect(ssh, st, rt_clone, srv, host_notify, ssh_id, true);
-            }
-        });
     }
 
     let _ = host.send("desktop.system.resume", json!({ "reason": reason }));
@@ -660,24 +520,45 @@ fn close_tunnels(rt: &Handle, tunnels: Vec<RelayTunnel>) {
     });
 }
 
-fn canonical_origin(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_owned()
-    } else {
-        format!("http://{trimmed}")
-    };
-    let parsed = Url::parse(&with_scheme).map_err(|_| "invalid_url".to_owned())?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return Err("invalid_url".to_owned());
+fn reject_legacy_connection_connect(_args: &Value) -> &'static str {
+    "pairing_unsupported"
+}
+
+fn contains_sensitive_login_or_token(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("yuri://login")
+        || lower.contains("ticket=")
+        || raw.contains("clientToken")
+        || raw.contains("Bearer ")
+}
+
+fn sanitize_diagnostics_value(value: &Value) -> Value {
+    match value {
+        Value::String(s) => {
+            if contains_sensitive_login_or_token(s) {
+                Value::String("[redacted]".to_owned())
+            } else {
+                Value::String(s.clone())
+            }
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_diagnostics_value).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower_key = k.to_ascii_lowercase();
+                if matches!(
+                    lower_key.as_str(),
+                    "ticket" | "clienttoken" | "token" | "authorization" | "password" | "secret"
+                ) {
+                    out.insert(k.clone(), Value::String("[redacted]".to_owned()));
+                } else {
+                    out.insert(k.clone(), sanitize_diagnostics_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        _ => value.clone(),
     }
-    let host = parsed.host_str().ok_or_else(|| "invalid_url".to_owned())?;
-    let origin = match parsed.port() {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
-    };
-    Ok(origin)
 }
 
 fn is_session_endpoint(path: &str, suffix: &str) -> bool {
@@ -826,94 +707,6 @@ pub(crate) async fn perform_http_raw(
     })
     .await
     .map_err(|e| format!("join_error: {e}"))?
-}
-
-fn extract_relay_request_headers(input: &Value) -> HashMap<String, String> {
-    let mut headers = HashMap::new();
-    if let Some(content_type) = input["contentType"].as_str()
-        && !content_type.is_empty()
-        && !content_type.chars().any(|c| c.is_control())
-    {
-        headers.insert("content-type".into(), content_type.to_owned());
-    }
-    if let Some(extra) = input.get("headers").and_then(Value::as_object) {
-        for key in [
-            "x-yuri-mime",
-            "x-yuri-content-length",
-            "x-yuri-sha256",
-            "x-yuri-filename",
-            "x-yuri-message-projection",
-        ] {
-            if let Some(value) = extra.get(key).and_then(Value::as_str)
-                && !value.is_empty()
-                && !value.chars().any(|c| c.is_control())
-            {
-                headers.insert(key.to_owned(), value.to_owned());
-            }
-        }
-    }
-    headers
-}
-
-fn is_relay_sse_path(path: &str) -> bool {
-    let pathname = path.split('?').next().unwrap_or(path);
-    pathname == "/api/event" || pathname == "/api/yuri/events"
-}
-
-pub(crate) async fn relay_host_request(
-    connection: &SavedConnection,
-    tunnel: RelayTunnel,
-    input: &Value,
-) -> Result<Value, (String, u16)> {
-    let invalid = || ("invalid_relay_request".to_owned(), 400);
-    let path = input["path"].as_str().ok_or_else(invalid)?;
-    let verb = input["verb"].as_str().ok_or_else(invalid)?;
-    if !path.starts_with("/api/") || is_relay_sse_path(path)
-        || !matches!(verb, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
-    {
-        return Err(invalid());
-    }
-    let body = input["body"].as_str().map(|s| STANDARD.decode(s)).transpose().map_err(|_| invalid())?;
-    let headers = extract_relay_request_headers(input);
-    let timeout = if verb == "GET" { 15 } else { 300 };
-    let (status, content_type, bytes) = perform_http_bytes(
-        connection, Some(tunnel), path, verb, body, headers, timeout,
-    ).await.map_err(|_| ("relay_unavailable".to_owned(), 503))?;
-    Ok(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) }))
-}
-
-pub(crate) async fn relay_host_stream_open(
-    connection: &SavedConnection,
-    tunnel: RelayTunnel,
-    input: &Value,
-) -> Result<crate::local_server::RelayStreamOpenResult, (String, u16)> {
-    let invalid = || ("invalid_relay_request".to_owned(), 400);
-    let path = input["path"].as_str().ok_or_else(invalid)?;
-    let verb = input["verb"].as_str().unwrap_or("GET");
-    if !is_relay_sse_path(path)
-        || path.starts_with("//")
-        || !verb.eq_ignore_ascii_case("GET")
-    {
-        return Err(invalid());
-    }
-    let mut headers = HashMap::new();
-    headers.insert("accept".into(), "text/event-stream".into());
-    headers.insert("cache-control".into(), "no-cache".into());
-    if !connection.token.is_empty() {
-        headers.insert(
-            "authorization".into(),
-            format!("Bearer {}", connection.token),
-        );
-    }
-    let (head_rx, chunk_rx, done_rx, lease) = tunnel
-        .open_sse(path, headers)
-        .await
-        .map_err(|_| ("relay_unavailable".to_owned(), 503))?;
-    let status = tokio::time::timeout(Duration::from_secs(15), head_rx)
-        .await
-        .map_err(|_| ("relay_timeout".to_owned(), 504))?
-        .map_err(|_| ("relay_unavailable".to_owned(), 503))?;
-    Ok((status, chunk_rx, done_rx, lease))
 }
 
 /// Streaming prompt attachment upload cap for Direct / SSH / Local Hub connections (2 GiB).
@@ -1798,206 +1591,171 @@ async fn upload_contact_attachment(
     Ok(decoded)
 }
 
+enum PreparedAttachmentUpload {
+    StreamFile {
+        path: std::path::PathBuf,
+        size: u64,
+        digest: String,
+        name: String,
+        mime: String,
+    },
+    Bytes {
+        bytes: Vec<u8>,
+        size: u64,
+        digest: String,
+        name: String,
+        mime: String,
+    },
+}
+
+async fn execute_staged_attachment_upload(
+    conn: &SavedConnection,
+    tunnel: Option<RelayTunnel>,
+    prepared: PreparedAttachmentUpload,
+    attachment_id: &str,
+    remote_target: Option<&Value>,
+    swarm_target: Option<&SwarmAttachmentTarget>,
+) -> Result<Value, String> {
+    let remote_host_id = remote_target
+        .and_then(|v| v.get("hostId"))
+        .and_then(Value::as_str);
+    let (size, digest, name, mime) = match &prepared {
+        PreparedAttachmentUpload::StreamFile { size, digest, name, mime, .. }
+        | PreparedAttachmentUpload::Bytes { size, digest, name, mime, .. } => {
+            (*size, digest.clone(), name.clone(), mime.clone())
+        }
+    };
+    let mut extra = HashMap::new();
+    let upload_path = if let Some(swarm) = swarm_target {
+        build_swarm_attachment_upload_path(attachment_id, swarm)
+    } else if let Some(remote_target) = remote_target {
+        let (prefix, remote_headers) = match remote_headers_and_prefix(remote_target) {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!(
+                    "[attachments] uploadStagedAttachment invalid remoteTarget: code={e} host_id={}",
+                    remote_host_id.unwrap_or(&conn.id),
+                );
+                return Err(e);
+            }
+        };
+        extra.extend(remote_headers);
+        format!("{prefix}/api/fs/prompt-attachments/{attachment_id}?storage=temporary")
+    } else {
+        format!("/api/fs/prompt-attachments/{attachment_id}?storage=temporary")
+    };
+    extra.insert("content-type".into(), mime.clone());
+    extra.insert("x-yuri-mime".into(), mime.clone());
+    extra.insert("x-yuri-content-length".into(), size.to_string());
+    extra.insert("x-yuri-sha256".into(), digest.clone());
+    extra.insert("x-yuri-filename".into(), encode_uri_component(&name));
+    let upload_result = match prepared {
+        PreparedAttachmentUpload::StreamFile { path, size, .. } => {
+            perform_http_put_file(conn, &upload_path, path, size, extra).await
+        }
+        PreparedAttachmentUpload::Bytes { bytes, .. } => {
+            perform_http_bytes(
+                conn,
+                tunnel,
+                &upload_path,
+                "PUT",
+                Some(bytes),
+                extra,
+                300,
+            )
+            .await
+        }
+    };
+    match upload_result {
+        Ok((status, ct, resp_bytes)) if (200..300).contains(&status) => {
+            let decoded = decode_response_body(&ct, &resp_bytes);
+            if swarm_target.is_some() {
+                match verify_and_build_swarm_upload_response(&decoded, &digest, size, &name, &mime) {
+                    Ok(payload) => Ok(payload),
+                    Err(code) => {
+                        eprintln!(
+                            "[attachments] uploadStagedAttachment swarm verification failed: status={status} code={code} host_id={}",
+                            conn.id,
+                        );
+                        Err(code.to_owned())
+                    }
+                }
+            } else {
+                let ok = decoded.get("success").and_then(Value::as_bool) == Some(true);
+                let host_path = decoded.get("path").and_then(Value::as_str).unwrap_or("");
+                let resp_sha = decoded.get("sha256").and_then(Value::as_str).unwrap_or("");
+                let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0);
+                if !ok || resp_sha != digest || resp_size != size {
+                    eprintln!(
+                        "[attachments] uploadStagedAttachment verification failed: status={status} ok={ok} sha_match={} size_match={} remote={} host_id={}",
+                        resp_sha == digest,
+                        resp_size == size,
+                        remote_target.is_some(),
+                        remote_host_id.unwrap_or(&conn.id),
+                    );
+                    return Err("attachment_upload_failed:verify".to_owned());
+                }
+                match file_uri_from_host_path(host_path) {
+                    Ok(file_uri) => Ok(json!({
+                        "uri": file_uri,
+                        "name": name,
+                        "mime": mime,
+                        "size": size,
+                    })),
+                    Err(e) => {
+                        eprintln!(
+                            "[attachments] uploadStagedAttachment invalid host path: code={e} remote={} host_id={}",
+                            remote_target.is_some(),
+                            remote_host_id.unwrap_or(&conn.id),
+                        );
+                        Err(e)
+                    }
+                }
+            }
+        }
+        Ok((status, ct, resp_bytes)) => {
+            let decoded = decode_response_body(&ct, &resp_bytes);
+            let remote_code = extract_upload_error_code(&decoded);
+            eprintln!(
+                "[attachments] uploadStagedAttachment http failed: status={status} remote_code={remote_code} swarm={} remote={} host_id={}",
+                swarm_target.is_some(),
+                remote_target.is_some(),
+                remote_host_id.unwrap_or(&conn.id),
+            );
+            if status == 413 || remote_code == "attachment_too_large" {
+                Err("attachment_too_large".to_owned())
+            } else {
+                Err(format!("attachment_upload_failed:HTTP {status}"))
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "[attachments] uploadStagedAttachment transport failed: err={e} swarm={} remote={} host_id={}",
+                swarm_target.is_some(),
+                remote_target.is_some(),
+                remote_host_id.unwrap_or(&conn.id),
+            );
+            Err("attachment_upload_failed:network".to_owned())
+        }
+    }
+}
+
 pub fn register(
     host: &HostChannel,
     rt: Handle,
     local_server: Arc<LocalServerManager>,
-    ssh_manager: Arc<SshManager>,
     remote_desktop_host: Arc<RemoteDesktopHost>,
     client_metadata: crate::ota::DesktopClientMetadata,
 ) {
     let state = Arc::new(Mutex::new(BridgeState::new(rt.clone())));
-
     {
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
-        let srv = Arc::clone(&local_server);
-        let host_notify = host.clone();
-        ssh_manager.set_credentials_refreshed_handler(Arc::new(move |cfg, local_url, token| {
-            let (old_tunnels, has_pending) = {
-                let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                let old = match guard.store.upsert_ssh(
-                    &cfg.id,
-                    cfg.label.clone(),
-                    local_url.to_owned(),
-                    token.to_owned(),
-                    false,
-                ) {
-                    Ok((conn, _, credentials_changed)) if credentials_changed => {
-                        guard.stop_streams_for_host(&conn.id)
-                    }
-                    _ => Vec::new(),
-                };
-                let pending = !guard.store.pending_retirements().is_empty();
-                (old, pending)
-            };
-            if !old_tunnels.is_empty() {
-                close_tunnels(&rt_clone, old_tunnels);
-            }
-            srv.notify_hosts_changed();
-            if has_pending {
-                let _ = host_notify.send("authorization.cache.pending", json!({}));
-            }
-        }));
-    }
-
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        let srv = Arc::clone(&local_server);
-        let host_notify = host.clone();
-        ssh_manager.set_unexpected_exit_handler(Arc::new(move |host_id| {
-            spawn_ssh_auto_reconnect(
-                Arc::clone(&ssh),
-                Arc::clone(&st),
-                rt_clone.clone(),
-                Arc::clone(&srv),
-                host_notify.clone(),
-                host_id,
-                false,
-            );
-        }));
-    }
-
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        let srv = Arc::clone(&local_server);
         let host_notify = host.clone();
         crate::system_resume::install(
             rt.clone(),
             Arc::new(move |reason| {
-                handle_system_resume(reason, &ssh, &st, &rt_clone, &srv, &host_notify);
-            }),
-        );
-    }
-
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        let st_stream = Arc::clone(&state);
-        local_server.set_relay_stream_handler(
-            rt.clone(),
-            Arc::new(move |id: String, input: Value| {
-                let st = Arc::clone(&st_stream);
-                Box::pin(async move {
-                    let (conn, tunnel) = {
-                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        let conn = guard.store.get(&id).cloned()
-                            .ok_or_else(|| ("host_unavailable".to_owned(), 404))?;
-                        let relay = conn.relay.as_ref().filter(|r| {
-                            conn.ssh_host_id.is_none() && !r.server_id.is_empty()
-                                && input["serverId"] == r.server_id
-                                && input["authorizationId"] == json!(conn.authorization_id)
-                                && input["transportId"] == json!(conn.transport_id)
-                        }).ok_or_else(|| ("stale_host".to_owned(), 409))?;
-                        if conn.token.is_empty() {
-                            return Err(("remote_authorization_required".to_owned(), 401));
-                        }
-                        let tunnel = guard.tunnel_for(relay);
-                        (conn, tunnel)
-                    };
-                    relay_host_stream_open(&conn, tunnel, &input).await
-                })
-            }),
-        );
-        local_server.set_host_rpc_handler(
-            rt.clone(),
-            Arc::new(move |id: String, input: Value| {
-                let ssh = Arc::clone(&ssh);
-                let st = Arc::clone(&st);
-                let rt_clone = rt_clone.clone();
-                Box::pin(async move {
-                    if input["method"] == "relayRequest" {
-                        let (conn, tunnel) = {
-                            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                            let conn = guard.store.get(&id).cloned()
-                                .ok_or_else(|| ("host_unavailable".to_owned(), 404))?;
-                            let relay = conn.relay.as_ref().filter(|r| {
-                                conn.ssh_host_id.is_none() && !r.server_id.is_empty()
-                                    && input["serverId"] == r.server_id
-                                    && input["authorizationId"] == json!(conn.authorization_id)
-                                    && input["transportId"] == json!(conn.transport_id)
-                            }).ok_or_else(|| ("stale_host".to_owned(), 409))?;
-                            if conn.token.is_empty() {
-                                return Err(("remote_authorization_required".to_owned(), 401));
-                            }
-                            let tunnel = guard.tunnel_for(relay);
-                            (conn, tunnel)
-                        };
-                        return relay_host_request(&conn, tunnel, &input).await;
-                    }
-                    let conn_id = format!("ssh:{id}");
-                    let mut candidate_tokens: Vec<String> = Vec::new();
-                    if let Some(stored) = {
-                        let guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        guard
-                            .store
-                            .get(&conn_id)
-                            .map(|c| c.token.clone())
-                            .filter(|t| !t.is_empty())
-                    } {
-                        candidate_tokens.push(stored);
-                    }
-                    for legacy in lookup_legacy_ssh_tokens(&id) {
-                        if !candidate_tokens.contains(&legacy) {
-                            candidate_tokens.push(legacy);
-                        }
-                    }
-
-                    if let Some(active_url) = ssh.active_connected_url(&id) {
-                        return Ok(json!({ "baseUrl": active_url, "token": candidate_tokens.into_iter().next().unwrap_or_default() }));
-                    }
-
-                    let (cfg, local_url, token, remote_version) = ssh
-                        .establish_tunnel(&id, None, &candidate_tokens)
-                        .await
-                        .map_err(|err| match err.as_str() {
-                            "auth_required" | "unlock_failed" => {
-                                ("remote_authorization_required".to_owned(), 401u16)
-                            }
-                            "ssh_host_not_found" => ("host_unavailable".to_owned(), 404u16),
-                            _ => ("remote_ssh_unavailable".to_owned(), 503u16),
-                        })?;
-
-                    let store_res = {
-                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        match guard.store.upsert_ssh(
-                            &cfg.id,
-                            cfg.label.clone(),
-                            local_url.clone(),
-                            token.clone(),
-                            false,
-                        ) {
-                            Ok((conn, _scope, credentials_changed)) => {
-                                let old = if credentials_changed {
-                                    guard.stop_streams_for_host(&conn.id)
-                                } else {
-                                    Vec::new()
-                                };
-                                Ok((conn, old))
-                            }
-                            Err(e) => Err(e),
-                        }
-                    };
-
-                    match store_res {
-                        Ok((conn, old_tunnels)) => {
-                            if !old_tunnels.is_empty() {
-                                close_tunnels(&rt_clone, old_tunnels);
-                            }
-                            let _ = ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
-                            Ok(json!({ "baseUrl": local_url, "token": token }))
-                        }
-                        Err(_) => {
-                            let _ = ssh.disconnect(&id);
-                            Err(("host_unavailable".to_owned(), 503u16))
-                        }
-                    }
-                })
+                handle_system_resume(reason, &st, &rt_clone, &host_notify);
             }),
         );
     }
@@ -2341,380 +2099,18 @@ pub fn register(
             }
         });
     }
-    {
-        let st = Arc::clone(&state);
-        handle_async(host, "connection.connect", rt.clone(), move |call| {
-            let st = Arc::clone(&st);
-            async move {
-                let args = call.data().clone();
-                let editing_id = args.get("id").and_then(Value::as_str).map(str::to_owned);
-                let pairing = args
-                    .get("pairingLink")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                let mut label = args
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                let mut token = args
-                    .get("token")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let url_str: String;
-                let mut relay_cfg: Option<RelayConfiguration> = None;
-                let mut pairing_tunnel: Option<RelayTunnel> = None;
-
-                if !pairing.is_empty() {
-                    let parsed = match Url::parse(&pairing) {
-                        Ok(u) if u.scheme() == "yuri" && u.host_str() == Some("connect") => u,
-                        _ => {
-                            call.reject("invalid_pairing");
-                            return;
-                        }
-                    };
-                    let mut p_val = None;
-                    for (k, v) in parsed.query_pairs() {
-                        if k == "p" {
-                            p_val = Some(v.into_owned());
-                        }
-                    }
-                    let Some(encoded) = p_val else {
-                        call.reject("invalid_pairing");
-                        return;
-                    };
-                    let Ok(raw_bytes) = URL_SAFE_NO_PAD.decode(encoded.trim_end_matches('='))
-                    else {
-                        call.reject("invalid_pairing");
-                        return;
-                    };
-                    let Ok(payload) = serde_json::from_slice::<Value>(&raw_bytes) else {
-                        call.reject("invalid_pairing");
-                        return;
-                    };
-                    let Some(candidates) = payload.get("candidates").and_then(Value::as_array)
-                    else {
-                        call.reject("invalid_pairing");
-                        return;
-                    };
-                    let pairing_id = payload
-                        .get("pairingId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let secret = payload.get("secret").and_then(Value::as_str).unwrap_or("");
-                    if pairing_id.is_empty() || secret.is_empty() {
-                        call.reject("invalid_pairing");
-                        return;
-                    }
-
-                    // Try direct candidates first, then relay
-                    let mut ordered = candidates.clone();
-                    ordered.sort_by_key(|c| {
-                        let is_relay = c.get("type").and_then(Value::as_str) == Some("relay");
-                        let prio = c.get("priority").and_then(Value::as_i64).unwrap_or(100);
-                        (if is_relay { 1 } else { 0 }, prio)
-                    });
-
-                    let mut chosen: Option<(SavedConnection, Option<RelayTunnel>)> = None;
-                    for cand in ordered {
-                        let ctype = cand.get("type").and_then(Value::as_str).unwrap_or("");
-                        if ctype == "relay" {
-                            let Some(rurl) = cand.get("relayUrl").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            let Some(sid) = cand.get("serverId").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            let Ok(jwk) = serde_json::from_value::<HashMap<String, String>>(
-                                cand.get("hostEncPubJwk").cloned().unwrap_or(Value::Null),
-                            ) else {
-                                continue;
-                            };
-                            let Ok(canon) = RelayConfiguration::canonical_address(rurl) else {
-                                continue;
-                            };
-                            let cfg = RelayConfiguration {
-                                relay_url: canon,
-                                server_id: sid.to_owned(),
-                                host_enc_pub_jwk: jwk,
-                            };
-                            let tunnel = RelayTunnel::new(cfg.clone());
-                            let tmp = SavedConnection {
-                                id: String::new(),
-                                label: String::new(),
-                                url: "https://relay.invalid".to_owned(),
-                                token: String::new(),
-                                last_used_at: 0.0,
-                                relay: Some(cfg),
-                                ssh_host_id: None,
-                                editor_version: None,
-                                authorization_id: None,
-                                transport_id: None,
-                            };
-                            if let Ok((st_code, _, _)) = perform_http(
-                                &tmp,
-                                Some(tunnel.clone()),
-                                "/health",
-                                "GET",
-                                None,
-                                HashMap::new(),
-                                8,
-                            )
-                            .await
-                                && (st_code == 200 || st_code == 403)
-                            {
-                                chosen = Some((tmp, Some(tunnel)));
-                                break;
-                            }
-                            tunnel.close().await;
-                        } else if ctype == "lan" || ctype == "tunnel" {
-                            let Some(addr) = cand.get("url").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            let Ok(origin) = canonical_origin(addr) else {
-                                continue;
-                            };
-                            let tmp = SavedConnection {
-                                id: String::new(),
-                                label: String::new(),
-                                url: origin,
-                                token: String::new(),
-                                last_used_at: 0.0,
-                                relay: None,
-                                ssh_host_id: None,
-                                editor_version: None,
-                                authorization_id: None,
-                                transport_id: None,
-                            };
-                            if let Ok((200, _, _)) =
-                                perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 5)
-                                    .await
-                            {
-                                chosen = Some((tmp, None));
-                                break;
-                            }
-                        }
-                    }
-
-                    let Some((tmp, tunnel)) = chosen else {
-                        call.reject("pairing_unreachable");
-                        return;
-                    };
-                    url_str = tmp.url.clone();
-                    relay_cfg = tmp.relay.clone();
-                    pairing_tunnel = tunnel;
-
-                    let redeem_body = json!({
-                        "pairingId": pairing_id,
-                        "secret": secret,
-                        "clientKind": "desktop",
-                        "clientLabel": format!("Yuri Native {}", platform_name()),
-                        "deviceName": format!("Yuri Native {}", platform_name()),
-                        "devicePlatform": platform_name(),
-                        "dedupeKey": format!("yuri-nsh-desktop-{}", platform_name()),
-                        "appVersion": "0.1.0",
-                    });
-                    match perform_http(
-                        &tmp,
-                        pairing_tunnel.clone(),
-                        "/api/client-auth/pairing/redeem",
-                        "POST",
-                        Some(&redeem_body),
-                        HashMap::new(),
-                        15,
-                    )
-                    .await
-                    {
-                        Ok((410, _, _)) => {
-                            if let Some(t) = pairing_tunnel {
-                                t.close().await;
-                            }
-                            call.reject("pairing_expired");
-                            return;
-                        }
-                        Ok((200, ct, bytes)) => {
-                            let body = decode_response_body(&ct, &bytes);
-                            let Some(cred) = body.get("clientToken").and_then(Value::as_str) else {
-                                call.reject("pairing_failed");
-                                return;
-                            };
-                            token = cred.to_owned();
-                            if label.is_empty() {
-                                label = payload
-                                    .get("label")
-                                    .and_then(Value::as_str)
-                                    .or_else(|| {
-                                        body.get("server")
-                                            .and_then(|s| s.get("label"))
-                                            .and_then(Value::as_str)
-                                    })
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_owned();
-                            }
-                        }
-                        _ => {
-                            if let Some(t) = pairing_tunnel {
-                                t.close().await;
-                            }
-                            call.reject("pairing_failed");
-                            return;
-                        }
-                    }
-                } else {
-                    let raw_url = args.get("url").and_then(Value::as_str).unwrap_or("");
-                    match canonical_origin(raw_url) {
-                        Ok(o) => url_str = o,
-                        Err(e) => {
-                            call.reject(e);
-                            return;
-                        }
-                    }
-                    if let Some(password) = args
-                        .get("password")
-                        .and_then(Value::as_str)
-                        .filter(|p| !p.is_empty())
-                    {
-                        let tmp = SavedConnection {
-                            id: String::new(),
-                            label: String::new(),
-                            url: url_str.clone(),
-                            token: String::new(),
-                            last_used_at: 0.0,
-                            relay: None,
-                            ssh_host_id: None,
-                            editor_version: None,
-                            authorization_id: None,
-                            transport_id: None,
-                        };
-                        let login_body = json!({
-                            "password": password,
-                            "issueClientToken": true,
-                            "trustDevice": true,
-                            "clientKind": "desktop",
-                            "clientLabel": format!("Yuri Native {}", platform_name()),
-                            "devicePlatform": platform_name(),
-                            "dedupeKey": format!("yuri-nsh-desktop-{}", platform_name()),
-                            "appVersion": "0.1.0",
-                        });
-                        match perform_http(
-                            &tmp,
-                            None,
-                            "/auth/session",
-                            "POST",
-                            Some(&login_body),
-                            HashMap::new(),
-                            15,
-                        )
-                        .await
-                        {
-                            Ok((200, ct, bytes)) => {
-                                let body = decode_response_body(&ct, &bytes);
-                                if let Some(cred) = body.get("clientToken").and_then(Value::as_str)
-                                {
-                                    token = cred.to_owned();
-                                } else {
-                                    call.reject("unlock_failed");
-                                    return;
-                                }
-                            }
-                            _ => {
-                                call.reject("unlock_failed");
-                                return;
-                            }
-                        }
-                    }
-                }
-
-                let verify_conn = SavedConnection {
-                    id: String::new(),
-                    label: label.clone(),
-                    url: url_str.clone(),
-                    token: token.clone(),
-                    last_used_at: 0.0,
-                    relay: relay_cfg.clone(),
-                    ssh_host_id: None,
-                    editor_version: None,
-                    authorization_id: None,
-                    transport_id: None,
-                };
-                match perform_http(
-                    &verify_conn,
-                    pairing_tunnel.clone(),
-                    "/api/config/settings",
-                    "GET",
-                    None,
-                    HashMap::new(),
-                    15,
-                )
-                .await
-                {
-                    Ok((401 | 403, _, _)) => {
-                        if let Some(t) = pairing_tunnel {
-                            t.close().await;
-                        }
-                        call.reject("auth_required");
-                        return;
-                    }
-                    Ok((200, _, _)) => {}
-                    _ => {
-                        if let Some(t) = pairing_tunnel {
-                            t.close().await;
-                        }
-                        call.reject("host_unavailable");
-                        return;
-                    }
-                }
-
-                if let Some(t) = pairing_tunnel {
-                    t.close().await;
-                }
-
-                let old_tunnels = {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    let res = if let Some(eid) = editing_id {
-                        guard
-                            .store
-                            .replace(&eid, url_str, token, label, relay_cfg)
-                            .map(|()| eid)
-                    } else {
-                        guard
-                            .store
-                            .save(url_str, token, label, relay_cfg)
-                            .map(|saved| saved.id)
-                    };
-                    match res {
-                        Ok(saved_id) => {
-                            let old = guard.stop_streams_for_host(&saved_id);
-                            let mut snap = guard.store.snapshot();
-                            if let Some(obj) = snap.as_object_mut() {
-                                obj.insert("runtimeInvalidated".into(), json!(true));
-                            }
-                            call.resolve(snap);
-                            old
-                        }
-                        Err(e) => {
-                            call.reject(e);
-                            Vec::new()
-                        }
-                    }
-                };
-                for t in old_tunnels {
-                    t.close().await;
-                }
-            }
-        });
-    }
+    host.handle("connection.connect", |call| {
+        let code = reject_legacy_connection_connect(call.data());
+        call.reject(code);
+    });
 
     // ---- Runtime HTTP requests ----
     {
         let st = Arc::clone(&state);
+        let host_for_swarm = host.clone();
         handle_async(host, "runtime.request", rt.clone(), move |call| {
             let st = Arc::clone(&st);
+            let host_for_swarm = host_for_swarm.clone();
             async move {
                 let args = call.data().clone();
                 let path = args.get("path").and_then(Value::as_str).unwrap_or("");
@@ -2843,6 +2239,17 @@ pub fn register(
                             if let Some(inv) = inv {
                                 inv.invalidate_speech();
                             }
+                        }
+                        if (200..300).contains(&status) && is_swarm_auth_mutation(&method, path) {
+                            let _ = host_for_swarm.send(
+                                "desktop.swarm.authChanged",
+                                json!({
+                                    "hostID": conn.id,
+                                    "path": path,
+                                    "method": method,
+                                    "status": status,
+                                }),
+                            );
                         }
                         let decoded = decode_response_body(&ct, &bytes);
                         call.resolve(json!({ "status": status, "body": decoded }));
@@ -3345,6 +2752,20 @@ pub fn register(
                             }
                         });
                     let remote_target = args.get("remoteTarget").filter(|v| !v.is_null());
+                    let swarm_target = match parse_swarm_attachment_target(
+                        args.get("swarmTarget"),
+                        remote_target.is_some(),
+                    ) {
+                        Ok(target) => target,
+                        Err(code) => {
+                            eprintln!(
+                                "[attachments] uploadStagedAttachment invalid swarmTarget: code={code} host_id={}",
+                                conn.id,
+                            );
+                            call.reject(code);
+                            return;
+                        }
+                    };
                     let remote_host_id = remote_target
                         .and_then(|v| v.get("hostId"))
                         .and_then(Value::as_str)
@@ -3356,26 +2777,10 @@ pub fn register(
                         PROMPT_ATTACHMENT_UPLOAD_LIMIT
                     };
                     let needs_heic_transcode = is_heic_image(&raw_mime, &raw_name);
-                    enum PreparedUpload {
-                        StreamFile {
-                            path: std::path::PathBuf,
-                            size: u64,
-                            digest: String,
-                            name: String,
-                            mime: String,
-                        },
-                        Bytes {
-                            bytes: Vec<u8>,
-                            size: u64,
-                            digest: String,
-                            name: String,
-                            mime: String,
-                        },
-                    }
                     let prepared = match tokio::task::spawn_blocking(move || {
                         if !is_relay && !needs_heic_transcode {
                             let (size, digest) = hash_file_streaming(&read_path, max_upload_bytes)?;
-                            return Ok(PreparedUpload::StreamFile {
+                            return Ok(PreparedAttachmentUpload::StreamFile {
                                 path: read_path,
                                 size,
                                 digest,
@@ -3405,7 +2810,7 @@ pub fn register(
                         }
                         let size = bytes.len() as u64;
                         let digest = sha256_hex(&bytes);
-                        Ok(PreparedUpload::Bytes {
+                        Ok(PreparedAttachmentUpload::Bytes {
                             bytes,
                             size,
                             digest,
@@ -3418,7 +2823,8 @@ pub fn register(
                         Ok(Ok(prepared)) => prepared,
                         Ok(Err((code, detail))) => {
                             eprintln!(
-                                "[attachments] uploadStagedAttachment local read failed: code={code} detail={detail} remote={} host_id={}",
+                                "[attachments] uploadStagedAttachment local read failed: code={code} detail={detail} swarm={} remote={} host_id={}",
+                                swarm_target.is_some(),
                                 remote_target.is_some(),
                                 remote_host_id.as_deref().unwrap_or(&conn.id),
                             );
@@ -3427,7 +2833,8 @@ pub fn register(
                         }
                         Err(e) => {
                             eprintln!(
-                                "[attachments] uploadStagedAttachment read task failed: err={e} remote={} host_id={}",
+                                "[attachments] uploadStagedAttachment read task failed: err={e} swarm={} remote={} host_id={}",
+                                swarm_target.is_some(),
                                 remote_target.is_some(),
                                 remote_host_id.as_deref().unwrap_or(&conn.id),
                             );
@@ -3435,119 +2842,27 @@ pub fn register(
                             return;
                         }
                     };
-                    let attachment_id = uri
+                    let raw_attachment_id = uri
                         .strip_prefix("local-attachment:")
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or_else(random_uuid);
-                    let (size, digest, name, mime) = match &prepared {
-                        PreparedUpload::StreamFile { size, digest, name, mime, .. }
-                        | PreparedUpload::Bytes { size, digest, name, mime, .. } => {
-                            (*size, digest.clone(), name.clone(), mime.clone())
+                        .filter(|s| !s.is_empty());
+                    let attachment_id = match raw_attachment_id {
+                        Some(id) if swarm_target.is_none() || is_valid_swarm_attachment_id(id) => {
+                            id.to_owned()
                         }
+                        _ => random_uuid(),
                     };
-                    let mut extra = HashMap::new();
-                    let upload_path = if let Some(remote_target) = remote_target {
-                        let (prefix, remote_headers) = match remote_headers_and_prefix(remote_target) {
-                            Ok(pair) => pair,
-                            Err(e) => {
-                                eprintln!(
-                                    "[attachments] uploadStagedAttachment invalid remoteTarget: code={e} host_id={}",
-                                    remote_host_id.as_deref().unwrap_or(&conn.id),
-                                );
-                                call.reject(e);
-                                return;
-                            }
-                        };
-                        extra.extend(remote_headers);
-                        format!("{prefix}/api/fs/prompt-attachments/{attachment_id}?storage=temporary")
-                    } else {
-                        format!("/api/fs/prompt-attachments/{attachment_id}?storage=temporary")
-                    };
-                    extra.insert("content-type".into(), mime.clone());
-                    extra.insert("x-yuri-mime".into(), mime.clone());
-                    extra.insert("x-yuri-content-length".into(), size.to_string());
-                    extra.insert("x-yuri-sha256".into(), digest.clone());
-                    extra.insert("x-yuri-filename".into(), encode_uri_component(&name));
-                    let upload_result = match prepared {
-                        PreparedUpload::StreamFile { path, size, .. } => {
-                            perform_http_put_file(&conn, &upload_path, path, size, extra).await
-                        }
-                        PreparedUpload::Bytes { bytes, .. } => {
-                            perform_http_bytes(
-                                &conn,
-                                tunnel,
-                                &upload_path,
-                                "PUT",
-                                Some(bytes),
-                                extra,
-                                300,
-                            )
-                            .await
-                        }
-                    };
-                    match upload_result
+                    match execute_staged_attachment_upload(
+                        &conn,
+                        tunnel,
+                        prepared,
+                        &attachment_id,
+                        remote_target,
+                        swarm_target.as_ref(),
+                    )
+                    .await
                     {
-                        Ok((status, ct, resp_bytes)) if (200..300).contains(&status) => {
-                            let decoded = decode_response_body(&ct, &resp_bytes);
-                            let ok = decoded.get("success").and_then(Value::as_bool) == Some(true);
-                            let host_path = decoded.get("path").and_then(Value::as_str).unwrap_or("");
-                            let resp_sha = decoded.get("sha256").and_then(Value::as_str).unwrap_or("");
-                            let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0);
-                            if !ok || resp_sha != digest || resp_size != size {
-                                eprintln!(
-                                    "[attachments] uploadStagedAttachment verification failed: status={status} ok={ok} sha_match={} size_match={} remote={} host_id={}",
-                                    resp_sha == digest,
-                                    resp_size == size,
-                                    remote_target.is_some(),
-                                    remote_host_id.as_deref().unwrap_or(&conn.id),
-                                );
-                                call.reject("attachment_upload_failed:verify");
-                                return;
-                            }
-                            match file_uri_from_host_path(host_path) {
-                                Ok(file_uri) => call.resolve(json!({
-                                    "uri": file_uri,
-                                    "name": name,
-                                    "mime": mime,
-                                    "size": size,
-                                })),
-                                Err(e) => {
-                                    eprintln!(
-                                        "[attachments] uploadStagedAttachment invalid host path: code={e} remote={} host_id={}",
-                                        remote_target.is_some(),
-                                        remote_host_id.as_deref().unwrap_or(&conn.id),
-                                    );
-                                    call.reject(e);
-                                }
-                            }
-                        }
-                        Ok((status, ct, resp_bytes)) => {
-                            let decoded = decode_response_body(&ct, &resp_bytes);
-                            let remote_code = decoded
-                                .get("code")
-                                .or_else(|| decoded.get("error"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            eprintln!(
-                                "[attachments] uploadStagedAttachment http failed: status={status} remote_code={remote_code} remote={} host_id={}",
-                                remote_target.is_some(),
-                                remote_host_id.as_deref().unwrap_or(&conn.id),
-                            );
-                            if status == 413 || remote_code == "attachment_too_large" {
-                                call.reject("attachment_too_large");
-                            } else {
-                                call.reject(format!("attachment_upload_failed:HTTP {status}"));
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!(
-                                "[attachments] uploadStagedAttachment transport failed: err={e} remote={} host_id={}",
-                                remote_target.is_some(),
-                                remote_host_id.as_deref().unwrap_or(&conn.id),
-                            );
-                            call.reject("attachment_upload_failed:network");
-                        }
+                        Ok(payload) => call.resolve(payload),
+                        Err(code) => call.reject(code),
                     }
                 }
             },
@@ -5050,7 +4365,9 @@ pub fn register(
         host.handle("native.diagnostics.append", move |call| {
             let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
             if guard.diagnostics_enabled {
-                guard.diagnostics_events.push_back(call.data().clone());
+                guard
+                    .diagnostics_events
+                    .push_back(sanitize_diagnostics_value(call.data()));
                 if guard.diagnostics_events.len() > 250 {
                     guard.diagnostics_events.pop_front();
                 }
@@ -5211,7 +4528,6 @@ pub fn register(
         host.clone(),
         rt.clone(),
         Arc::clone(&state),
-        Arc::clone(&ssh_manager),
     );
     {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -5941,7 +5257,6 @@ pub fn register(
         }
     }
 
-    // ---- SSH remote host management (direct local port-forwarding only; relay forbidden) ----
     handle_async(host, "desktop.ssh.discoverConfig", rt.clone(), |call| async move {
         match tokio::task::spawn_blocking(discover_ssh_config).await {
             Ok(entries) => call.resolve(json!({ "entries": entries })),
@@ -5949,448 +5264,16 @@ pub fn register(
         }
     });
     {
-        let ssh = Arc::clone(&ssh_manager);
-        host.handle("desktop.ssh.list", move |call| {
-            let (hosts, statuses) = ssh.list();
-            call.resolve(json!({
-                "hosts": hosts,
-                "statuses": statuses,
-            }));
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
         let srv = Arc::clone(&local_server);
-        handle_async(host, "desktop.ssh.save", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let srv = Arc::clone(&srv);
+        handle_async(host, "desktop.ssh.deploy", rt.clone(), move |call| {
+            let local = srv.ready_info();
+            let data = call.data().clone();
             async move {
-                let data = call.data().clone();
-                let payload = data
-                    .get("host")
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .unwrap_or(data);
-                let res = tokio::task::spawn_blocking(move || ssh.save_from_value(&payload))
-                    .await
-                    .map_err(|e| format!("ssh_save_join: {e}"))
-                    .and_then(|r| r);
-                match res {
-                    Ok((saved, hosts)) => {
-                        srv.notify_hosts_changed();
-                        call.resolve(json!({
-                            "host": saved,
-                            "hosts": hosts,
-                        }));
-                    }
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        let srv = Arc::clone(&local_server);
-        let host_notify = host.clone();
-        handle_async(host, "desktop.ssh.remove", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            let srv = Arc::clone(&srv);
-            let host_notify = host_notify.clone();
-            async move {
-                let id = call
-                    .data()
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                if id.is_empty() {
-                    call.reject("invalid_ssh_host");
-                    return;
-                }
-                let conn_id = format!("ssh:{id}");
-                let res = tokio::task::spawn_blocking(move || {
-                    {
-                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.cancel_ssh_reconnect(&id);
-                    }
-                    let hosts = ssh.remove_host(&id)?;
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = guard.store.remove(&conn_id);
-                    let old_tunnels = guard.stop_streams_for_host(&conn_id);
-                    let has_pending = !guard.store.pending_retirements().is_empty();
-                    let snap = guard.store.snapshot();
-                    Ok::<_, String>((hosts, snap, old_tunnels, has_pending))
-                })
-                .await
-                .map_err(|e| format!("ssh_remove_join: {e}"))
-                .and_then(|r| r);
-                match res {
-                    Ok((hosts, snap, old_tunnels, has_pending)) => {
-                        if !old_tunnels.is_empty() {
-                            close_tunnels(&rt_clone, old_tunnels);
-                        }
-                        if has_pending {
-                            let _ = host_notify.send("authorization.cache.pending", json!({}));
-                        }
-                        srv.notify_hosts_changed();
-                        call.resolve(json!({
-                            "hosts": hosts,
-                            "snapshot": snap,
-                        }));
-                    }
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        let srv = Arc::clone(&local_server);
-        let host_notify = host.clone();
-        handle_async(host, "desktop.ssh.connect", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            let srv = Arc::clone(&srv);
-            let host_notify = host_notify.clone();
-            async move {
-                let args = call.data().clone();
-                let id = args
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                if id.is_empty() {
-                    call.reject("invalid_ssh_host");
-                    return;
-                }
-                let password = args
-                    .get("password")
-                    .and_then(Value::as_str)
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_owned);
-                let select = args
-                    .get("select")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let reuse_if_connected = args
-                    .get("reuseIfConnected")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                let conn_id = format!("ssh:{id}");
-                {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.cancel_ssh_reconnect(&id);
-                }
-                if reuse_if_connected
-                    && password.is_none()
-                    && let Some((_cfg, status, _local_url)) = ssh.healthy_active_tunnel(&id).await
-                {
-                    let reused = {
-                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.store.get(&conn_id).is_some() {
-                            if select {
-                                let _ = guard.store.select(&conn_id);
-                            }
-                            guard
-                                .store
-                                .activate(&conn_id)
-                                .ok()
-                                .map(|(conn, scope)| (conn, scope, guard.store.snapshot()))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some((conn, scope, snap)) = reused {
-                        call.resolve(json!({
-                            "status": status,
-                            "connection": conn.public_value(),
-                            "runtimeScope": scope,
-                            "snapshot": snap,
-                        }));
-                        return;
-                    }
-                }
-                let mut candidate_tokens: Vec<String> = Vec::new();
-                if let Some(stored) = {
-                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .store
-                        .get(&conn_id)
-                        .map(|c| c.token.clone())
-                        .filter(|t| !t.is_empty())
-                } {
-                    candidate_tokens.push(stored);
-                }
-                for legacy in lookup_legacy_ssh_tokens(&id) {
-                    if !candidate_tokens.contains(&legacy) {
-                        candidate_tokens.push(legacy);
-                    }
-                }
-
-                let (cfg, local_url, token, remote_version) = match ssh
-                    .establish_tunnel(&id, password.as_deref(), &candidate_tokens)
-                    .await
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        call.reject(e);
-                        return;
-                    }
-                };
-
-                let store_res = {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.store.upsert_ssh(
-                        &cfg.id,
-                        cfg.label.clone(),
-                        local_url.clone(),
-                        token.clone(),
-                        select,
-                    ) {
-                        Ok((conn, scope, credentials_changed)) => {
-                            let old = if credentials_changed {
-                                guard.stop_streams_for_host(&conn.id)
-                            } else {
-                                Vec::new()
-                            };
-                            let has_pending = !guard.store.pending_retirements().is_empty();
-                            Ok((conn, scope, guard.store.snapshot(), old, has_pending))
-                        }
-                        Err(e) => Err(e),
-                    }
-                };
-
-                match store_res {
-                    Ok((conn, scope, snap, old_tunnels, has_pending)) => {
-                        if !old_tunnels.is_empty() {
-                            close_tunnels(&rt_clone, old_tunnels);
-                        }
-                        if has_pending {
-                            let _ = host_notify.send("authorization.cache.pending", json!({}));
-                        }
-                        let status =
-                            ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
-                        ssh.spawn_auto_check_if_enabled(id.clone(), token, rt_clone.clone());
-                        srv.notify_hosts_changed();
-                        call.resolve(json!({
-                            "status": status,
-                            "connection": conn.public_value(),
-                            "runtimeScope": scope,
-                            "snapshot": snap,
-                        }));
-                    }
-                    Err(e) => {
-                        let _ = ssh.disconnect(&id);
-                        call.reject(e);
-                    }
-                }
-            }
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        let srv = Arc::clone(&local_server);
-        handle_async(host, "desktop.ssh.disconnect", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            let srv = Arc::clone(&srv);
-            async move {
-                let id = call
-                    .data()
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                if id.is_empty() {
-                    call.reject("invalid_ssh_host");
-                    return;
-                }
-                let conn_id = format!("ssh:{id}");
-                let res = tokio::task::spawn_blocking(move || {
-                    {
-                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.cancel_ssh_reconnect(&id);
-                    }
-                    let status = ssh.disconnect(&id);
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = guard.store.disconnect(Some(&conn_id));
-                    let old_tunnels = guard.stop_streams_for_host(&conn_id);
-                    let snap = guard.store.snapshot();
-                    (status, snap, old_tunnels)
-                })
-                .await;
-                match res {
-                    Ok((status, snap, old_tunnels)) => {
-                        if !old_tunnels.is_empty() {
-                            close_tunnels(&rt_clone, old_tunnels);
-                        }
-                        srv.notify_hosts_changed();
-                        call.resolve(json!({
-                            "status": status,
-                            "snapshot": snap,
-                        }));
-                    }
-                    Err(e) => call.reject(format!("ssh_disconnect_join: {e}")),
-                }
-            }
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        host.handle("desktop.ssh.status", move |call| {
-            let id = call.data().get("id").and_then(Value::as_str);
-            let statuses = ssh.status(id);
-            call.resolve(json!({ "statuses": statuses }));
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        host.handle("desktop.ssh.logs", move |call| {
-            let id = call
-                .data()
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let lines = ssh.logs(id);
-            call.resolve(json!({ "lines": lines }));
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        handle_async(host, "desktop.ssh.checkUpdate", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let st = Arc::clone(&st);
-            async move {
-                let args = call.data().clone();
-                let id = args
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                if id.is_empty() {
-                    call.reject("invalid_ssh_host");
-                    return;
-                }
-                let channel = args
-                    .get("channel")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let conn_id = format!("ssh:{id}");
-                let token = {
-                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .store
-                        .get(&conn_id)
-                        .map(|c| c.token.clone())
-                        .unwrap_or_default()
-                };
-                match ssh.check_update(&id, channel, token).await {
-                    Ok(outcome) => call.resolve(json!({
-                        "status": outcome.status,
-                        "remoteVersion": outcome.check.remote_version,
-                        "targetVersion": outcome.check.target_version,
-                        "updateAvailable": outcome.check.update_available,
-                        "method": outcome.check.method,
-                        "supported": outcome.check.supported,
-                        "reason": outcome.check.reason,
-                    })),
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        handle_async(host, "desktop.ssh.upgrade", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            async move {
-                let args = call.data().clone();
-                let id = args
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                if id.is_empty() {
-                    call.reject("invalid_ssh_host");
-                    return;
-                }
-                let target_version = args
-                    .get("targetVersion")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let channel = args
-                    .get("channel")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let conn_id = format!("ssh:{id}");
-                let token = {
-                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .store
-                        .get(&conn_id)
-                        .map(|c| c.token.clone())
-                        .unwrap_or_default()
-                };
-                match ssh.start_upgrade(&id, target_version, channel, token, rt_clone) {
-                    Ok(status) => call.resolve(json!({ "status": status })),
-                    Err(e) => call.reject(e),
-                }
-            }
-        });
-    }
-    {
-        let ssh = Arc::clone(&ssh_manager);
-        let st = Arc::clone(&state);
-        let rt_clone = rt.clone();
-        handle_async(host, "desktop.ssh.retryUpdate", rt.clone(), move |call| {
-            let ssh = Arc::clone(&ssh);
-            let st = Arc::clone(&st);
-            let rt_clone = rt_clone.clone();
-            async move {
-                let id = call
-                    .data()
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
-                if id.is_empty() {
-                    call.reject("invalid_ssh_host");
-                    return;
-                }
-                let conn_id = format!("ssh:{id}");
-                let token = {
-                    let guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .store
-                        .get(&conn_id)
-                        .map(|c| c.token.clone())
-                        .unwrap_or_default()
-                };
-                match ssh.retry_update(&id, token, rt_clone) {
-                    Ok(status) => call.resolve(json!({ "status": status })),
-                    Err(e) => call.reject(e),
+                let Some(local) = local else { call.reject("local_server_not_ready"); return; };
+                match tokio::task::spawn_blocking(move || crate::ssh::deploy(local, data)).await {
+                    Ok(Ok(result)) => call.resolve(result),
+                    Ok(Err(error)) => call.reject(error),
+                    Err(_) => call.reject("deployment_failed"),
                 }
             }
         });
@@ -6546,39 +5429,50 @@ mod tests {
     }
 
     #[test]
-    fn relay_request_headers_allowlist_forwards_attachment_metadata_only() {
-        let headers = super::extract_relay_request_headers(&json!({
-            "contentType": "text/markdown",
-            "headers": {
-                "x-yuri-mime": "text/markdown",
-                "x-yuri-content-length": "42",
-                "x-yuri-sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "x-yuri-filename": "onboarding.md",
-                "authorization": "Bearer secret-should-drop",
-                "cookie": "yuri_ui=secret-should-drop",
-                "x-yuri-target-instance": "should-drop",
-            }
-        }));
-        assert_eq!(headers.get("content-type").map(String::as_str), Some("text/markdown"));
-        assert_eq!(headers.get("x-yuri-mime").map(String::as_str), Some("text/markdown"));
-        assert_eq!(headers.get("x-yuri-content-length").map(String::as_str), Some("42"));
+    fn legacy_connection_connect_is_unconditionally_rejected() {
         assert_eq!(
-            headers.get("x-yuri-sha256").map(String::as_str),
-            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            super::reject_legacy_connection_connect(&json!({
+                "pairingLink": "yuri://connect?v=2&p=eyJ2IjoyfQ"
+            })),
+            "pairing_unsupported"
         );
-        assert_eq!(headers.get("x-yuri-filename").map(String::as_str), Some("onboarding.md"));
-        assert!(!headers.contains_key("authorization"));
-        assert!(!headers.contains_key("cookie"));
-        assert!(!headers.contains_key("x-yuri-target-instance"));
+        assert_eq!(
+            super::reject_legacy_connection_connect(&json!({
+                "url": "https://peer.example.invalid",
+                "password": "secret"
+            })),
+            "pairing_unsupported"
+        );
+        assert_eq!(
+            super::reject_legacy_connection_connect(&json!({
+                "url": "https://peer.example.invalid",
+                "token": "tok"
+            })),
+            "pairing_unsupported"
+        );
+    }
 
-        let sanitized = super::extract_relay_request_headers(&json!({
-            "contentType": "text/plain\r\nX-Injected: 1",
-            "headers": {
-                "x-yuri-filename": "bad\nname.md",
-                "x-yuri-sha256": ""
+    #[test]
+    fn diagnostics_sanitizer_redacts_login_links_tickets_and_tokens() {
+        let issuer = "0123456789abcdef".repeat(4);
+        let ticket = "fedcba9876543210".repeat(4);
+        let login_url = format!("yuri://login?issuer={issuer}&ticket={ticket}");
+        let sanitized = super::sanitize_diagnostics_value(&json!({
+            "event": "deeplink",
+            "url": login_url,
+            "ticket": ticket,
+            "nested": {
+                "note": format!("opened {login_url}"),
+                "clientToken": "tok-123",
+                "ok": "kept"
             }
         }));
-        assert!(sanitized.is_empty());
+        assert_eq!(sanitized["event"], "deeplink");
+        assert_eq!(sanitized["url"], "[redacted]");
+        assert_eq!(sanitized["ticket"], "[redacted]");
+        assert_eq!(sanitized["nested"]["note"], "[redacted]");
+        assert_eq!(sanitized["nested"]["clientToken"], "[redacted]");
+        assert_eq!(sanitized["nested"]["ok"], "kept");
     }
 
     #[test]
@@ -6712,6 +5606,247 @@ mod tests {
         assert_eq!(decoded["size"].as_u64(), Some(size));
         assert_eq!(decoded["sha256"].as_str(), Some(digest.as_str()));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executes_swarm_staged_attachment_upload_over_real_http_and_enforces_yc_envelope_verification() {
+        use std::io::{Read, Write};
+        use crate::os::random_uuid;
+        use crate::swarm_attachment::SwarmAttachmentTarget;
+
+        let dir = std::env::temp_dir().join(format!("yuri-swarm-put-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file_path = dir.join("clip 1.txt");
+        let payload = b"hello rust desktop swarm attachment".to_vec();
+        std::fs::write(&file_path, &payload).expect("write payload");
+        let (size, digest) =
+            super::hash_file_streaming(&file_path, super::PROMPT_ATTACHMENT_UPLOAD_LIMIT)
+                .expect("stream hash");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let expected_len = payload.len();
+        let expected_digest = digest.clone();
+        let expected_payload = payload.clone();
+        let server = std::thread::spawn(move || {
+            for case in 0..5 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let header_end = loop {
+                    let n = stream.read(&mut buf).expect("read head");
+                    assert!(n > 0);
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head_raw = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let first_line = head_raw.lines().next().unwrap_or("");
+                let head_lc = head_raw.to_ascii_lowercase();
+                let mut body = raw[header_end..].to_vec();
+                while body.len() < expected_len {
+                    let n = stream.read(&mut buf).expect("read body");
+                    assert!(n > 0);
+                    body.extend_from_slice(&buf[..n]);
+                }
+                assert_eq!(body, expected_payload);
+                assert!(head_lc.contains("authorization: bearer swarm-secret-tok\r\n"));
+                assert!(head_lc.contains(&format!("x-yuri-sha256: {expected_digest}\r\n")));
+                assert!(head_lc.contains(&format!("x-yuri-content-length: {expected_len}\r\n")));
+                assert!(head_lc.contains("x-yuri-mime: text/plain\r\n"));
+                assert!(head_lc.contains("x-yuri-filename: clip%201.txt\r\n"));
+
+                let (status_line, resp_body) = match case {
+                    0 => {
+                        assert_eq!(
+                            first_line,
+                            "PUT /api/yuri/swarm/catalog/session/attachment/att-stream-1?sid=sid-peer-1&storage=temporary HTTP/1.1"
+                        );
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"requestId":"r1","servingInstance":{{"deviceId":"dev-peer","gatewayId":"gw-peer","runtimeId":"default"}},"data":{{"success":true,"attachmentId":"att-stream-1","path":"/tmp/yuri-prompt-attachments/{expected_digest}.txt","size":{expected_len},"mime":"text/plain","sha256":"{expected_digest}"}}}}"#
+                            ),
+                        )
+                    }
+                    1 => {
+                        assert_eq!(
+                            first_line,
+                            "PUT /api/yuri/swarm/catalog/session/attachment/att-bytes-2?projectId=proj-peer&locationId=loc-peer&storage=temporary HTTP/1.1"
+                        );
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"requestId":"r2","data":{{"success":true,"path":"/tmp/yuri-prompt-attachments/{expected_digest}.txt","size":{expected_len},"mime":"text/plain","sha256":"{expected_digest}"}}}}"#
+                            ),
+                        )
+                    }
+                    2 => {
+                        // Tampered digest inside YC envelope -> must fail verification
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"requestId":"r3","data":{{"success":true,"path":"/tmp/a.txt","size":{expected_len},"mime":"text/plain","sha256":"{}"}}}}"#,
+                                "0".repeat(64)
+                            ),
+                        )
+                    }
+                    3 => {
+                        // Un-enveloped legacy flat JSON -> must fail Swarm verification
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"success":true,"path":"/tmp/local-leak.txt","size":{expected_len},"sha256":"{expected_digest}"}}"#
+                            ),
+                        )
+                    }
+                    4 => (
+                        "413 Payload Too Large",
+                        r#"{"requestId":"r5","error":{"code":"attachment_too_large","message":"exceeds limit"}}"#
+                            .to_owned(),
+                    ),
+                    _ => unreachable!(),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                stream.write_all(resp.as_bytes()).expect("write resp");
+            }
+        });
+
+        let conn = crate::store::SavedConnection {
+            id: "local".to_owned(),
+            label: "Local".to_owned(),
+            url: format!("http://{addr}"),
+            token: "swarm-secret-tok".to_owned(),
+            last_used_at: 0.0,
+            relay: None,
+            ssh_host_id: None,
+            editor_version: None,
+            authorization_id: None,
+            transport_id: None,
+        };
+        let sid_target = SwarmAttachmentTarget {
+            sid: Some("sid-peer-1".to_owned()),
+            project_id: None,
+            location_id: None,
+        };
+        let proj_target = SwarmAttachmentTarget {
+            sid: None,
+            project_id: Some("proj-peer".to_owned()),
+            location_id: Some("loc-peer".to_owned()),
+        };
+
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        rt.block_on(async {
+            // Case 0: Streaming file PUT with sid target
+            let res0 = super::execute_staged_attachment_upload(
+                &conn,
+                None,
+                super::PreparedAttachmentUpload::StreamFile {
+                    path: file_path.clone(),
+                    size,
+                    digest: digest.clone(),
+                    name: "clip 1.txt".to_owned(),
+                    mime: "text/plain".to_owned(),
+                },
+                "att-stream-1",
+                None,
+                Some(&sid_target),
+            )
+            .await
+            .expect("swarm stream upload succeeds");
+            assert_eq!(res0["swarmVerified"].as_bool(), Some(true));
+            assert_eq!(
+                res0["uri"].as_str(),
+                Some(format!("file:///tmp/yuri-prompt-attachments/{digest}.txt").as_str())
+            );
+            assert_eq!(res0["name"].as_str(), Some("clip 1.txt"));
+            assert_eq!(res0["mime"].as_str(), Some("text/plain"));
+            assert_eq!(res0["size"].as_u64(), Some(size));
+
+            // Case 1: Bytes PUT with projectId + locationId target
+            let res1 = super::execute_staged_attachment_upload(
+                &conn,
+                None,
+                super::PreparedAttachmentUpload::Bytes {
+                    bytes: payload.clone(),
+                    size,
+                    digest: digest.clone(),
+                    name: "clip 1.txt".to_owned(),
+                    mime: "text/plain".to_owned(),
+                },
+                "att-bytes-2",
+                None,
+                Some(&proj_target),
+            )
+            .await
+            .expect("swarm bytes upload succeeds");
+            assert_eq!(res1["swarmVerified"].as_bool(), Some(true));
+
+            // Case 2: Digest mismatch rejected
+            let err2 = super::execute_staged_attachment_upload(
+                &conn,
+                None,
+                super::PreparedAttachmentUpload::Bytes {
+                    bytes: payload.clone(),
+                    size,
+                    digest: digest.clone(),
+                    name: "clip 1.txt".to_owned(),
+                    mime: "text/plain".to_owned(),
+                },
+                "att-bad-sha",
+                None,
+                Some(&sid_target),
+            )
+            .await
+            .expect_err("tampered digest must fail");
+            assert_eq!(err2, "attachment_upload_failed:verify");
+
+            // Case 3: Un-enveloped legacy flat JSON rejected
+            let err3 = super::execute_staged_attachment_upload(
+                &conn,
+                None,
+                super::PreparedAttachmentUpload::Bytes {
+                    bytes: payload.clone(),
+                    size,
+                    digest: digest.clone(),
+                    name: "clip 1.txt".to_owned(),
+                    mime: "text/plain".to_owned(),
+                },
+                "att-legacy-flat",
+                None,
+                Some(&sid_target),
+            )
+            .await
+            .expect_err("un-enveloped flat JSON must fail");
+            assert_eq!(err3, "attachment_upload_failed:verify");
+
+            // Case 4: HTTP 413 nested YC error maps to attachment_too_large
+            let err4 = super::execute_staged_attachment_upload(
+                &conn,
+                None,
+                super::PreparedAttachmentUpload::Bytes {
+                    bytes: payload.clone(),
+                    size,
+                    digest: digest.clone(),
+                    name: "clip 1.txt".to_owned(),
+                    mime: "text/plain".to_owned(),
+                },
+                "att-too-large",
+                None,
+                Some(&sid_target),
+            )
+            .await
+            .expect_err("413 must fail");
+            assert_eq!(err4, "attachment_too_large");
+        });
+
+        server.join().expect("server join");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -276,7 +276,7 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('local');
   });
 
-  test('full Quit freezes all 3 windows (local, relay, ssh) and relaunch restores every window + auto-reconnects SSH tunnel', async () => {
+  test('full Quit freezes all 3 windows (local, relay, ssh) and relaunch restores every window without restoring SSH', async () => {
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 3, transport: 'direct' };
     const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 2, transport: 'relay' };
     const sshConn = { id: 'ssh:devbox', label: 'DevBox', url: 'http://127.0.0.1:41001', lastUsedAt: 1, transport: 'ssh', sshHostId: 'devbox' };
@@ -382,25 +382,24 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     const restored = await restoreDesktopWindowSessionOnStartup({ ensureLocalReady });
 
     expect(ensureLocalReady).toHaveBeenCalledWith(true);
-    expect(restored.sshReconnectErrors).toEqual({});
-    expect(restored.plan.map(p => [p.windowId, p.connectionId, p.needsSshConnect])).toEqual([
+    expect(restored.plan.map(p => [p.windowId, p.connectionId, p.fallbackApplied])).toEqual([
       ['main', 'local', false],
       [win2Id, 'relay-1', false],
-      [win3Id, 'ssh:devbox', true],
+      [win3Id, 'local', true],
     ]);
     expect(secondaryDesktopWindowIds()).toEqual([win2Id, win3Id]);
     expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('local');
     expect(getDesktopWindowState('main')?.state.activeChat()?.id).toBe('ses-local');
     expect(getDesktopWindowState(win2Id)?.boundConnectionId()).toBe('relay-1');
     expect(getDesktopWindowState(win2Id)?.state.activeMainTab()).toBe('assistant');
-    expect(getDesktopWindowState(win3Id)?.boundConnectionId()).toBe('ssh:devbox');
-    expect(getDesktopWindowState(win3Id)?.state.activeChat()?.id).toBe('ses-ssh');
+    expect(getDesktopWindowState(win3Id)?.boundConnectionId()).toBe('local');
+    expect(getDesktopWindowState(win3Id)?.state.activeChat()?.id).toBeUndefined();
     expect(mocks.restoredPlacements.get('main')).toEqual({ bounds: { x: 40, y: 40, width: 1200, height: 780 } });
-    expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(true);
+    expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(false);
     expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'relay-1')).toBe(true);
   });
 
-  test('a failed SSH inventory read must not persist a local replacement for a remote window', async () => {
+  test('a retired SSH window never opens the remote chat locally', async () => {
     mocks.storageMap.set(DESKTOP_WINDOW_SESSION_STORAGE_KEY, JSON.stringify([
       { windowId: 'main', connectionId: 'local' },
       { windowId: 'main-2', connectionId: 'ssh:devbox', activeChat: { kind: 'session', id: 'remote', title: 'Build', directory: '/srv' } },
@@ -411,11 +410,11 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
       return null;
     };
     await restoreDesktopWindowSessionOnStartup({ ensureLocalReady: async () => {} });
-    expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('ssh:devbox');
-    expect((await readPersistedDesktopWindowSession())[1]).toMatchObject({ connectionId: 'ssh:devbox', activeChat: { id: 'remote' } });
+    expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('local');
+    expect(mocks.nativeCalls.some(c => c.name.startsWith('desktop.ssh.'))).toBe(false);
   });
 
-  test('SSH reconnect failure on relaunch is isolated and never blocks restoring local or relay windows', async () => {
+  test('A retired SSH window on relaunch is isolated and never blocks restoring local or relay windows', async () => {
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
     const relayConn = { id: 'relay-1', label: 'Mac Studio', url: 'wss://relay.example', lastUsedAt: 1, transport: 'relay' };
 
@@ -459,11 +458,10 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     const restored = await restoreDesktopWindowSessionOnStartup({ ensureLocalReady });
 
     expect(ensureLocalReady).toHaveBeenCalledWith(true);
-    expect(restored.sshReconnectErrors).toEqual({ 'offline-box': 'ssh_connection_refused' });
     expect(secondaryDesktopWindowIds()).toEqual(['main-2', 'main-3']);
     expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('local');
     expect(getDesktopWindowState('main-2')?.boundConnectionId()).toBe('relay-1');
-    expect(getDesktopWindowState('main-3')?.boundConnectionId()).toBe('ssh:offline-box');
+    expect(getDesktopWindowState('main-3')?.boundConnectionId()).toBe('local');
   });
 
   test('a delayed connection choice cannot reopen or retarget a closed window', async () => {
@@ -555,7 +553,7 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     await draft.close();
   });
 
-  test('switchDesktopWindowConnection still calls desktop.ssh.connect (reuseIfConnected) when ssh:<id> is already persisted in app.connections', async () => {
+  test('rejects a stale SSH connection before native activation', async () => {
     const localConn = { id: 'local', label: 'This Computer', url: 'http://127.0.0.1:3456', lastUsedAt: 2, transport: 'direct' };
     const staleSshConn = {
       id: 'ssh:devbox',
@@ -618,10 +616,10 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
       return null;
     };
 
-    await switchDesktopWindowConnection('ssh:devbox', mainWin);
-    expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(true);
-    expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'ssh:devbox')).toBe(true);
-    expect(mainWin.boundConnectionId()).toBe('ssh:devbox');
+    await expect(switchDesktopWindowConnection('ssh:devbox', mainWin)).rejects.toThrow('host_unavailable');
+    expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(false);
+    expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'ssh:devbox')).toBe(false);
+    expect(mainWin.boundConnectionId()).toBe('local');
   });
 
   test('new windows reuse a hidden main before adding another secondary to a remote workspace', () => {

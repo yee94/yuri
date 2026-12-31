@@ -1,6 +1,6 @@
 ---
 title: Accès distant
-description: Corriger les instances distantes, l’association et l’accès à Yuri depuis un autre appareil.
+description: Résoudre les problèmes d’instances SSH, de connexion entre appareils et d’accès à Yuri depuis un autre appareil.
 ---
 
 # Accès distant
@@ -12,14 +12,15 @@ Quand vous ne pouvez pas joindre Yuri depuis votre téléphone ou une autre mach
 - ouvrez d’abord `http://localhost:3000` sur le même ordinateur — si cela échoue, ce n’est pas un problème distant ; voir [Connexion à OpenCode](/troubleshooting/opencode-connection/)
 - confirmez que le serveur tourne avec `yuri status`
 
-## L’appareil associé ne se connecte pas
+## La connexion d’un appareil échoue ou reste en attente
 
-- le QR code / lien d’association est **à usage unique** — s’il a déjà été scanné (ou a expiré), créez-en un nouveau depuis **Ajouter un appareil**
-- si l’appareil a été associé avec **Réseau domestique uniquement**, il ne peut pas se connecter depuis l’extérieur de ce réseau — associez-le à nouveau avec **Partout**
-- pour une association **Partout**, vérifiez **Paramètres → Instances distantes → Yuri Relay** sur le serveur : le statut doit être **Connecté** ; sinon, désactivez puis réactivez le relais
-- si un appareil a été **révoqué**, son token est perdu définitivement — associez-le à nouveau avec un nouveau QR code
+- vérifiez que l’annuaire de confiance correspondant est déjà configuré sur le nouvel appareil ; un QR code ou lien de connexion ne configure ni ne remplace l’annuaire ou son émetteur
+- seuls les liens `yuri://login?issuer=<64-hex>&ticket=<64-hex>` sont acceptés ; les paramètres en double, autres schémas/hôtes/chemins, anciens liens de connexion et adresses en clair sont rejetés
+- le ticket est à usage unique, expire rapidement et est invalidé si l’appareil émetteur est révoqué, se déconnecte ou si l’`epoch` d’adhésion change ; émettez un nouveau ticket depuis un appareil connecté
+- la confirmation du ticket crée uniquement une demande en attente : approuvez-la sur un appareil déjà connecté puis récupérez la décision, ou utilisez la connexion manuelle / la clé de récupération
+- si l’appareil est déjà connecté à un compte, déconnectez-vous d’abord ; le scan d’un lien ne bascule jamais de compte silencieusement
 
-Voir [Connecter un appareil](/connect-devices/) et [Relais privé](/private-relay/) pour comprendre comment ces connexions fonctionnent.
+Voir [Connecter un appareil](/connect-devices/) et [Relais privé](/private-relay/) pour plus de détails.
 
 ## L’instance distante ne se connecte pas (desktop)
 

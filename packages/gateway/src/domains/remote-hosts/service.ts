@@ -390,7 +390,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
 
   const savedHost = async (hostId: string) => {
     const hosts = adapter ? await adapter.listHosts() : [];
-    const host = hosts.find((entry) => entry.id === hostId);
+    const host = hosts.find((entry) => entry.id === hostId && entry.source !== 'ssh');
     if (!adapter || !host) {
       connections.delete(hostId);
       dropChannelsForHost(hostId);
@@ -729,7 +729,8 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   };
 
   const listHosts = async () => {
-    const saved = adapter ? await adapter.listHosts() : [];
+    const configured = adapter ? await adapter.listHosts() : [];
+    const saved = configured.filter(host => host.source !== 'ssh');
     const savedIds = new Set<string>();
     const rows = saved.map((host) => {
       const id = String(host.id);
@@ -769,6 +770,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       const id = String(entry.host_id);
       if (savedIds.has(id)) continue;
       const display = db.prepare('SELECT name, source FROM remote_host_display WHERE id = ?').get<{ name: string; source: string }>(id);
+      if (display?.source === 'ssh') continue;
       rows.push({
         id,
         name: display?.name ?? id,
@@ -813,23 +815,20 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     }
   };
 
-  const getFleet = async (): Promise<FleetSnapshot> => {
-    const [machine, hosts, localProjects] = await Promise.all([localMachine(false), listHosts(), listLocalProjects()]);
-    const self: FleetHostNode = {
-      id: 'self',
-      role: 'hub',
+  const getLocalFleetProfile = async () => {
+    const [machine, localProjects] = await Promise.all([localMachine(false), listLocalProjects()]);
+    return {
       name: deps.selfName?.trim() || machine.hostname || 'This device',
-      source: 'local',
-      state: 'connected',
-      available: true,
-      instanceId: hubId,
       version: gatewayVersion,
       machine,
       fleetCapabilities: LOCAL_FLEET_CAPABILITIES,
       annotations: mergeHostAnnotations(readAnnotations('self'), machine, 'self'),
       projects: localProjects,
     };
-    const nodes: FleetHostNode[] = hosts.map((host) => ({
+  };
+  const listFleetHosts = async (): Promise<FleetHostNode[]> => {
+    const hosts = await listHosts();
+    return hosts.map((host) => ({
       id: host.id,
       role: 'remote',
       name: host.name,
@@ -848,7 +847,13 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       ...(typeof host.lastConnectedAt === 'number' ? { lastConnectedAt: host.lastConnectedAt } : {}),
       ...(host.lastError ? { lastError: host.lastError } : {}),
     }));
-    return { supported: Boolean(adapter), hubId, self, hosts: nodes };
+  };
+  const getFleet = async (source?: 'local'): Promise<FleetSnapshot> => {
+    const [profile, hosts] = await Promise.all([getLocalFleetProfile(), source === 'local' ? [] : listFleetHosts()]);
+    const self: FleetHostNode = {
+      ...profile, id: 'self', role: 'hub', source: 'local', state: 'connected', available: true, instanceId: hubId,
+    };
+    return { supported: Boolean(adapter), hubId, self, hosts };
   };
 
   const getAnnotations = async (hostId: string): Promise<HostAnnotations> => {
@@ -1784,6 +1789,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     disconnectClient,
     close,
     getFleet,
+    getLocalFleetProfile,
     getAnnotations,
     updateAnnotations,
     probeHost,

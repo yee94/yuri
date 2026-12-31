@@ -199,6 +199,31 @@ describe('NativeReadOnlyPromptBanner floating liquid-glass layout and capabiliti
     expect(nodes.some(n => n.props.testID === 'read-only-prompt-stop')).toBe(false);
     expect(nodes.some(n => n.props.testID === 'read-only-prompt-open-settings')).toBe(false);
   });
+
+  it('renders only concise localized offline status without subagent copy or settings action when offline is true', () => {
+    const { NativeReadOnlyPromptBanner } = loadBannerModule('ios');
+    const onOpenSettings = vi.fn();
+    const onStop = vi.fn();
+    const tree = NativeReadOnlyPromptBanner({
+      messages: [
+        { id: 'u1', role: 'user', text: 'hi', agent: 'explore', modelID: 'gpt-5', providerID: 'openai' } as never,
+      ],
+      modelName: () => 'GPT-5',
+      onHeight: () => {},
+      busy: true,
+      offline: true,
+      onStop,
+      onOpenSettings,
+    }) as unknown as Node;
+
+    const nodes = collectNodes(tree);
+    expect(nodes.some(n => n.props.testID === 'read-only-prompt-open-settings')).toBe(false);
+    expect(nodes.some(n => n.props.testID === 'read-only-prompt-stop')).toBe(false);
+    expect(nodes.some(n => n.type === 'Icon' && n.props.name === 'cloud-off')).toBe(true);
+    expect(nodes.some(n => n.type === 'Icon' && n.props.name === 'lock')).toBe(false);
+    expect(nodes.some(n => n.type === 'Text' && n.children.includes('remoteProjects.state.offline'))).toBe(true);
+    expect(nodes.some(n => n.type === 'Text' && n.children.includes('chat.container.readOnlySubagentPromptBanner'))).toBe(false);
+  });
 });
 
 describe('DesktopChat read-only subagent composer column', () => {

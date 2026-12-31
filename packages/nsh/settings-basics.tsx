@@ -2,12 +2,10 @@ import { cleanup, effect, host, lifecycle, openUrl, platform, Scroll, Text, untr
 import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
-import { pendingPasswordTarget, scanWelcomeConnection, welcomeSharedProps } from './connection-surface';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { connectErrorKey } from './mobile-init-model';
-import { createWelcomeUiController, WelcomeOptionsSheet } from './mobile-welcome';
 import { text, type Connection, type Row } from './model';
 import { native } from './runtime';
 import { app, loadConnections, switchConnection } from './state';
@@ -57,34 +55,22 @@ function optionTitle(key: string, value: string) {
 }
 
 function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<typeof settingsPageLifetime>; active: () => boolean; target?: string; onReveal: (node: ViewRef) => void }) {
-  const { state } = props, controller = createWelcomeUiController();
-  const [s, setS] = createStore({ switchingId: null as string | null, failure: null as { id: string; message: string } | null, scanError: null as string | null, scanChallenge: null as ReturnType<typeof pendingPasswordTarget>, sheetPresent: false });
-  const pending = () => { const c = s.scanChallenge(); return c && c === pendingPasswordTarget() ? welcomeSharedProps.pendingConnection() : null; };
-  const scanSupported = () => welcomeSharedProps.canScanQr?.() === true;
+  const { state } = props;
+  const [s, setS] = createStore({ switchingId: null as string | null, failure: null as { id: string; message: string } | null });
   let alive = true;
   const active = () => alive && props.active();
-  const disabled = () => !active() || !state.current() || state.busy() || !!s.switchingId() || welcomeSharedProps.isBusy() || controller.isScanning() || !!controller.panel() || !!pending() || s.sheetPresent();
-  cleanup(() => { alive = false; if (pending()) welcomeSharedProps.onCancelPending(); });
+  const disabled = () => !active() || !state.current() || state.busy() || !!s.switchingId();
+  cleanup(() => { alive = false; });
 
   async function selectConnection(connection: Connection) {
     const { id } = connection;
     if (disabled() || app.connection()?.id === id || !app.connections().some(saved => saved.id === id)) return;
-    setS({ switchingId: id, failure: null, scanError: null });
+    setS({ switchingId: id, failure: null });
     try { await switchConnection(id); }
     catch (error) { if (!active()) return; if (app.connection()?.id !== id) { setS('failure', { id, message: t(connectErrorKey(error)) }); return; } }
     finally { if (alive) setS('switchingId', null); }
     // Home owns recovery once the native selection commits.
     if (active() && app.connection()?.id === id) props.onBack();
-  }
-  async function scan() {
-    if (disabled() || !scanSupported()) return;
-    setS({ failure: null, scanError: null }); controller.isScanning.set(true);
-    try { await scanWelcomeConnection(); if (active()) { setS('scanChallenge', pendingPasswordTarget()); if (!pending()) setS('scanError', welcomeSharedProps.error()); } }
-    finally { if (alive) controller.isScanning.set(false); }
-  }
-  function openLink() {
-    if (disabled()) return;
-    setS({ failure: null, scanError: null }); controller.pairingLink.set(''); controller.pasteError.set(''); welcomeSharedProps.setError(null); controller.panel.set('more');
   }
   const removeConnection = (id: string, label: string) => state.perform(async op => {
     if (!(await confirmSettingsAction({ title: t('mobile.instances.confirmDeleteAria', { label }), cancelLabel: t('mobile.instances.cancelEdit'), confirmLabel: t('mobile.instances.delete'), confirmId: 'delete', current: op.current }))) return;
@@ -98,7 +84,7 @@ function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<type
     ? 'size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent active:bg-accent disabled:opacity-40'
     : 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
   return <>
-    <SettingsErrorToast testID="settings-instances-error" title={s.failure()?.message || s.scanError()} />
+    <SettingsErrorToast testID="settings-instances-error" title={s.failure()?.message || null} />
     <SettingsTarget id="instances.manage" target={props.target} onReveal={props.onReveal}><SettingsGroup>
       <If when={state.ready() && !app.connections().length}><SettingsRow layout="stacked"><Text class="text-center text-xs" style={{ color: token('muted-foreground') }}>{t('mobile.connect.saved.empty')}</Text></SettingsRow></If>
       <Each of={app.connections()} key={c => c.id}>{(c, index) => {
@@ -121,13 +107,11 @@ function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<type
         </SettingsRow>;
       }}</Each>
     </SettingsGroup></SettingsTarget>
-    <SettingsTarget id="instances.add" target={props.target} onReveal={props.onReveal}><SettingsGroup label={t('mobile.instances.addTitle')}>
+    <SettingsGroup label={t('settings.swarm.page.title')} description={t('settings.swarm.login.inviteHint')}>
       <SettingsRow layout="stacked"><View class={isCompactSurface() ? 'flex-row flex-wrap items-center gap-2' : 'gap-3'}>
-        <If when={scanSupported()}><SettingsActionButton testID="settings-instances-scan" disabled={disabled()} icon="scan-2" spinning={controller.isScanning()} active={active()} label={t(controller.isScanning() && welcomeSharedProps.isBusy() ? 'mobile.connect.connecting' : 'mobile.connect.scanQr')} onPress={() => { void scan(); }} /></If>
-        <SettingsActionButton testID="settings-instances-use-link" disabled={disabled()} label={t('mobile.connect.link.useLink')} onPress={openLink} />
+        <SettingsActionButton testID="settings-instances-swarm-invite" disabled={disabled()} icon="scan-2" label={t('settings.swarm.login.invite')} onPress={() => props.onOpen({ page: 'swarm', target: 'swarm.invite' })} />
       </View></SettingsRow>
-    </SettingsGroup></SettingsTarget>
-    <WelcomeOptionsSheet {...welcomeSharedProps} controller={controller} active={active} pendingConnection={pending} onPresenceChange={present => setS('sheetPresent', present)} />
+    </SettingsGroup>
   </>;
 }
 

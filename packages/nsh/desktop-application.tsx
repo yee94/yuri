@@ -36,7 +36,7 @@ import { createDesktopAppearance } from './desktop-appearance';
 import { setWindowColorReader } from './appearance-colors';
 import { assistantChatTarget } from './assistants';
 import { orderedAssistants } from './assistants-core';
-import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+import { deepLinkSettingsPage, findDeepLinkSession, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
 import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
 import { language, setWindowLanguageReader, t } from './i18n';
@@ -83,15 +83,9 @@ import {
   registerDesktopHostRuntimeFallback,
   runWithHostRuntime,
   useHostRuntime,
-  type HostPoolConnectionSnapshot,
 } from './desktop-host-pool';
 import {
-  connectSshHost,
-  extractSshErrorCode,
-  formatSshErrorMessage,
-  listSshHosts,
   resolveSshHostId,
-  subscribeSshStatus,
   type SshConnectionPhase,
 } from './desktop-ssh-core';
 import {
@@ -178,6 +172,8 @@ import {
   syncDesktopShortcutOverridesFromHost,
 } from './desktop-shortcut-registry';
 import { DesktopSidebar } from './desktop-sidebar';
+import { createDesktopSwarmCatalogController, type DesktopSwarmCatalogController } from './desktop-swarm-controller';
+import { isSwarmChatTarget, isSwarmRemoteTarget, parseSwarmScopeGeneration } from './swarm-catalog-client';
 import {
   createDesktopWindowState,
   DESKTOP_ZOOM_MAX,
@@ -189,6 +185,7 @@ import {
   desktopOpenAddProject,
   desktopOpenCommandPalette,
   desktopOpenFileDiff,
+  desktopOpenLoginRedeem,
   desktopOpenNewSession,
   desktopOpenRightSidebar,
   desktopOpenSession,
@@ -227,7 +224,7 @@ const LazyDesktopChat = createLazyComponent<DesktopChatProps>(() =>
 const LazyDesktopNewSessionWelcome = createLazyComponent<DesktopNewSessionWelcomeProps>(() =>
   import('./desktop-new-session').then(m => m.DesktopNewSessionWelcome),
 );
-const LazyDesktopUsageView = createLazyComponent(() =>
+const LazyDesktopUsageView = createLazyComponent<{ catalog: DesktopSwarmCatalogController }>(() =>
   import('./desktop-usage').then(m => m.DesktopUsageView),
 );
 const LazyDesktopSchedulesView = createLazyComponent(() =>
@@ -250,6 +247,10 @@ const LazyDesktopConnectionSurface = createLazyComponent<{
   open?: () => boolean;
   onClose?: () => void;
 }>(() => import('./desktop-command-palette').then(m => m.DesktopConnectionSurface));
+const LazyDesktopLoginRedeemDialog = createLazyComponent<{
+  login: () => import('../ui/src/lib/tandemLogin').TandemLogin | null;
+  onClose: () => void;
+}>(() => import('./desktop-login-invite').then(m => m.DesktopLoginRedeemDialog));
 const LazyDesktopSetupTour = createLazyComponent<{
   open?: () => boolean;
   onSetupOpenCode?: () => void;
@@ -491,6 +492,7 @@ function connectionScopeKey(conn: Connection): string {
 function DesktopHostScopeBridge(props: {
   onAttach: (lane: ScopeLaneController) => void;
   onDetach: (lane: ScopeLaneController) => void;
+  swarmCatalog?: DesktopSwarmCatalogController;
 }) {
   const { desktopHasOpenModal, desktopState } = useDesktopWindowActions();
   const runtime = useHostRuntime();
@@ -516,7 +518,11 @@ function DesktopHostScopeBridge(props: {
     const lane = scopeLane.lane();
     const projectsStatus = app.notificationCatalog().domains.projects;
     const conn = app.connection();
+    const swarmPhase = props.swarmCatalog ? props.swarmCatalog.phase() : 'unconfigured';
     if (!lane || !conn || projectsStatus !== 'complete') return;
+    // Defer first-run tour until Swarm auth phase settles; authenticated/revoked Swarm users
+    // enter the workspace directly without triggering legacy local model onboarding.
+    if (swarmPhase !== 'unconfigured') return;
     // Windows local setup already completed in the one-click chooser. Keep the tour available from the menu.
     if (platform.os === 'windows' && conn.id === 'local') return;
     const scopeId = `${conn.id}:${conn.url}`;
@@ -527,7 +533,14 @@ function DesktopHostScopeBridge(props: {
     void import('./desktop-setup-tour')
       .then(async m => {
         const saved = await m.readDesktopSetupTourProgress(scopeId);
-        if (!lane.current() || untracked(app.projects).length > 0 || untracked(tourBlocked)) return;
+        if (
+          !lane.current() ||
+          untracked(app.projects).length > 0 ||
+          untracked(tourBlocked) ||
+          (props.swarmCatalog && untracked(props.swarmCatalog.phase) !== 'unconfigured')
+        ) {
+          return;
+        }
         if (m.shouldAutoOpenDesktopSetupTour({
           connected: true,
           projectsLoaded: true,
@@ -808,6 +821,7 @@ function YuriDesktopShell(props: {
     shortcutsMounted: untracked(() => desktopState.shortcutsHelpOpen()),
     addProjectMounted: untracked(() => desktopState.addProjectDialogOpen()),
     addConnectionMounted: untracked(() => desktopState.addConnectionDialogOpen()),
+    loginRedeemMounted: untracked(() => desktopState.pendingLoginInvite() !== null),
     setupTourMounted: untracked(() => desktopState.setupTourOpen()),
   });
   const liveTitle = computed(() => {
@@ -841,6 +855,9 @@ function YuriDesktopShell(props: {
     }
     if (desktopState.addConnectionDialogOpen()) {
       untracked(() => { if (!shell.addConnectionMounted()) setShell('addConnectionMounted', true); });
+    }
+    if (desktopState.pendingLoginInvite() !== null) {
+      untracked(() => { if (!shell.loginRedeemMounted()) setShell('loginRedeemMounted', true); });
     }
     if (desktopState.setupTourOpen()) {
       untracked(() => { if (!shell.setupTourMounted()) setShell('setupTourMounted', true); });
@@ -953,9 +970,118 @@ function YuriDesktopShell(props: {
   let manualServerPicker = false;
   let localFallbackAttempted = false;
   let activeHostLane: ScopeLaneController | null = null;
+  const activeHostLaneSig = signal<ScopeLaneController | null>(null);
+  const swarmRetireListeners = new Set<(prev: import('./kit').ScopeLane | null) => void>();
+  const swarmLaneListeners = new Set<(next: import('./kit').ScopeLane | null) => void>();
+  let swarmLaneRelayCleanup: (() => void) | null = null;
+  const attachDesktopHostLane = (lane: ScopeLaneController | null) => {
+    const prev = activeHostLane;
+    activeHostLane = lane;
+    activeHostLaneSig.set(lane);
+    if (swarmLaneRelayCleanup) {
+      swarmLaneRelayCleanup();
+      swarmLaneRelayCleanup = null;
+    }
+    if (prev && prev !== lane) {
+      const prevScope = untracked(prev.lane);
+      for (const fn of swarmRetireListeners) fn(prevScope);
+    }
+    if (lane) {
+      const u1 = lane.onRetire(p => { for (const fn of swarmRetireListeners) fn(p); });
+      const u2 = lane.onLane(n => { for (const fn of swarmLaneListeners) fn(n); });
+      swarmLaneRelayCleanup = () => { u1(); u2(); };
+      const currentScope = untracked(lane.lane);
+      for (const fn of swarmLaneListeners) fn(currentScope);
+    } else {
+      for (const fn of swarmLaneListeners) fn(null);
+    }
+  };
+  const desktopSwarmHostLane: ScopeLaneController = {
+    lane: () => activeHostLaneSig()?.lane() ?? null,
+    current: () => activeHostLaneSig()?.current() ?? false,
+    displayCurrent: () => activeHostLaneSig()?.displayCurrent() ?? false,
+    active: () => activeHostLaneSig()?.active() ?? false,
+    get identityKey() {
+      return activeHostLane?.identityKey ?? '';
+    },
+    capture: () => {
+      if (!activeHostLane) throw new Error('page_operation_stale');
+      return activeHostLane.capture();
+    },
+    onRetire: fn => {
+      swarmRetireListeners.add(fn);
+      return () => swarmRetireListeners.delete(fn);
+    },
+    onLane: fn => {
+      swarmLaneListeners.add(fn);
+      return () => swarmLaneListeners.delete(fn);
+    },
+  };
+  const swarmCatalog = createDesktopSwarmCatalogController({
+    hostLane: desktopSwarmHostLane,
+    alive: () => isAlive() && boot.phase() === 'ready' && isConnected(),
+    localProjects: () => app.projects(),
+    localSessions: () => app.sessions(),
+    searchQuery: () => desktopState.sidebarSearchQuery(),
+    syncRevision: () => desktopState.remoteCatalogSyncRevision(),
+    windowFocused: () => winState.windowFocused(),
+  });
+  // Authenticated Swarm enters the workspace directly; if the legacy first-run tour happened to be
+  // open when Swarm authenticated (e.g. sign-in from another window/CLI), dismiss it immediately.
+  effect(() => {
+    if (!swarmCatalog.authenticated()) return;
+    untracked(() => {
+      if (desktopState.firstRunTourActive()) {
+        desktopState.firstRunTourActive.set(false);
+        if (hostWin) {
+          hostWin.setBounds({ size: { width: 1280, height: 800 }, animated: true });
+          hostWin.center();
+        }
+      }
+    });
+  });
+  // Purge warm retained Swarm chats, active Swarm chat, and Swarm draft targets whenever
+  // the authenticated Tandem account scope (issuerId + accountId + networkId) changes or signs out.
+  let seenSwarmAccountScopeKey = untracked(swarmCatalog.accountScopeKey);
+  effect(() => {
+    const nextScopeKey = swarmCatalog.accountScopeKey();
+    if (nextScopeKey === seenSwarmAccountScopeKey) return;
+    seenSwarmAccountScopeKey = nextScopeKey;
+    untracked(() => {
+      const pool = retainedChats();
+      const filteredRendered = pool.rendered.filter(entry => {
+        if (!isSwarmChatTarget(entry.target)) return true;
+        const entryAccount = parseSwarmScopeGeneration(entry.target.remote.scopeGeneration).accountScope ?? '';
+        return Boolean(nextScopeKey && entryAccount === nextScopeKey);
+      });
+      if (filteredRendered.length !== pool.rendered.length) {
+        const keptKeys = new Set(filteredRendered.map(e => e.mountKey));
+        retainedChats.set({
+          rendered: filteredRendered,
+          lruKeys: pool.lruKeys.filter(k => keptKeys.has(k)),
+        });
+      }
+      const curChat = desktopState.activeChat();
+      if (isSwarmChatTarget(curChat)) {
+        const chatAccount = parseSwarmScopeGeneration(curChat.remote.scopeGeneration).accountScope ?? '';
+        if (!nextScopeKey || chatAccount !== nextScopeKey) {
+          setDesktopState({ activeChat: null, navPreviewChat: null });
+        }
+      }
+      const curDraft = desktopState.draftRemoteProject();
+      if (curDraft && isSwarmRemoteTarget(curDraft.remote)) {
+        const draftAccount = parseSwarmScopeGeneration(curDraft.remote.scopeGeneration).accountScope ?? '';
+        if (!nextScopeKey || draftAccount !== nextScopeKey) {
+          desktopState.draftRemoteProject.set(null);
+        }
+      }
+    });
+  });
   cleanup(() => {
     bootAttempt++;
-    activeHostLane = null;
+    attachDesktopHostLane(null);
+    swarmRetireListeners.clear();
+    swarmLaneListeners.clear();
   });
 
   const isBootCurrent = (attempt: number) => untracked(isAlive) && attempt === bootAttempt;
@@ -995,11 +1121,10 @@ function YuriDesktopShell(props: {
     if (!untracked(isAlive)) return;
     const attempt = ++bootAttempt;
     remoteStartupTimer.clear();
-    const sshHostId = resolveSshHostId(conn);
     setBoot({
       remoteLabel: conn.label?.trim() || '',
       error: '',
-      sshPhase: sshHostId ? 'connecting' : null,
+      sshPhase: null,
       phase: 'connecting-remote',
     });
     if (isBootConnected(conn.id)) {
@@ -1007,54 +1132,6 @@ function YuriDesktopShell(props: {
       return;
     }
 
-    if (sshHostId) {
-      const stopStatus = subscribeSshStatus(status => {
-        if (status.id !== sshHostId || !isBootCurrent(attempt)) return;
-        setBoot('sshPhase', status.phase);
-      });
-      try {
-        const sshRes = await connectSshHost(sshHostId, {
-          select: props.isPrimaryWindow,
-          reuseIfConnected: true,
-          timeoutMs: 120_000,
-        });
-        if (!isBootCurrent(attempt)) return;
-        if (sshRes.snapshot) {
-          desktopHostPool.syncConnections(sshRes.snapshot as HostPoolConnectionSnapshot);
-        }
-        if (!props.isPrimaryWindow) {
-          try {
-            const activated = (await native('connection.activate', { id: conn.id })) as {
-              snapshot?: HostPoolConnectionSnapshot;
-            } | null;
-            if (activated?.snapshot) {
-              desktopHostPool.syncConnections(activated.snapshot);
-            }
-          } catch {
-            // Fall back to snapshot synced directly from desktop.ssh.connect.
-          }
-        }
-        await loadConnections().catch(() => {});
-        if (!isBootCurrent(attempt)) return;
-        setBoot('sshPhase', null);
-      } catch (err) {
-        if (!isBootCurrent(attempt)) return;
-        const errCode = extractSshErrorCode(err);
-        setBoot({
-          error: formatSshErrorMessage(errCode),
-          sshPhase: null,
-          phase: 'remote-error',
-        });
-        return;
-      } finally {
-        stopStatus();
-      }
-    }
-
-    if (isBootConnected(conn.id)) {
-      setBoot({ sshPhase: null, phase: 'ready' });
-      return;
-    }
     // A refresh can finish before the target gets its lease or recovers its transport.
     remoteStartupTimer.schedule(() => {
       if (!isBootCurrent(attempt) || untracked(boot.phase) !== 'connecting-remote') return;
@@ -1168,23 +1245,7 @@ function YuriDesktopShell(props: {
         return;
       }
       if (boundId && boundId !== 'local') {
-        let boundConn = untracked(app.connections).find(c => c.id === boundId);
-        if (!boundConn && boundId.startsWith('ssh:')) {
-          const sshHostId = boundId.slice('ssh:'.length).trim();
-          if (sshHostId) {
-            const listed = await listSshHosts().catch(() => ({ hosts: [], statuses: {} }));
-            if (!untracked(isAlive)) return;
-            const hostCfg = listed.hosts.find(h => h.id === sshHostId);
-            boundConn = {
-              id: boundId,
-              label: hostCfg?.label || hostCfg?.host || sshHostId,
-              url: '',
-              transport: 'ssh',
-              sshHostId,
-              lastUsedAt: Date.now(),
-            };
-          }
-        }
+        const boundConn = untracked(app.connections).find(c => c.id === boundId);
         if (boundConn) {
           await connectRemoteStartup(boundConn);
           return;
@@ -2174,8 +2235,9 @@ function YuriDesktopShell(props: {
         <Each of={app.connection() ? [app.connection()!] : []} key={connectionScopeKey}>
           {() => (
             <DesktopHostScopeBridge
-              onAttach={lane => { activeHostLane = lane; }}
-              onDetach={lane => { if (activeHostLane === lane) activeHostLane = null; }}
+              swarmCatalog={swarmCatalog}
+              onAttach={lane => { attachDesktopHostLane(lane); }}
+              onDetach={lane => { if (activeHostLane === lane) attachDesktopHostLane(null); }}
             />
           )}
         </Each>
@@ -2254,6 +2316,7 @@ function YuriDesktopShell(props: {
                 <View style={sidebarPanel.contentStyle()}>
                   <DesktopSidebar
                     sessionWork={props.sessionWork}
+                    swarmCatalog={swarmCatalog}
                     onOpenFiles={dir => {
                       desktopState.draftDirectory.set(dir);
                       desktopOpenRightSidebar('files', { toggle: false });
@@ -2340,7 +2403,7 @@ function YuriDesktopShell(props: {
                   <LazyDesktopSchedulesView />
                 </If>
                 <If when={desktopState.activeMainTab() === 'usage'}>
-                  <LazyDesktopUsageView />
+                  <LazyDesktopUsageView catalog={swarmCatalog} />
                 </If>
                 <Each of={shell.visitedPluginPages()} key={pageKey => pageKey}>
                   {pageKey => (
@@ -2427,6 +2490,7 @@ function YuriDesktopShell(props: {
                               <If when={desktopState.activeChat() === null}>
                                 <LazyDesktopNewSessionWelcome
                                   animateEntrance={untracked(sessionTransitionToken) > 0}
+                                  swarmCatalog={swarmCatalog}
                                   registerStarPromptBlocker={registerStarPromptBlocker('')}
                                 />
                               </If>
@@ -2480,6 +2544,7 @@ function YuriDesktopShell(props: {
                                       <LazyDesktopChat
                                         target={initialEntry.target}
                                         active={isEntryActive}
+                                        swarmOffline={() => swarmCatalog.offline()}
                                         animateEntrance={animateEntrance}
                                         transitionToken={() => (isEntryActive() ? sessionTransitionToken() : 0)}
                                         onTitleChange={title => {
@@ -2623,6 +2688,12 @@ function YuriDesktopShell(props: {
               onClose={() => desktopState.addConnectionDialogOpen.set(false)}
             />
           </If>
+          <If when={shell.loginRedeemMounted()}>
+            <LazyDesktopLoginRedeemDialog
+              login={() => desktopState.pendingLoginInvite()}
+              onClose={() => desktopState.pendingLoginInvite.set(null)}
+            />
+          </If>
           {/* Reopened Setup Tour as a dedicated standalone native Liquid Glass Window (never a modal dialog) */}
           <If when={isDesktopAvailable && shell.setupTourMounted()}>
             <Window
@@ -2753,20 +2824,24 @@ export function YuriDesktopApp() {
   ensureDesktopModifierMonitor();
   installDesktopNotifications();
   if (isDesktopAvailable) cleanup(installDesktopHostUpdateObserver());
-  const pendingLink = signal<{ intent: NonNullable<ReturnType<typeof parseNativeDeepLink>>; pairingUrl?: string; localWindow?: boolean } | null>(null);
+  const pendingLink = signal<{ intent: NonNullable<ReturnType<typeof parseNativeDeepLink>>; localWindow?: boolean } | null>(null);
   let linkRevision = 0;
   cleanup(() => { linkRevision++; });
   cleanup(UrlScheme.on('open', ({ url }) => {
     const intent = parseNativeDeepLink(url);
     if (!intent) return;
     linkRevision++;
-    pendingLink.set({ intent, pairingUrl: intent.type === 'connect' ? nativePairingLink(url) : undefined });
+    pendingLink.set({ intent });
     if (isDesktopAvailable) focusAnyOpenDesktopWindow();
   }));
   effect(() => {
     const pending = pendingLink();
     if (!pending || !app.connectionsReady() || lifecycle() !== 'active') return;
-    if (!pending.localWindow && (pending.intent.type === 'new-session' || pending.intent.type === 'open-project')) {
+    const prefersLocalWindow =
+      pending.intent.type === 'new-session' ||
+      pending.intent.type === 'open-project' ||
+      (pending.intent.type === 'login' && app.connections().some(conn => conn.id === 'local'));
+    if (!pending.localWindow && prefersLocalWindow) {
       untracked(() => {
         const selected = desktopHostPool.selectedConnectionId();
         const isLocal = (id: string) => (getDesktopWindowState(id)?.boundConnectionId() ?? selected) === 'local';
@@ -2786,7 +2861,7 @@ export function YuriDesktopApp() {
       if (!window.state.deepLinkReady()) return;
       const operation = captureHostOperation();
       const link = pending.intent;
-      if (link.type !== 'connect' && (!app.online() || !operation.current())) return;
+      if (!app.online() || !operation.current()) return;
       untracked(() => {
         pendingLink.set(null);
         const revision = linkRevision;
@@ -2799,9 +2874,8 @@ export function YuriDesktopApp() {
         const projects = app.projects();
         const directory = desktopCurrentDirectory(projects);
         switch (link.type) {
-          case 'connect':
-            desktopOpenAddConnection();
-            desktopState.pendingPairingLink.set(pending.pairingUrl ?? '');
+          case 'login':
+            desktopOpenLoginRedeem(link.login);
             break;
           case 'session': {
             const selectedID = desktopHostPool.selectedConnectionId();

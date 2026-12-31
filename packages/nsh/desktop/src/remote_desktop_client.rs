@@ -18,8 +18,15 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
 use nsh_engine::HostChannel;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+
+const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -37,7 +44,6 @@ use crate::remote_desktop::{
     write_direct_record,
 };
 use crate::remote_desktop_surface;
-use crate::ssh::SshManager;
 use crate::store::SavedConnection;
 use crate::stream::socket_url_token;
 
@@ -46,6 +52,61 @@ const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const FRAME_TYPE_JSON: u8 = 0x01;
 const FRAME_TYPE_JPEG: u8 = 0x02;
 const FRAME_TYPE_VIDEO: u8 = 0x03;
+const YRD_FRAME_JSON: u8 = 0x01;
+const YRD_FRAME_BINARY: u8 = 0x02;
+const SWARM_HOST_PREFIX: &str = "swarm:";
+
+fn is_valid_swarm_id_part(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 512
+        && part.trim() == part
+        && !part.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#')
+        })
+}
+
+pub fn parse_swarm_desktop_host_id(id: &str) -> Option<(&str, &str)> {
+    let rest = id.strip_prefix(SWARM_HOST_PREFIX)?;
+    let (device_id, instance_id) = rest.split_once(':')?;
+    if !is_valid_swarm_id_part(device_id) || !is_valid_swarm_id_part(instance_id) {
+        return None;
+    }
+    Some((device_id, instance_id))
+}
+
+fn swarm_target_base_path(device_id: &str, instance_id: &str) -> String {
+    let enc_dev = utf8_percent_encode(device_id, URI_COMPONENT_ENCODE_SET);
+    let enc_inst = utf8_percent_encode(instance_id, URI_COMPONENT_ENCODE_SET);
+    format!("/api/yuri/swarm/desktop/targets/{enc_dev}/{enc_inst}")
+}
+
+fn parse_error_code_from_bytes(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("code").and_then(Value::as_str).map(str::to_owned))
+}
+
+fn map_swarm_http_error(status: u16, bytes: &[u8]) -> String {
+    if let Some(code) = parse_error_code_from_bytes(bytes) {
+        return match code.as_str() {
+            "disabled" => "disabled".to_owned(),
+            "unsupported" => "unsupported".to_owned(),
+            "occupied" => "occupied".to_owned(),
+            "self_control_denied" | "forbidden" | "access_revoked" | "permission_denied" => {
+                "permission_denied".to_owned()
+            }
+            "authentication_required" | "OWNER_REQUIRED" => "authentication_required".to_owned(),
+            _ => "connection_failed".to_owned(),
+        };
+    }
+    match status {
+        401 => "authentication_required".to_owned(),
+        403 => "permission_denied".to_owned(),
+        409 => "occupied".to_owned(),
+        501 => "unsupported".to_owned(),
+        _ => "connection_failed".to_owned(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct YrHeader {
@@ -365,7 +426,6 @@ pub struct RemoteDesktopClientManager {
     host: HostChannel,
     rt: Handle,
     bridge_state: Arc<Mutex<BridgeState>>,
-    ssh_manager: Arc<SshManager>,
     sessions: Mutex<HashMap<String, ActiveViewerSession>>,
 }
 
@@ -374,35 +434,41 @@ impl RemoteDesktopClientManager {
         host: HostChannel,
         rt: Handle,
         bridge_state: Arc<Mutex<BridgeState>>,
-        ssh_manager: Arc<SshManager>,
     ) -> Arc<Self> {
         Arc::new(Self {
             host,
             rt,
             bridge_state,
-            ssh_manager,
             sessions: Mutex::new(HashMap::new()),
         })
     }
 
     fn resolve_target(&self, id: Option<&str>) -> Result<(SavedConnection, Option<RelayTunnel>), String> {
         let mut guard = self.bridge_state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut target = if let Some(hid) = id {
-            guard.resolve_connection_by_id(hid)?
+        let target = if let Some(hid) = id {
+            if parse_swarm_desktop_host_id(hid).is_some() {
+                guard.resolve_connection_by_id("local")?
+            } else {
+                guard.resolve_connection_by_id(hid)?
+            }
         } else {
             guard.selected_and_tunnel()?
         };
-        // If targeting an SSH host with an active forwarded URL, ensure we use it.
-        if let Some(ref ssh_id) = target.0.ssh_host_id
-            && let Some(active_url) = self.ssh_manager.active_connected_url(ssh_id)
-        {
-            target.0.url = active_url;
-        }
         Ok(target)
     }
 
     pub async fn available(&self, id: &str) -> Result<bool, String> {
         if id.is_empty() || id == "local" { return Ok(false); }
+        if let Some((dev, inst)) = parse_swarm_desktop_host_id(id) {
+            let (conn, _) = self.resolve_target(Some(id))?;
+            let path = format!("{}/capability", swarm_target_base_path(dev, inst));
+            let (status, _, _, bytes) = perform_http_raw(
+                &conn, None, &path, "GET", None, HashMap::new(), 5,
+            ).await?;
+            if status != 200 { return Err(map_swarm_http_error(status, &bytes)); }
+            let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_message".to_owned())?;
+            return Ok(body["supported"] == true && body["enabled"] == true);
+        }
         let (conn, tunnel) = self.resolve_target(Some(id))?;
         if conn.id != id { return Ok(false); }
         let (status, _, _, bytes) = perform_http_raw(
@@ -424,7 +490,7 @@ impl RemoteDesktopClientManager {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let owner = opts.owner.clone();
-        let host_id = conn.id.clone();
+        let host_id = opts.host_id.clone().unwrap_or_else(|| conn.id.clone());
         let host_ch = self.host.clone();
         let task = self.rt.spawn(async move {
             run_viewer_session(host_ch, conn, tunnel, opts, cmd_rx).await;
@@ -634,6 +700,12 @@ enum WsMsg {
     Closed(u16),
 }
 
+struct SwarmSessionCleanup {
+    conn: SavedConnection,
+    delete_path: String,
+    rt: Handle,
+}
+
 enum RemoteSocket {
     Relay {
         id: u32,
@@ -645,6 +717,12 @@ enum RemoteSocket {
         rx: mpsc::Receiver<WsMsg>,
         task: tokio::task::JoinHandle<()>,
     },
+    Swarm {
+        tx: mpsc::UnboundedSender<String>,
+        rx: mpsc::Receiver<WsMsg>,
+        task: tokio::task::JoinHandle<()>,
+        cleanup: Option<Box<SwarmSessionCleanup>>,
+    },
 }
 
 impl RemoteSocket {
@@ -654,7 +732,7 @@ impl RemoteSocket {
         }
         match self {
             Self::Relay { id, inner, .. } => send_relay_ws_text(inner, *id, text),
-            Self::Direct { tx, .. } => tx
+            Self::Direct { tx, .. } | Self::Swarm { tx, .. } => tx
                 .send(text.to_owned())
                 .map_err(|_| "connection_failed".to_owned()),
         }
@@ -668,7 +746,7 @@ impl RemoteSocket {
                 Some(RelayWsMessage::Closed(c)) => Some(WsMsg::Closed(c)),
                 None => None,
             },
-            Self::Direct { rx, .. } => rx.recv().await,
+            Self::Direct { rx, .. } | Self::Swarm { rx, .. } => rx.recv().await,
         }
     }
 }
@@ -678,8 +756,407 @@ impl Drop for RemoteSocket {
         match self {
             Self::Relay { id, inner, .. } => release_relay_ws(inner, *id),
             Self::Direct { task, .. } => task.abort(),
+            Self::Swarm { task, cleanup, .. } => {
+                task.abort();
+                if let Some(c) = cleanup.take() {
+                    let SwarmSessionCleanup { conn, delete_path, rt } = *c;
+                    rt.spawn(async move {
+                        let _ = perform_http_raw(
+                            &conn,
+                            None,
+                            &delete_path,
+                            "DELETE",
+                            None,
+                            HashMap::new(),
+                            5,
+                        )
+                        .await;
+                    });
+                }
+            }
         }
     }
+}
+
+struct YrdFrameDecoder {
+    buf: Vec<u8>,
+}
+
+impl YrdFrameDecoder {
+    fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<WsMsg>, String> {
+        if !chunk.is_empty() {
+            self.buf.extend_from_slice(chunk);
+        }
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        while self.buf.len() - offset >= 5 {
+            let kind = self.buf[offset];
+            let len = u32::from_be_bytes([
+                self.buf[offset + 1],
+                self.buf[offset + 2],
+                self.buf[offset + 3],
+                self.buf[offset + 4],
+            ]) as usize;
+            let max_len = match kind {
+                YRD_FRAME_JSON => MAX_SIGNAL_BYTES,
+                YRD_FRAME_BINARY => MAX_FRAME_BYTES,
+                _ => return Err("invalid_message".to_owned()),
+            };
+            if (kind == YRD_FRAME_BINARY && len == 0) || len > max_len {
+                return Err("invalid_message".to_owned());
+            }
+            let total = 5 + len;
+            if self.buf.len() - offset < total {
+                break;
+            }
+            let payload = &self.buf[offset + 5..offset + total];
+            if kind == YRD_FRAME_JSON {
+                if let Ok(text) = String::from_utf8(payload.to_vec()) {
+                    out.push(WsMsg::Text(text));
+                }
+            } else {
+                out.push(WsMsg::Binary(payload.to_vec()));
+            }
+            offset += total;
+        }
+        if offset > 0 {
+            self.buf.drain(..offset);
+        }
+        Ok(out)
+    }
+}
+
+async fn pump_local_yrd_stream(
+    conn: &SavedConnection,
+    path: &str,
+    in_tx: &mpsc::Sender<WsMsg>,
+) -> Result<(), String> {
+    let parsed = url::Url::parse(&conn.url).map_err(|_| "connection_failed".to_owned())?;
+    if parsed.scheme() != "http" {
+        return Err("connection_failed".to_owned());
+    }
+    let host = parsed.host_str().ok_or_else(|| "connection_failed".to_owned())?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let mut sock = tokio::time::timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((host, port)),
+    )
+    .await
+    .map_err(|_| "connection_failed".to_owned())?
+    .map_err(|_| "connection_failed".to_owned())?;
+    let _ = sock.set_nodelay(true);
+
+    let mut req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/vnd.yuri.desktop-stream-v1\r\nConnection: close\r\n"
+    );
+    if !conn.token.is_empty() {
+        req.push_str(&format!("Authorization: Bearer {}\r\n", conn.token));
+    }
+    req.push_str("\r\n");
+    sock.write_all(req.as_bytes())
+        .await
+        .map_err(|_| "connection_failed".to_owned())?;
+
+    let mut raw = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 16 * 1024];
+    let header_end = loop {
+        let n = sock
+            .read(&mut tmp)
+            .await
+            .map_err(|_| "connection_failed".to_owned())?;
+        if n == 0 {
+            return Err("connection_failed".to_owned());
+        }
+        raw.extend_from_slice(&tmp[..n]);
+        if raw.len() > 32 * 1024 {
+            return Err("connection_failed".to_owned());
+        }
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    let chunked = head.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("transfer-encoding")
+                    && v.to_ascii_lowercase().contains("chunked")
+            })
+    });
+    let mut leftover = raw[header_end..].to_vec();
+
+    if status != 200 {
+        while leftover.len() < 4096 {
+            let Ok(n) = sock.read(&mut tmp).await else { break };
+            if n == 0 { break; }
+            leftover.extend_from_slice(&tmp[..n]);
+        }
+        return Err(map_swarm_http_error(status, &leftover));
+    }
+
+    let mut decoder = YrdFrameDecoder::new();
+    if !chunked {
+        for msg in decoder.push(&leftover)? {
+            if in_tx.send(msg).await.is_err() {
+                return Ok(());
+            }
+        }
+        loop {
+            let n = sock
+                .read(&mut tmp)
+                .await
+                .map_err(|_| "connection_failed".to_owned())?;
+            if n == 0 {
+                break;
+            }
+            for msg in decoder.push(&tmp[..n])? {
+                if in_tx.send(msg).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    // HTTP/1.1 chunked transfer decoding -> yrd-v1 frame reassembly
+    let mut chunk_buf = leftover;
+    loop {
+        let line_end = loop {
+            if let Some(pos) = chunk_buf.windows(2).position(|w| w == b"\r\n") {
+                break pos;
+            }
+            let n = sock
+                .read(&mut tmp)
+                .await
+                .map_err(|_| "connection_failed".to_owned())?;
+            if n == 0 {
+                return Ok(());
+            }
+            chunk_buf.extend_from_slice(&tmp[..n]);
+            if chunk_buf.len() > 64 * 1024 {
+                return Err("connection_failed".to_owned());
+            }
+        };
+        let size_line = String::from_utf8_lossy(&chunk_buf[..line_end]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| "connection_failed".to_owned())?;
+        chunk_buf.drain(..line_end + 2);
+        if chunk_size == 0 {
+            break;
+        }
+        let mut remaining = chunk_size;
+        while remaining > 0 {
+            if chunk_buf.is_empty() {
+                let n = sock
+                    .read(&mut tmp)
+                    .await
+                    .map_err(|_| "connection_failed".to_owned())?;
+                if n == 0 {
+                    return Err("connection_failed".to_owned());
+                }
+                chunk_buf.extend_from_slice(&tmp[..n]);
+            }
+            let take = remaining.min(chunk_buf.len());
+            let msgs = decoder.push(&chunk_buf[..take])?;
+            chunk_buf.drain(..take);
+            remaining -= take;
+            for msg in msgs {
+                if in_tx.send(msg).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+        // Consume trailing CRLF after chunk payload
+        while chunk_buf.len() < 2 {
+            let n = sock
+                .read(&mut tmp)
+                .await
+                .map_err(|_| "connection_failed".to_owned())?;
+            if n == 0 {
+                return Ok(());
+            }
+            chunk_buf.extend_from_slice(&tmp[..n]);
+        }
+        if &chunk_buf[..2] != b"\r\n" {
+            return Err("connection_failed".to_owned());
+        }
+        chunk_buf.drain(..2);
+    }
+    Ok(())
+}
+
+async fn open_swarm_socket(
+    conn: &SavedConnection,
+    device_id: &str,
+    instance_id: &str,
+    initial_hello: Option<Value>,
+) -> Result<RemoteSocket, String> {
+    let base = swarm_target_base_path(device_id, instance_id);
+    let mut create_body = json!({ "clipboard": true });
+    if let Some(hello) = initial_hello
+        && let Some(obj) = create_body.as_object_mut()
+    {
+        obj.insert("hello".into(), hello);
+    }
+    let mut headers = HashMap::new();
+    headers.insert("Content-Type".to_owned(), "application/json".to_owned());
+    let (status, _, _, bytes) = perform_http_raw(
+        conn,
+        None,
+        &format!("{base}/sessions"),
+        "POST",
+        Some(create_body.to_string().into_bytes()),
+        headers,
+        15,
+    )
+    .await
+    .map_err(|_| "connection_failed".to_owned())?;
+
+    if status != 201 && status != 200 {
+        return Err(map_swarm_http_error(status, &bytes));
+    }
+    let created: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "connection_failed".to_owned())?;
+    let session_id = created
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "connection_failed".to_owned())?
+        .to_owned();
+    let reattach_grace_ms = created
+        .get("reattachGraceMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(5_000);
+
+    let enc_sid = utf8_percent_encode(&session_id, URI_COMPONENT_ENCODE_SET).to_string();
+    let stream_path = format!("{base}/sessions/{enc_sid}/stream");
+    let resume_path = format!("{base}/sessions/{enc_sid}/stream?resume=1");
+    let input_path = format!("{base}/sessions/{enc_sid}/input");
+    let delete_path = format!("{base}/sessions/{enc_sid}");
+
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (in_tx, in_rx) = mpsc::channel::<WsMsg>(32);
+
+    let writer_conn = conn.clone();
+    let writer_in_tx = in_tx.clone();
+    let reader_conn = conn.clone();
+    let task = tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
+            let mut seq: u64 = 0;
+            while let Some(raw_text) = out_rx.recv().await {
+                let Ok(msg_val) = serde_json::from_str::<Value>(&raw_text) else {
+                    continue;
+                };
+                seq = seq.saturating_add(1);
+                let payload = json!({ "seq": seq, "message": msg_val });
+                let mut hdrs = HashMap::new();
+                hdrs.insert("Content-Type".to_owned(), "application/json".to_owned());
+                match perform_http_raw(
+                    &writer_conn,
+                    None,
+                    &input_path,
+                    "POST",
+                    Some(payload.to_string().into_bytes()),
+                    hdrs,
+                    10,
+                )
+                .await
+                {
+                    Ok((200, _, _, resp_bytes)) => {
+                        if let Ok(parsed) = serde_json::from_slice::<Value>(&resp_bytes)
+                            && let Some(pong) = parsed.get("pong")
+                        {
+                            let _ = writer_in_tx.send(WsMsg::Text(pong.to_string())).await;
+                        }
+                    }
+                    Ok((403, _, _, resp_bytes)) => {
+                        let code = parse_error_code_from_bytes(&resp_bytes);
+                        if code.as_deref() == Some("clipboard_denied") {
+                            let _ = writer_in_tx
+                                .send(WsMsg::Text(
+                                    json!({ "type": "error", "code": "clipboard_denied" }).to_string(),
+                                ))
+                                .await;
+                            continue;
+                        }
+                        let mapped = map_swarm_http_error(403, &resp_bytes);
+                        let _ = writer_in_tx
+                            .send(WsMsg::Text(json!({ "type": "error", "code": mapped }).to_string()))
+                            .await;
+                        break;
+                    }
+                    Ok((410 | 404, _, _, _)) => {
+                        let _ = writer_in_tx.send(WsMsg::Closed(1006)).await;
+                        break;
+                    }
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        });
+
+        let mut first_attempt = true;
+        loop {
+            let path = if first_attempt {
+                &stream_path
+            } else {
+                &resume_path
+            };
+            let res = pump_local_yrd_stream(&reader_conn, path, &in_tx).await;
+            match res {
+                Ok(()) => {
+                    if first_attempt && reattach_grace_ms > 0 && !in_tx.is_closed() {
+                        first_attempt = false;
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        continue;
+                    }
+                    let _ = in_tx.send(WsMsg::Closed(1000)).await;
+                    break;
+                }
+                Err(code) => {
+                    if matches!(
+                        code.as_str(),
+                        "permission_denied" | "authentication_required" | "disabled" | "unsupported"
+                    ) {
+                        let _ = in_tx
+                            .send(WsMsg::Text(json!({ "type": "error", "code": code }).to_string()))
+                            .await;
+                        break;
+                    }
+                    if first_attempt && reattach_grace_ms > 0 && !in_tx.is_closed() {
+                        first_attempt = false;
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        continue;
+                    }
+                    let _ = in_tx.send(WsMsg::Closed(1006)).await;
+                    break;
+                }
+            }
+        }
+        writer.abort();
+    });
+
+    Ok(RemoteSocket::Swarm {
+        tx: out_tx,
+        rx: in_rx,
+        task,
+        cleanup: Some(Box::new(SwarmSessionCleanup {
+            conn: conn.clone(),
+            delete_path,
+            rt: Handle::current(),
+        })),
+    })
 }
 
 async fn open_remote_socket(
@@ -999,6 +1476,11 @@ async fn run_viewer_session(
     mut cmd_rx: mpsc::UnboundedReceiver<ClientCommand>,
 ) {
     let owner = opts.owner.clone();
+    let swarm_target = opts
+        .host_id
+        .as_deref()
+        .and_then(parse_swarm_desktop_host_id)
+        .map(|(d, i)| (d.to_owned(), i.to_owned()));
     let mut meta = LiveMeta {
         transport: "tunnel".to_owned(),
         ..Default::default()
@@ -1016,11 +1498,16 @@ async fn run_viewer_session(
         meta.clipboard = Default::default();
         emit_state(&host, &owner, "connecting", last_error.as_deref(), &meta);
 
-        // 1) Probe GET /api/remote-desktop
+        // 1) Probe capability (Swarm local Tandem proxy or legacy GET /api/remote-desktop)
+        let cap_path = if let Some((ref dev, ref inst)) = swarm_target {
+            format!("{}/capability", swarm_target_base_path(dev, inst))
+        } else {
+            "/api/remote-desktop".to_owned()
+        };
         let cap = perform_http_raw(
             &conn,
-            tunnel.clone(),
-            "/api/remote-desktop",
+            if swarm_target.is_some() { None } else { tunnel.clone() },
+            &cap_path,
             "GET",
             None,
             HashMap::new(),
@@ -1029,8 +1516,13 @@ async fn run_viewer_session(
         .await;
 
         let cap_body = match cap {
-            Ok((401 | 403, _, _, _)) => {
-                emit_state(&host, &owner, "closed", Some("authentication_required"), &meta);
+            Ok((status @ (401 | 403), _, _, bytes)) => {
+                let code = if swarm_target.is_some() {
+                    map_swarm_http_error(status, &bytes)
+                } else {
+                    "authentication_required".to_owned()
+                };
+                emit_state(&host, &owner, "closed", Some(&code), &meta);
                 return;
             }
             Ok((501, _, _, _)) => {
@@ -1080,32 +1572,14 @@ async fn run_viewer_session(
             meta.virtual_display = Some(vd);
         }
 
-        // 2) Open WebSocket (/api/remote-desktop/ws)
-        let mut ws = match open_remote_socket(&conn, tunnel.as_ref()).await {
-            Ok(s) => s,
-            Err(code) => {
-                last_error = Some(code.clone());
-                emit_state(&host, &owner, "closed", Some(&code), &meta);
-                if matches!(code.as_str(), "authentication_required" | "unsupported" | "disabled") {
-                    return;
-                }
-                let delay = (1u64 << failures.min(5)).min(30);
-                failures = failures.saturating_add(1);
-                tokio::time::sleep(Duration::from_secs(delay)).await;
-                continue;
-            }
-        };
-
-        // 3) Send v2 hello immediately on open when host supports v2 (or preferVideo).
-        let mut fallback_sent = false;
-        if host_v2 || opts.prefer_video {
+        let hello_payload = if host_v2 || opts.prefer_video {
             let (vw, vh, scale) = opts.viewport.unwrap_or((1440, 900, 2.0));
             let codecs = if opts.prefer_video {
                 json!(["h264", "jpeg"])
             } else {
                 json!(["jpeg"])
             };
-            let hello = json!({
+            Some(json!({
                 "type": "hello",
                 "protocolVersion": 2,
                 "codecs": codecs,
@@ -1115,7 +1589,52 @@ async fn run_viewer_session(
                 "cursorMode": opts.cursor_mode,
                 "quality": opts.quality,
                 "virtualDisplay": true,
-            });
+            }))
+        } else {
+            None
+        };
+
+        // 2) Open Swarm yrd-v1 stream or legacy WebSocket (/api/remote-desktop/ws)
+        let mut ws = if let Some((ref dev, ref inst)) = swarm_target {
+            match open_swarm_socket(&conn, dev, inst, hello_payload.clone()).await {
+                Ok(s) => s,
+                Err(code) => {
+                    last_error = Some(code.clone());
+                    emit_state(&host, &owner, "closed", Some(&code), &meta);
+                    if matches!(
+                        code.as_str(),
+                        "authentication_required" | "permission_denied" | "unsupported" | "disabled"
+                    ) {
+                        return;
+                    }
+                    let delay = (1u64 << failures.min(5)).min(30);
+                    failures = failures.saturating_add(1);
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    continue;
+                }
+            }
+        } else {
+            match open_remote_socket(&conn, tunnel.as_ref()).await {
+                Ok(s) => s,
+                Err(code) => {
+                    last_error = Some(code.clone());
+                    emit_state(&host, &owner, "closed", Some(&code), &meta);
+                    if matches!(code.as_str(), "authentication_required" | "unsupported" | "disabled") {
+                        return;
+                    }
+                    let delay = (1u64 << failures.min(5)).min(30);
+                    failures = failures.saturating_add(1);
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    continue;
+                }
+            }
+        };
+
+        // 3) Send v2 hello immediately on legacy WS when host supports v2 (Swarm sent hello in POST /sessions).
+        let mut fallback_sent = false;
+        if swarm_target.is_none()
+            && let Some(hello) = hello_payload
+        {
             let _ = ws.send_text(&hello.to_string());
         }
 
@@ -1455,12 +1974,13 @@ fn handle_server_text(
     };
     match msg_type {
         "error" => {
-            *attempt_error = Some(
-                obj.get("code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("connection_failed")
-                    .to_owned(),
-            );
+            let code = obj
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("connection_failed");
+            if code != "clipboard_denied" {
+                *attempt_error = Some(code.to_owned());
+            }
         }
         "ready" => {
             meta.clipboard.enabled = obj["clipboardChunks"] == true;
@@ -1987,5 +2507,186 @@ mod tests {
         drop(tx);
         task.abort();
         host_task.await.unwrap();
+    }
+
+    #[test]
+    fn parses_swarm_desktop_host_ids_strictly() {
+        assert_eq!(
+            parse_swarm_desktop_host_id("swarm:dev-1:inst-2"),
+            Some(("dev-1", "inst-2"))
+        );
+        assert_eq!(
+            parse_swarm_desktop_host_id("swarm:dev_a:inst:with:colon"),
+            Some(("dev_a", "inst:with:colon"))
+        );
+        assert_eq!(parse_swarm_desktop_host_id("local"), None);
+        assert_eq!(parse_swarm_desktop_host_id("ssh:box"), None);
+        assert_eq!(parse_swarm_desktop_host_id("swarm:"), None);
+        assert_eq!(parse_swarm_desktop_host_id("swarm:onlydev"), None);
+        assert_eq!(parse_swarm_desktop_host_id("swarm::inst"), None);
+        assert_eq!(parse_swarm_desktop_host_id("swarm:dev:"), None);
+        assert_eq!(parse_swarm_desktop_host_id("swarm:dev/1:inst"), None);
+        assert_eq!(parse_swarm_desktop_host_id("swarm:dev:inst?x=1"), None);
+    }
+
+    #[tokio::test]
+    async fn swarm_socket_streams_yrd_v1_frames_sends_monotonic_inputs_and_deletes_on_drop() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_reqs = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured_clone = Arc::clone(&captured_reqs);
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let captured = Arc::clone(&captured_clone);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 { return; }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let first_line = head.lines().next().unwrap_or("").to_string();
+                    let content_len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_len {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len]).to_string();
+                    captured.lock().unwrap().push((first_line.clone(), body));
+
+                    if first_line.starts_with("POST ") && first_line.contains("/sessions ") {
+                        let resp_body = r#"{"sessionId":"sess_test_123456","protocolVersion":2,"framing":"yrd-v1","clipboardAllowed":false,"reattachGraceMs":2000}"#;
+                        let resp = format!(
+                            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET ") && first_line.contains("/stream") {
+                        let ready_json = br#"{"type":"ready","width":1440,"height":900,"virtualDisplay":true,"protocolVersion":2}"#;
+                        let yr_frame = b"YR\x01\x01\x05\x00\x05\xa0\x03\x84\x00\x00\x00\x01\x00\x00\x00\x00\x00\x01\x65";
+                        let mut payload = Vec::new();
+                        payload.push(1u8);
+                        payload.extend_from_slice(&(ready_json.len() as u32).to_be_bytes());
+                        payload.extend_from_slice(ready_json);
+                        payload.push(2u8);
+                        payload.extend_from_slice(&(yr_frame.len() as u32).to_be_bytes());
+                        payload.extend_from_slice(yr_frame);
+
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.yuri.desktop-stream-v1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        // Write split across two HTTP chunks to exercise chunked + yrd-v1 reassembly
+                        let mid = 7usize.min(payload.len());
+                        let c1 = format!("{:x}\r\n", mid);
+                        let _ = sock.write_all(c1.as_bytes()).await;
+                        let _ = sock.write_all(&payload[..mid]).await;
+                        let _ = sock.write_all(b"\r\n").await;
+                        let c2 = format!("{:x}\r\n", payload.len() - mid);
+                        let _ = sock.write_all(c2.as_bytes()).await;
+                        let _ = sock.write_all(&payload[mid..]).await;
+                        let _ = sock.write_all(b"\r\n").await;
+                        // Keep stream open briefly so client can send input and close cleanly
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let _ = sock.write_all(b"0\r\n\r\n").await;
+                    } else if first_line.starts_with("POST ") && first_line.contains("/input") {
+                        let resp_body = r#"{"ok":true,"applied":1,"duplicates":0,"dropped":0,"lastSeq":1}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("DELETE ") && first_line.contains("/sessions/sess_test_123456") {
+                        let resp_body = r#"{"closed":true}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let conn = SavedConnection {
+            id: "local".to_owned(),
+            label: "Local".to_owned(),
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            token: "local-owner-tok".to_owned(),
+            last_used_at: 0.0,
+            relay: None,
+            ssh_host_id: None,
+            editor_version: None,
+            authorization_id: None,
+            transport_id: None,
+        };
+        let hello = json!({
+            "type": "hello",
+            "protocolVersion": 2,
+            "codecs": ["h264", "jpeg"],
+            "viewport": { "width": 1440, "height": 900, "scale": 2.0 },
+            "deviceKind": "desktop",
+            "clientPlatform": "macos",
+            "cursorMode": "host",
+            "quality": "auto",
+            "virtualDisplay": true,
+        });
+
+        let mut ws = open_swarm_socket(&conn, "dev-mac", "inst-1", Some(hello))
+            .await
+            .expect("swarm socket opens");
+
+        let msg1 = ws.recv().await.expect("receives ready text");
+        match msg1 {
+            WsMsg::Text(t) => assert!(t.contains("\"type\":\"ready\"")),
+            other => panic!("expected text ready, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        let msg2 = ws.recv().await.expect("receives YR binary frame");
+        match msg2 {
+            WsMsg::Binary(b) => assert_eq!(parse_yr_header(&b).unwrap().codec, 0x01),
+            other => panic!("expected binary YR frame, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        ws.send_text(r#"{"type":"keyEvent","action":"down","code":"KeyA"}"#)
+            .expect("send input");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        drop(ws);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        srv.abort();
+
+        let reqs = captured_reqs.lock().unwrap();
+        assert!(reqs.iter().any(|(l, _)| l.starts_with("POST /api/yuri/swarm/desktop/targets/dev-mac/inst-1/sessions ")));
+        assert!(reqs.iter().any(|(l, _)| l.starts_with("GET /api/yuri/swarm/desktop/targets/dev-mac/inst-1/sessions/sess_test_123456/stream")));
+        let input_req = reqs
+            .iter()
+            .find(|(l, _)| l.contains("/sessions/sess_test_123456/input"))
+            .expect("sent input request");
+        let parsed_in: Value = serde_json::from_str(&input_req.1).unwrap();
+        assert_eq!(parsed_in["seq"], 1);
+        assert_eq!(parsed_in["message"]["code"], "KeyA");
+        assert!(reqs.iter().any(|(l, _)| l.starts_with("DELETE /api/yuri/swarm/desktop/targets/dev-mac/inst-1/sessions/sess_test_123456")));
     }
 }

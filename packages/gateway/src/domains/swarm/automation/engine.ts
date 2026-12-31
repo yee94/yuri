@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Effect } from 'effect';
+import { memoryPolicy, memoryScope, recordsMemory } from './memory-policy.ts';
 import type {
   AttemptRecord,
   AutomationEventInput,
@@ -43,7 +44,6 @@ import { AutomationStore, buildJobKey, stableHash } from './store.ts';
 const IGNORED_ORIGINS = new Set<SourceEventOrigin>([
   'catalog_sync',
   'history_import',
-  'runmark_import',
   'system_aux',
   'task_replay',
   'automation_job',
@@ -162,6 +162,12 @@ export function createAutomationEngine(
   let unpublishService: (() => void) | undefined;
   let activeWorkerSlots = 0;
   const activeWorkerAborts = new Map<string, AbortController>();
+  const memoryWorkers = new Set<AbortController>();
+  const permitted = (consumer: ConsumerKind, time?: number) => {
+    if (!recordsMemory(consumer)) return true;
+    const policy = memoryPolicy(context);
+    return policy.enabled && (time === undefined || time >= policy.since);
+  };
   const workerDisconnectedSources = new Set<string>();
   let serializeChain: Promise<void> = Promise.resolve();
 
@@ -256,6 +262,7 @@ export function createAutomationEngine(
 
     store.transaction(() => {
       for (const consumer of targetConsumers) {
+        if (!permitted(consumer, turn.observedAt ?? 0)) continue;
         if (options.authPolicy?.canExtract && !options.authPolicy.canExtract(turn.projectId, consumer)) {
           continue;
         }
@@ -570,7 +577,7 @@ export function createAutomationEngine(
       }
     }
 
-    if (options.authPolicy?.canExtract && !options.authPolicy.canExtract(job.projectId, job.consumer)) {
+    if (!permitted(job.consumer, job.createdAt) || (options.authPolicy?.canExtract && !options.authPolicy.canExtract(job.projectId, job.consumer))) {
       return { status: 403, body: { error: 'project_policy_denied' } };
     }
 
@@ -598,7 +605,7 @@ export function createAutomationEngine(
           updatedAt: now,
         });
       }
-      if (hooks.applyProposedChangesInTx) {
+      if (hooks.applyProposedChangesInTx && permitted('memory', job.createdAt)) {
         hooks.applyProposedChangesInTx(store, job, result, now);
       }
       store.updateJobState(job.jobId, {
@@ -641,7 +648,7 @@ export function createAutomationEngine(
       }
       const now = clock();
       const job = store.getJobById(jobId);
-      if (!job || job.state !== 'leased') {
+      if (!job || job.state !== 'leased' || !permitted(job.consumer, job.createdAt)) {
         return Response.json({ error: 'job_unavailable' }, { status: 409 });
       }
       if (job.inputRevision !== inputRevision) {
@@ -665,6 +672,7 @@ export function createAutomationEngine(
         return Response.json({ error: 'source_data_unavailable' }, { status: 503 });
       }
       const fragment = await options.sourceData.readInputFragment(job.inputRef, job.settledTurnRange, inputRevision);
+      if (!permitted(job.consumer, job.createdAt)) return Response.json({ error: 'memory_disabled' }, { status: 403 });
       if (!fragment) {
         return Response.json({ error: 'input_not_found' }, { status: 404 });
       }
@@ -683,7 +691,7 @@ export function createAutomationEngine(
       }
       const now = clock();
       const job = store.getJobById(jobId);
-      if (!job || job.state !== 'leased' || job.writerEpoch !== reqEpoch || job.attempt !== attempt) {
+      if (!job || job.state !== 'leased' || job.writerEpoch !== reqEpoch || job.attempt !== attempt || !permitted(job.consumer, job.createdAt)) {
         return Response.json({ error: 'attempt_not_active', cancelled: true }, { status: 409 });
       }
       const attemptRec = store.getAttempt(jobId, attempt);
@@ -834,6 +842,7 @@ export function createAutomationEngine(
       params;
     const dedupKey = `${jobId}:${attempt}`;
     const existing = store.getWorkerAttempt(jobId, attempt);
+    if (!permitted(consumer)) return Response.json({ error: 'memory_disabled' }, { status: 403 });
     if (existing) {
       if (existing.state === 'computed' && existing.resultJson) {
         const parsed = parseJsonSafe<JobResultPayload>(existing.resultJson);
@@ -870,6 +879,7 @@ export function createAutomationEngine(
     const abortController = new AbortController();
     activeWorkerSlots += 1;
     activeWorkerAborts.set(dedupKey, abortController);
+    if (recordsMemory(consumer)) memoryWorkers.add(abortController);
 
     store.upsertWorkerAttempt({
       jobId,
@@ -996,6 +1006,7 @@ export function createAutomationEngine(
     } finally {
       activeWorkerSlots = Math.max(0, activeWorkerSlots - 1);
       activeWorkerAborts.delete(dedupKey);
+      memoryWorkers.delete(abortController);
     }
   };
 
@@ -1169,6 +1180,10 @@ export function createAutomationEngine(
   };
 
   const dispatchSingleJob = async (job: JobRecord): Promise<boolean> => {
+    if (!permitted(job.consumer, job.createdAt)) {
+      store.updateJobState(job.jobId, { state: 'cancelled', updatedAt: clock() });
+      return false;
+    }
     const target = selectEligibleWorker(job);
     if (!target) return false;
 
@@ -1743,6 +1758,10 @@ export function createAutomationEngine(
       if (scope === scheduleScope) {
         ingestReplicatedSchedule(keys);
       }
+      if (scope === memoryScope) {
+        if (!memoryPolicy(context).enabled) for (const controller of memoryWorkers) controller.abort();
+        return;
+      }
       hooks.onReplicaUpdated?.(scope, keys);
     });
 
@@ -1776,10 +1795,6 @@ export function createAutomationEngine(
       updatedMatters: 0,
       cancelledJobs: 0,
     }),
-    importRunmark: async () => {
-      throw new Error('not_implemented');
-    },
-    listImportConflicts: async () => [],
   };
 
   const knowledgeApi: KnowledgeServiceApi = hooks.createKnowledgeApi
@@ -1831,6 +1846,7 @@ export function createAutomationEngine(
         const created: JobRecord[] = [];
         store.transaction(() => {
           for (const consumer of input.consumers) {
+            if (!permitted(consumer)) continue;
             const recipeVersion = recipeVersionFor(consumer);
             const key = buildJobKey({
               spaceId,

@@ -1,6 +1,6 @@
 ---
 title: Dostęp zdalny
-description: Napraw zdalne instancje, parowanie i dostęp do Yuri z innego urządzenia.
+description: Rozwiąż problemy ze zdalnymi instancjami SSH, logowaniem między urządzeniami i dostępem do Yuri z innego sprzętu.
 ---
 
 # Dostęp zdalny
@@ -12,14 +12,15 @@ Gdy nie możesz dotrzeć do Yuri z telefonu lub innej maszyny, rozwiązanie zale
 - najpierw otwórz `http://localhost:3000` na tym samym komputerze — jeśli to zawiedzie, to nie jest problem zdalny; zobacz [Połączenie z OpenCode](/pl/troubleshooting/opencode-connection/)
 - potwierdź, że serwer działa, za pomocą `yuri status`
 
-## Sparowane urządzenie nie chce się połączyć
+## Logowanie urządzenia kończy się błędem lub czeka na zatwierdzenie
 
-- kod QR / link parowania jest **jednorazowy** — jeśli został już zeskanowany (lub wygasł), utwórz nowy przez **Dodaj urządzenie**
-- jeśli urządzenie sparowano z opcją **Tylko sieć domowa**, nie połączy się spoza tej sieci — sparuj je ponownie z opcją **Wszędzie**
-- przy parowaniu **Wszędzie** sprawdź **Settings → Remote Instances → Yuri Relay** na serwerze: status powinien brzmieć **Połączono**; jeśli nie, wyłącz i włącz relay ponownie
-- jeśli urządzenie zostało **unieważnione**, jego token przepadł bezpowrotnie — sparuj je ponownie nowym kodem QR
+- upewnij się, że na nowym urządzeniu skonfigurowano pasujący zaufany katalog; kod QR ani link logowania nigdy nie ustawiają ani nie nadpisują katalogu lub wystawcy
+- akceptowane są tylko linki `yuri://login?issuer=<64-hex>&ticket=<64-hex>`; zduplikowane parametry, inne schematy/hosty/ścieżki, stare linki połączenia i adresy w postaci jawnej są odrzucane
+- bilet jest krótkotrwały i jednorazowy; wygasa też po unieważnieniu urządzenia wystawiającego, wylogowaniu lub zmianie `epoch` członkostwa — utwórz nowy bilet na zalogowanym urządzeniu
+- potwierdzenie biletu wysyła tylko oczekującą prośbę: zatwierdź ją na zalogowanym urządzeniu i odbierz decyzję albo użyj logowania ręcznego / jednorazowego klucza odzyskiwania
+- jeśli urządzenie jest już zalogowane na inne konto, najpierw się wyloguj — skanowanie linku nigdy nie przełącza konta po cichu
 
-Zobacz [Połącz urządzenie](/pl/connect-devices/) i [Private Relay](/pl/private-relay/), aby dowiedzieć się, jak działają te połączenia.
+Szczegóły znajdziesz w [Połącz urządzenie](/pl/connect-devices/) oraz [Private Relay](/pl/private-relay/).
 
 ## Zdalna instancja nie chce się połączyć (komputer)
 

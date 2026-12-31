@@ -1,24 +1,25 @@
 import os from 'node:os';
 import { GatewayHttpError } from '../../../core/errors.ts';
 import type { DelegateInput, DelegationCaller, DelegationMode, DelegationWaitMode } from '../../remote-delegation/types.ts';
-import { defaultHostAnnotations, type AgentHostAccess, type FleetHostNode } from '../../remote-hosts/fleet-types.ts';
+import { defaultHostAnnotations, type AgentHostAccess } from '../../remote-hosts/fleet-types.ts';
 import { runHostExec, type HostExecInput } from '../../remote-hosts/host-exec.ts';
 import { fileTools, runHostFile, type FileTool, type HostFileInput } from '../../remote-hosts/host-files.ts';
 import { probeLocalMachineProfile } from '../../remote-hosts/machine-profile.ts';
 import type { Caller, Handler, Identity } from '../contracts.ts';
 import {
+  assertHostAccess,
   assertSafeInboundBody,
   errorResponse,
   FLEET_OPERATION_ACCESS,
+  hostScopedLaunchKey,
   isSameTenant,
   jsonResponse,
   LOCAL_FLEET_CAPABILITIES,
   parseFleetOperation,
-  permitsAccess,
   readBoundedJsonObject,
   swarmPeerParentId,
 } from './protocol.ts';
-import type { FleetOperation, SwarmFleetOptions } from './types.ts';
+import type { FleetLocalSelfProfile, FleetOperation, SwarmFleetOptions } from './types.ts';
 
 export interface HostHandlerDeps {
   readonly self: Identity;
@@ -30,53 +31,42 @@ export interface HostHandlerDeps {
 export function createHostHandler(deps: HostHandlerDeps): Handler {
   const { self, options, isClosed, shutdownSignal } = deps;
 
-  const resolveSelfNode = async (): Promise<{ hubId: string; node: FleetHostNode }> => {
-    if (options.getLocalFleet) {
-      const snapshot = await options.getLocalFleet();
-      return { hubId: snapshot.hubId, node: snapshot.self };
-    }
-    const machine = await probeLocalMachineProfile();
-    const hubId = options.hubId ?? self.instanceId;
-    const access = options.getSelfAccess ? await options.getSelfAccess() : 'off';
+  const resolveSelfProfile = async (): Promise<{
+    readonly profile: FleetLocalSelfProfile;
+    readonly access: AgentHostAccess;
+    readonly name: string;
+  }> => {
+    const raw = options.getSelfProfile ? await options.getSelfProfile() : undefined;
+    const access: AgentHostAccess = options.getSelfAccess
+      ? await options.getSelfAccess()
+      : (raw?.annotations?.agentAccess ?? 'off');
+    const machine = raw?.machine ?? (await probeLocalMachineProfile());
+    const annotations = { ...(raw?.annotations ?? defaultHostAnnotations('self')), agentAccess: access };
+    const name = raw?.name?.trim() || options.selfName?.trim() || machine.hostname || os.hostname() || self.deviceId;
     return {
-      hubId,
-      node: {
-        id: 'self',
-        role: 'hub',
-        name: options.selfName?.trim() || machine.hostname || os.hostname() || self.deviceId,
-        source: 'local',
-        state: 'connected',
-        available: true,
-        instanceId: hubId,
-        ...(options.version ? { version: options.version } : {}),
+      profile: {
+        name,
+        version: raw?.version ?? options.version,
         machine,
-        fleetCapabilities: LOCAL_FLEET_CAPABILITIES,
-        annotations: { ...defaultHostAnnotations('self'), agentAccess: access },
-        projects: [],
+        fleetCapabilities: raw?.fleetCapabilities ?? LOCAL_FLEET_CAPABILITIES,
+        annotations,
+        projects: raw?.projects ?? [],
       },
+      access,
+      name,
     };
   };
 
   const resolveSelfAccess = async (): Promise<AgentHostAccess> => {
     if (options.getSelfAccess) return await options.getSelfAccess();
-    if (options.getLocalFleet) return (await options.getLocalFleet()).self.annotations.agentAccess;
+    if (options.getSelfProfile) return (await options.getSelfProfile()).annotations?.agentAccess ?? 'off';
     return 'off';
   };
 
   const assertSelfPermits = async (op: FleetOperation): Promise<AgentHostAccess> => {
     const actual = await resolveSelfAccess();
     const required = FLEET_OPERATION_ACCESS.get(op)!;
-    if (!permitsAccess(actual, required)) {
-      const suggestedOperation = required === 'full' && actual === 'delegate' ? 'delegate' : undefined;
-      throw new GatewayHttpError({
-        status: 403,
-        code: 'host_access_denied',
-        message: suggestedOperation
-          ? 'Host allows delegation but not direct execution. Use remote delegation for this task.'
-          : `Host does not allow "${op}" (access: ${actual}).`,
-        ...(suggestedOperation ? { details: { access: actual, requested: op, suggestedOperation } } : {}),
-      });
-    }
+    assertHostAccess(actual, required, self.deviceId, op);
     return actual;
   };
 
@@ -127,21 +117,22 @@ export function createHostHandler(deps: HostHandlerDeps): Handler {
           bodyIncludeModels ||
           url.searchParams.get('includeModels') === '1' ||
           url.searchParams.get('includeModels') === 'true';
-        const { hubId, node } = await resolveSelfNode();
-        const models = includeModels && options.listLocalModels
-          ? [...(await options.listLocalModels(node.annotations.defaultWorkdir, signal))]
-          : undefined;
+        const { profile, name } = await resolveSelfProfile();
+        const defaultWorkdir = profile.annotations?.defaultWorkdir;
+        const models =
+          includeModels && options.listLocalModels
+            ? [...(await options.listLocalModels(defaultWorkdir, signal))]
+            : undefined;
         return jsonResponse({
           deviceId: self.deviceId,
           instanceId: self.instanceId,
-          hubId,
-          name: node.name,
-          ...(node.version ? { version: node.version } : {}),
-          ...(node.machine ? { machine: node.machine } : {}),
-          fleetCapabilities: node.fleetCapabilities ?? LOCAL_FLEET_CAPABILITIES,
-          annotations: node.annotations,
-          projects: node.projects,
-          ...(includeModels ? { models: models ?? [], defaultModel: node.annotations.defaultModel } : {}),
+          name,
+          ...(profile.version ? { version: profile.version } : {}),
+          ...(profile.machine ? { machine: profile.machine } : {}),
+          fleetCapabilities: profile.fleetCapabilities ?? LOCAL_FLEET_CAPABILITIES,
+          annotations: profile.annotations,
+          projects: profile.projects ?? [],
+          ...(includeModels ? { models: models ?? [], defaultModel: profile.annotations?.defaultModel } : {}),
         });
       }
 
@@ -170,10 +161,10 @@ export function createHostHandler(deps: HostHandlerDeps): Handler {
         const tool = op as FileTool;
         const body = await readBoundedJsonObject(request);
         assertSafeInboundBody(body);
-        const { node } = await resolveSelfNode();
+        const { profile } = await resolveSelfProfile();
         const filePayload: Record<string, unknown> = { ...body, host: 'self' };
-        if (filePayload.cwd === undefined && node.annotations.defaultWorkdir) {
-          filePayload.cwd = node.annotations.defaultWorkdir;
+        if (filePayload.cwd === undefined && profile.annotations?.defaultWorkdir) {
+          filePayload.cwd = profile.annotations.defaultWorkdir;
         }
         const fileRunner = options.runLocalFile ?? ((t, input, sig) => runHostFile(t, input, sig));
         const result = await fileRunner(tool, filePayload as unknown as HostFileInput, signal);
@@ -217,6 +208,7 @@ export function createHostHandler(deps: HostHandlerDeps): Handler {
           ...(body.inheritedModel !== undefined ? { model: body.inheritedModel as DelegateInput['model'] } : {}),
         };
 
+        const rawLaunchKey = typeof body.launchKey === 'string' && body.launchKey.trim() ? body.launchKey.trim() : undefined;
         const delegateInput: DelegateInput = {
           host: 'self',
           prompt,
@@ -227,7 +219,7 @@ export function createHostHandler(deps: HostHandlerDeps): Handler {
           ...(body.model !== undefined ? { model: body.model as DelegateInput['model'] } : {}),
           ...(typeof body.assistantId === 'string' ? { assistantId: body.assistantId } : {}),
           ...(typeof body.delegationId === 'string' ? { delegationId: body.delegationId } : {}),
-          ...(typeof body.launchKey === 'string' ? { launchKey: body.launchKey } : {}),
+          ...(rawLaunchKey ? { launchKey: hostScopedLaunchKey(caller.principal.deviceId, rawLaunchKey) } : {}),
         };
 
         const delegation = await options.localDelegation.delegate(delegateInput, peerCaller, signal);
@@ -257,7 +249,7 @@ export function createHostHandler(deps: HostHandlerDeps): Handler {
             throw new GatewayHttpError({ status: 400, code: 'validation_error', message: 'Invalid delegationId.' });
           }
           const record = options.localDelegation.get(body.delegationId.trim());
-          if (!record || record.parentKind !== 'api' || record.parentId !== peerParentId) {
+          if (!record || record.hostId !== 'self' || record.parentKind !== 'api' || record.parentId !== peerParentId) {
             throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found.' });
           }
           return jsonResponse({ delegation: record });
@@ -301,7 +293,7 @@ export function createHostHandler(deps: HostHandlerDeps): Handler {
         }
         const peerParentId = swarmPeerParentId(caller.principal);
         const record = options.localDelegation.get(body.delegationId.trim());
-        if (!record || record.parentKind !== 'api' || record.parentId !== peerParentId) {
+        if (!record || record.hostId !== 'self' || record.parentKind !== 'api' || record.parentId !== peerParentId) {
           throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found.' });
         }
         const delegation = await options.localDelegation.cancel(record.id);

@@ -77,6 +77,24 @@ public final class NativeHandlers {
         this.leases = new LateLeases();
     }
 
+    public void wireSwarmRemoteDesktop(SwarmNetworkBridge swarmBridge) {
+        if (swarmBridge == null || remoteDesktop == null) return;
+        final RemoteDesktopBridge desktopOwner = remoteDesktop;
+        desktopOwner.setSwarmTransportFactory(rawTarget -> {
+            SwarmRemoteDesktopTransport.TargetSpec target = SwarmRemoteDesktopTransport.parseTarget(rawTarget);
+            if (target == null) throw RemoteDesktopFailure.of("invalid_message");
+            return SwarmRemoteDesktopTransport.createTransport(target, () -> {
+                SwarmNetworkBridge.CredentialSnapshot snap = swarmBridge.currentCredentialSnapshot();
+                if (snap == null) return null;
+                return new SwarmRemoteDesktopTransport.Credential(
+                    snap.caller, snap.deviceSeed, snap.callerGrant, snap.relayUrl,
+                    snap.allowLan, snap.allowRelay
+                );
+            });
+        });
+        swarmBridge.setOnSessionRetired(() -> post(desktopOwner::invalidate));
+    }
+
     /**
      * Adopts the runtime first, then every bridge. Safe to call once.
      * `leaseSource` is RuntimeBridge's HostLeaseProvider; null means no Host is

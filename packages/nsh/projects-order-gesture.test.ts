@@ -8,6 +8,7 @@ import { createHost } from './projects-order-host.js';
 import { createProjectsOrderGesture } from './projects-order-gesture';
 import { createProjectsScopeVM } from './tests/projects-scope-vm';
 import { nativeLayoutDensity } from './native-density';
+import { normalizeSourceDeviceName } from './session-source-device';
 import { projectArchiveRailColors, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry } from './projects-presentation';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,7 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
   const refs = sharedRefs ?? new Map(ids.map(id => [id, { measure: () => measured(id) }]));
   const rows = ids.map(id => ({ id, path: id, title: id, branch: id, directory: '/repo' }));
   const globals: Record<string, unknown> = {
+    normalizeSourceDeviceName,
     Haptics: { impact },
     app: { connection: () => 'fixture' },
     signal, computed: (fn: () => unknown) => fn, untracked: (fn: () => void) => fn(), effect: (fn: () => void) => { effects.push(fn); }, cleanup: (fn: () => void) => cleanups.push(fn), epoch: () => epoch,

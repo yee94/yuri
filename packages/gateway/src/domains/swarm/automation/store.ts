@@ -21,7 +21,6 @@ import type {
   MemoryRecord,
   MemorySourceRef,
   MutationOrigin,
-  RunmarkImportConflict,
   ScheduleDefinitionRecord,
   ScheduledTriggerRecord,
   SummaryEvidenceRef,
@@ -411,28 +410,6 @@ export class AutomationStore {
         job_id TEXT,
         synced INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS runmark_import_map (
-        source_system TEXT NOT NULL,
-        source_record_id TEXT NOT NULL,
-        target_entity_type TEXT NOT NULL,
-        target_entity_id TEXT NOT NULL,
-        status TEXT NOT NULL,
-        watermark TEXT NOT NULL,
-        imported_at INTEGER NOT NULL,
-        PRIMARY KEY (source_system, source_record_id)
-      );
-
-      CREATE TABLE IF NOT EXISTS runmark_import_conflicts (
-        conflict_id TEXT PRIMARY KEY,
-        source_system TEXT NOT NULL,
-        source_record_id TEXT NOT NULL,
-        entity_type TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        existing_id TEXT,
-        candidate_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL
       );
     `);
   }
@@ -1487,105 +1464,5 @@ export class AutomationStore {
           .prepare('SELECT partition_key FROM knowledge_partition_state WHERE synced = 0')
           .all<{ partition_key: string }>();
     return rows.map((r) => r.partition_key);
-  }
-
-  // -------------------------------------------------------------------------
-  // Runmark import tracking & conflicts
-  // -------------------------------------------------------------------------
-
-  getRunmarkImportMap(sourceSystem: string, sourceRecordId: string): {
-    targetEntityType: KnowledgeEntityType;
-    targetEntityId: string;
-    status: string;
-    watermark: string;
-  } | null {
-    const row = this.db
-      .prepare(
-        `SELECT target_entity_type, target_entity_id, status, watermark
-         FROM runmark_import_map WHERE source_system = ? AND source_record_id = ?`,
-      )
-      .get<{ target_entity_type: string; target_entity_id: string; status: string; watermark: string }>(
-        sourceSystem,
-        sourceRecordId,
-      );
-    if (!row) return null;
-    return {
-      targetEntityType: row.target_entity_type as KnowledgeEntityType,
-      targetEntityId: row.target_entity_id,
-      status: row.status,
-      watermark: row.watermark,
-    };
-  }
-
-  upsertRunmarkImportMap(entry: {
-    sourceSystem: string;
-    sourceRecordId: string;
-    targetEntityType: KnowledgeEntityType;
-    targetEntityId: string;
-    status: string;
-    watermark: string;
-    importedAt: number;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO runmark_import_map (
-          source_system, source_record_id, target_entity_type, target_entity_id,
-          status, watermark, imported_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        entry.sourceSystem,
-        entry.sourceRecordId,
-        entry.targetEntityType,
-        entry.targetEntityId,
-        entry.status,
-        entry.watermark,
-        entry.importedAt,
-      );
-  }
-
-  insertRunmarkConflict(conflict: RunmarkImportConflict): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO runmark_import_conflicts (
-          conflict_id, source_system, source_record_id, entity_type,
-          reason, existing_id, candidate_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        conflict.conflictId,
-        conflict.sourceSystem,
-        conflict.sourceRecordId,
-        conflict.entityType,
-        conflict.reason,
-        conflict.existingId ?? null,
-        conflict.candidateJson,
-        conflict.createdAt,
-      );
-  }
-
-  listRunmarkConflicts(): RunmarkImportConflict[] {
-    const rows = this.db
-      .prepare('SELECT * FROM runmark_import_conflicts ORDER BY created_at DESC, conflict_id ASC')
-      .all<{
-        conflict_id: string;
-        source_system: string;
-        source_record_id: string;
-        entity_type: string;
-        reason: string;
-        existing_id: string | null;
-        candidate_json: string;
-        created_at: number;
-      }>();
-    return rows.map((row) => ({
-      conflictId: row.conflict_id,
-      sourceSystem: row.source_system,
-      sourceRecordId: row.source_record_id,
-      entityType: row.entity_type as KnowledgeEntityType,
-      reason: row.reason,
-      ...(row.existing_id ? { existingId: row.existing_id } : {}),
-      candidateJson: row.candidate_json,
-      createdAt: row.created_at,
-    }));
   }
 }

@@ -672,7 +672,7 @@ describe('createRemoteDesktopService', () => {
       const paired = await server.auth.clients.createClient({
         label: 'Android Test',
         clientKind: 'mobile',
-        authMethod: 'pairing',
+        authMethod: 'password',
       });
 
       // 1) Capability probe returns supported + enabled

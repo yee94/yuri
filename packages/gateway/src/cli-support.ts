@@ -1,6 +1,6 @@
 /**
  * Shared CLI support helpers bundled into `@yuriai/web/dist-gateway/cli-support.mjs`
- * so `yuri serve`, `yuri serve --relay-host`, `yuri connect-url`, `yuri update`, and
+ * so `yuri serve`, `yuri serve --relay-host`, `yuri update`, and
  * `yuri startup` run cleanly without any legacy Node.js Express server code.
  */
 import { errorMessage } from './core/values.ts';
@@ -11,15 +11,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
-import { createTsFallbackEngine } from './core/native-engine.ts';
-import { createPairingStore, createRemoteClientStore } from './domains/auth/client-auth.ts';
 import {
   assertSafeBindHost,
   isLoopbackBindHost,
   isNetworkExposedBindHost,
 } from './domains/auth/security.ts';
-import { createSettingsFile } from './domains/auth/settings-file.ts';
-import { createRelayIdentityLoader } from './domains/relay/identity.ts';
 import { canonicalizeRelayUrl, DEFAULT_RELAY_URL } from './domains/relay/service.ts';
 
 export {
@@ -52,69 +48,6 @@ export function resolveEffectiveRelayUrl(input: {
   const savedUrl = canonicalizeRelayUrl(input.settings?.privateRelay?.relayUrl);
   if (savedUrl) return savedUrl;
   return DEFAULT_RELAY_URL;
-}
-
-export function bytesToBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64url');
-}
-
-export function createRemoteClientAuthRuntime(options: { storePath: string }) {
-  return createRemoteClientStore(options.storePath);
-}
-
-export function createClientPairingRuntime(options: {
-  storePath: string;
-  remoteClientAuthRuntime: ReturnType<typeof createRemoteClientStore>;
-}) {
-  const store = createPairingStore(options.storePath, options.remoteClientAuthRuntime);
-  return {
-    createPairingSession: (input?: {
-      label?: unknown;
-      allowedClientKinds?: unknown;
-      createdByClientId?: unknown;
-      usesRelay?: unknown;
-      relayUrl?: unknown;
-    }) => store.create(input),
-    redeemPairingSession: (input: {
-      pairingId: unknown;
-      secret: unknown;
-      label?: unknown;
-      clientKind?: unknown;
-    }) => store.redeem(input),
-    listPendingPairingSessions: () => store.listPending(),
-  };
-}
-
-export function createRelayIdentityRuntime(options: {
-  settingsPath?: string;
-  readSettingsFromDiskMigrated?: () => Promise<Record<string, unknown>>;
-  writeSettingsToDisk?: (settings: Record<string, unknown>) => Promise<void>;
-}) {
-  const engine = createTsFallbackEngine();
-  if (options.settingsPath) {
-    const settings = createSettingsFile({ settingsPath: options.settingsPath });
-    const loadIdentity = createRelayIdentityLoader(settings, engine);
-    return {
-      getRelayIdentity: () => loadIdentity(),
-    };
-  }
-  const read = options.readSettingsFromDiskMigrated ?? (async () => ({}));
-  const write = options.writeSettingsToDisk ?? (async () => {});
-  const settingsAdapter = {
-    path: '',
-    read,
-    readStrict: read,
-    update: async (updater: (current: Record<string, unknown>) => Record<string, unknown> | void) => {
-      const current = await read();
-      const next = updater({ ...current }) ?? current;
-      await write(next);
-      return next;
-    },
-  };
-  const loadIdentity = createRelayIdentityLoader(settingsAdapter, engine);
-  return {
-    getRelayIdentity: () => loadIdentity(),
-  };
 }
 
 // OpenCode v2 CLI discovery & installation helpers (matches legacy opencode2-pin / update-discovery / ensure-cli)

@@ -630,12 +630,13 @@ export function SettingsActionHeader(props: { children?: JSX.Element; actions: J
   </View>;
 }
 
-export function SettingsGroup(props: { children?: JSX.Element; testID?: string; label?: string; description?: string; actions?: JSX.Element }) {
+export function SettingsGroup(props: { children?: JSX.Element; testID?: string; label?: string; description?: string; actions?: JSX.Element; alignWithRows?: boolean }) {
   const wide = () => settingsWideSurface();
-  const captionStyle = () => (wide() ? WIDE_SETTINGS_DENSITY.groupCaption : nativeDensity().settings.groupCaption);
+  const inset = () => settingsRowGeometry().paddingHorizontal + 1;
+  const captionStyle = () => props.alignWithRows ? { paddingHorizontal: inset() } : (wide() ? WIDE_SETTINGS_DENSITY.groupCaption : nativeDensity().settings.groupCaption);
   const label = () => <If when={!!props.label}><Text style={{ ...captionStyle(), ...settingsType('section', props.label), color: settingsPalette().groupLabel }}>{props.label}</Text></If>;
   return <View testID={props.testID} class="flex-col min-w-0" style={wide() ? WIDE_SETTINGS_DENSITY.group : nativeDensity().settings.group}>
-    <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.actions}>{label()}</SettingsActionHeader></If>
+    <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.alignWithRows ? <View style={{ marginRight: inset() }}>{props.actions}</View> : props.actions}>{label()}</SettingsActionHeader></If>
     <View class="flex-col min-w-0 overflow-hidden" style={settingsCardStyle()}>{props.children}</View>
     <If when={!!props.description}><Text style={{ ...captionStyle(), ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{props.description}</Text></If>
   </View>;
@@ -644,7 +645,7 @@ export function SettingsGroup(props: { children?: JSX.Element; testID?: string; 
 type SettingsRowProps = { label?: string; description?: string; children?: JSX.Element; footer?: JSX.Element; layout?: 'inline' | 'stacked' | 'flush'; separated?: boolean; dividerInset?: number; testID?: string };
 
 /** Padding, copy/value layout and the optional inter-row divider belong here. */
-export function SettingsRow(props: SettingsRowProps & { onLabelPress?: () => void; labelDisabled?: boolean; labelPressed?: boolean; rowHighlight?: boolean; accessibilityLabel?: string }) {
+export function SettingsRow(props: SettingsRowProps & { centered?: boolean; labelIcon?: IconName; labelAccessory?: JSX.Element; onLabelPress?: () => void; labelDisabled?: boolean; labelPressed?: boolean; rowHighlight?: boolean; accessibilityLabel?: string }) {
   const inline = () => !props.layout || props.layout === 'inline', hasCopy = () => !!props.label || !!props.description;
   const wide = () => settingsWideSurface();
   const compactMasterRow = () => (isDesktop() || wide()) && settingsCompactPane?.() === true;
@@ -656,12 +657,20 @@ export function SettingsRow(props: SettingsRowProps & { onLabelPress?: () => voi
   const rowValLimit = () => (wide() ? WIDE_SETTINGS_DENSITY.rowValueLimit : nativeDensity().settings.rowValueLimit);
   const rowStyle = () => ({
     ...(props.layout === 'flush' ? {} : rowMetrics()),
+    ...(props.centered ? { justifyContent: 'center' as const } : {}),
     ...(highlightRow() && props.labelPressed ? { backgroundColor: settingsInteraction() } : {}),
   });
-  const copy = () => <View class="flex-col min-w-0" style={rowCopyStyle()}>
+  const copyText = () => <View class="flex-col min-w-0" style={rowCopyStyle()}>
     <If when={!!props.label}><Text style={{ ...settingsType('label'), color: settingsPalette().label, ...(compactMasterRow() ? { numberOfLines: 1, textOverflow: 'ellipsis' } : {}) }}>{props.label}</Text></If>
     <If when={!!props.description}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel, ...(compactMasterRow() ? { numberOfLines: 1, textOverflow: 'ellipsis' } : {}) }}>{props.description}</Text></If>
   </View>;
+  const copy = () => <If when={!!props.labelIcon} else={copyText}>
+    <View class="flex-row items-center gap-2 min-w-0">
+      <Icon name={props.labelIcon!} size={22} strokeWidth={1.65} color={settingsPalette().label} style={{ flexShrink: 0 }} />
+      <View class="shrink min-w-0">{copyText()}</View>
+      {props.labelAccessory}
+    </View>
+  </If>;
   return <View testID={props.testID} class="flex-col min-w-0 relative" style={rowStyle()}
     hoverStyle={highlightRow() && !props.labelDisabled ? { backgroundColor: settingsInteraction() } : undefined}>
     <If when={!!props.separated}><View accessible={false} style={{ position: 'absolute', top: 0, left: props.dividerInset ?? (isDesktop() || compactMasterRow() ? 0 : wide() ? WIDE_SETTINGS_DENSITY.dividerInset : nativeDensity().settings.dividerInset), right: 0, height: nativeDensity().settings.dividerWidth, backgroundColor: settingsPalette().divider, pointerEvents: 'none' }} /></If>
@@ -1085,12 +1094,14 @@ export function settingsPageLifetime(active: () => boolean = () => true, overrid
 /** Shared raw-request lane lifecycle for controller-backed Settings panels (GitHub, Git credentials, About, etc.). */
 export function useSettingsLaneController<TState, TDeps extends { current: () => boolean; changed?: (state: TState) => void }, TController extends { state: () => TState; replaceLane: (next: TDeps) => void; setActive?: (active: boolean) => unknown; dispose: () => void }>(options: {
   active: () => boolean;
+  retainVisibleDesktop?: boolean;
   injected?: TDeps;
   buildDeps: (current: () => boolean, op: SettingsOperation | null, changed: (next: TState) => void) => TDeps;
   create: (deps: TDeps) => TController;
   onSync?: (active: boolean, renewed: boolean, controller: TController) => void;
 }) {
-  const lifetime = settingsPageLifetime(() => options.active() && lifecycle() === 'active');
+  const visiblePage = () => options.active() && (options.retainVisibleDesktop && isDesktop() ? lifecycle() !== 'background' : lifecycle() === 'active');
+  const lifetime = settingsPageLifetime(visiblePage);
   // Each assigned lane owns one raw sender; replacement never redirects lease cleanup.
   let authority: object | null = null;
   const build = (op: SettingsOperation | null, changed: (next: TState) => void): TDeps => {
@@ -1104,7 +1115,7 @@ export function useSettingsLaneController<TState, TDeps extends { current: () =>
   const controller = options.create(deps);
   state.set(controller.state());
   const current = () => options.injected ? deps.current() : lifetime.current();
-  const active = () => options.active() && lifecycle() === 'active' && current();
+  const active = () => visiblePage() && current();
   let assigned = lifetime.operation();
   effect(() => {
     const visible = active(), op = visible ? lifetime.operation() : null;

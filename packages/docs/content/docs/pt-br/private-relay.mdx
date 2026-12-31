@@ -1,39 +1,24 @@
 ---
 title: Private Relay
-description: Alcance seu servidor Yuri de qualquer lugar por um relay criptografado de ponta a ponta — sem portas, sem túneis, sem configuração.
+description: Entenda quando um dispositivo conectado usa um relay criptografado de ponta a ponta e qual host precisa permanecer online.
 ---
 
 # Private Relay
 
-O Yuri Private Relay permite que seus dispositivos pareados alcancem seu servidor de qualquer lugar — rede celular, o Wi-Fi de um café, outra cidade — sem abrir portas, configurar um túnel ou expor sua máquina à internet. Ele se gerencia sozinho: parear um dispositivo com **Em qualquer lugar** em [Conectar um Dispositivo](/pt-br/connect-devices/) é tudo o que você precisa.
+O Yuri Private Relay fornece uma rota criptografada de ponta a ponta até um host Yuri existente que esteja online. Ele não executa projetos por si só e não substitui a autenticação de conta.
 
-## Como funciona
-
-Seu servidor abre uma conexão de saída com a infraestrutura de relay do Yuri e a mantém ativa. Quando um dos seus dispositivos está fora da sua rede, ele também se conecta ao relay, e o relay repassa o tráfego criptografado entre os dois. Nada na sua máquina fica escutando conexões vindas da internet.
-
-Quando uma conexão direta está disponível — você voltou para casa, na mesma rede Wi-Fi — seus dispositivos a preferem e ignoram o relay por completo.
+Para adicionar um dispositivo, use o [login de conta](/pt-br/connect-devices/) em um diretório confiável previamente configurado (confirmação por QR code / deep link `yuri://login` com aprovação em um dispositivo já conectado, ou login manual). Nenhum diretório público é presumido por padrão.
 
 ## O que o relay pode e não pode ver
 
-O relay é um mensageiro cego, não um intermediário:
+- **Criptografado de ponta a ponta.** O tráfego trafega criptografado de ponta a ponta; o relay não possui as chaves e não consegue ler seu código, prompts ou credenciais.
+- **Transporte criptografado não é autorização.** Um novo dispositivo não recebe workspaces nem recursos até que um dispositivo já conectado aprove sua solicitação pendente.
+- **O host precisa continuar online.** Um host suspenso ou parado não responde pelo relay. Quando há uma rota direta alcançável, ela pode ser preferida ao relay.
 
-- **Criptografado de ponta a ponta.** Seu dispositivo e seu servidor combinam as chaves de criptografia diretamente entre si. O relay encaminha tráfego lacrado para o qual não tem chaves — ele não consegue ler seu código, seus prompts nem suas senhas.
-- **Só os seus dispositivos podem conectar.** Um dispositivo precisa ter um token emitido pelo *seu* servidor por meio do [pareamento de uso único](/pt-br/connect-devices/). Ninguém consegue descobrir seu servidor pelo relay nem se conectar a ele sem um token criado por você — e você pode revogar qualquer token a qualquer momento.
-- **Os links de pareamento são de uso único.** Um código QR de pareamento funciona exatamente uma vez e expira se não for usado, então um link antigo vazado não vale nada.
-- **Nada é compartilhado até você optar por isso.** O relay fica desligado até você ativá-lo ou parear um dispositivo por ele, e você pode desativá-lo a qualquer momento — os dispositivos conectados por ele são cortados imediatamente.
-
-## Quando ele funciona
-
-O relay gerencia o próprio ciclo de vida — não há interruptor para lembrar:
-
-- **Ele inicia sob demanda.** Criar um pareamento **Em qualquer lugar** liga o relay, e ele volta após um reinício enquanto algum dispositivo pareado ainda depender dele.
-- **Ele para sozinho.** Quando nenhum dispositivo ou pareamento pendente usa o relay — por exemplo, depois de você revogar o último dispositivo pareado pelo relay — ele desliga automaticamente.
-
-**Settings → Remote Instances → Yuri Relay** mostra o estado ao vivo (Conectado, Reconectando, …) e quantos dispositivos estão conectados por ele neste momento. Você também pode pressionar **Desativar** ali para cortar o acesso pelo relay imediatamente; os dispositivos na sua rede local não são afetados.
+Para cortar o acesso de um dispositivo, revogue-o em um dispositivo já conectado.
 
 ## Relacionado
 
-- [Conectar um Dispositivo](/pt-br/connect-devices/) — pareie um dispositivo com um código QR de uso único
-- [Apps Móveis](/pt-br/mobile/) — instale o app para iOS ou Android
-- [Segurança](/pt-br/security/) — senhas, passkeys e noções básicas de exposição
-- [Acesso remoto](/pt-br/troubleshooting/remote-access/) — quando uma conexão não se completa
+- [Conectar um Dispositivo](/pt-br/connect-devices/) — login com confirmação por QR/deep link, aprovação e login manual
+- [Segurança](/pt-br/security/) — autenticação e controle de acesso
+- [Acesso remoto](/pt-br/troubleshooting/remote-access/) — quando a conexão falha

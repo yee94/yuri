@@ -1,18 +1,19 @@
 import { parseDeepLink, type DeepLinkIntent } from '../ui/src/apps/deepLinks';
+import type { TandemLogin } from '../ui/src/lib/tandemLogin';
 import { list, record, unwrap, type Row, type Session } from './model';
 import { notificationSessionLookup } from './notification-session-live';
 import { normalizeSettingsPage, SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
 
-export type NavigationLink = Exclude<DeepLinkIntent, { type: 'connect' }>;
+export type NavigationLink = Exclude<DeepLinkIntent, { type: 'login' }>;
 
 export function parseNativeDeepLink(url: string) {
   if (url.length > 16384) return null;
   return parseDeepLink(url);
 }
 
-export function nativePairingLink(url: string): string | undefined {
-  if (parseNativeDeepLink(url)?.type !== 'connect') return undefined;
-  return url.replace(/^[^:]+:\/\/connect\/?\?/i, 'yuri://connect?');
+export function nativeLoginLink(url: string): TandemLogin | null {
+  const intent = parseNativeDeepLink(url);
+  return intent?.type === 'login' ? intent.login : null;
 }
 
 export function deepLinkSettingsPage(section?: string): SettingsPageID | undefined {

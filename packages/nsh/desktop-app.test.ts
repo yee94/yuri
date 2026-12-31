@@ -419,6 +419,29 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { data: [] };
           } else if (p.startsWith('/api/config/plugins/registry?')) {
             body = { results: [] };
+          } else if (p === '/api/yuri/swarm/status') {
+            body = {
+              available: true,
+              connected: false,
+              workspaceReady: false,
+              accountState: 'signed_out',
+              membershipEpoch: 0,
+              devices: [],
+            };
+          } else if (p === '/api/yuri/swarm/account/redeemLoginTicket' && input.method === 'POST') {
+            body = {
+              state: 'pending',
+              accountId: 'alice',
+              networkId: 'net-1',
+              joinRequest: {
+                requestId: 'jr-deeplink-1',
+                appId: 'yuri',
+                networkId: 'net-1',
+                deviceIdentity: 'dev-b',
+                displayName: input.body?.displayName || 'Desk',
+                expiresAt: Date.now() + 120_000,
+              },
+            };
           } else if (p === '/api/yuri/session-index') {
             body = {
               available: true,
@@ -1487,7 +1510,10 @@ describe('Yuri NSH Desktop PC client', () => {
   }, 65_000);
 
   test('opens an external deep link at startup and another in the running workspace', () => {
-    const pairing = buildDeepLink({ type: 'connect', pairing: { v: 2, pairingId: 'fixture', secret: 'synthetic', candidates: [{ type: 'lan', url: 'http://127.0.0.1:3456' }] } });
+    const loginLink = buildDeepLink({
+      type: 'login',
+      login: { issuerId: 'a'.repeat(64), ticket: 'b'.repeat(64) },
+    });
     runDesktopSmoke(`
       await app.waitFor("Welcome to Yuri Desktop NSH");
       await app.openWithUrl("yuri://new-session?directory=%2Fworkspace%2Fyuri&prompt=Draft%20from%20link");
@@ -1495,9 +1521,14 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitUntil(() => app.value("id:desktop-new-session-input") === "Draft from link");
       await app.openWithUrl("yuri://settings/providers");
       await app.waitFor("id:desktop-settings-window");
-      await app.openWithUrl(${JSON.stringify(pairing)});
-      await app.waitFor("id:desktop-connect-pairing-input");
-      expect(app.value("id:desktop-connect-pairing-input")).toBe(${JSON.stringify(pairing)});
+      await app.openWithUrl(${JSON.stringify(loginLink)});
+      await app.waitFor("id:desktop-login-redeem-dialog");
+      await app.waitFor("id:desktop-login-redeem-confirm-hint");
+      expect(app.shows("id:desktop-login-redeem-pending")).toBe(false);
+      expect(app.texts().join("\\n")).not.toContain("bbbbbbbbbbbbbbbb");
+      await app.press("id:desktop-login-redeem-confirm");
+      await app.waitFor("id:desktop-login-redeem-pending");
+      await app.waitFor("text:alice · net-1 · jr-deeplink-1");
     `, { platform: 'macos', localConnection: true, urlScheme: 'yuri://session/ses_desk_1' });
   }, 65_000);
 

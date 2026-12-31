@@ -1403,7 +1403,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     !desktopState.commandPaletteOpen() &&
     !desktopState.shortcutsHelpOpen() &&
     !desktopState.addProjectDialogOpen() &&
-    !desktopState.addConnectionDialogOpen();
+    !desktopState.addConnectionDialogOpen() &&
+    desktopState.pendingLoginInvite() === null;
 
   let markdownScrollRef: ScrollRef | null = null;
   const fileSpeechID = () => `file:${props.tab.path}`;
@@ -2877,7 +2878,8 @@ function DesktopNativeDiffCanvas(props: {
     !desktopState.commandPaletteOpen() &&
     !desktopState.shortcutsHelpOpen() &&
     !desktopState.addProjectDialogOpen() &&
-    !desktopState.addConnectionDialogOpen();
+    !desktopState.addConnectionDialogOpen() &&
+    desktopState.pendingLoginInvite() === null;
 
   const diffSelection = createDesktopDiffSelectionController({
     getRef: () => ref,

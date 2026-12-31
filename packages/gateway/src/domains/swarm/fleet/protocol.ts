@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import os from 'node:os';
 import { GatewayHttpError } from '../../../core/errors.ts';
 import { isRecord } from '../../../core/values.ts';
 import {
@@ -8,11 +10,12 @@ import {
   sanitizeMachineProfile,
   type AgentHostAccess,
   type FleetHostNode,
+  type FleetSnapshot,
   type HostAnnotations,
   type HostFleetCapabilities,
 } from '../../remote-hosts/fleet-types.ts';
 import type { Identity, Offer } from '../contracts.ts';
-import type { FleetOperation, RemoteHostProfilePayload } from './types.ts';
+import type { FleetLocalSelfProfile, FleetOperation, RemoteHostProfilePayload } from './types.ts';
 
 export const FLEET_SERVICE = 'fleet';
 export const SWARM_HOST_PREFIX = 'swarm:';
@@ -79,8 +82,33 @@ export function swarmPeerParentId(principal: Identity): string {
   return `swarm:${principal.deviceId}`;
 }
 
+export function hostScopedLaunchKey(peerDeviceId: string, rawLaunchKey: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(['swarm-host-lk', peerDeviceId, rawLaunchKey]))
+    .digest('hex');
+}
+
 export function permitsAccess(actual: AgentHostAccess, required: AgentHostAccess): boolean {
   return AGENT_HOST_ACCESS_VALUES.indexOf(actual) >= AGENT_HOST_ACCESS_VALUES.indexOf(required);
+}
+
+export function assertHostAccess(
+  actual: AgentHostAccess,
+  required: AgentHostAccess,
+  hostLabel: string,
+  operation: string,
+): void {
+  if (permitsAccess(actual, required)) return;
+  const suggestedOperation = required === 'full' && actual === 'delegate' ? 'delegate' : undefined;
+  throw new GatewayHttpError({
+    status: 403,
+    code: 'host_access_denied',
+    message: suggestedOperation
+      ? `Host "${hostLabel}" allows delegation but not direct execution. Use remote delegation for this task.`
+      : `Host "${hostLabel}" does not allow "${operation}" (access: ${actual}).`,
+    ...(suggestedOperation ? { details: { access: actual, requested: operation, suggestedOperation } } : {}),
+  });
 }
 
 export function isValidId(value: unknown): value is string {
@@ -305,16 +333,19 @@ export function sanitizeRemoteProjects(
   return projects;
 }
 
-export function sanitizeRemoteProfile(
-  raw: unknown,
-  offer: Offer,
-): RemoteHostProfilePayload | null {
+/**
+ * Validates and sanitizes an untrusted peer profile response against the Tandem-authenticated offer.
+ * Rejects any response that attempts to spoof a different deviceId or instanceId.
+ */
+export function sanitizeRemoteProfile(raw: unknown, offer: Offer): RemoteHostProfilePayload | null {
   if (!isRecord(raw)) return null;
+  if (raw.deviceId !== undefined && raw.deviceId !== offer.deviceId) return null;
+  if (raw.instanceId !== undefined && raw.instanceId !== offer.instanceId) return null;
+
   const name =
     cleanShortText(raw.name, 128) ??
     cleanShortText(offer.metadata.name, 128) ??
     offer.deviceId;
-  const hubId = cleanShortText(raw.hubId, 256) ?? cleanShortText(offer.metadata.hubId, 256);
   const version = cleanShortText(raw.version, 64);
   const machine = sanitizeMachineProfile(raw.machine);
   const fleetCapabilities = sanitizeFleetCapabilities(raw.fleetCapabilities) ?? sanitizeFleetCapabilities(offer.metadata.capabilities);
@@ -328,7 +359,6 @@ export function sanitizeRemoteProfile(
   return {
     deviceId: offer.deviceId,
     instanceId: offer.instanceId,
-    ...(hubId ? { hubId } : {}),
     name,
     ...(version ? { version } : {}),
     ...(machine ? { machine } : {}),
@@ -340,6 +370,7 @@ export function sanitizeRemoteProfile(
   };
 }
 
+/** Boundary adapter: maps a Tandem Swarm peer profile to the external FleetHostNode DTO. */
 export function profileToFleetNode(profile: RemoteHostProfilePayload): FleetHostNode {
   return {
     id: swarmHostId(profile.deviceId),
@@ -348,12 +379,71 @@ export function profileToFleetNode(profile: RemoteHostProfilePayload): FleetHost
     source: 'direct',
     state: 'connected',
     available: true,
-    instanceId: profile.hubId ?? profile.instanceId,
+    instanceId: profile.instanceId,
     ...(profile.version ? { version: profile.version } : {}),
     ...(profile.machine ? { machine: profile.machine } : {}),
     ...(profile.fleetCapabilities ? { fleetCapabilities: profile.fleetCapabilities } : {}),
     annotations: profile.annotations,
     projects: profile.projects,
+  };
+}
+
+/** Boundary adapter: maps the local Swarm identity + self profile to the external FleetHostNode DTO. */
+export function toExternalSelfNode(
+  self: Identity,
+  profile: FleetLocalSelfProfile,
+  access: AgentHostAccess,
+  fallbackName?: string,
+  fallbackVersion?: string,
+): FleetHostNode {
+  const version = profile.version ?? fallbackVersion;
+  const baseAnnotations = profile.annotations ?? defaultHostAnnotations('self');
+  return {
+    id: 'self',
+    role: 'hub',
+    name: profile.name?.trim() || fallbackName?.trim() || profile.machine?.hostname || os.hostname() || self.deviceId,
+    source: 'local',
+    state: 'connected',
+    available: true,
+    instanceId: self.instanceId,
+    ...(version ? { version } : {}),
+    ...(profile.machine ? { machine: profile.machine } : {}),
+    fleetCapabilities: profile.fleetCapabilities ?? LOCAL_FLEET_CAPABILITIES,
+    annotations: { ...baseAnnotations, agentAccess: access },
+    projects: profile.projects ?? [],
+  };
+}
+
+/** Boundary adapter: maps Swarm state to the external FleetSnapshot DTO (hubId adapted from self.instanceId). */
+export function toExternalFleetSnapshot(
+  selfInstanceId: string,
+  selfNode: FleetHostNode,
+  hosts: readonly FleetHostNode[],
+): FleetSnapshot {
+  return {
+    supported: true,
+    hubId: selfInstanceId,
+    self: selfNode,
+    hosts: [...hosts],
+  };
+}
+
+/** Boundary adapter: maps Swarm listFleet() output to the external FleetSkillAdapter DTO shape. */
+export function toExternalListResponse(
+  selfInstanceId: string,
+  selfNode: FleetHostNode,
+  hosts: readonly FleetHostNode[],
+): {
+  readonly supported: true;
+  readonly hubId: string;
+  readonly self?: FleetHostNode;
+  readonly hosts: FleetHostNode[];
+} {
+  return {
+    supported: true,
+    hubId: selfInstanceId,
+    self: selfNode.annotations.agentAccess === 'off' ? undefined : selfNode,
+    hosts: [...hosts],
   };
 }
 

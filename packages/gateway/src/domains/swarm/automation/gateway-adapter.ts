@@ -152,6 +152,7 @@ export interface GatewaySettingsReaderLike {
 }
 
 export interface GatewayAutomationDeps {
+  readonly resolveKnowledgeSource?: AutomationOptions['resolveKnowledgeSource'];
   /** Existing Gateway `CanonicalEventBusService` (`services.eventBus`). */
   readonly eventBus?: CanonicalEventBusService;
   /** Existing Gateway `SessionUpstreamService` (`services.sessions.upstream`). */
@@ -460,6 +461,7 @@ export function createGatewaySourceDataPort(deps: {
         projectId,
         turnId: matched.turnId,
         turnOrder: matched.turnOrder,
+        observedAt: matched.observedAt,
         inputRevision: matched.inputRevision,
         persisted: matched.persisted,
         messageIds: matched.messageIds,
@@ -505,6 +507,7 @@ export function createGatewaySourceDataPort(deps: {
             projectId,
             turnId: t.turnId,
             turnOrder: t.turnOrder,
+            observedAt: t.observedAt,
             inputRevision: t.inputRevision,
             persisted: true,
             messageIds: t.messageIds,
@@ -1038,6 +1041,7 @@ export function createGatewayAutomation(
   let featureRef: AutomationFeature | null = null;
 
   const options: AutomationOptions = {
+    resolveKnowledgeSource: deps.resolveKnowledgeSource,
     ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
     ...(sourceData ? { sourceData } : {}),
     ...(invokeModel ? { invokeModel } : {}),

@@ -26,15 +26,16 @@ interface PersistedInstanceMeta {
 
 const INSTANCE_ID_PATTERN = /^inst_[a-zA-Z0-9_-]{8,128}$/;
 
-const fileQueues = new Map<string, Promise<unknown>>();
+const fileQueues = new Map<string, Promise<void>>();
 
 function enqueuePath<T>(filePath: string, work: () => Promise<T>): Promise<T> {
   const previous = fileQueues.get(filePath) ?? Promise.resolve();
   const next = previous.then(work, work);
-  fileQueues.set(
-    filePath,
-    next.catch(() => {}),
-  );
+  const release = () => {
+    if (fileQueues.get(filePath) === tail) fileQueues.delete(filePath);
+  };
+  const tail = next.then(release, release);
+  fileQueues.set(filePath, tail);
   return next;
 }
 
@@ -63,9 +64,10 @@ export async function ensurePersistentInstanceId(
     try {
       const raw = await fs.readFile(metaPath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedInstanceMeta>;
-      if (typeof parsed.instanceId === 'string' && INSTANCE_ID_PATTERN.test(parsed.instanceId)) {
-        return parsed.instanceId;
+      if (parsed.version !== 1 || parsed.appId !== appId || typeof parsed.instanceId !== 'string' || !INSTANCE_ID_PATTERN.test(parsed.instanceId)) {
+        throw new Error('Unrecognized instance metadata');
       }
+      return parsed.instanceId;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw new SwarmNetworkError({
@@ -76,6 +78,11 @@ export async function ensurePersistentInstanceId(
       }
     }
 
+    const existingStore = await fs.stat(path.join(path.dirname(metaPath), 'keystore.sealed.json')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (existingStore) throw new SwarmNetworkError({ code: 'keystore_corrupt', message: 'Missing identity for existing credentials' });
     const generated = `inst_${crypto.randomUUID().replace(/-/g, '')}`;
     const doc: PersistedInstanceMeta = {
       version: 1,
@@ -110,7 +117,7 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
 
   let cachedMasterKey: Buffer | null = options.masterKey ? Buffer.from(options.masterKey) : null;
 
-  async function resolveMasterKey(): Promise<Buffer> {
+  async function resolveMasterKey(doc: SealedStoreDocument): Promise<Buffer> {
     if (cachedMasterKey) {
       if (cachedMasterKey.length !== 32) {
         throw new SwarmNetworkError({
@@ -137,6 +144,9 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
       }
     }
 
+    if (Object.keys(doc.entries).length) {
+      throw new SwarmNetworkError({ code: 'keystore_corrupt', message: 'Missing key for existing credentials' });
+    }
     const generated = crypto.randomBytes(32);
     await writeAtomicPrivate(masterKeyPath, generated);
     cachedMasterKey = generated;
@@ -171,7 +181,7 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
     try {
       const raw = await fs.readFile(sealedPath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<SealedStoreDocument>;
-      if (parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') {
+      if (parsed.version !== 1 || parsed.instanceId !== options.instanceId || !parsed.entries || typeof parsed.entries !== 'object' || Array.isArray(parsed.entries)) {
         throw new SwarmNetworkError({
           code: 'keystore_corrupt',
           message: 'Invalid sealed keystore document schema',
@@ -179,7 +189,7 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
       }
       return {
         version: 1,
-        instanceId: typeof parsed.instanceId === 'string' ? parsed.instanceId : options.instanceId,
+        instanceId: parsed.instanceId,
         entries: { ...(parsed.entries as Record<string, SealedEntry>) },
       };
     } catch (error) {
@@ -203,7 +213,7 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
     async get(key: string): Promise<Uint8Array | null> {
       return enqueuePath(sealedPath, async () => {
         const doc = await readDocument();
-        const master = await resolveMasterKey();
+        const master = await resolveMasterKey(doc);
         const sealedKey = sealEntryKey(master, key);
         const entry = doc.entries[sealedKey];
         if (!entry) return null;
@@ -239,8 +249,8 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
 
     async set(key: string, value: Uint8Array): Promise<void> {
       return enqueuePath(sealedPath, async () => {
-        const master = await resolveMasterKey();
         const doc = await readDocument();
+        const master = await resolveMasterKey(doc);
         const sealedKey = sealEntryKey(master, key);
         const encKey = deriveSubkey(master, 'tandem.keystore/entry-enc/v1');
         const iv = crypto.randomBytes(12);
@@ -265,7 +275,7 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
     async delete(key: string): Promise<void> {
       return enqueuePath(sealedPath, async () => {
         const doc = await readDocument();
-        const master = await resolveMasterKey();
+        const master = await resolveMasterKey(doc);
         const sealedKey = sealEntryKey(master, key);
         if (!(sealedKey in doc.entries)) return;
         delete doc.entries[sealedKey];
@@ -275,6 +285,7 @@ export function createEncryptedFileKeyStore(options: EncryptedFileKeyStoreOption
 
     async clear(): Promise<void> {
       return enqueuePath(sealedPath, async () => {
+        await readDocument();
         const empty: SealedStoreDocument = {
           version: 1,
           instanceId: options.instanceId,

@@ -95,9 +95,9 @@ function createMinimalHub() {
   return { replica, network };
 }
 
-describe('ops usage-analytics · Slice 7: injected swarm source & managed-message exclusion', () => {
-  it('excludes managed-receipt messages during local OpenCode DB backfill to separate legacy and managed sources', async () => {
-    const dir = makeTempDir('ops-usage-sep-');
+describe('ops usage-analytics · Slice 7: injected swarm source & standalone local analytics', () => {
+  it('keeps standalone local OpenCode DB analytics working when no swarm source is bound', async () => {
+    const dir = makeTempDir('ops-usage-local-');
     const opencodeDb = path.join(dir, 'opencode.db');
     const cacheDb = path.join(dir, 'cache.sqlite');
     const nowTs = Date.UTC(2026, 11, 31, 12, 0, 0);
@@ -120,21 +120,22 @@ describe('ops usage-analytics · Slice 7: injected swarm source & managed-messag
           time: { created: ts, completed: ts + 10 },
         }),
       );
-    addMsg('m-legacy-only', 3, nowTs - 1800_000);
-    addMsg('m-managed-already', 7, nowTs - 1200_000);
+    addMsg('m-local-1', 3, nowTs - 1800_000);
+    addMsg('m-local-2', 7, nowTs - 1200_000);
     db.close();
 
     const store = await createUsageAnalyticsStore({
       cacheDbPath: cacheDb,
       resolveSources: () => [opencodeDb],
       now: () => nowTs,
-      isManagedMessage: ({ msgId }) => msgId === 'm-managed-already',
     });
 
     try {
       const data = await store.getAnalytics({ range: '7d', refresh: true });
-      expect(data.summary.turns).toBe(1);
-      expect(data.summary.costUsd).toBe(3);
+      expect(data.summary.turns).toBe(2);
+      expect(data.summary.costUsd).toBe(10);
+      expect((data.meta as Record<string, unknown>).swarm).toBeUndefined();
+      expect((data.meta as Record<string, unknown>).legacyMigrationPending).toBeUndefined();
     } finally {
       store.close();
     }
@@ -203,7 +204,7 @@ describe('ops usage-analytics · Slice 7: injected swarm source & managed-messag
   });
 });
 
-describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account change guard & legacy retention', () => {
+describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account change guard & authoritative swarm ledger', () => {
   async function createHarness(options: { nowTs: number; legacyMessages?: Array<{ id: string; cost: number; ts: number }> }) {
     const root = makeTempDir('ops-svc-usage-');
     const dataDir = path.join(root, 'data');
@@ -273,7 +274,7 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
 
     const usageA = await createUsage(
       { network: hub.network(idA), replica: hub.replica(idA.instanceId), dataDir: makeTempDir('svc-swarm-a-') },
-      { now: () => nowTs, resolveLegacySources: () => [harness.opencodeDb] },
+      { now: () => nowTs },
     );
     const usageB = await createUsage(
       { network: hub.network(idB), replica: hub.replica(idB.instanceId), dataDir: makeTempDir('svc-swarm-b-') },
@@ -294,8 +295,9 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
       const setterCheck: WorkspaceConfigOpsRegistration['ops']['setSwarmUsage'] = harness.ops.setSwarmUsage;
       expect(typeof setterCheck).toBe('function');
 
-      // 完成旧库迁移（$4），并在远端设备 B 产生 $20 账户消费 -> 账户总计 $24
-      await usageA.migrateLegacyOpenCode({ sourceId: 'legacy-main', cutoverTs: nowTs });
+      // 新账本在设备 A 产生 $4 实时消费、设备 B 产生 $20 账户消费 -> 蜂群账户总计 $24
+      await usageA.beginCall({ requestId: 'a-1', attemptId: '1', projectId: '/repo/a', sid: 's-a', turnId: 't-a', provider: 'anthropic', model: 'claude-sonnet-4.5', observedAt: nowTs - 400_000 });
+      await usageA.settleCall({ requestId: 'a-1', attemptId: '1', status: 'settled', costUsd: 4, tokens: { input: 100, output: 50 } });
       await usageB.beginCall({ requestId: 'b-1', attemptId: '1', projectId: '/repo/b', sid: 's-b', turnId: 't-b', provider: 'openai', model: 'gpt-5', observedAt: nowTs - 300_000 });
       await usageB.settleCall({ requestId: 'b-1', attemptId: '1', status: 'settled', costUsd: 20, tokens: { input: 200, output: 100 } });
 
@@ -394,7 +396,6 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
     const slowEntered = new Promise<void>((resolve) => { enteredSlowRead = resolve; });
 
     const slowProviderA: UsageAnalyticsProvider = {
-      isLegacyMigrationComplete: () => true,
       async getAnalytics() {
         enteredSlowRead();
         await new Promise<void>((resolve) => { releaseSlowRead = resolve; });
@@ -422,7 +423,6 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
     };
 
     const fastProviderB: UsageAnalyticsProvider = {
-      isLegacyMigrationComplete: () => true,
       async getAnalytics() {
         return {
           summary: {
@@ -474,7 +474,6 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
       let enteredSlow2!: () => void;
       const slow2Entered = new Promise<void>((resolve) => { enteredSlow2 = resolve; });
       const slowProvider2: UsageAnalyticsProvider = {
-        isLegacyMigrationComplete: () => true,
         async getAnalytics() {
           enteredSlow2();
           await new Promise<void>((resolve) => { releaseSlow2 = resolve; });
@@ -494,7 +493,7 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
     }
   });
 
-  it('retains local analytics instead of showing silent empty state while legacy history migration is incomplete, then switches once migrated', async () => {
+  it('treats the new swarm ledger as authoritative without falling back to legacy OpenCode DB or setting legacyMigrationPending, while standalone local analytics stays intact', async () => {
     const nowTs = Date.now();
     const harness = await createHarness({
       nowTs,
@@ -508,35 +507,47 @@ describe('ops/service.ts · /api/usage/analytics owner gating, in-flight account
     const idB: Identity = { issuerId: 'i', accountId: 'acc-1', networkId: 'net-1', appId: 'yuri', deviceId: 'dev-b', instanceId: 'inst-b' };
 
     const usageA = await createUsage(
-      { network: hub.network(idA), replica: hub.replica(idA.instanceId), dataDir: makeTempDir('mig-retain-a-') },
-      { now: () => nowTs, resolveLegacySources: () => [harness.opencodeDb] },
+      { network: hub.network(idA), replica: hub.replica(idA.instanceId), dataDir: makeTempDir('auth-new-a-') },
+      { now: () => nowTs },
     );
     const usageB = await createUsage(
-      { network: hub.network(idB), replica: hub.replica(idB.instanceId), dataDir: makeTempDir('mig-retain-b-') },
+      { network: hub.network(idB), replica: hub.replica(idB.instanceId), dataDir: makeTempDir('auth-new-b-') },
       { now: () => nowTs },
     );
 
     try {
-      // 刚绑定空的 swarmUsage，历史数据尚未迁移！
+      // 未绑定蜂群时，独立本机统计正常返回 $30
+      const standalone = await harness.request('/api/usage/analytics?range=7d&refresh=1', { authenticated: true, method: 'loopback' });
+      expect(standalone.status).toBe(200);
+      expect(standalone.data.summary.costUsd).toBe(30);
+      expect(standalone.data.summary.turns).toBe(2);
+
+      // 绑定全新的空蜂群新账本 -> 以新账本为权威，绝不回退旧 OpenCode DB，不设置 legacyMigrationPending
       harness.ops.setSwarmUsage(usageA);
+      const emptySwarm = await harness.request('/api/usage/analytics?range=7d&refresh=1', { authenticated: true, method: 'loopback' });
+      expect(emptySwarm.status).toBe(200);
+      expect(emptySwarm.data.summary.costUsd).toBe(0);
+      expect(emptySwarm.data.summary.turns).toBe(0);
+      expect(emptySwarm.data.meta.emptyReason).toBe('no_usage_in_range');
+      expect(emptySwarm.data.meta.legacyMigrationPending).toBeUndefined();
+      expect(emptySwarm.data.meta.swarm.sourceKind).toBe('swarm_managed');
 
-      // 不可静默显示空 -> 必须保留本机历史统计 $30，并显式标明迁移待完成
-      const beforeMigrate = await harness.request('/api/usage/analytics?range=7d&refresh=1', { authenticated: true, method: 'loopback' });
-      expect(beforeMigrate.status).toBe(200);
-      expect(beforeMigrate.data.summary.costUsd).toBe(30);
-      expect(beforeMigrate.data.summary.turns).toBe(2);
-      expect(beforeMigrate.data.meta.legacyMigrationPending).toBe(true);
+      // 远端设备 B 在新账本产生 $15 实时消费 -> 直接反映新账本 $15（不混入旧库 $30）
+      await usageB.beginCall({ requestId: 'b-live', attemptId: '1', projectId: '/repo/b', sid: 's-b', turnId: 't-b', provider: 'openai', model: 'gpt-5', observedAt: nowTs - 60_000 });
+      await usageB.settleCall({ requestId: 'b-live', attemptId: '1', status: 'settled', costUsd: 15, tokens: { input: 100, output: 50 } });
 
-      // 执行旧库迁移 + 远端 B 同步 $15 -> 迁移完成后切换为账户统计 $45
-      await usageA.migrateLegacyOpenCode({ sourceId: 'legacy-retain', cutoverTs: nowTs });
-      await usageB.beginCall({ requestId: 'b-after', attemptId: '1', projectId: '/repo/b', sid: 's-b', turnId: 't-b', provider: 'openai', model: 'gpt-5', observedAt: nowTs - 60_000 });
-      await usageB.settleCall({ requestId: 'b-after', attemptId: '1', status: 'settled', costUsd: 15, tokens: { input: 100, output: 50 } });
+      const liveSwarm = await harness.request('/api/usage/analytics?range=7d&refresh=1', { authenticated: true, method: 'loopback' });
+      expect(liveSwarm.status).toBe(200);
+      expect(liveSwarm.data.summary.costUsd).toBe(15);
+      expect(liveSwarm.data.meta.legacyMigrationPending).toBeUndefined();
+      expect(liveSwarm.data.meta.swarm.checkpoint.ledgerSet).toEqual(['inst-b']);
 
-      const afterMigrate = await harness.request('/api/usage/analytics?range=7d&refresh=1', { authenticated: true, method: 'loopback' });
-      expect(afterMigrate.status).toBe(200);
-      expect(afterMigrate.data.summary.costUsd).toBe(45); // 30 + 15
-      expect(afterMigrate.data.meta.legacyMigrationPending).toBeUndefined();
-      expect(afterMigrate.data.meta.swarm.checkpoint.ledgerSet).toEqual(['inst-a', 'inst-b']);
+      // 解绑蜂群后，独立本机统计仍完整保留 $30（真实旧数据从未被删除或篡改）
+      harness.ops.setSwarmUsage(null);
+      const backToLocal = await harness.request('/api/usage/analytics?range=7d&refresh=1', { authenticated: true, method: 'loopback' });
+      expect(backToLocal.status).toBe(200);
+      expect(backToLocal.data.summary.costUsd).toBe(30);
+      expect(backToLocal.data.meta.swarm).toBeUndefined();
     } finally {
       await harness.ops.close();
       await usageA.close();

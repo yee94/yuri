@@ -504,11 +504,16 @@ private actor RemoteDesktopDirectChannel {
     }
     private weak var app: NshAppView?
     private let capture: () throws -> RemoteDesktopTransport
+    private let captureSwarm: (([String: Any]) throws -> RemoteDesktopTransport)?
     private var session: Session?
     private let network = NWPathMonitor()
     private var online = true
-    init(app: NshAppView, capture: @escaping () throws -> RemoteDesktopTransport) {
-        self.app = app; self.capture = capture
+    init(
+        app: NshAppView,
+        capture: @escaping () throws -> RemoteDesktopTransport,
+        captureSwarm: (([String: Any]) throws -> RemoteDesktopTransport)? = nil
+    ) {
+        self.app = app; self.capture = capture; self.captureSwarm = captureSwarm
         super.init()
         app.handle("remoteDesktop.open") { [weak self] input async throws -> Any? in
             guard let self else { throw CancellationError() }
@@ -736,7 +741,17 @@ private actor RemoteDesktopDirectChannel {
             quality = "auto"
         }
 
-        let transport = try capture()
+        let rawSwarmTarget = args["swarmTarget"] as? [String: Any]
+        let wantsSwarm = rawSwarmTarget != nil || (args["hostId"] as? String)?.hasPrefix("swarm:") == true
+        let transport: RemoteDesktopTransport
+        if wantsSwarm {
+            guard let captureSwarm, let targetDict = rawSwarmTarget else {
+                throw RemoteDesktopBridgeFailure(code: "unsupported")
+            }
+            transport = try captureSwarm(targetDict)
+        } else {
+            transport = try capture()
+        }
         guard transport.isCurrent() else { throw CancellationError() }
         let value = Session(
             owner: owner,
@@ -845,7 +860,18 @@ private actor RemoteDesktopDirectChannel {
             do {
                 let capability = try await DesktopDeadline<(status: Int, body: [String: Any])>(discard: { _ in }).run(seconds: 10) { try await value.transport.capability() }
                 guard current(value, token) else { break }
-                if capability.status == 401 || capability.status == 403 { throw RemoteDesktopBridgeFailure(code: "authentication_required") }
+                if capability.status == 401 { throw RemoteDesktopBridgeFailure(code: "authentication_required") }
+                if capability.status == 403 {
+                    if let rawCode = capability.body["code"] as? String {
+                        if ["permission_denied", "forbidden", "access_revoked", "self_control_denied"].contains(rawCode) {
+                            throw RemoteDesktopBridgeFailure(code: "permission_denied")
+                        }
+                        if rawCode == "disabled" {
+                            throw RemoteDesktopBridgeFailure(code: "disabled")
+                        }
+                    }
+                    throw RemoteDesktopBridgeFailure(code: "authentication_required")
+                }
                 if capability.status == 501 { throw RemoteDesktopBridgeFailure(code: "unsupported") }
                 guard capability.status == 200, let supported = Self.boolean(capability.body["supported"]), let enabled = Self.boolean(capability.body["enabled"]) else { throw RemoteDesktopBridgeFailure(code: "connection_failed") }
                 guard supported else { throw RemoteDesktopBridgeFailure(code: "unsupported") }
@@ -963,7 +989,11 @@ private actor RemoteDesktopDirectChannel {
         case .closed(let code): throw RemoteDesktopBridgeFailure(code: code == 4001 ? "authentication_required" : "connection_failed")
         case .text(let text):
             guard text.utf8.count <= 96 * 1024, let data = text.data(using: .utf8), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], let type = object["type"] as? String else { throw RemoteDesktopBridgeFailure(code: "invalid_message") }
-            if type == "error" { throw RemoteDesktopBridgeFailure(code: object["code"] as? String ?? "connection_failed") }
+            if type == "error" {
+                let code = object["code"] as? String ?? "connection_failed"
+                if code == "clipboard_denied" { return }
+                throw RemoteDesktopBridgeFailure(code: code)
+            }
             if type == "ready" {
                 value.zoomSupported = Self.boolean(object["zoomQuality"]) == true
                 value.videoAckSupported = Self.boolean(object["videoAck"]) == true

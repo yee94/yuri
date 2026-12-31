@@ -1,20 +1,20 @@
 ---
 title: Stay connected beyond the LAN
-description: Understand when a paired client uses Relay and which host must remain online.
+description: Understand when a signed-in device uses Relay and which host must remain online.
 ---
 
 # Stay connected beyond the LAN
 
-Relay is a route to an existing Yuri host, not another place where your projects run. Desktop and SSH-managed hosts can provide this route; ordinary Web / CLI hosting does not enable a Relay host.
+Relay is an encrypted transport route to an existing Yuri host, not another place where your projects run. Desktop hosts can provide this route; ordinary Web / CLI hosting does not enable a Relay host.
 
 ## Establish availability at the source
 
-Create a Relay-capable pairing on the host and inspect the Relay state in Remote Instances. The host and receiving device must both reach the Relay endpoint. A sleeping or stopped host cannot serve requests through it.
+To add another device, use [account sign-in](/connect-devices/) against a pre-configured trusted directory—confirming a `yuri://login` QR code or deep link and approving the pending request on an already signed-in device, or using manual sign-in. No public directory is assumed to be available by default.
 
-When a saved connection includes both direct and Relay routes, a reachable direct route can be preferred. A Relay-only link has no direct route to fall back to.
+The host and receiving device must both be able to reach the Relay endpoint. A sleeping or stopped host cannot serve requests through it. When both direct and Relay routes are available, a reachable direct route can be preferred.
 
 ## Know what the route authorizes
 
-The Relay forwards end-to-end encrypted traffic; the paired device still needs authorization from your host. Encryption does not turn an unused pairing secret into something safe to share publicly. Revoke an unwanted client at the host, or disable Relay access when you no longer want that route.
+The Relay forwards end-to-end encrypted traffic; transport encryption does not grant access by itself. A new device receives no workspace or resources until an already signed-in device approves its join request. Revoke an unwanted device from a signed-in device, or disable Relay access when you no longer want that route.
 
 Direct network connections and [public HTTPS hosting](/reverse-proxy/) have separate reachability and authentication requirements. Use the [connection checklist](/troubleshooting/remote-access/) to identify which route is failing.

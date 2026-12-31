@@ -1,6 +1,6 @@
 ---
 title: Acceso remoto
-description: Corrige instancias remotas, vinculación y el acceso a Yuri desde otro dispositivo.
+description: Resuelve problemas de instancias SSH, inicio de sesión entre dispositivos y acceso a Yuri desde otro equipo.
 ---
 
 # Acceso remoto
@@ -12,14 +12,15 @@ Cuando no puedes alcanzar Yuri desde tu teléfono u otra máquina, la solución 
 - abre `http://localhost:3000` en la misma computadora primero; si eso falla, no es un problema remoto; consulta [Conexión de OpenCode](/es/troubleshooting/opencode-connection/)
 - confirma que el servidor está en funcionamiento con `yuri status`
 
-## Un dispositivo vinculado no se conecta
+## El inicio de sesión de un dispositivo falla o sigue pendiente
 
-- el código QR / enlace de vinculación es **de un solo uso**; si ya se escaneó (o caducó), crea uno nuevo desde **Añadir un dispositivo**
-- si el dispositivo se vinculó con **Solo red doméstica**, no puede conectarse desde fuera de esa red; vuelve a vincularlo con **En cualquier lugar**
-- para la vinculación **En cualquier lugar**, comprueba **Settings → Remote Instances → Yuri Relay** en el servidor: debería decir **Conectado**; si no, desactívalo y vuelve a activarlo
-- si un dispositivo fue **revocado**, su token desaparece para siempre; vincúlalo de nuevo con un código QR nuevo
+- comprueba que el directorio de confianza correspondiente ya esté configurado en el nuevo dispositivo; el código QR o enlace no configura ni sobrescribe el directorio ni el emisor
+- solo se aceptan enlaces `yuri://login?issuer=<64-hex>&ticket=<64-hex>`; los parámetros duplicados, otros esquemas/hosts/rutas, antiguos enlaces de conexión y direcciones en texto plano se rechazan
+- el ticket es de un solo uso, caduca pronto y queda invalidado si el dispositivo emisor es revocado, cierra sesión o cambia el `epoch` de membresía; emite uno nuevo en un dispositivo ya conectado
+- confirmar el ticket solo crea una solicitud pendiente: apruébala en un dispositivo ya conectado y reclama la decisión, o utiliza el inicio de sesión manual / clave de recuperación
+- si el dispositivo ya tiene otra sesión iniciada, cierra sesión primero; escanear un enlace nunca cambia de cuenta silenciosamente
 
-Consulta [Conectar un dispositivo](/es/connect-devices/) y [Private Relay](/es/private-relay/) para saber cómo funcionan estas conexiones.
+Consulta [Conectar un dispositivo](/es/connect-devices/) y [Private Relay](/es/private-relay/) para más detalles.
 
 ## La instancia remota no se conecta (escritorio)
 

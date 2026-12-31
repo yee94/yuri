@@ -16,21 +16,30 @@ import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsSpinner, sett
 import { DesktopBusyRing } from './desktop-motion';
 import { desktopPalette } from './desktop-theme';
 import { ProjectsSessionIndicator } from './projects-attention-indicator';
+import { normalizeSourceDeviceName } from './session-source-device';
 
 export function ProjectsPinnedSubtitle(props: {
   sessionID: string;
   projectLabel: string;
   checkout?: PinnedSessionCheckout | null;
+  sourceDeviceName?: string;
 }) {
   const scale = () => nativeDensity().scale;
   const muted = () => String(token('muted-foreground'));
   const iconSize = () => 10 * scale();
+  const sourceDeviceLabel = () => normalizeSourceDeviceName(props.sourceDeviceName);
   const labelStyle = () => ({ ...projectHomeGeometry.sessionMeta, flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: 'ellipsis' as const });
   return <View class="flex-row items-center min-w-0" style={{ gap: 6 * scale() }}>
-    <View class="flex-row items-center min-w-0" style={{ gap: 3 * scale(), maxWidth: props.checkout ? '55%' : '100%' }}>
+    <View class="flex-row items-center min-w-0" style={{ gap: 3 * scale(), maxWidth: sourceDeviceLabel() ? (props.checkout ? '38%' : '55%') : (props.checkout ? '55%' : '100%') }}>
       <Icon name="folder" size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />
       <Text testID={`projects-pinned-session-project-${props.sessionID}`} class="min-w-0 text-muted-foreground" style={labelStyle()}>{props.projectLabel.trim() || t('sessions.sidebar.task.unassigned')}</Text>
     </View>
+    <If when={sourceDeviceLabel()}>
+      {device => <View class="flex-row items-center min-w-0" style={{ gap: 3 * scale(), flexShrink: 1, maxWidth: props.checkout ? '34%' : '45%' }}>
+        <Icon name="computer" size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />
+        <Text testID={`projects-pinned-session-source-device-${props.sessionID}`} class="min-w-0 text-muted-foreground" style={labelStyle()}>{device()}</Text>
+      </View>}
+    </If>
     <If when={props.checkout}>
       {sub => <View class="flex-1 flex-row items-center min-w-0" style={{ gap: 3 * scale() }}>
         <Icon name={sub().kind === 'branch' ? 'git-branch' : 'node-tree'} size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />

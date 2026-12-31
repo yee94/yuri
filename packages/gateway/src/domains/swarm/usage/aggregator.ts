@@ -150,7 +150,7 @@ export function buildSwarmUsageAnalytics(args: AggregateAnalyticsInput): SwarmUs
       turnSet.add(`${t.sid}\u0000${t.turnId}`);
       if (t.sid) sessionSet.add(t.sid);
     }
-    // 当存在仅汇总的历史桶没有逐条回合记录时，turns 以 max(distinctTurns, calls) 不丢失统计，但在有回合记录的桶仍以精确回合去重为准
+    // 独立调用未关联回合时回退到 calls；有回合记录的桶仍以精确回合去重为准
     const turns = turnSet.size || calls;
     const sessions = sessionSet.size;
     const totalTokens = inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens;
@@ -237,6 +237,7 @@ export function buildSwarmUsageAnalytics(args: AggregateAnalyticsInput): SwarmUs
   }
 
   const seriesTotals = new Map<string, number>();
+  const agents = new Map<string, { label: string; totalTokens: number; costUsd: number }>();
   for (const b of validBuckets) {
     if (!matchesBucket(b, filter)) continue;
     const acc = ensureBucket(keyOf(b.intervalStartUtc));
@@ -248,6 +249,10 @@ export function buildSwarmUsageAnalytics(args: AggregateAnalyticsInput): SwarmUs
     acc.sums[3] += b.cacheReadTokens;
     acc.sums[4] += b.cacheWriteTokens;
     acc.costExact += cost;
+    const agent = agents.get(b.agent) ?? { label: b.agent, totalTokens: 0, costUsd: 0 };
+    agent.totalTokens += tokens;
+    agent.costUsd += cost;
+    agents.set(b.agent, agent);
     acc.calls += b.calls;
     const gKey = groupOf(b);
     let part = acc.parts.get(gKey);
@@ -572,6 +577,7 @@ export function buildSwarmUsageAnalytics(args: AggregateAnalyticsInput): SwarmUs
     summary: { ...totals, activeDays, currentStreakDays, longestStreakDays },
     previousPeriod: projectedHourly && previousPeriod ? { ...previousPeriod, hourly: projectedHourly } : previousPeriod,
     buckets: chartBuckets,
+    agents: [...agents.values()].sort((a, b) => b.totalTokens - a.totalTokens),
     series,
     providers,
     models,
@@ -590,11 +596,9 @@ export function buildSwarmUsageAnalytics(args: AggregateAnalyticsInput): SwarmUs
       backfillEarliestTs: validBuckets.length ? validBuckets[0]!.intervalStartUtc : null,
       emptyReason: totals.turns
         ? null
-        : !checkpoint.ledgerSet.length
-          ? 'no_opencode_db'
-          : options.provider || options.model || options.project
-            ? 'filtered_empty'
-            : 'no_usage_in_range',
+        : options.provider || options.model || options.project
+          ? 'filtered_empty'
+          : 'no_usage_in_range',
       generatedAt: current,
       swarm: {
         checkpoint,

@@ -140,22 +140,34 @@ describe('Yuri Gateway full-stack composition integration', () => {
     expect(degradedGui.skillToolsAvailable).toBe(true);
     expect(degradedGui.silent).toBe(true);
 
-    // 4b. Plugin inventory & Pairing transports (consumed by NSH Desktop GUI plugins & Setup Tour)
+    // 4b. Plugin inventory & removed legacy pairing routes (must return 404 before RUNTIME_FALLBACK, never proxy to OpenCode)
     const pluginListRes = await fetch(`${base}/api/plugin`, { headers: authHeaders });
     expect(pluginListRes.status).toBe(200);
     const pluginListBody = (await pluginListRes.json()) as { location?: Record<string, unknown>; data?: unknown };
     expect(Array.isArray(pluginListBody.data)).toBe(true);
 
-    const transportsRes = await fetch(`${base}/api/client-auth/pairing/transports`, { headers: authHeaders });
-    expect(transportsRes.status).toBe(200);
-    const transportsBody = (await transportsRes.json()) as {
-      local?: string;
-      relayAvailable?: boolean;
-      serverName?: string;
-    };
-    expect(typeof transportsBody.local).toBe('string');
-    expect(typeof transportsBody.relayAvailable).toBe('boolean');
-    expect(typeof transportsBody.serverName).toBe('string');
+    // Relay tunnel must reject removed pairing redeem endpoint
+    expect(
+      await gw.auth.authorizeRelayRequest(new Request(`${base}/api/client-auth/pairing/redeem`, { method: 'POST' })),
+    ).toBe(false);
+
+    for (const [method, url] of [
+      ['GET', '/api/client-auth/pairing/transports'],
+      ['GET', '/api/client-auth/pairing/sessions'],
+      ['POST', '/api/client-auth/pairing/sessions'],
+      ['DELETE', '/api/client-auth/pairing/sessions/pair_deadbeef'],
+      ['POST', '/api/client-auth/pairing/redeem'],
+      ['GET', '/api/client-auth/connection/candidates'],
+      ['POST', '/api/client-auth/clients'],
+    ] as const) {
+      const removedRes = await fetch(`${base}${url}`, {
+        method,
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: method === 'POST' ? '{}' : undefined,
+      });
+      expect(removedRes.status, `${method} ${url}`).toBe(404);
+      expect(removedRes.headers.get('cache-control')).toContain('no-store');
+    }
 
     // 5. Session Data Plane (Session Index & Message Queue)
     const idxRes = await fetch(`${base}/api/yuri/session-index`, { headers: authHeaders });
@@ -596,13 +608,11 @@ describe('Yuri Gateway full-stack composition integration', () => {
     sseAbort.abort();
     expect(sawHostEventOnOwnerSse).toBe(true);
 
-    // Round 4 P1: Paired client (authMethod === 'pairing') through realtime-proxy SSE MUST NOT be downgraded to url-token
-    const { pairing } = await gw.auth.pairing.create({ label: 'Paired Tablet' });
-    const redeemed = await gw.auth.pairing.redeem({
-      pairingId: pairing.id,
-      secret: pairing.secret,
+    // Round 4 P1: Authenticated mobile client through realtime-proxy SSE MUST NOT be downgraded to url-token
+    const redeemed = await gw.auth.clients.createClient({
       label: 'Paired Tablet',
       clientKind: 'mobile',
+      authMethod: 'password',
     });
     const pairingSseAbort = new AbortController();
     const pairingSseRes = await fetch(

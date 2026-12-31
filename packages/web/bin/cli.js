@@ -14,7 +14,7 @@ import {
   parseArgs,
   showHelp,
   showStartupHelp,
-  showConnectUrlHelp,
+  showLoginInviteHelp,
   findClosestMatch,
 } from './lib/cli-args.js';
 import { readDesktopLocalPortFromSettings } from './lib/cli-paths.js';
@@ -28,7 +28,7 @@ import { startupCommand } from './lib/commands-startup.js';
 import { logsCommand } from './lib/commands-logs.js';
 import { statusCommand } from './lib/commands-status.js';
 import { createUpdateCommand } from './lib/commands-update.js';
-import { createConnectUrlCommand } from './lib/commands-connect-url.js';
+import { createLoginInviteCommand } from './lib/commands-login-invite.js';
 import { createLifecycleCommands } from './lib/commands-lifecycle.js';
 import { createServeCommand } from './lib/commands-serve.js';
 import {
@@ -159,7 +159,7 @@ async function checkOpenCodeCLI(onNotice, options = {}) {
 const commands = {
   serve: null,
 
-  'connect-url': null,
+  'login-invite': null,
 
   stop: null,
 
@@ -188,9 +188,7 @@ commands.serve = createServeCommand({
   commands.restart = lifecycleCommands.restart;
 }
 
-commands['connect-url'] = createConnectUrlCommand({
-  serveCommand: commands.serve.bind(commands),
-});
+commands['login-invite'] = createLoginInviteCommand();
 
 commands.update = createUpdateCommand({
   importFromFilePath,
@@ -232,8 +230,8 @@ async function main() {
   if (helpRequested) {
     if (command === 'startup') {
       showStartupHelp();
-    } else if (command === 'connect-url') {
-      showConnectUrlHelp();
+    } else if (command === 'login-invite') {
+      showLoginInviteHelp();
     } else {
       showHelp();
     }
@@ -246,7 +244,7 @@ async function main() {
   }
 
   if (!commands[command]) {
-    const knownCommands = ['serve', 'stop', 'restart', 'status', 'startup', 'logs', 'connect-url', 'update'];
+    const knownCommands = ['serve', 'stop', 'restart', 'status', 'startup', 'logs', 'login-invite', 'update'];
     const suggestion = findClosestMatch(command, knownCommands);
     const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
     if (isJsonMode(options)) {

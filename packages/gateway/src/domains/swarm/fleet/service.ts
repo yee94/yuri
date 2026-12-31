@@ -2,32 +2,36 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { GatewayHttpError } from '../../../core/errors.ts';
 import { isRecord } from '../../../core/values.ts';
-import type { FleetSkillAdapter, FleetSkillCaller } from '../../gui-customization/fleet.ts';
+import type { FleetSkillCaller } from '../../gui-customization/fleet.ts';
 import { isTerminalStatus } from '../../remote-delegation/store.ts';
 import type { RemoteDelegationRecord } from '../../remote-delegation/types.ts';
 import {
-  defaultHostAnnotations,
   formatFleetContext as formatFleetContextXml,
+  type AgentHostAccess,
   type FleetHostNode,
-  type FleetSnapshot,
 } from '../../remote-hosts/fleet-types.ts';
-import { HOST_EXEC_LIMITS } from '../../remote-hosts/host-exec.ts';
-import { validHostFile, type FileTool, type HostFileInput } from '../../remote-hosts/host-files.ts';
+import { HOST_EXEC_LIMITS, runHostExec, type HostExecInput } from '../../remote-hosts/host-exec.ts';
+import { runHostFile, validHostFile, type FileTool, type HostFileInput } from '../../remote-hosts/host-files.ts';
 import { probeLocalMachineProfile } from '../../remote-hosts/machine-profile.ts';
 import type { Network, Offer } from '../contracts.ts';
 import { createHostHandler } from './host-handler.ts';
 import {
+  assertHostAccess,
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_PROFILE_TIMEOUT_MS,
   FLEET_HOST_BASE_URL,
   FLEET_SERVICE,
   hasControlChar,
+  isValidId,
   LOCAL_FLEET_CAPABILITIES,
   mapNetworkFailure,
   parseRemoteError,
   profileToFleetNode,
   sanitizeRemoteProfile,
   swarmHostId,
+  toExternalFleetSnapshot,
+  toExternalListResponse,
+  toExternalSelfNode,
 } from './protocol.ts';
 import { createSwarmDelegationTracker, type TrackedSwarmDelegation } from './tracker.ts';
 import type {
@@ -38,41 +42,31 @@ import type {
   SwarmFleetOptions,
 } from './types.ts';
 
-interface BaseSnapshotView {
-  readonly supported: boolean;
-  readonly hubId: string;
-  readonly self?: FleetHostNode;
-  readonly hosts: readonly FleetHostNode[];
-  readonly knownHubIds: ReadonlySet<string>;
-  readonly knownHostIds: ReadonlySet<string>;
-}
-
-const isSwarmHostNode = (value: unknown): value is FleetHostNode =>
-  isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string' && isRecord(value.annotations);
-
 function groupOffersByDevice(
   offers: readonly Offer[],
   self: Network['self'],
-  localHubId: string,
   now: () => number,
-): Map<string, Offer[]> {
+): Map<string, { readonly instanceId: string; readonly offers: Offer[] }> {
   const current = now();
-  const grouped = new Map<string, Offer[]>();
+  const byDevice = new Map<string, Offer[]>();
   for (const offer of offers) {
     if (offer.service !== FLEET_SERVICE) continue;
+    if (!isValidId(offer.deviceId) || !isValidId(offer.instanceId)) continue;
     if (offer.expiresAt > 0 && offer.expiresAt <= current) continue;
-    if (offer.deviceId === self.deviceId) continue;
-    const metaHubId = typeof offer.metadata.hubId === 'string' ? offer.metadata.hubId.trim() : undefined;
-    if (metaHubId && metaHubId === localHubId) continue;
-    const bucket = grouped.get(offer.deviceId);
+    if (offer.deviceId === self.deviceId || offer.instanceId === self.instanceId) continue;
+    const bucket = byDevice.get(offer.deviceId);
     if (bucket) bucket.push(offer);
-    else grouped.set(offer.deviceId, [offer]);
+    else byDevice.set(offer.deviceId, [offer]);
   }
-  for (const [deviceId, list] of grouped) {
+  const grouped = new Map<string, { readonly instanceId: string; readonly offers: Offer[] }>();
+  for (const [deviceId, list] of byDevice) {
     list.sort((a, b) => b.expiresAt - a.expiresAt || b.revision.localeCompare(a.revision) || a.id.localeCompare(b.id));
-    // Keep offers from the newest instance of this device to avoid mixing stale restarted instances.
-    const latestInstance = list[0]!.instanceId;
-    grouped.set(deviceId, list.filter((offer) => offer.instanceId === latestInstance));
+    // Pin discovery to the freshest Tandem instanceId for each deviceId.
+    const latestInstanceId = list[0]!.instanceId;
+    grouped.set(deviceId, {
+      instanceId: latestInstanceId,
+      offers: list.filter((offer) => offer.instanceId === latestInstanceId),
+    });
   }
   return grouped;
 }
@@ -84,9 +78,12 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
   const shutdown = new AbortController();
   let closed = false;
 
-  const localHubId = options.hubId ?? network.self.instanceId;
   const tracker = createSwarmDelegationTracker(options.db);
   const followers = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  const inflightLaunches = new Map<
+    string,
+    { readonly callerKey: string; readonly targetKey: string; readonly promise: Promise<RemoteDelegationRecord> }
+  >();
 
   const handle = createHostHandler({
     self: network.self,
@@ -97,7 +94,6 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
 
   const publishMetadata: Record<string, unknown> = {
     protocol: 1,
-    hubId: localHubId,
     deviceId: network.self.deviceId,
     instanceId: network.self.instanceId,
     name: options.selfName?.trim() || os.hostname() || network.self.deviceId,
@@ -106,90 +102,19 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
 
   const unpublish = network.publish(FLEET_SERVICE, publishMetadata, handle);
 
-  const readBaseSnapshot = async (): Promise<BaseSnapshotView> => {
-    const knownHubIds = new Set<string>([localHubId, network.self.instanceId]);
-    const knownHostIds = new Set<string>();
-
-    if (options.getLocalFleet) {
-      const full = await options.getLocalFleet();
-      if (full.hubId) knownHubIds.add(full.hubId);
-      if (full.self.instanceId) knownHubIds.add(full.self.instanceId);
-      for (const host of full.hosts) {
-        knownHostIds.add(host.id);
-        if (host.instanceId) knownHubIds.add(host.instanceId);
-      }
-      if (options.base) {
-        const baseRaw = await options.base.listFleet();
-        if (isRecord(baseRaw) && Array.isArray(baseRaw.hosts)) {
-          const baseHosts = baseRaw.hosts.filter(isSwarmHostNode);
-          const baseSelf = isSwarmHostNode(baseRaw.self) ? baseRaw.self : undefined;
-          return {
-            supported: true,
-            hubId: typeof baseRaw.hubId === 'string' ? baseRaw.hubId : full.hubId,
-            self: baseSelf,
-            hosts: baseHosts,
-            knownHubIds,
-            knownHostIds,
-          };
-        }
-      }
-      return {
-        supported: true,
-        hubId: full.hubId,
-        self: full.self.annotations.agentAccess === 'off' ? undefined : full.self,
-        hosts: full.hosts.filter((h) => h.annotations.agentAccess !== 'off'),
-        knownHubIds,
-        knownHostIds,
-      };
-    }
-
-    if (options.base) {
-      const baseRaw = await options.base.listFleet();
-      if (isRecord(baseRaw) && Array.isArray(baseRaw.hosts)) {
-        const baseHosts = baseRaw.hosts.filter(isSwarmHostNode);
-        const baseSelf = isSwarmHostNode(baseRaw.self) ? baseRaw.self : undefined;
-        const hubId = typeof baseRaw.hubId === 'string' ? baseRaw.hubId : localHubId;
-        knownHubIds.add(hubId);
-        if (baseSelf?.instanceId) knownHubIds.add(baseSelf.instanceId);
-        for (const host of baseHosts) {
-          knownHostIds.add(host.id);
-          if (host.instanceId) knownHubIds.add(host.instanceId);
-        }
-        return {
-          supported: true,
-          hubId,
-          self: baseSelf,
-          hosts: baseHosts,
-          knownHubIds,
-          knownHostIds,
-        };
-      }
-    }
-
-    const machine = await probeLocalMachineProfile();
-    const access = options.getSelfAccess ? await options.getSelfAccess() : 'off';
-    const selfNode: FleetHostNode = {
-      id: 'self',
-      role: 'hub',
-      name: options.selfName?.trim() || machine.hostname || os.hostname() || network.self.deviceId,
-      source: 'local',
-      state: 'connected',
-      available: true,
-      instanceId: localHubId,
-      ...(options.version ? { version: options.version } : {}),
-      machine,
-      fleetCapabilities: LOCAL_FLEET_CAPABILITIES,
-      annotations: { ...defaultHostAnnotations('self'), agentAccess: access },
-      projects: [],
-    };
-    return {
-      supported: true,
-      hubId: localHubId,
-      self: access === 'off' ? undefined : selfNode,
-      hosts: [],
-      knownHubIds,
-      knownHostIds,
-    };
+  const readSelfNode = async (): Promise<FleetHostNode> => {
+    const raw = options.getSelfProfile ? await options.getSelfProfile() : undefined;
+    const access: AgentHostAccess = options.getSelfAccess
+      ? await options.getSelfAccess()
+      : (raw?.annotations?.agentAccess ?? 'off');
+    const machine = raw?.machine ?? (await probeLocalMachineProfile());
+    return toExternalSelfNode(
+      network.self,
+      { ...raw, machine },
+      access,
+      options.selfName,
+      options.version,
+    );
   };
 
   const fetchPeerProfile = async (
@@ -233,39 +158,24 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
     return { ok: true, profile };
   };
 
-  const discoverSwarmPeers = async (
-    baseView: BaseSnapshotView,
-    signal?: AbortSignal,
-  ): Promise<DiscoveredSwarmPeer[]> => {
+  const discoverSwarmPeers = async (signal?: AbortSignal): Promise<DiscoveredSwarmPeer[]> => {
     if (closed) return [];
-    const grouped = groupOffersByDevice(network.list(FLEET_SERVICE), network.self, baseView.hubId, now);
-    const candidates: Array<{ deviceId: string; offers: Offer[] }> = [];
-    for (const [deviceId, offers] of grouped) {
-      const primary = offers[0]!;
-      const metaHubId = typeof primary.metadata.hubId === 'string' ? primary.metadata.hubId.trim() : undefined;
-      // Deduplicate against already configured remote-hosts (including agentAccess='off' hosts)
-      if (
-        (metaHubId && baseView.knownHubIds.has(metaHubId)) ||
-        baseView.knownHubIds.has(primary.instanceId) ||
-        baseView.knownHostIds.has(deviceId) ||
-        baseView.knownHostIds.has(swarmHostId(deviceId))
-      ) {
-        continue;
-      }
-      candidates.push({ deviceId, offers });
-    }
+    const grouped = groupOffersByDevice(network.list(FLEET_SERVICE), network.self, now);
+    const candidates = [...grouped.entries()].map(([deviceId, entry]) => ({
+      deviceId,
+      instanceId: entry.instanceId,
+      offers: entry.offers,
+    }));
 
     const probed = await Promise.allSettled(
-      candidates.map(async ({ deviceId, offers }) => {
+      candidates.map(async ({ deviceId, instanceId, offers }) => {
         const result = await fetchPeerProfile(offers, false, signal);
         if (!result.ok) return null;
         const { profile } = result;
         if (profile.annotations.agentAccess === 'off') return null;
-        if (profile.hubId && baseView.knownHubIds.has(profile.hubId)) return null;
         return {
           deviceId,
-          instanceId: profile.instanceId,
-          ...(profile.hubId ? { hubId: profile.hubId } : {}),
+          instanceId,
           offers,
           node: profileToFleetNode(profile),
         } satisfies DiscoveredSwarmPeer;
@@ -273,84 +183,98 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
     );
 
     const peers: DiscoveredSwarmPeer[] = [];
-    const seenHubIds = new Set<string>(baseView.knownHubIds);
+    const seenInstances = new Set<string>([network.self.instanceId]);
     for (const outcome of probed) {
       if (outcome.status !== 'fulfilled' || !outcome.value) continue;
       const peer = outcome.value;
-      if (peer.hubId && seenHubIds.has(peer.hubId)) continue;
-      if (peer.hubId) seenHubIds.add(peer.hubId);
+      if (seenInstances.has(peer.instanceId)) continue;
+      seenInstances.add(peer.instanceId);
       peers.push(peer);
     }
     return peers;
   };
 
   type ResolvedTarget =
-    | { readonly kind: 'base'; readonly hostRef: string }
+    | { readonly kind: 'self'; readonly node: FleetHostNode }
     | { readonly kind: 'swarm'; readonly peer: DiscoveredSwarmPeer };
 
   const resolveHostTarget = async (ref: string, signal?: AbortSignal): Promise<ResolvedTarget> => {
     const needle = ref.trim();
     if (!needle) throw new GatewayHttpError({ status: 400, code: 'validation_error', message: 'Host reference is required' });
-    if (needle.toLowerCase() === 'self' || closed) {
-      return { kind: 'base', hostRef: needle };
+
+    const selfNode = await readSelfNode();
+    if (needle.toLowerCase() === 'self') {
+      return { kind: 'self', node: selfNode };
     }
 
-    const baseView = await readBaseSnapshot();
-    const peers = await discoverSwarmPeers(baseView, signal);
-
+    const peers = await discoverSwarmPeers(signal);
     type Candidate =
-      | { readonly kind: 'base'; readonly node: FleetHostNode }
+      | { readonly kind: 'self'; readonly node: FleetHostNode }
       | { readonly kind: 'swarm'; readonly peer: DiscoveredSwarmPeer; readonly node: FleetHostNode };
 
-    const candidates: Candidate[] = [
-      ...(baseView.self ? [{ kind: 'base' as const, node: baseView.self }] : []),
-      ...baseView.hosts.map((node) => ({ kind: 'base' as const, node })),
+    const visibleCandidates: Candidate[] = [
+      ...(selfNode.annotations.agentAccess !== 'off' ? [{ kind: 'self' as const, node: selfNode }] : []),
       ...peers.map((peer) => ({ kind: 'swarm' as const, peer, node: peer.node })),
     ];
 
     const lower = needle.toLowerCase();
-    const tiers: Array<(entry: Candidate) => boolean> = [
-      (entry) => entry.node.id === needle || (entry.kind === 'swarm' && entry.peer.deviceId === needle),
-      (entry) => entry.node.annotations.alias?.toLowerCase() === lower,
-      (entry) => entry.node.name === needle,
+    const matchTiers = (pool: readonly Candidate[]): Candidate | null => {
+      const tiers: Array<(entry: Candidate) => boolean> = [
+        (entry) =>
+          entry.node.id === needle ||
+          (entry.kind === 'swarm' && (entry.peer.deviceId === needle || entry.peer.instanceId === needle)),
+        (entry) => entry.node.annotations.alias?.toLowerCase() === lower,
+        (entry) => entry.node.name === needle,
+      ];
+      for (const matches of tiers) {
+        const found = pool.filter(matches);
+        if (found.length > 1) {
+          throw new GatewayHttpError({
+            status: 409,
+            code: 'host_ambiguous',
+            message: `Host reference "${needle}" matches ${found.length} hosts`,
+          });
+        }
+        if (found.length === 1) return found[0]!;
+      }
+      return null;
+    };
+
+    const visibleHit = matchTiers(visibleCandidates);
+    if (visibleHit) {
+      return visibleHit.kind === 'swarm'
+        ? { kind: 'swarm', peer: visibleHit.peer }
+        : { kind: 'self', node: visibleHit.node };
+    }
+
+    const disabledCandidates: Candidate[] = [
+      ...(selfNode.annotations.agentAccess === 'off' ? [{ kind: 'self' as const, node: selfNode }] : []),
     ];
-
-    for (const matches of tiers) {
-      const found = candidates.filter(matches);
-      if (found.length > 1) {
-        throw new GatewayHttpError({
-          status: 409,
-          code: 'host_ambiguous',
-          message: `Host reference "${needle}" matches ${found.length} hosts`,
-        });
-      }
-      if (found.length === 1) {
-        const hit = found[0]!;
-        return hit.kind === 'swarm'
-          ? { kind: 'swarm', peer: hit.peer }
-          : { kind: 'base', hostRef: hit.node.id };
-      }
+    const disabledHit = matchTiers(disabledCandidates);
+    if (disabledHit) {
+      throw new GatewayHttpError({
+        status: 403,
+        code: 'host_access_denied',
+        message: `Host "${disabledHit.node.annotations.alias ?? disabledHit.node.name}" is disabled for agent access.`,
+      });
     }
 
-    // If base exists, let base handle any edge case (e.g., disabled 'off' host returning 403 vs 404)
-    if (options.base) {
-      return { kind: 'base', hostRef: needle };
-    }
     throw new GatewayHttpError({ status: 404, code: 'host_not_found', message: 'Host not found' });
   };
 
   const listFleet: SwarmFleetAdapter['listFleet'] = async (opts) => {
-    if (closed) {
-      if (options.base) return options.base.listFleet(opts);
-      const baseView = await readBaseSnapshot();
-      return { supported: baseView.supported, hubId: baseView.hubId, self: baseView.self, hosts: [...baseView.hosts] };
-    }
-
     if (opts?.host) {
       const target = await resolveHostTarget(opts.host);
-      if (target.kind === 'base') {
-        if (!options.base) throw new GatewayHttpError({ status: 404, code: 'host_not_found', message: 'Host not found' });
-        return options.base.listFleet({ host: target.hostRef });
+      if (target.kind === 'self') {
+        assertHostAccess(target.node.annotations.agentAccess, 'read-only', target.node.annotations.alias ?? target.node.name, 'profile');
+        const models = options.listLocalModels
+          ? [...(await options.listLocalModels(target.node.annotations.defaultWorkdir))]
+          : [];
+        return {
+          host: target.node,
+          models,
+          defaultModel: target.node.annotations.defaultModel,
+        };
       }
       const res = await fetchPeerProfile(target.peer.offers, true);
       if (!res.ok) throw res.error;
@@ -364,47 +288,23 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
       };
     }
 
-    const baseView = await readBaseSnapshot();
-    const peers = await discoverSwarmPeers(baseView);
-    return {
-      supported: true,
-      hubId: baseView.hubId,
-      self: baseView.self,
-      hosts: [...baseView.hosts, ...peers.map((peer) => peer.node)],
-    };
+    const [selfNode, peers] = await Promise.all([
+      readSelfNode(),
+      discoverSwarmPeers(),
+    ]);
+    return toExternalListResponse(network.self.instanceId, selfNode, [
+      ...peers.map((peer) => peer.node),
+    ]);
   };
 
   const formatFleetContext = async (): Promise<string> => {
-    if (closed && options.base?.formatFleetContext) {
-      return await options.base.formatFleetContext();
-    }
-    const baseView = await readBaseSnapshot();
-    const peers = await discoverSwarmPeers(baseView);
-    const selfForXml: FleetHostNode = baseView.self ?? {
-      id: 'self',
-      role: 'hub',
-      name: options.selfName?.trim() || os.hostname() || network.self.deviceId,
-      source: 'local',
-      state: 'connected',
-      available: true,
-      instanceId: baseView.hubId,
-      annotations: { ...defaultHostAnnotations('self'), agentAccess: 'off' },
-      projects: [],
-    };
-    const snapshot: FleetSnapshot = {
-      supported: true,
-      hubId: baseView.hubId,
-      self: selfForXml,
-      hosts: [...baseView.hosts, ...peers.map((peer) => peer.node)],
-    };
-    return formatFleetContextXml(snapshot);
-  };
-
-  const requireBase = (): FleetSkillAdapter => {
-    if (!options.base) {
-      throw new GatewayHttpError({ status: 501, code: 'fleet_unsupported', message: 'Fleet operation is unavailable.' });
-    }
-    return options.base;
+    const [selfNode, peers] = await Promise.all([
+      readSelfNode(),
+      discoverSwarmPeers(),
+    ]);
+    return formatFleetContextXml(
+      toExternalFleetSnapshot(network.self.instanceId, selfNode, peers.map((peer) => peer.node)),
+    );
   };
 
   const assertNotDelegatedSession = async (caller: FleetSkillCaller): Promise<void> => {
@@ -467,8 +367,15 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
       throw new GatewayHttpError({ status: 400, code: 'validation_error', message: 'Invalid host file arguments.' });
     }
     const target = await resolveHostTarget(input.host, signal);
-    if (target.kind === 'base') {
-      return requireBase().fileOnHost(tool, { ...input, host: target.hostRef }, caller, signal);
+    if (target.kind === 'self') {
+      assertHostAccess(target.node.annotations.agentAccess, 'full', target.node.annotations.alias ?? target.node.name, tool);
+      const payload: HostFileInput = {
+        ...input,
+        host: 'self',
+        ...(input.cwd === undefined && target.node.annotations.defaultWorkdir ? { cwd: target.node.annotations.defaultWorkdir } : {}),
+      };
+      const fileRunner = options.runLocalFile ?? ((t, inp, sig) => runHostFile(t, inp, sig));
+      return fileRunner(tool, payload, signal);
     }
     const { host: _ignoredHost, ...payload } = input;
     const result = await requestPeerJson(target.peer.offers, tool, payload, signal, `remote_${tool}_failed`);
@@ -514,29 +421,49 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
     }
 
     const target = await resolveHostTarget(input.host, signal);
-    if (target.kind === 'base') {
-      return requireBase().execOnHost({ ...input, host: target.hostRef }, caller, signal);
-    }
     const payload: Record<string, unknown> = {
       command,
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.maxOutputBytes !== undefined ? { maxOutputBytes: input.maxOutputBytes } : {}),
     };
+    if (target.kind === 'self') {
+      assertHostAccess(target.node.annotations.agentAccess, 'full', target.node.annotations.alias ?? target.node.name, 'exec');
+      const execRunner = options.runLocalExec ?? ((inp, sig) => runHostExec(inp as HostExecInput, sig));
+      return execRunner(payload as unknown as HostExecInput, signal);
+    }
     return requestPeerJson(target.peer.offers, 'exec', payload, signal, 'remote_exec_failed');
   };
 
-  const resolveDeviceOffers = (deviceId: string): readonly Offer[] => {
-    const grouped = groupOffersByDevice(network.list(FLEET_SERVICE), network.self, localHubId, now);
-    const offers = grouped.get(deviceId);
-    if (!offers || offers.length === 0) {
+  /**
+   * Resolves active offers for a Tandem deviceId, strictly pinning to expectedInstanceId when supplied.
+   * Rejects with 409 remote_instance_mismatch if the device is online under a different Tandem instanceId.
+   */
+  const resolveDeviceOffers = (deviceId: string, expectedInstanceId?: string): readonly Offer[] => {
+    if (closed) {
+      throw new GatewayHttpError({
+        status: 503,
+        code: 'fleet_closed',
+        message: 'Swarm fleet service is closed.',
+      });
+    }
+    const grouped = groupOffersByDevice(network.list(FLEET_SERVICE), network.self, now);
+    const entry = grouped.get(deviceId);
+    if (!entry || entry.offers.length === 0) {
       throw new GatewayHttpError({
         status: 503,
         code: 'host_unavailable',
         message: `Swarm host "${swarmHostId(deviceId)}" is currently unavailable.`,
       });
     }
-    return offers;
+    if (expectedInstanceId && entry.instanceId !== expectedInstanceId) {
+      throw new GatewayHttpError({
+        status: 409,
+        code: 'remote_instance_mismatch',
+        message: `Swarm host "${swarmHostId(deviceId)}" changed instance (${expectedInstanceId} -> ${entry.instanceId}).`,
+      });
+    }
+    return entry.offers;
   };
 
   const normalizeDelegationRecord = (
@@ -606,7 +533,7 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
         if (!current || isTerminalStatus(current.lastRecord.status)) return;
 
         try {
-          const offers = resolveDeviceOffers(current.deviceId);
+          const offers = resolveDeviceOffers(current.deviceId, current.instanceId);
           const response = await requestPeerJson(
             offers,
             'status',
@@ -655,7 +582,7 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
         } catch (error) {
           if (signal.aborted) return;
           const mapped = mapNetworkFailure(error);
-          if (mapped.status === 403 || mapped.status === 404) return;
+          if (mapped.status === 403 || mapped.status === 404 || mapped.status === 409) return;
           consecutiveFailures += 1;
           if (consecutiveFailures > 20) return;
         }
@@ -683,59 +610,99 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
     const delegationId = typeof input.delegationId === 'string' && input.delegationId.trim() ? input.delegationId.trim() : undefined;
     if (delegationId) {
       const tracked = tracker.get(delegationId);
-      if (!tracked) {
-        return requireBase().delegate(input, caller, signal);
-      }
-      if (tracked.parentKind !== caller.parentKind || tracked.parentId !== caller.parentId) {
-        throw new GatewayHttpError({
-          status: 403,
-          code: 'delegation_forbidden',
-          message: 'This delegation belongs to another parent.',
-        });
-      }
-      if (typeof input.host === 'string' && input.host.trim()) {
-        const resolved = await resolveHostTarget(input.host, signal);
-        if (resolved.kind !== 'swarm' || resolved.peer.deviceId !== tracked.deviceId) {
+      if (tracked) {
+        if (tracked.parentKind !== caller.parentKind || tracked.parentId !== caller.parentId) {
           throw new GatewayHttpError({
-            status: 400,
-            code: 'validation_error',
-            message: 'host does not match the delegation being continued.',
+            status: 403,
+            code: 'delegation_forbidden',
+            message: 'This delegation belongs to another parent.',
           });
         }
+        if (typeof input.host === 'string' && input.host.trim()) {
+          const ref = input.host.trim();
+          const lowerRef = ref.toLowerCase();
+          const matchesTracked =
+            ref === tracked.hostId ||
+            ref === tracked.deviceId ||
+            ref === tracked.instanceId ||
+            ref === tracked.hostName ||
+            (tracked.hostAlias !== undefined && tracked.hostAlias.toLowerCase() === lowerRef);
+          if (!matchesTracked) {
+            const resolved = await resolveHostTarget(ref, signal);
+            if (resolved.kind !== 'swarm' || resolved.peer.deviceId !== tracked.deviceId) {
+              throw new GatewayHttpError({
+                status: 400,
+                code: 'validation_error',
+                message: 'host does not match the delegation being continued.',
+              });
+            }
+          }
+        }
+        const offers = resolveDeviceOffers(tracked.deviceId, tracked.instanceId);
+        const response = await requestPeerJson(
+          offers,
+          'delegate',
+          {
+            delegationId: tracked.remoteDelegationId,
+            prompt: input.task,
+            ...(input.model !== undefined ? { model: input.model } : {}),
+            ...(input.wait ? { wait: input.wait } : {}),
+          },
+          signal,
+          'remote_launch_failed',
+        );
+        const record = normalizeDelegationRecord(
+          response.delegation,
+          {
+            deviceId: tracked.deviceId,
+            hostId: tracked.hostId,
+            hostName: tracked.hostName,
+            hostAlias: tracked.hostAlias,
+          },
+          caller,
+        );
+        const nextTracked: TrackedSwarmDelegation = {
+          ...tracked,
+          lastRecord: record,
+          updatedAt: now(),
+        };
+        tracker.upsert(nextTracked);
+        if (input.wait !== 'sync' && !isTerminalStatus(record.status)) {
+          startAsyncFollower(nextTracked);
+        }
+        return record;
       }
-      const offers = resolveDeviceOffers(tracked.deviceId);
-      const response = await requestPeerJson(
-        offers,
-        'delegate',
-        {
-          delegationId: tracked.remoteDelegationId,
-          prompt: input.task,
-          ...(input.model !== undefined ? { model: input.model } : {}),
-          ...(input.wait ? { wait: input.wait } : {}),
-        },
-        signal,
-        'remote_launch_failed',
-      );
-      const record = normalizeDelegationRecord(
-        response.delegation,
-        {
-          deviceId: tracked.deviceId,
-          hostId: tracked.hostId,
-          hostName: tracked.hostName,
-          hostAlias: tracked.hostAlias,
-        },
-        caller,
-      );
-      const nextTracked: TrackedSwarmDelegation = {
-        ...tracked,
-        lastRecord: record,
-        updatedAt: now(),
-      };
-      tracker.upsert(nextTracked);
-      if (input.wait !== 'sync' && !isTerminalStatus(record.status)) {
-        startAsyncFollower(nextTracked);
+
+      const localRec = options.localDelegation?.get(delegationId);
+      if (localRec && localRec.hostId === 'self') {
+        if (localRec.parentKind !== caller.parentKind || localRec.parentId !== caller.parentId) {
+          throw new GatewayHttpError({
+            status: 403,
+            code: 'delegation_forbidden',
+            message: 'This delegation belongs to another parent.',
+          });
+        }
+        const selfNode = await readSelfNode();
+        assertHostAccess(selfNode.annotations.agentAccess, 'delegate', selfNode.annotations.alias ?? selfNode.name, 'delegate');
+        return options.localDelegation!.delegate(
+          {
+            host: 'self',
+            prompt: input.task,
+            delegationId,
+            ...(input.model !== undefined ? { model: input.model } : {}),
+            ...(input.wait ? { wait: input.wait } : {}),
+          },
+          caller,
+          signal,
+        );
       }
-      return record;
+
+
+      throw new GatewayHttpError({
+        status: 404,
+        code: 'delegation_not_found',
+        message: `Delegation ${delegationId} was not found.`,
+      });
     }
 
     const hostRef = typeof input.host === 'string' ? input.host.trim() : '';
@@ -743,113 +710,198 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
       throw new GatewayHttpError({ status: 400, code: 'validation_error', message: 'host is required.' });
     }
     const target = await resolveHostTarget(hostRef, signal);
-    if (target.kind === 'base') {
-      return requireBase().delegate({ ...input, host: target.hostRef }, caller, signal);
+
+    if (target.kind === 'self') {
+      assertHostAccess(target.node.annotations.agentAccess, 'delegate', target.node.annotations.alias ?? target.node.name, 'delegate');
+      if (!options.localDelegation) {
+        throw new GatewayHttpError({ status: 501, code: 'fleet_unsupported', message: 'Local delegation is unavailable on this host.' });
+      }
+      let model = caller.model;
+      if (!model && input.model === undefined && input.mode !== 'assistant' && options.resolveCallerModel) {
+        model = await options.resolveCallerModel(caller, signal);
+      }
+      return options.localDelegation.delegate(
+        {
+          host: 'self',
+          prompt: input.task,
+          mode: input.mode,
+          directory: input.directory,
+          title: input.title,
+          model: input.model,
+          assistantId: input.assistantId,
+          wait: input.wait,
+          launchKey: input.launchKey,
+        },
+        { ...caller, ...(model ? { model } : {}) },
+        signal,
+      );
     }
 
+
     const rawLaunchKey = typeof input.launchKey === 'string' && input.launchKey.trim() ? input.launchKey.trim() : undefined;
+    const callerKey = `${caller.parentKind}:${caller.parentId}`;
+    const targetKey = `${target.peer.deviceId}:${target.peer.instanceId}`;
     if (rawLaunchKey) {
       const existing = tracker.findByLaunchKey(rawLaunchKey);
-      if (existing && (existing.parentKind !== caller.parentKind || existing.parentId !== caller.parentId)) {
-        throw new GatewayHttpError({
-          status: 409,
-          code: 'launch_key_conflict',
-          message: 'launchKey is already used by another caller.',
-        });
+      if (existing) {
+        if (existing.parentKind !== caller.parentKind || existing.parentId !== caller.parentId) {
+          throw new GatewayHttpError({
+            status: 409,
+            code: 'launch_key_conflict',
+            message: 'launchKey is already used by another caller.',
+          });
+        }
+        if (existing.deviceId !== target.peer.deviceId || existing.instanceId !== target.peer.instanceId) {
+          throw new GatewayHttpError({
+            status: 409,
+            code: 'launch_key_conflict',
+            message: 'launchKey is already bound to another target host.',
+          });
+        }
+        if (isTerminalStatus(existing.lastRecord.status)) {
+          return existing.lastRecord;
+        }
+      }
+      const inflight = inflightLaunches.get(rawLaunchKey);
+      if (inflight) {
+        if (inflight.callerKey !== callerKey) {
+          throw new GatewayHttpError({
+            status: 409,
+            code: 'launch_key_conflict',
+            message: 'launchKey is already used by another caller.',
+          });
+        }
+        if (inflight.targetKey !== targetKey) {
+          throw new GatewayHttpError({
+            status: 409,
+            code: 'launch_key_conflict',
+            message: 'launchKey is already bound to another target host.',
+          });
+        }
+        return inflight.promise;
       }
     }
 
-    let inheritedModel = caller.model;
-    if (!inheritedModel && input.model === undefined && input.mode !== 'assistant' && options.resolveCallerModel) {
-      inheritedModel = await options.resolveCallerModel(caller, signal);
-    }
-
     const effectiveLaunchKey = rawLaunchKey ? scopedLaunchKey(caller, rawLaunchKey) : `lk_${crypto.randomUUID()}`;
-    const payload: Record<string, unknown> = {
-      prompt: input.task,
-      ...(input.mode ? { mode: input.mode } : {}),
-      ...(input.directory ? { directory: input.directory } : {}),
-      ...(input.title ? { title: input.title } : {}),
-      ...(input.model !== undefined ? { model: input.model } : {}),
-      ...(input.model === undefined && inheritedModel ? { inheritedModel } : {}),
-      ...(input.assistantId ? { assistantId: input.assistantId } : {}),
-      ...(input.wait ? { wait: input.wait } : {}),
-      launchKey: effectiveLaunchKey,
-    };
 
-    const response = await requestPeerJson(target.peer.offers, 'delegate', payload, signal, 'remote_launch_failed');
-    const record = normalizeDelegationRecord(
-      response.delegation,
-      {
+    const executeLaunch = async (): Promise<RemoteDelegationRecord> => {
+      let inheritedModel = caller.model;
+      if (!inheritedModel && input.model === undefined && input.mode !== 'assistant' && options.resolveCallerModel) {
+        inheritedModel = await options.resolveCallerModel(caller, signal);
+      }
+
+      const payload: Record<string, unknown> = {
+        prompt: input.task,
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.directory ? { directory: input.directory } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.model === undefined && inheritedModel ? { inheritedModel } : {}),
+        ...(input.assistantId ? { assistantId: input.assistantId } : {}),
+        ...(input.wait ? { wait: input.wait } : {}),
+        launchKey: effectiveLaunchKey,
+      };
+
+      const response = await requestPeerJson(target.peer.offers, 'delegate', payload, signal, 'remote_launch_failed');
+      const record = normalizeDelegationRecord(
+        response.delegation,
+        {
+          deviceId: target.peer.deviceId,
+          hostId: target.peer.node.id,
+          hostName: target.peer.node.name,
+          hostAlias: target.peer.node.annotations.alias,
+        },
+        caller,
+      );
+
+      const tracked: TrackedSwarmDelegation = {
+        id: record.id,
+        remoteDelegationId: record.id,
         deviceId: target.peer.deviceId,
+        instanceId: target.peer.instanceId,
         hostId: target.peer.node.id,
         hostName: target.peer.node.name,
-        hostAlias: target.peer.node.annotations.alias,
-      },
-      caller,
-    );
+        ...(target.peer.node.annotations.alias ? { hostAlias: target.peer.node.annotations.alias } : {}),
+        parentKind: caller.parentKind,
+        parentId: caller.parentId,
+        ...(rawLaunchKey ? { launchKey: rawLaunchKey } : {}),
+        lastRecord: record,
+        createdAt: record.createdAt || now(),
+        updatedAt: record.updatedAt || now(),
+      };
+      tracker.upsert(tracked);
 
-    const tracked: TrackedSwarmDelegation = {
-      id: record.id,
-      remoteDelegationId: record.id,
-      deviceId: target.peer.deviceId,
-      hostId: target.peer.node.id,
-      hostName: target.peer.node.name,
-      ...(target.peer.node.annotations.alias ? { hostAlias: target.peer.node.annotations.alias } : {}),
-      parentKind: caller.parentKind,
-      parentId: caller.parentId,
-      ...(rawLaunchKey ? { launchKey: rawLaunchKey } : {}),
-      lastRecord: record,
-      createdAt: record.createdAt || now(),
-      updatedAt: record.updatedAt || now(),
+      if (input.wait !== 'sync' && !isTerminalStatus(record.status)) {
+        startAsyncFollower(tracked);
+      }
+      return record;
     };
-    tracker.upsert(tracked);
 
-    if (input.wait !== 'sync' && !isTerminalStatus(record.status)) {
-      startAsyncFollower(tracked);
+    const launchPromise = executeLaunch().finally(() => {
+      if (rawLaunchKey && inflightLaunches.get(rawLaunchKey)?.promise === launchPromise) {
+        inflightLaunches.delete(rawLaunchKey);
+      }
+    });
+    if (rawLaunchKey) {
+      inflightLaunches.set(rawLaunchKey, { callerKey, targetKey, promise: launchPromise });
     }
-    return record;
+    return launchPromise;
   };
 
   const getStatus: SwarmFleetAdapter['getStatus'] = async (input, caller) => {
     const delegationId = typeof input.delegationId === 'string' && input.delegationId.trim() ? input.delegationId.trim() : undefined;
     if (delegationId) {
       const tracked = tracker.get(delegationId);
-      if (!tracked) {
-        return requireBase().getStatus(input, caller);
+      if (tracked) {
+        if (tracked.parentKind !== caller.parentKind || tracked.parentId !== caller.parentId) {
+          throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
+        }
+        if (closed) {
+          return { delegation: tracked.lastRecord };
+        }
+        const offers = resolveDeviceOffers(tracked.deviceId, tracked.instanceId);
+        const response = await requestPeerJson(
+          offers,
+          'status',
+          { delegationId: tracked.remoteDelegationId },
+          undefined,
+          'remote_status_failed',
+        );
+        const updated = normalizeDelegationRecord(
+          response.delegation,
+          {
+            deviceId: tracked.deviceId,
+            hostId: tracked.hostId,
+            hostName: tracked.hostName,
+            hostAlias: tracked.hostAlias,
+          },
+          caller,
+        );
+        tracker.upsert({ ...tracked, lastRecord: updated, updatedAt: now() });
+        return { delegation: updated };
       }
-      if (tracked.parentKind !== caller.parentKind || tracked.parentId !== caller.parentId) {
-        throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
+
+      const localRec = options.localDelegation?.get(delegationId);
+      if (localRec && localRec.hostId === 'self') {
+        if (localRec.parentKind !== caller.parentKind || localRec.parentId !== caller.parentId) {
+          throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
+        }
+        return { delegation: localRec };
       }
-      if (closed) {
-        return { delegation: tracked.lastRecord };
-      }
-      const offers = resolveDeviceOffers(tracked.deviceId);
-      const response = await requestPeerJson(
-        offers,
-        'status',
-        { delegationId: tracked.remoteDelegationId },
-        undefined,
-        'remote_status_failed',
-      );
-      const updated = normalizeDelegationRecord(
-        response.delegation,
-        {
-          deviceId: tracked.deviceId,
-          hostId: tracked.hostId,
-          hostName: tracked.hostName,
-          hostAlias: tracked.hostAlias,
-        },
-        caller,
-      );
-      tracker.upsert({ ...tracked, lastRecord: updated, updatedAt: now() });
-      return { delegation: updated };
+
+
+      throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
     }
 
     const limit = Math.min(Math.max(Math.trunc(input.limit ?? 20) || 20, 1), 100);
-    const basePromise = options.base
-      ? options.base.getStatus({ ...input, parentId: caller.parentId, limit }, caller)
-      : Promise.resolve({ delegations: [] });
+    const localRecords = options.localDelegation
+      ? options.localDelegation.list({
+          parentKind: caller.parentKind,
+          parentId: caller.parentId,
+          hostId: 'self',
+          limit,
+        })
+      : [];
     const trackedList = tracker.listForParent(caller.parentKind, caller.parentId, limit);
 
     const refreshSwarm = closed
@@ -858,7 +910,7 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
           trackedList.map(async (item) => {
             if (isTerminalStatus(item.lastRecord.status)) return item.lastRecord;
             try {
-              const offers = resolveDeviceOffers(item.deviceId);
+              const offers = resolveDeviceOffers(item.deviceId, item.instanceId);
               const response = await requestPeerJson(
                 offers,
                 'status',
@@ -885,18 +937,10 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
           }),
         );
 
-    const [baseRaw, swarmRecords] = await Promise.all([basePromise, refreshSwarm]);
-    const baseRecords =
-      isRecord(baseRaw) && Array.isArray(baseRaw.delegations)
-        ? (baseRaw.delegations as RemoteDelegationRecord[])
-        : [];
+    const swarmRecords = await refreshSwarm;
     const byId = new Map<string, RemoteDelegationRecord>();
-    for (const rec of baseRecords) {
-      if (rec && typeof rec.id === 'string') byId.set(rec.id, rec);
-    }
-    for (const rec of swarmRecords) {
-      byId.set(rec.id, rec);
-    }
+    for (const rec of localRecords) byId.set(rec.id, rec);
+    for (const rec of swarmRecords) byId.set(rec.id, rec);
     const merged = [...byId.values()]
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .slice(0, limit);
@@ -906,35 +950,45 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
   const cancel: SwarmFleetAdapter['cancel'] = async (delegationId, caller) => {
     const id = delegationId.trim();
     const tracked = tracker.get(id);
-    if (!tracked) {
-      return requireBase().cancel(delegationId, caller);
+    if (tracked) {
+      if (tracked.parentKind !== caller.parentKind || tracked.parentId !== caller.parentId) {
+        throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
+      }
+      const offers = resolveDeviceOffers(tracked.deviceId, tracked.instanceId);
+      const response = await requestPeerJson(
+        offers,
+        'cancel',
+        { delegationId: tracked.remoteDelegationId },
+        undefined,
+        'remote_cancel_failed',
+      );
+      const updated = normalizeDelegationRecord(
+        response.delegation,
+        {
+          deviceId: tracked.deviceId,
+          hostId: tracked.hostId,
+          hostName: tracked.hostName,
+          hostAlias: tracked.hostAlias,
+        },
+        caller,
+      );
+      tracker.upsert({ ...tracked, lastRecord: updated, updatedAt: now() });
+      if (isTerminalStatus(updated.status)) {
+        stopFollower(tracked.id);
+      }
+      return { delegation: updated };
     }
-    if (tracked.parentKind !== caller.parentKind || tracked.parentId !== caller.parentId) {
-      throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
+
+    const localRec = options.localDelegation?.get(id);
+    if (localRec && localRec.hostId === 'self') {
+      if (localRec.parentKind !== caller.parentKind || localRec.parentId !== caller.parentId) {
+        throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
+      }
+      return { delegation: await options.localDelegation!.cancel(localRec.id) };
     }
-    const offers = resolveDeviceOffers(tracked.deviceId);
-    const response = await requestPeerJson(
-      offers,
-      'cancel',
-      { delegationId: tracked.remoteDelegationId },
-      undefined,
-      'remote_cancel_failed',
-    );
-    const updated = normalizeDelegationRecord(
-      response.delegation,
-      {
-        deviceId: tracked.deviceId,
-        hostId: tracked.hostId,
-        hostName: tracked.hostName,
-        hostAlias: tracked.hostAlias,
-      },
-      caller,
-    );
-    tracker.upsert({ ...tracked, lastRecord: updated, updatedAt: now() });
-    if (isTerminalStatus(updated.status)) {
-      stopFollower(tracked.id);
-    }
-    return { delegation: updated };
+
+
+    throw new GatewayHttpError({ status: 404, code: 'delegation_not_found', message: 'Delegation not found' });
   };
 
   const adapter: SwarmFleetAdapter = {
@@ -956,6 +1010,7 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
     for (const entry of active) entry.controller.abort();
     await Promise.allSettled(active.map((entry) => entry.done));
     followers.clear();
+    inflightLaunches.clear();
   };
 
   return {

@@ -177,26 +177,36 @@ describe('cli args', () => {
     expect(parseArgs(['serve', '-d']).removedFlagErrors).toEqual([]);
   });
 
-  it('parses explicit connect-url server overrides', () => {
-    const parsed = parseArgs(['connect-url', '--server', 'https://yuri.example.com', '--port', '3002']);
+  it('removes connect-url command and legacy pairing-only flags', () => {
+    expect(commands['connect-url']).toBeUndefined();
+    expect(parseArgs(['serve', '--server', 'https://yuri.example.com']).removedFlagErrors)
+      .toContain('Unknown option: --server');
+    expect(parseArgs(['serve', '--server-url=http://homebridge:3002']).removedFlagErrors)
+      .toContain('Unknown option: --server-url');
+    expect(parseArgs(['serve', '--relay']).removedFlagErrors)
+      .toContain('Unknown option: --relay');
+    expect(parseArgs(['serve', '--name', 'My laptop']).removedFlagErrors)
+      .toContain('Unknown option: --name');
+  });
 
-    expect(parsed.command).toBe('connect-url');
-    expect(parsed.options.server).toBe('https://yuri.example.com');
+  it('removed tunnel flag errors no longer reference connect-url or LAN pairing', () => {
+    const parsed = parseArgs(['serve', '--tunnel-qr']);
+    expect(parsed.removedFlagErrors).toHaveLength(1);
+    expect(parsed.removedFlagErrors[0]).not.toMatch(/connect-url|LAN pairing/i);
+  });
+
+  it('parses login-invite options and help', () => {
+    const parsed = parseArgs(['login-invite', '--port', '3002', '--qr', '--json']);
+    expect(parsed.command).toBe('login-invite');
     expect(parsed.options.port).toBe(3002);
-  });
+    expect(parsed.options.explicitPort).toBe(true);
+    expect(parsed.options.qr).toBe(true);
+    expect(parsed.options.json).toBe(true);
+    expect(parsed.removedFlagErrors).toEqual([]);
 
-  it('parses connect-url server-url alias', () => {
-    const parsed = parseArgs(['connect-url', '--server-url=http://homebridge:3002']);
-
-    expect(parsed.options.server).toBe('http://homebridge:3002');
-  });
-
-  it('parses connect-url --relay flag', () => {
-    const parsed = parseArgs(['connect-url', '--relay', '--name', 'My laptop']);
-
-    expect(parsed.command).toBe('connect-url');
-    expect(parsed.options.relay).toBe(true);
-    expect(parsed.options.name).toBe('My laptop');
+    const helpParsed = parseArgs(['login-invite', '--help']);
+    expect(helpParsed.command).toBe('login-invite');
+    expect(helpParsed.helpRequested).toBe(true);
   });
 
   it('parses serve --relay-host with optional URL', () => {
@@ -263,12 +273,35 @@ describe('cli args', () => {
     });
   });
 
-  it('parses connect-url api-only help', () => {
-    const parsed = parseArgs(['connect-url', '--api-only', '--help']);
+  it('rejects removed connect-url CLI invocation with usage error and omits it from help', async () => {
+    const { spawnSync } = await import('child_process');
+    const cliPath = path.join(path.dirname(new URL(import.meta.url).pathname), 'cli.js');
+    const removedRes = spawnSync(process.execPath, [cliPath, 'connect-url', '--json'], {
+      encoding: 'utf8',
+    });
+    expect(removedRes.status).toBe(2);
+    expect(JSON.parse(removedRes.stdout)).toMatchObject({
+      status: 'error',
+      error: { message: expect.stringContaining("Unknown command 'connect-url'") },
+    });
 
-    expect(parsed.command).toBe('connect-url');
-    expect(parsed.options.apiOnly).toBe(true);
-    expect(parsed.helpRequested).toBe(true);
+    const helpRes = spawnSync(process.execPath, [cliPath, '--help'], {
+      encoding: 'utf8',
+    });
+    expect(helpRes.status).toBe(0);
+    expect(helpRes.stdout).not.toContain('connect-url');
+    expect(helpRes.stdout).not.toContain('--server <url>');
+    expect(helpRes.stdout).toContain('--relay-host');
+    expect(helpRes.stdout).toContain('login-invite');
+
+    const inviteHelpRes = spawnSync(process.execPath, [cliPath, 'login-invite', '--help'], {
+      encoding: 'utf8',
+    });
+    expect(inviteHelpRes.status).toBe(0);
+    expect(inviteHelpRes.stdout).toContain('yuri login-invite');
+    expect(inviteHelpRes.stdout).toContain('yuri://login');
+    expect(inviteHelpRes.stdout).not.toContain('connect-url');
+    expect(inviteHelpRes.stdout).not.toContain('yuri://connect');
   });
 
   it('parses startup api-only option', () => {
@@ -880,54 +913,6 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
     });
   });
 
-  it('connect-url --relay enables the private relay on the running instance before emitting the pairing link', async () => {
-    await withTempYuriDataDir(async () => {
-      const { createConnectUrlCommand } = await import('./lib/commands-connect-url.js');
-      const enableCalls = [];
-      const server = createServer((req, res) => {
-        if (req.url === '/api/system/info') {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
-          return;
-        }
-        if (req.url === '/api/yuri/relay/enable' && req.method === 'POST') {
-          enableCalls.push(req.url);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ enabled: true, hostAllowed: true, state: 'connecting' }));
-          return;
-        }
-        res.writeHead(404);
-        res.end();
-      });
-      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const { port } = server.address();
-      fs.writeFileSync(await getPidFilePath(port), String(process.pid));
-      fs.writeFileSync(await getInstanceFilePath(port), JSON.stringify({ port, host: '127.0.0.1' }, null, 2));
-
-      try {
-        const connectUrl = createConnectUrlCommand({
-          serveCommand: async () => {
-            throw new Error('should not auto-start when already running');
-          },
-        });
-        const output = await captureStdout(() => connectUrl({
-          port,
-          host: '127.0.0.1',
-          relay: true,
-          json: true,
-        }));
-        const payload = JSON.parse(output);
-        expect(enableCalls).toEqual(['/api/yuri/relay/enable']);
-        expect(payload.connectUrl).toMatch(/^yuri:\/\/connect\?v=2&p=/);
-        expect(payload.candidates).toEqual(expect.arrayContaining([
-          expect.objectContaining({ type: 'relay' }),
-        ]));
-      } finally {
-        await new Promise((resolve) => server.close(resolve));
-      }
-    });
-  });
-
   it('prefers explicit or portable Bun runtime over Node when launching the gateway daemon', async () => {
     const { resolvePreferredServerRuntime } = await import('./lib/commands-serve.js');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-bun-resolve-'));
@@ -945,5 +930,397 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('login-invite command', () => {
+  const FAKE_ISSUER = '1'.repeat(64);
+  const FAKE_TICKET = 'a'.repeat(64);
+  const EXPECTED_URL = `yuri://login?issuer=${FAKE_ISSUER}&ticket=${FAKE_TICKET}`;
+
+  async function startMockLoginTicketServer(handler) {
+    const server = createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        handler(req, res, rawBody);
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+      port,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  }
+
+  it('calls POST /api/yuri/swarm/account/createLoginTicket on a running local instance without persisting tickets or legacy pairing files', async () => {
+    await withTempYuriDataDir(async (dir) => {
+      const requests = [];
+      const expiresAt = Date.now() + 120_000;
+      const server = await startMockLoginTicketServer((req, res, rawBody) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          requests.push({
+            headers: req.headers,
+            body: rawBody ? JSON.parse(rawBody) : null,
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            issuerId: FAKE_ISSUER,
+            ticket: FAKE_TICKET,
+            expiresAt,
+          }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      fs.writeFileSync(await getPidFilePath(server.port), String(process.pid));
+      fs.writeFileSync(await getInstanceFilePath(server.port), JSON.stringify({ port: server.port, host: '127.0.0.1' }, null, 2));
+
+      try {
+        const jsonOutput = await captureStdout(() => commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          qr: true,
+          json: true,
+        }));
+        const payload = JSON.parse(jsonOutput);
+        expect(payload).toEqual({
+          status: 'ok',
+          port: server.port,
+          loginUrl: EXPECTED_URL,
+          expiresAt,
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0].body).toEqual({});
+        expect(requests[0].headers.authorization).toBeUndefined();
+        expect(requests[0].headers['x-yuri-relay-connection']).toBeUndefined();
+
+        const quietOutput = await captureStdout(() => commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          qr: true,
+          quiet: true,
+        }));
+        expect(quietOutput).toBe(`${EXPECTED_URL}\n`);
+
+        expect(fs.existsSync(path.join(dir, 'settings.json'))).toBe(false);
+        expect(fs.existsSync(path.join(dir, 'client-pairing-sessions.json'))).toBe(false);
+        expect(fs.existsSync(path.join(dir, 'remote-clients.json'))).toBe(false);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('uses existing local UI password cookie authentication for password-protected instances', async () => {
+    await withTempYuriDataDir(async () => {
+      const expiresAt = Date.now() + 120_000;
+      const calls = [];
+      const server = await startMockLoginTicketServer((req, res, rawBody) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/auth/session') {
+          calls.push('auth');
+          const body = JSON.parse(rawBody);
+          if (body.password === 'owner-secret') {
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Set-Cookie': 'yuri_ui_session=valid-owner-cookie; Path=/; HttpOnly',
+            });
+            res.end(JSON.stringify({ authenticated: true }));
+            return;
+          }
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid credentials' }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          calls.push(req.headers.cookie ? 'ticket:cookie' : 'ticket:unauth');
+          if (req.headers.cookie !== 'yuri_ui_session=valid-owner-cookie') {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'UI authentication required', locked: true }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ issuerId: FAKE_ISSUER, ticket: FAKE_TICKET, expiresAt }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      fs.writeFileSync(await getPidFilePath(server.port), String(process.pid));
+      fs.writeFileSync(await getInstanceFilePath(server.port), JSON.stringify({ port: server.port, host: '0.0.0.0' }, null, 2));
+
+      try {
+        const output = await captureStdout(() => commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          uiPassword: 'owner-secret',
+          json: true,
+        }));
+        expect(JSON.parse(output)).toEqual({
+          status: 'ok',
+          port: server.port,
+          loginUrl: EXPECTED_URL,
+          expiresAt,
+        });
+        expect(calls).toEqual(['ticket:unauth', 'auth', 'ticket:cookie']);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('auto-selects the latest running local CLI instance when --port is omitted and renders QR only in human mode', async () => {
+    await withTempYuriDataDir(async () => {
+      const { createLoginInviteCommand } = await import('./lib/commands-login-invite.js');
+      const expiresAt = Date.now() + 120_000;
+      const server = await startMockLoginTicketServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ issuerId: FAKE_ISSUER, ticket: FAKE_TICKET, expiresAt }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      fs.writeFileSync(await getPidFilePath(server.port), String(process.pid));
+      fs.writeFileSync(await getInstanceFilePath(server.port), JSON.stringify({ port: server.port, host: '127.0.0.1', startedAt: Date.now() }, null, 2));
+
+      const renderedQrUrls = [];
+      const loginInvite = createLoginInviteCommand({
+        renderQrCode: async (url) => {
+          renderedQrUrls.push(url);
+        },
+      });
+
+      try {
+        const output = await captureStdout(() => loginInvite({
+          port: 3000,
+          explicitPort: false,
+          qr: true,
+        }));
+        expect(renderedQrUrls).toEqual([EXPECTED_URL]);
+        expect(output).toContain(EXPECTED_URL);
+        expect(output).not.toContain('yuri://connect');
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('renders QR output with qrcode-terminal in human mode when --qr is set', async () => {
+    await withTempYuriDataDir(async () => {
+      const expiresAt = Date.now() + 120_000;
+      const server = await startMockLoginTicketServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ issuerId: FAKE_ISSUER, ticket: FAKE_TICKET, expiresAt }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      try {
+        const output = await captureStdout(() => commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          qr: true,
+        }));
+        expect(output).toContain(EXPECTED_URL);
+        expect(output).toContain('Scan this QR code with another Yuri device:');
+        expect(output).toMatch(/[\u2580\u2584\u2588]/);
+        expect(output).not.toContain('access the tunnel');
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('fails clearly when no local Yuri instance is running instead of auto-starting one', async () => {
+    await withTempYuriDataDir(async () => {
+      await expect(commands['login-invite']({ port: 3000, explicitPort: false, json: true }))
+        .rejects.toMatchObject({
+          exitCode: 5,
+          message: expect.stringMatching(/No running Yuri instance found/i),
+        });
+
+      const freePort = await allocateLoopbackPort();
+      await expect(commands['login-invite']({ port: freePort, explicitPort: true, host: '127.0.0.1', json: true }))
+        .rejects.toMatchObject({
+          exitCode: 5,
+          message: expect.stringContaining(String(freePort)),
+        });
+    });
+  });
+
+  it('refuses desktop-managed ports without bypassing desktop owner authentication', async () => {
+    await withTempYuriDataDir(async (dir) => {
+      let ticketRequested = false;
+      const server = await startMockLoginTicketServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'desktop', pid: process.pid }));
+          return;
+        }
+        if (req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          ticketRequested = true;
+        }
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'UI authentication required', locked: true }));
+      });
+      fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ desktopLocalPort: server.port }, null, 2));
+
+      try {
+        await expect(commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          json: true,
+        })).rejects.toMatchObject({
+          exitCode: 4,
+          message: expect.stringMatching(/Yuri Desktop/i),
+        });
+        expect(ticketRequested).toBe(false);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('surfaces owner auth and not-signed-in failures from Gateway deterministically', async () => {
+    await withTempYuriDataDir(async () => {
+      let mode = 'unauth';
+      const server = await startMockLoginTicketServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          if (mode === 'unauth') {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'UI authentication required', locked: true }));
+            return;
+          }
+          if (mode === 'forbidden') {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Owner access required', code: 'OWNER_REQUIRED' }));
+            return;
+          }
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Swarm network is not active (not_signed_in)', code: 'not_signed_in' }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      try {
+        await expect(commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          json: true,
+        })).rejects.toMatchObject({
+          exitCode: 4,
+          message: expect.stringMatching(/UI authentication required/i),
+        });
+
+        mode = 'forbidden';
+        await expect(commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          json: true,
+        })).rejects.toMatchObject({
+          exitCode: 4,
+          message: 'Owner access required',
+        });
+
+        mode = 'not_signed_in';
+        await expect(commands['login-invite']({
+          port: server.port,
+          explicitPort: true,
+          host: '127.0.0.1',
+          json: true,
+        })).rejects.toMatchObject({
+          exitCode: 1,
+          message: 'Swarm network is not active (not_signed_in)',
+        });
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('rejects malformed issuerId, ticket, or expiresAt payloads without emitting a link', async () => {
+    await withTempYuriDataDir(async () => {
+      let responseBody = { issuerId: 'A'.repeat(64), ticket: FAKE_TICKET, expiresAt: Date.now() + 60_000 };
+      const server = await startMockLoginTicketServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/yuri/swarm/account/createLoginTicket') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(responseBody));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      try {
+        for (const badBody of [
+          { issuerId: 'A'.repeat(64), ticket: FAKE_TICKET, expiresAt: Date.now() + 60_000 },
+          { issuerId: FAKE_ISSUER, ticket: 'short', expiresAt: Date.now() + 60_000 },
+          { issuerId: FAKE_ISSUER, ticket: FAKE_TICKET, expiresAt: 0 },
+        ]) {
+          responseBody = badBody;
+          let stdout = '';
+          await expect(captureStdout(async () => {
+            await commands['login-invite']({
+              port: server.port,
+              explicitPort: true,
+              host: '127.0.0.1',
+              json: true,
+            });
+          }).then((out) => { stdout = out; })).rejects.toMatchObject({ exitCode: 1 });
+          expect(stdout).toBe('');
+        }
+      } finally {
+        await server.close();
+      }
+    });
   });
 });

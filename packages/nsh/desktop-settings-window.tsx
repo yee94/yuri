@@ -17,12 +17,11 @@ import { DesktopNavPageProvider } from './navigation-page';
 import { native } from './runtime';
 import { SETTINGS_ENTRIES, SettingsPage, type SettingsPageID, type SettingsRoute } from './settings';
 import type { SettingsCollectionNavigation } from './settings-collections';
-import { SettingsCompactPaneProvider, SettingsSelect } from './settings-controls';
+import { SettingsCompactPaneProvider, SettingsSelect, SettingsActionRow } from './settings-controls';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import { app, loadConnections, refresh, run } from './state';
-import { DesktopSshPanel } from './desktop-ssh-panel';
 import { DesktopConfigSyncDialog } from './desktop-config-sync';
 import type { ConfigSyncTarget } from './desktop-config-sync-core';
 import {
@@ -39,12 +38,6 @@ import {
 } from './desktop-host-profile-modal';
 import { DesktopRemoteDesktopSection } from './desktop-remote-desktop-section';
 import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
-import {
-  DesktopAddDeviceDialog,
-  DesktopConnectedDevicesSection,
-  DesktopRenameDeviceDialog,
-  type DesktopRenameDeviceTarget,
-} from './desktop-device-pairing';
 import { DesktopRemoteRoleDiagram } from './desktop-remote-topology';
 import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import { useHostRuntime } from './desktop-host-pool';
@@ -179,9 +172,7 @@ export function DesktopSettingsWindow() {
   const { desktopState } = useDesktopWindowActions();
   const [shell, setShell] = createStore({
     navWidth: 216,
-    renamingDevice: null as DesktopRenameDeviceTarget | null,
     syncTarget: null as ConfigSyncTarget | null,
-    devicesRefreshNonce: 0,
     fleetRefreshNonce: 0,
     profileTarget: null as DesktopHostProfileTarget | null,
   });
@@ -198,15 +189,11 @@ export function DesktopSettingsWindow() {
   effect(() => {
     if (!desktopState.settingsOpen()) {
       untracked(() => {
-        if (shell.renamingDevice() !== null) setShell('renamingDevice', null);
         if (shell.syncTarget() !== null) setShell('syncTarget', null);
         if (shell.profileTarget() !== null) setShell('profileTarget', null);
-        if (desktopState.addDeviceDialogOpen()) desktopState.addDeviceDialogOpen.set(false);
       });
     }
   });
-
-  const bumpDevicesRefresh = () => setShell('devicesRefreshNonce', shell.devicesRefreshNonce() + 1);
 
   return (
     <>
@@ -216,8 +203,6 @@ export function DesktopSettingsWindow() {
         onClose={() => {
           if (
             suppressSettingsClose ||
-            desktopState.addDeviceDialogOpen() ||
-            shell.renamingDevice() !== null ||
             shell.syncTarget() !== null ||
             shell.profileTarget() !== null
           ) {
@@ -234,9 +219,6 @@ export function DesktopSettingsWindow() {
               <DesktopSettingsWindowBody
                 navWidth={shell.navWidth}
                 setNavWidth={next => setShell('navWidth', next)}
-                devicesRefreshNonce={shell.devicesRefreshNonce}
-                onAddDevice={() => desktopState.addDeviceDialogOpen.set(true)}
-                onRenameDevice={target => setShell('renamingDevice', target)}
                 onSyncConfig={target => setShell('syncTarget', target)}
                 fleetRefreshNonce={shell.fleetRefreshNonce}
                 onConfigureAgentProfile={target => setShell('profileTarget', target)}
@@ -249,18 +231,6 @@ export function DesktopSettingsWindow() {
       <Each of={[desktopSettingsConnectionKey()]} key={k => k}>
         {() => (
           <>
-            <DesktopAddDeviceDialog
-              open={() => desktopState.settingsOpen() && desktopState.addDeviceDialogOpen()}
-              onClose={() => dismissSubModal(() => desktopState.addDeviceDialogOpen.set(false))}
-              onClientsChanged={bumpDevicesRefresh}
-            />
-
-            <DesktopRenameDeviceDialog
-              target={() => (desktopState.settingsOpen() ? shell.renamingDevice() : null)}
-              onClose={() => dismissSubModal(() => setShell('renamingDevice', null))}
-              onSaved={bumpDevicesRefresh}
-            />
-
             <DesktopConfigSyncDialog
               target={() => (desktopState.settingsOpen() ? shell.syncTarget() : null)}
               onClose={() => dismissSubModal(() => setShell('syncTarget', null))}
@@ -282,9 +252,6 @@ export function DesktopSettingsWindow() {
 function DesktopSettingsWindowBody(props: {
   navWidth: () => number;
   setNavWidth: (next: number) => void;
-  devicesRefreshNonce: () => number;
-  onAddDevice: () => void;
-  onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
   onSyncConfig: (target: ConfigSyncTarget) => void;
   fleetRefreshNonce: () => number;
   onConfigureAgentProfile: (target: DesktopHostProfileTarget) => void;
@@ -334,7 +301,6 @@ function DesktopSettingsWindowBody(props: {
     const local = app.connection()?.id === 'local';
     return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE, { desktop: true })
       .filter(item => !local || item.id !== 'about.host-update')
-      .filter(item => local || item.id !== 'instances.add')
       .slice(0, 16);
   });
 
@@ -710,9 +676,6 @@ function DesktopSettingsWindowBody(props: {
                     {() => (
                       <DesktopHostsSettingsPane
                         active={() => desktopState.settingsOpen() && !isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}
-                        devicesRefreshNonce={props.devicesRefreshNonce}
-                        onAddDevice={props.onAddDevice}
-                        onRenameDevice={props.onRenameDevice}
                         onSyncConfig={props.onSyncConfig}
                         fleetRefreshNonce={props.fleetRefreshNonce}
                         onConfigureAgentProfile={props.onConfigureAgentProfile}
@@ -1937,9 +1900,6 @@ function DesktopAssistantsSettingsPane(props: {
 
 function DesktopHostsSettingsPane(props: {
   active: () => boolean;
-  devicesRefreshNonce: () => number;
-  onAddDevice: () => void;
-  onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
   onSyncConfig: (target: ConfigSyncTarget) => void;
   onEdit: (id: string) => void;
   onAddHost: () => void;
@@ -1990,7 +1950,6 @@ function DesktopHostsSettingsPane(props: {
 
   const scopedFleet = () => scopeLane.displayCurrent() ? state.fleet() : null;
   const remoteInstances = computed(() => scopedFleet()?.hosts.filter(host => host.source !== 'ssh') ?? []);
-  const remoteSshHosts = computed(() => scopedFleet()?.hosts.filter(host => host.source === 'ssh') ?? []);
 
   function renderRemoteHosts(title: I18nKey, hosts: () => readonly FleetHostNode[], includeCurrent = false) {
     return (
@@ -2305,7 +2264,6 @@ function DesktopHostsSettingsPane(props: {
                 <If
                   when={remoteInstances().length > 0}
                   else={() => (
-                    <If when={remoteSshHosts().length === 0}>
                       <View
                         style={{
                           borderRadius: 12,
@@ -2320,13 +2278,9 @@ function DesktopHostsSettingsPane(props: {
                           {t('settings.remoteInstances.topology.outbound.empty')}
                         </Text>
                       </View>
-                    </If>
                   )}
                 >
                   {renderRemoteHosts('settings.remoteInstances.topology.outbound.relayGroup', remoteInstances, false)}
-                </If>
-                <If when={remoteSshHosts().length > 0}>
-                  {renderRemoteHosts('desktopHostSwitcher.actions.remoteSsh', remoteSshHosts, false)}
                 </If>
               </View>
             )}
@@ -2606,37 +2560,6 @@ function DesktopHostsSettingsPane(props: {
                 </View>
               </View>
 
-              <DesktopSshPanel
-                fleetByHostId={fleetIndexByHostId(scopedFleet())}
-                onConfigureAgentProfile={(hostId, hostLabel) => {
-                  const target = fleetIndexByHostId(state.fleet())[hostId];
-                  if (!target) return;
-                  props.onConfigureAgentProfile({
-                    hostId: target.id,
-                    label: hostLabel,
-                    source: target.source,
-                    node: target,
-                  });
-                }}
-                onConnected={({ connectionId, openInNewWindow }) => {
-                  void syncHostPoolFromNative().then(() => {
-                    if (openInNewWindow) {
-                      desktopState.settingsOpen.set(false);
-                      openNewDesktopWindow({ connectionId });
-                    } else {
-                      void switchDesktopWindowConnection(connectionId, owner);
-                    }
-                  });
-                }}
-                onSyncConfig={({ connectionId, label, sshHostId }) => {
-                  props.onSyncConfig({
-                    connectionId,
-                    label,
-                    transport: 'ssh',
-                    sshHostId,
-                  });
-                }}
-              />
             </View>
           </If>
         </View>
@@ -2651,16 +2574,10 @@ function DesktopHostsSettingsPane(props: {
           }}
         />
 
-        {/* Domain 2: Inbound — Share this server with external devices */}
+        {/* Domain 2: Inbound — Invite devices via Tandem Swarm login ticket */}
         <View style={{ gap: 14 }}>
-          <DesktopConnectedDevicesSection
-            active={props.active}
-            refreshNonce={props.devicesRefreshNonce}
-            onAddDevice={props.onAddDevice}
-            onRenameDevice={props.onRenameDevice}
-            roleBanner
-          />
-
+          <SettingsActionRow testID="desktop-settings-invite-device" label={t('settings.swarm.login.invite')}
+            onPress={() => desktopState.settingsRoute.set({ page: 'swarm', target: 'swarm.invite' })} />
           <DesktopRemoteDesktopSection active={props.active} />
         </View>
       </Scroll>

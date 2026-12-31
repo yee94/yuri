@@ -12,15 +12,15 @@ Yuri a des applications natives pour iPhone et Android : suivez les sessions, r�
 - **iPhone/iPad** — rejoignez la [bêta TestFlight](https://testflight.apple.com/join/rT1dvHjm)
 - **Android** — téléchargez l’APK depuis la [dernière release](https://github.com/yee94/yuri/releases/latest)
 
-## La connecter à votre serveur
+## La connecter à votre compte
 
-1. Sur l’ordinateur qui exécute Yuri, ouvrez **Paramètres → Instances distantes → Se connecter à ce serveur** et pressez **Ajouter un appareil**.
-2. Choisissez **Partout** (ou **Réseau domestique uniquement** si vous n’utiliserez le téléphone qu’à la maison) et pressez **Créer le code QR**.
-3. Dans l’application mobile, touchez **Scanner le code QR** et pointez la caméra dessus.
+1. Assurez-vous que l’annuaire de confiance utilisé est déjà configuré dans l’application mobile (aucun annuaire public n’est supposé disponible par défaut et le QR code ne modifie jamais votre annuaire).
+2. Sur un appareil déjà connecté, émettez un QR code ou un lien profond `yuri://login?issuer=<64-hex>&ticket=<64-hex>` à usage unique, ou utilisez la connexion manuelle.
+3. Dans l’application mobile, scannez le QR code ou ouvrez le lien profond, confirmez l’invite pour soumettre une demande en attente, puis approuvez-la depuis l’appareil déjà connecté.
 
-L’application se connecte et mémorise le serveur. Le QR code est à usage unique et chaque appareil reçoit son propre token révocable — voir [Connecter un appareil](/connect-devices/) pour comprendre pourquoi l’association reste sûre.
+Les tickets ne sont pas écrits sur disque et n’accordent aucune ressource avant approbation — voir [Connecter un appareil](/connect-devices/) pour le parcours complet.
 
-Vous pouvez associer l’application à plusieurs serveurs et basculer entre eux depuis la liste des instances ; l’application indique pour chacun s’il est joignable et si vous êtes connecté via le réseau local ou le relais.
+Vous pouvez changer d’espace de travail depuis la liste des instances ; cela ne copie pas les projets entre machines.
 
 ## PWA (installation depuis le navigateur)
 
@@ -30,7 +30,7 @@ Vous préférez éviter les app stores ? L’application web s’installe direct
 - **iPhone/iPad (Safari)** — Partager → **Sur l’écran d’accueil**
 - **Android (Chrome)** — menu → **Installer l’application** / **Ajouter à l’écran d’accueil**
 
-Pour joindre la PWA depuis l’extérieur de votre réseau, préférez [l’association d’appareil](/connect-devices/) avec le [Private Relay](/private-relay/), ou placez le serveur derrière votre propre [reverse proxy](/reverse-proxy/) avec un [mot de passe UI](/security/) solide — les applications natives gèrent l’accès hors domicile via le relais.
+Pour joindre une instance web depuis l’extérieur de votre réseau, placez le serveur derrière votre propre [reverse proxy](/reverse-proxy/) HTTPS avec un [mot de passe UI](/security/) solide.
 
 ## Paramètres mobiles
 
@@ -38,6 +38,6 @@ Dans **Paramètres → Yuri**, quelques options ajustent l’expérience mobile 
 
 ## Pages liées
 
-- [Connecter un appareil](/connect-devices/) — association, QR codes à usage unique et gestion des appareils
-- [Relais privé](/private-relay/) — comment fonctionne l’accès « Partout »
+- [Connecter un appareil](/connect-devices/) — connexion par QR/lien profond avec confirmation, approbation et connexion manuelle
+- [Relais privé](/private-relay/) — transport chiffré de bout en bout
 - [Sécurité](/security/) — protéger l’UI avant de l’exposer

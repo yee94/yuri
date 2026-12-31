@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assistantReplyExcerpts } from './assistants-presentation';
 import { messageFrom } from './model';
-import { createNshDesktopRemoteConnectionsAdapter, createNshDesktopRemoteHostsAdapter } from './desktop/local-server.mjs';
+import { createNshDesktopRemoteHostsAdapter } from './desktop/local-server.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const tempDirs: string[] = [];
@@ -17,54 +17,31 @@ afterEach(() => {
   }
 });
 
-it('discovers Relay without exposing credentials and forwards task HTTP through the bound native pairing', async () => {
+it('ignores saved SSH hosts without consulting paired connections', async () => {
+  const appDataDir = mkdtempSync(path.join(os.tmpdir(), 'swarm-ssh-'));
+  tempDirs.push(appDataDir);
+  writeFileSync(path.join(appDataDir, 'ssh-hosts.json'), JSON.stringify({ hosts: [{ id: 'dev', host: 'dev.invalid' }] }));
+  writeFileSync(path.join(appDataDir, 'connections.json'), JSON.stringify({ connections: [{ id: 'old', relay: {} }] }));
+  const getSelfPort = vi.fn(() => 0);
+  const adapter = createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc: {} });
+  expect(await adapter.listHosts('ssh')).toEqual([]);
+  expect(getSelfPort).not.toHaveBeenCalled();
+});
+
+it('ignores legacy paired Relay and direct connections in connections.json', async () => {
   const appDataDir = mkdtempSync(path.join(os.tmpdir(), 'relay-hosts-'));
   tempDirs.push(appDataDir);
   const file = path.join(appDataDir, 'connections.json');
   const relay = { id: 'paired', label: 'Box', token: 'fixture-only', relay: { serverId: 'server' }, transportId: 'generation' };
   writeFileSync(file, JSON.stringify({ connections: [relay, { id: 'http', url: 'https://direct.invalid' }] }));
-  const call = vi.fn(async () => ({ status: 200, body: Buffer.from('{"ok":true}').toString('base64') }));
-  const adapter = createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort: () => 0, rpc: { call } });
-  const hosts = await adapter.listHosts();
-  expect(hosts).toMatchObject([{ id: 'paired', source: 'relay' }, { id: 'http', source: 'direct' }]);
-  expect(JSON.stringify(hosts)).not.toContain(relay.token);
-  const transport = await adapter.prepareHost('paired');
-  const response = await transport.fetch(`${transport.baseUrl}/api/session/s/prompt?directory=%2Fwork`, { method: 'POST', body: '{"text":"hi"}' });
-  expect(await response.json()).toEqual({ ok: true });
-  expect(call).toHaveBeenCalledWith('relayRequest', expect.objectContaining({ hostId: 'paired', serverId: 'server', transportId: 'generation', verb: 'POST', path: '/api/session/s/prompt?directory=%2Fwork', body: Buffer.from('{"text":"hi"}').toString('base64') }), expect.any(Number));
-  await transport.fetch(`${transport.baseUrl}/api/fs/prompt-attachments/att-1?storage=temporary`, {
-    method: 'PUT',
-    headers: {
-      'content-type': 'text/markdown',
-      'x-yuri-mime': 'text/markdown',
-      'x-yuri-content-length': '5',
-      'x-yuri-sha256': 'a'.repeat(64),
-      'x-yuri-filename': 'note.md',
-      authorization: 'Bearer leak',
-      cookie: 'yuri_ui=leak',
-    },
-    body: '# hi\n',
-  });
-  expect(call).toHaveBeenLastCalledWith(
-    'relayRequest',
-    expect.objectContaining({
-      verb: 'PUT',
-      path: '/api/fs/prompt-attachments/att-1?storage=temporary',
-      contentType: 'text/markdown',
-      headers: {
-        'x-yuri-mime': 'text/markdown',
-        'x-yuri-content-length': '5',
-        'x-yuri-sha256': 'a'.repeat(64),
-        'x-yuri-filename': 'note.md',
-      },
-    }),
-    expect.any(Number),
-  );
-  await expect(transport.fetch('https://other.invalid/api/session', {})).rejects.toThrow('invalid_relay_target');
-  await transport.fetch(`${transport.baseUrl}/api/session/s/generate`, { method: 'POST', body: '{"prompt":"question"}' });
-  expect(call).toHaveBeenLastCalledWith('relayRequest', expect.objectContaining({ hostId: 'paired', verb: 'POST', path: '/api/session/s/generate' }), null);
-  writeFileSync(file, JSON.stringify({ connections: [] }));
-  await expect(adapter.prepareHost('paired')).rejects.toThrow('host_unavailable');
+  const call = vi.fn();
+  const getSelfPort = vi.fn(() => 0);
+  const adapter = createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc: { call } });
+  expect(await adapter.listHosts()).toEqual([]);
+  await expect(adapter.prepareHost('paired')).rejects.toMatchObject({ code: 'host_unavailable', status: 404 });
+  await expect(adapter.prepareHost('http')).rejects.toMatchObject({ code: 'host_unavailable', status: 404 });
+  expect(call).not.toHaveBeenCalled();
+  expect(getSelfPort).not.toHaveBeenCalled();
 });
 
 describe('Assistant send-only UX contract (Desktop + Mobile + Workspace)', () => {
@@ -167,164 +144,5 @@ describe('assistantReplyExcerpts background turn compatibility', () => {
     for (let idx = 0; idx < backgroundTurns.length; idx++) {
       expect(excerpts.has(`bg-reply-${idx}`)).toBe(false);
     }
-  });
-});
-
-describe('NSH desktop remoteConnectionsAdapter', () => {
-  function setupTempAppData(hosts: unknown[]) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'nsh-remote-conn-'));
-    tempDirs.push(dir);
-    writeFileSync(path.join(dir, 'ssh-hosts.json'), JSON.stringify({ hosts }), 'utf8');
-    return dir;
-  }
-
-  it('lists saved SSH hosts from ssh-hosts.json with destination and nickname', async () => {
-    const appDataDir = setupTempAppData([
-      { id: 'ssh-dev', label: 'Build Box', host: 'dev.example.com', user: 'alice', port: 2222 },
-      { id: 'ssh-bare', host: 'box.internal' },
-    ]);
-    const adapter = createNshDesktopRemoteConnectionsAdapter({
-      appDataDir,
-      getLocalHost: () => ({ apiUrl: 'http://127.0.0.1:3456', clientToken: 'local-tok' }),
-      rpc: { call: vi.fn() },
-    });
-
-    const result = await adapter.list();
-    expect(result).toEqual({
-      instances: [
-        { id: 'ssh-dev', phase: 'idle', running: false, nickname: 'Build Box', destination: 'alice@dev.example.com', warnings: [] },
-        { id: 'ssh-bare', phase: 'idle', running: false, destination: 'box.internal', warnings: [] },
-      ],
-    });
-  });
-
-  it('rejects automated sshCommand provisioning with 501 unsupported and never fakes success', async () => {
-    const appDataDir = setupTempAppData([]);
-    const rpcCall = vi.fn();
-    const adapter = createNshDesktopRemoteConnectionsAdapter({
-      appDataDir,
-      getLocalHost: () => ({ apiUrl: 'http://127.0.0.1:3456', clientToken: 'local-tok' }),
-      rpc: { call: rpcCall },
-    });
-
-    await expect(adapter.setup({ sshCommand: 'ssh user@new-host' })).rejects.toMatchObject({
-      code: 'unsupported',
-      status: 501,
-    });
-    expect(rpcCall).not.toHaveBeenCalled();
-  });
-
-  it('connects saved SSH host via prepareSshHost RPC and runs config sync push when source config exists', async () => {
-    const appDataDir = setupTempAppData([
-      { id: 'ssh-1', label: 'Dev', host: 'dev.internal', user: 'ops' },
-    ]);
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const rpcCall = vi.fn(async () => {
-      await gate;
-      return { ok: true, baseUrl: 'http://127.0.0.1:4567', token: 'remote-secret' };
-    });
-    const fetchImpl = vi.fn(async (url: URL, init: RequestInit) => {
-      if (url.pathname.endsWith('/inspect')) {
-        return Response.json({
-          sourceInventory: {
-            files: [{ path: 'opencode.jsonc', bytes: 120 }],
-            directories: [{ path: 'skills', fileCount: 2, bytes: 400 }],
-            agentsRoot: null,
-            providerCredentials: { count: 1, providers: ['openai'] },
-            magpie: null,
-          },
-        });
-      }
-      if (url.pathname.endsWith('/apply')) {
-        const body = JSON.parse(String(init.body));
-        expect(body).toMatchObject({
-          direction: 'push',
-          instanceId: 'ssh:ssh-1',
-          selections: {
-            files: ['opencode.jsonc'],
-            directories: ['skills'],
-            agentsRoot: false,
-            providerCredentials: true,
-            magpie: false,
-          },
-        });
-        return Response.json({ ok: true, syncRunId: 'run-1', runs: [] });
-      }
-      throw new Error(`unexpected fetch ${url.pathname}`);
-    });
-    const adapter = createNshDesktopRemoteConnectionsAdapter({
-      appDataDir,
-      getLocalHost: () => ({ apiUrl: 'http://127.0.0.1:3456', clientToken: 'local-tok' }),
-      rpc: { call: rpcCall },
-      fetchImpl,
-    });
-
-    await expect(adapter.setup({ id: 'missing-id' })).rejects.toMatchObject({ code: 'instance_not_found', status: 404 });
-
-    const started = await adapter.setup({ id: 'ssh-1' });
-    expect(started).toMatchObject({ id: 'ssh-1', phase: 'connecting', running: true });
-    // Duplicate setup joins the active job rather than launching a second RPC.
-    const joined = await adapter.setup({ id: 'ssh-1' });
-    expect(joined.running).toBe(true);
-    expect(rpcCall).toHaveBeenCalledTimes(1);
-
-    release();
-    await vi.waitFor(async () => {
-      const rows = (await adapter.list()).instances;
-      expect(rows[0]?.running).toBe(false);
-    });
-    const finalRow = (await adapter.list()).instances[0];
-    expect(finalRow).toMatchObject({
-      id: 'ssh-1',
-      phase: 'ready',
-      running: false,
-      sync: 'complete',
-      warnings: [],
-    });
-    expect(JSON.stringify(finalRow)).not.toContain('remote-secret');
-  });
-
-  it('creates v2 Relay pairing links for both local desktop and ready SSH hosts', async () => {
-    const appDataDir = setupTempAppData([
-      { id: 'ssh-1', label: 'Remote', host: 'remote.internal' },
-    ]);
-    const rpcCall = vi.fn(async (method: string, payload: { hostId: string }) => {
-      expect(method).toBe('prepareSshHost');
-      expect(payload).toEqual({ hostId: 'ssh-1' });
-      return { ok: true, baseUrl: 'http://127.0.0.1:4999', token: 'ssh-bearer' };
-    });
-    const fetchImpl = vi.fn(async (_url: URL, init: RequestInit) => {
-      expect(JSON.parse(String(init.body))).toMatchObject({ includeRelay: true, includeDirect: false });
-      return Response.json({
-        pairing: { id: 'pair_1', secret: 'sec_1', expiresAt: '2099-01-01T00:00:00Z', fingerprint: 'FP123' },
-        server: {
-          label: 'Test Host',
-          candidates: [{ type: 'relay', serverId: 'srv_1', relayUrl: 'wss://relay.example.invalid/ws', hostEncPubJwk: {} }],
-        },
-      });
-    });
-    const adapter = createNshDesktopRemoteConnectionsAdapter({
-      appDataDir,
-      getLocalHost: () => ({ apiUrl: 'http://127.0.0.1:3456', clientToken: 'local-bearer' }),
-      rpc: { call: rpcCall },
-      fetchImpl,
-    });
-
-    const localPair = await adapter.pair({ label: 'Phone' });
-    expect(localPair.fingerprint).toBe('FP123');
-    const localPayload = JSON.parse(
-      Buffer.from(new URL(localPair.url).searchParams.get('p')!, 'base64url').toString('utf8'),
-    );
-    expect(localPayload).toMatchObject({ v: 2, pairingId: 'pair_1', secret: 'sec_1', fingerprint: 'FP123' });
-    expect(fetchImpl.mock.calls[0]?.[0]?.origin).toBe('http://127.0.0.1:3456');
-    expect((fetchImpl.mock.calls[0]?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer local-bearer');
-
-    const remotePair = await adapter.pair({ id: 'ssh-1', relayUrl: 'wss://relay.example.invalid/ws' });
-    expect(remotePair.url).toMatch(/^yuri:\/\/connect\?v=2&p=/);
-    expect(fetchImpl.mock.calls[1]?.[0]?.origin).toBe('http://127.0.0.1:4999');
-    expect((fetchImpl.mock.calls[1]?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer ssh-bearer');
-
-    await expect(adapter.pair({ id: 'unknown' })).rejects.toMatchObject({ code: 'instance_not_found', status: 404 });
   });
 });

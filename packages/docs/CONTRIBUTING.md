@@ -31,15 +31,15 @@ supports only single-line `title`, `description`, and optional `redirect` string
 ```md
 ---
 title: Connect devices
-description: Pair another device with your running Yuri host.
+description: Sign in another device against your configured trusted directory.
 ---
 
 # Connect devices
 
-## Pair your phone
+## Sign in your phone
 
-1. Create a pairing QR code on the host.
-2. Scan it from the mobile app.
+1. Issue a one-time `yuri://login` QR code on a signed-in device.
+2. Scan and confirm it on the phone, then approve the pending request on the signed-in device.
 ```
 
 ## Links

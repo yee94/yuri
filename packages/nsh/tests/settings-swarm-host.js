@@ -1,5 +1,7 @@
 import { settingsEngineFixtureScope } from './settings-engine-fixture-scope.js';
 
+const FIXTURE_RECOVERY_KEY = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
 /** Synthetic Host aligned with real Gateway /api/yuri/swarm/* routes for headless NSH engine regression. */
 export function createHost() {
   const scope = settingsEngineFixtureScope('swarm-settings-fixture');
@@ -19,15 +21,20 @@ export function createHost() {
     },
     {
       deviceId: 'dev-desk',
-      name: 'Studio Desktop',
+      name: 'Mac Studio',
       online: true,
       services: ['provider', 'desktop', 'usage'],
       access: 'read-only',
       allowedServices: ['catalog', 'session', 'future-service'],
       policyRevision: 1,
-      platform: 'linux',
+      platform: 'macos',
     },
   ];
+  devices.push(
+    { ...devices[1], deviceId: 'dev-linux', name: 'Ubuntu', platform: 'linux' },
+    { ...devices[1], deviceId: 'dev-offline', name: 'Mac mini', online: false },
+    { ...devices[1], deviceId: 'dev-current', name: 'iMac' },
+  );
   let pendingRequests = [
     {
       requestId: 'jr-phone-1',
@@ -46,7 +53,15 @@ export function createHost() {
     missingSources: ['Old Laptop'],
     scopes: [
       { scope: 'catalog', label: 'Catalog', state: 'synced', appliedEntries: 42, totalEntries: 42 },
-      { scope: 'config', label: 'Config', state: 'syncing', appliedEntries: 3, totalEntries: 4, remainingBytes: 2048 },
+      {
+        scope: 'config',
+        label: 'Config',
+        state: 'error',
+        appliedEntries: 3,
+        totalEntries: 4,
+        remainingBytes: 2048,
+        reason: 'E_SYNC_PEER_UNREACHABLE',
+      },
     ],
   };
   let configSnapshot = {
@@ -78,34 +93,22 @@ export function createHost() {
   };
   let secretVersion = 0;
   let secretAuthorizedDevices = [];
-  let migrationInventoryRuns = 0;
-  let migrationStatus = {
-    spaceId: 'space-fixture',
-    sourceInstance: 'inst-self',
-    generation: 0,
-    steps: {
-      inventory: { step: 'inventory', status: 'not_started', cursor: null, generation: 0, updatedAt: 0 },
-      enroll: { step: 'enroll', status: 'not_started', cursor: null, generation: 0, updatedAt: 0 },
-      baseline: { step: 'baseline', status: 'not_started', cursor: null, generation: 0, updatedAt: 0 },
-      import: { step: 'import', status: 'not_started', cursor: null, generation: 0, updatedAt: 0 },
-      cutover: { step: 'cutover', status: 'not_started', cursor: null, generation: 0, updatedAt: 0 },
-      retire: { step: 'retire', status: 'not_started', cursor: null, generation: 0, updatedAt: 0 },
-    },
-    inventory: null,
-    cutoverStates: [],
-    retiredAuthCount: 0,
-    dataRetention: { legacyDataDeleted: false, secretsDeleted: false },
-  };
+  let ticketSeq = 0;
+  let ticketTtlMs = 120_000;
+  const issuerId = 'a'.repeat(64);
   const calls = [];
+  const updated = new Set();
 
   return {
     call(name, input) {
       if (name === 'connection.list') return scope.connection(input);
       if (name === 'settings.fixture.scope') return scope.control(input);
+      if (name === 'camera.canScan') return false;
       if (name === 'settings.fixture.scopeAudit') return scope.audit(input);
       if (name === 'swarm.fixture.mode') {
         mode = input.mode || 'normal';
-        return { mode };
+        if (typeof input.ticketTtlMs === 'number') ticketTtlMs = input.ticketTtlMs;
+        return { mode, ticketTtlMs };
       }
       if (name === 'swarm.fixture.calls') {
         return { calls };
@@ -114,6 +117,20 @@ export function createHost() {
       scope.admit(input);
       const { path, method = 'GET', body } = input;
       calls.push({ path, method, body });
+      if (path === '/api/yuri/swarm/nodes') {
+        return { status: 200, body: { nodes: ['desk','linux','current','offline'].map(id => ({ deviceId: `dev-${id}`, instanceId: `inst-${id}` })) } };
+      }
+      if (path === '/api/yuri/swarm/nodes/check' || path === '/api/yuri/swarm/nodes/update') {
+        const nodes = body.targets.map(({ deviceId, instanceId }) => {
+          if (deviceId === 'dev-offline') return {deviceId, instanceId, state:'offline'};
+          if (path.endsWith('/update')) {
+            updated.add(deviceId);
+            return { deviceId, instanceId, state: 'accepted' };
+          }
+          return deviceId === 'dev-current' || updated.has(deviceId) ? {deviceId, instanceId, state:'current', currentVersion:'1.1.0'} : {deviceId, instanceId, state:'available',currentVersion:'1.0.0',version:'1.1.0'};
+        });
+        return { status: 200, body: { nodes } };
+      }
 
       if (mode === 'unavailable') {
         if (path === '/api/yuri/swarm/status') {
@@ -142,6 +159,8 @@ export function createHost() {
             available: true,
             connected: true,
             workspaceReady: true,
+            directoryUrl: 'https://tandem.example.test',
+            relayUrl: 'wss://relay.example.test/v1/relay/service-v1',
             accountState: 'active',
             membershipEpoch,
             pendingCount: pendingRequests.length,
@@ -175,7 +194,7 @@ export function createHost() {
             },
             membershipEpoch: 1,
             networkId: 'net-personal',
-            accountRecoveryKey: 'rk_once_fixture_999',
+            accountRecoveryKey: FIXTURE_RECOVERY_KEY,
           },
         };
       }
@@ -198,9 +217,54 @@ export function createHost() {
         };
       }
 
+      if (path === '/api/yuri/swarm/account/createLoginTicket' && method === 'POST') {
+        if (accountState !== 'active') {
+          return { status: 401, body: { code: 'not_signed_in', error: 'Not signed in' } };
+        }
+        if (body && Object.keys(body).length > 0) {
+          return { status: 400, body: { code: 'invalid_argument', error: 'Expected empty body' } };
+        }
+        ticketSeq += 1;
+        const ticket = ticketSeq.toString(16).padStart(64, '0');
+        return {
+          status: 200,
+          body: {
+            ticket,
+            issuerId,
+            expiresAt: Date.now() + ticketTtlMs,
+          },
+        };
+      }
+
+      if (path === '/api/yuri/swarm/account/redeemLoginTicket' && method === 'POST') {
+        if (accountState === 'active') {
+          return { status: 409, body: { code: 'already_signed_in', error: 'Already signed in' } };
+        }
+        if (!body || body.issuerId !== issuerId || !/^[0-9a-f]{64}$/.test(String(body.ticket ?? ''))) {
+          return { status: 403, body: { code: 'issuer_mismatch', error: 'Invalid login ticket' } };
+        }
+        accountState = 'pending';
+        return {
+          status: 200,
+          body: {
+            state: 'pending',
+            accountId: 'alice',
+            networkId: 'net-personal',
+            joinRequest: {
+              requestId: 'jr-ticket-join',
+              appId: 'yuri',
+              networkId: 'net-personal',
+              deviceIdentity: 'dev-self',
+              displayName: body.displayName || 'MacBook Pro',
+              expiresAt: Date.now() + 120_000,
+            },
+          },
+        };
+      }
+
       if (path === '/api/yuri/swarm/account/claimDecision' && method === 'POST') {
         accountState = 'active';
-        membershipEpoch = 2;
+        membershipEpoch = Math.max(membershipEpoch + 1, 2);
         return {
           status: 200,
           body: {
@@ -213,9 +277,40 @@ export function createHost() {
               deviceId: 'dev-self',
               instanceId: 'inst-self',
             },
-            membershipEpoch: 2,
+            membershipEpoch,
           },
         };
+      }
+
+      if (path === '/api/yuri/swarm/account/recover' && method === 'POST') {
+        if (body?.accountRecoveryKey !== FIXTURE_RECOVERY_KEY) {
+          return { status: 403, body: { code: 'invalid_recovery_key', error: 'Invalid recovery key' } };
+        }
+        if (typeof body?.expectedEpoch === 'number' && body.expectedEpoch < membershipEpoch) {
+          return { status: 409, body: { code: 'stale_membership', latestEpoch: membershipEpoch } };
+        }
+        accountState = 'active';
+        membershipEpoch = Math.max(membershipEpoch + 1, (body?.expectedEpoch ?? 1) + 1);
+        return {
+          status: 200,
+          body: {
+            state: 'active',
+            self: {
+              issuerId: 'issuer-tandem',
+              accountId: body.accountId,
+              networkId: body.networkId,
+              appId: 'yuri',
+              deviceId: 'dev-self',
+              instanceId: 'inst-self',
+            },
+            membershipEpoch,
+          },
+        };
+      }
+
+      if (path === '/api/yuri/swarm/account/signOut' && method === 'POST') {
+        accountState = 'signed_out';
+        return { status: 200, body: { ok: true } };
       }
 
       if (path === '/api/yuri/swarm/account/pending' && method === 'GET') {
@@ -234,8 +329,8 @@ export function createHost() {
               name: target.displayName || target.deviceIdentity,
               online: true,
               services: [],
-              access: 'read-only',
-              allowedServices: ['catalog'],
+              access: 'off',
+              allowedServices: [],
               policyRevision: 0,
               platform: 'ios',
             },
@@ -350,6 +445,15 @@ export function createHost() {
       }
 
       if (path === '/api/yuri/swarm/sync/trigger' && method === 'POST') {
+        syncState = {
+          ...syncState,
+          state: 'idle',
+          missingSources: [],
+          scopes: [
+            { scope: 'catalog', label: 'Catalog', state: 'synced', appliedEntries: 42, totalEntries: 42 },
+            { scope: 'config', label: 'Config', state: 'synced', appliedEntries: 4, totalEntries: 4 },
+          ],
+        };
         return {
           status: 200,
           body: { state: 'synced', peersAttempted: 1, peersSucceeded: 1, peersSkippedUnauthorized: 0, pushedOps: 1, pulledOps: 2, gaps: 0 },
@@ -498,214 +602,6 @@ export function createHost() {
             deduplicated: false,
             conflicts: [],
             status: configSnapshot.status,
-          },
-        };
-      }
-
-      if (path === '/api/yuri/swarm/migration/status' && method === 'GET') {
-        return { status: 200, body: migrationStatus };
-      }
-
-      if (path === '/api/yuri/swarm/migration/inventory' && method === 'POST') {
-        migrationInventoryRuns += 1;
-        const partial = migrationInventoryRuns === 1;
-        const snapshot = {
-          spaceId: 'space-fixture',
-          sourceInstance: 'inst-self',
-          runtimeVersion: '0.5.0',
-          digest: partial ? 'sha256:part' : 'sha256:full',
-          countsByScope: {
-            instances: 1,
-            tenants: 1,
-            sshHosts: 1,
-            pairings: 1,
-            projects: 2,
-            sessions: 6,
-            pendingTasks: 0,
-            pendingCommands: 0,
-          },
-          failedSources: partial ? [{ scope: 'pairings', reason: 'auth busy', failedAt: 1000 }] : [],
-          complete: !partial,
-          capturedAt: 1000,
-        };
-        migrationStatus = {
-          ...migrationStatus,
-          inventory: snapshot,
-          steps: {
-            ...migrationStatus.steps,
-            inventory: {
-              step: 'inventory',
-              status: partial ? 'partial' : 'completed',
-              cursor: null,
-              generation: 1,
-              updatedAt: 1000,
-            },
-          },
-        };
-        return { status: 200, body: snapshot };
-      }
-
-      if (path === '/api/yuri/swarm/migration/enroll' && method === 'POST') {
-        migrationStatus = {
-          ...migrationStatus,
-          steps: {
-            ...migrationStatus.steps,
-            enroll: { step: 'enroll', status: 'completed', cursor: null, generation: 1, updatedAt: 1100 },
-          },
-        };
-        return {
-          status: 200,
-          body: { verifiedCount: 2, deduplicatedCount: 0, frozenCount: 0, rejectedCount: 0, completedAt: 1100 },
-        };
-      }
-
-      if (path === '/api/yuri/swarm/migration/baseline' && method === 'POST') {
-        migrationStatus = {
-          ...migrationStatus,
-          steps: {
-            ...migrationStatus.steps,
-            baseline: { step: 'baseline', status: 'completed', cursor: null, generation: 1, updatedAt: 1200 },
-          },
-        };
-        return {
-          status: 200,
-          body: {
-            primaryCommandWriter: 'legacy',
-            caughtUpEvents: 1,
-            pagesVerified: 1,
-            itemsVerified: 6,
-            complete: true,
-            missingPages: [],
-            mismatches: [],
-            copiedContentCount: 0,
-          },
-        };
-      }
-
-      if (path === '/api/yuri/swarm/migration/import/preview' && method === 'GET') {
-        return {
-          status: 200,
-          body: {
-            readonly: true,
-            config: {
-              readonly: true,
-              sourceFiles: ['~/.config/opencode/opencode.jsonc'],
-              items: [{ id: 'native:provider:work', kind: 'provider', sourcePath: '~/.config/opencode/opencode.jsonc', strippedSecretFields: ['apiKey'] }],
-            },
-            usagePendingReconciliation: 0,
-            usageLegacyComplete: true,
-            recordedForgottenBarriers: 0,
-          },
-        };
-      }
-
-      if (path === '/api/yuri/swarm/migration/import' && method === 'POST') {
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            category: body?.category || 'config',
-            operationId: body?.operationId || 'op-1',
-            status: 'completed',
-            deduplicated: false,
-            importedCount: 1,
-            skippedForgottenCount: 0,
-            conflictCount: 0,
-          },
-        };
-      }
-
-      if (path.startsWith('/api/yuri/swarm/migration/preflight') && method === 'GET') {
-        return {
-          status: 200,
-          body: {
-            ready: true,
-            blockers: [],
-            warnings: [],
-            pendingCommands: [],
-            pendingTasks: [],
-            unmapped: [],
-            checkedAt: 1300,
-          },
-        };
-      }
-
-      if (path === '/api/yuri/swarm/migration/cutover' && method === 'POST') {
-        if (body?.ownerConfirmed !== true) {
-          return { status: 400, body: { code: 'owner_confirmation_required', message: 'Owner confirmation required' } };
-        }
-        const nextGen = (migrationStatus.generation || 0) + 1;
-        const nextState = {
-          spaceId: 'space-fixture',
-          service: body.service,
-          readPath: 'swarm',
-          writePath: 'swarm',
-          confirmedGeneration: nextGen,
-          entryMode: 'official',
-          updatedAt: 1400,
-        };
-        migrationStatus = {
-          ...migrationStatus,
-          generation: nextGen,
-          cutoverStates: [
-            ...migrationStatus.cutoverStates.filter(s => s.service !== body.service),
-            nextState,
-          ],
-        };
-        return { status: 200, body: { ok: true, state: nextState } };
-      }
-
-      if (path === '/api/yuri/swarm/migration/rollback' && method === 'POST') {
-        if (body?.ownerConfirmed !== true) {
-          return { status: 400, body: { code: 'owner_confirmation_required', message: 'Owner confirmation required' } };
-        }
-        const nextGen = (migrationStatus.generation || 0) + 1;
-        const nextState = {
-          spaceId: 'space-fixture',
-          service: body.service,
-          readPath: 'legacy',
-          writePath: 'legacy',
-          confirmedGeneration: nextGen,
-          entryMode: 'official',
-          updatedAt: 1500,
-        };
-        migrationStatus = {
-          ...migrationStatus,
-          generation: nextGen,
-          cutoverStates: [
-            ...migrationStatus.cutoverStates.filter(s => s.service !== body.service),
-            nextState,
-          ],
-        };
-        return { status: 200, body: { ok: true, state: nextState } };
-      }
-
-      if (path === '/api/yuri/swarm/migration/retire' && method === 'POST') {
-        if (body?.ownerConfirmed !== true) {
-          return { status: 400, body: { code: 'owner_confirmation_required', message: 'Owner confirmation required' } };
-        }
-        migrationStatus = {
-          ...migrationStatus,
-          retiredAuthCount: 1,
-          steps: {
-            ...migrationStatus.steps,
-            retire: { step: 'retire', status: 'completed', cursor: null, generation: migrationStatus.generation, updatedAt: 1600 },
-          },
-        };
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            cancelledPairingIds: ['pair-1'],
-            revokedClientIds: ['relay-old-1'],
-            legacyRelayDisabled: true,
-            manualHostSwitchDisabled: false,
-            preservePush: true,
-            preserveBackups: true,
-            verifiedEntryModes: ['official'],
-            unupgradedDevices: [],
-            dataRetention: { legacyDataDeleted: false, secretsDeleted: false },
-            retiredAt: 1600,
           },
         };
       }

@@ -171,31 +171,17 @@ export function resolveOpenCodeDbSources(env: NodeJS.ProcessEnv = process.env, h
   return [...resolved];
 }
 
-export type OpenCodeSchemaKind = 'v1' | 'v2';
+type SchemaKind = 'v1' | 'v2';
 
-export function detectOpenCodeKinds(db: SqliteDb): OpenCodeSchemaKind[] {
+function detectKinds(db: SqliteDb): SchemaKind[] {
   const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>().map((r) => r.name));
-  const kinds: OpenCodeSchemaKind[] = [];
+  const kinds: SchemaKind[] = [];
   if (names.has('session_message') && names.has('session_v2')) kinds.push('v2');
   if (names.has('message') && names.has('session')) kinds.push('v1');
   return kinds;
 }
 
-export interface OpenCodeLegacyTurn {
-  id: string;
-  rawId: string;
-  sessionId: string;
-  created: number;
-  provider: string;
-  model: string;
-  project: string;
-  agent: string;
-  cost: number;
-  tokens: [number, number, number, number, number];
-  errors: number;
-}
-
-export function* readOpenCodeTurns(db: SqliteDb, kind: OpenCodeSchemaKind, start: number, end: number, now: number): Generator<OpenCodeLegacyTurn> {
+function* readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, now: number) {
   const messages = kind === 'v2' ? 'session_message' : 'message';
   const sessions = kind === 'v2' ? 'session_v2' : 'session';
   const typed = kind === 'v2' && db.prepare('PRAGMA table_info(session_message)').all<{ name: string }>().some((c) => c.name === 'type');
@@ -228,10 +214,8 @@ export function* readOpenCodeTurns(db: SqliteDb, kind: OpenCodeSchemaKind, start
     const rawProvider = String(
       (kind === 'v2' ? data.model?.providerID || data.providerID : data.providerID || data.model?.providerID) || '',
     );
-    const rawId = String(row.id);
     yield {
-      id: `${kind}:${rawId}`,
-      rawId,
+      id: `${kind}:${String(row.id)}`,
       sessionId: String(row.session_id || ''),
       created,
       provider: normalizeProviderId(rawProvider, rawModel),
@@ -244,10 +228,6 @@ export function* readOpenCodeTurns(db: SqliteDb, kind: OpenCodeSchemaKind, start
     };
   }
 }
-
-type SchemaKind = OpenCodeSchemaKind;
-const detectKinds = detectOpenCodeKinds;
-const readTurns = readOpenCodeTurns;
 
 export interface AnalyticsOptions {
   range?: string;
@@ -274,13 +254,6 @@ function whereClause(filter: Filter) {
   ];
   const used = entries.filter(([, value]) => value !== undefined && value !== '');
   return { where: used.length ? `WHERE ${used.map(([sql]) => sql).join(' AND ')}` : '', params: used.map(([, value]) => value) };
-}
-
-export interface ManagedMessageProbe {
-  sourcePath: string;
-  msgId: string;
-  sessionId: string;
-  providerRequestId?: string;
 }
 
 export interface UsageAnalyticsProvider {
@@ -398,8 +371,6 @@ export interface UsageAnalyticsProvider {
       [key: string]: unknown;
     };
   }>;
-  isManagedMessage?: (msg: { msgId?: string; sessionId?: string; providerRequestId?: string }) => boolean;
-  isLegacyMigrationComplete?: (dbPaths?: readonly string[]) => boolean;
 }
 
 export interface AnalyticsReadOptions {
@@ -412,15 +383,12 @@ export interface UsageAnalyticsStoreOptions {
   resolveSources?: () => string[];
   now?: () => number;
   swarmUsage?: UsageAnalyticsProvider | null;
-  isManagedMessage?: (msg: ManagedMessageProbe) => boolean;
 }
 
 export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOptions) {
   const now = options.now ?? Date.now;
   const resolveSources = options.resolveSources ?? (() => resolveOpenCodeDbSources());
   let activeSwarmUsage: UsageAnalyticsProvider | null = options.swarmUsage ?? null;
-  const isManagedMessage = (probe: ManagedMessageProbe, includeSwarm: boolean): boolean =>
-    Boolean(options.isManagedMessage?.(probe) || (includeSwarm && activeSwarmUsage?.isManagedMessage?.(probe)));
   const db = await openSqliteDb(options.cacheDbPath);
   db.exec(SCHEMA);
   let lastSyncAt = 0;
@@ -437,7 +405,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     ).run(source, kind, last, earliest, done, now());
   };
 
-  function ingest(source: string, src: SqliteDb, kinds: SchemaKind[], start: number, end: number, dedupe: boolean, includeSwarmManaged = false) {
+  function ingest(source: string, src: SqliteDb, kinds: SchemaKind[], start: number, end: number, dedupe: boolean) {
     let maxCreated = 0;
     const current = now();
     db.transaction(() => {
@@ -451,7 +419,6 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
       const session = db.prepare('INSERT OR IGNORE INTO usage_session_hour VALUES (?, ?, ?, ?, ?, ?)');
       for (const kind of kinds) {
         for (const turn of readTurns(src, kind, start, end, current)) {
-          if (isManagedMessage({ sourcePath: source, msgId: turn.rawId, sessionId: turn.sessionId }, includeSwarmManaged)) continue;
           if (dedupe && remember.run(source, turn.id, turn.created).changes === 0) continue;
           const hour = floorHour(turn.created);
           hourly.run(hour, turn.provider, turn.model, turn.project, turn.agent, turn.cost, ...turn.tokens, turn.errors);
@@ -853,40 +820,7 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
     if (!provider) {
       return getLocalAnalytics(input);
     }
-    const sources = resolveSources();
-    const migrationComplete =
-      sources.length === 0 || (provider.isLegacyMigrationComplete ? provider.isLegacyMigrationComplete(sources) : true);
-    if (!migrationComplete) {
-      const localData = await getLocalAnalytics(input);
-      const hasLocalHistory =
-        localData.summary.turns > 0 || localData.heatmap.some((cell) => cell.totalTokens > 0 || cell.turns > 0);
-      if (hasLocalHistory) {
-        return {
-          ...localData,
-          meta: {
-            ...localData.meta,
-            legacyMigrationPending: true,
-          },
-        };
-      }
-    }
-    const swarmData = await provider.getAnalytics(input);
-    const swarmCheckpoint = (swarmData.meta?.swarm as { checkpoint?: { complete?: boolean } } | undefined)?.checkpoint;
-    if (swarmData.summary.turns === 0 && swarmCheckpoint?.complete === false && sources.length > 0) {
-      const localData = await getLocalAnalytics(input);
-      const hasLocalHistory =
-        localData.summary.turns > 0 || localData.heatmap.some((cell) => cell.totalTokens > 0 || cell.turns > 0);
-      if (hasLocalHistory) {
-        return {
-          ...localData,
-          meta: {
-            ...localData.meta,
-            legacyMigrationPending: true,
-          },
-        };
-      }
-    }
-    return swarmData;
+    return provider.getAnalytics(input);
   }
 
   return {

@@ -430,7 +430,7 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
 
     const { TandemDirectoryServer } = (await import(pathToFileURL(path.resolve(TANDEM_SDK_PATH)).href)) as {
       TandemDirectoryServer: {
-        start(opts: { host: string; port: number; dataDir: string; nativeLibPath: string }): Promise<{
+        start(opts: { allowSelfRegistration?: boolean; host: string; port: number; dataDir: string; nativeLibPath: string }): Promise<{
           directoryUrl: string;
           relayUrl: string;
           issuerId: string;
@@ -439,7 +439,7 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
         }>;
       };
     };
-    const authority = await TandemDirectoryServer.start({
+    const authority = await TandemDirectoryServer.start({ allowSelfRegistration: true,
       host: '127.0.0.1',
       port: 0,
       dataDir: path.join(root, 'authority'),

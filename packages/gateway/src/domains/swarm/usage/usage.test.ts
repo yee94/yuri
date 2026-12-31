@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { openSqliteDb } from '../../../core/sqlite.ts';
 import type { Caller, Context, Handler, Identity, Mutation, Network, Offer, Replica } from '../contracts.ts';
 import { createUsage } from './index.ts';
 
@@ -405,6 +404,7 @@ describe('swarm usage · Slice 3: distinct turns/sessions across hours & non-int
 
       // 按原 UI 兼容格式查询 7d，按 UTC+5:30 精确跨日：12/31 = $2.00，1/1 = $3.50
       const analytics = await usage.getAnalytics({ range: '7d', groupBy: 'provider', tzOffsetMinutes: -330 });
+      expect(analytics.agents.reduce((n, row) => n + row.totalTokens, 0)).toBe(analytics.summary.totalTokens);
       expect(analytics.summary.sessions).toBe(1);
       expect(analytics.summary.turns).toBe(3);
       expect(analytics.summary.costUsd).toBe(5.5);
@@ -549,181 +549,55 @@ describe('swarm usage · Slice 5: ledger handoff across machines without double-
   });
 });
 
-describe('swarm usage · Slice 6: legacy OpenCode migration, single importer, cutover, managed exclusion & reconciliation', () => {
-  it('migrates legacy v1/v2 OpenCode DB once with cutover and managed-receipt exclusion, blocks second importer, and quarantines unattributable summary conflicts', async () => {
+describe('swarm usage · Slice 6: clean new ledger contract without embedded legacy migration or reconciliation endpoints', () => {
+  it('omits legacy migration/reconciliation APIs and routes, and reports clean empty new-ledger analytics', async () => {
     const replicaHub = createTestReplicaHub();
     const networkHub = createTestNetworkHub();
     const baseTs = Date.UTC(2026, 11, 31, 10, 0, 0);
-    const cutoverTs = baseTs + 30 * 60_000; // 10:30 UTC 为切换点
 
-    // 构造真实旧 OpenCode SQLite（同时包含 v1 与 v2 表）
-    const legacyDir = makeDataDir('legacy-oc-');
-    const legacyDbPath = path.join(legacyDir, 'opencode.db');
-    const db = await openSqliteDb(legacyDbPath, { wal: false });
-    db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)');
-    db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)');
-    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT)');
-    db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)');
-
-    db.prepare('INSERT INTO session VALUES (?, ?)').run('s-legacy-1', '/repo/legacy');
-    db.prepare('INSERT INTO session_v2 VALUES (?, ?)').run('s-legacy-2', '/repo/legacy');
-
-    // v1 历史消息（切换点前，$10）
-    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
-      'msg-v1-old',
-      's-legacy-1',
-      baseTs + 5 * 60_000,
-      JSON.stringify({
-        role: 'assistant',
-        providerID: 'anthropic',
-        modelID: 'claude-sonnet-4-5-20250929',
-        cost: 10,
-        tokens: { input: 100, output: 50 },
-        time: { created: baseTs + 5 * 60_000, completed: baseTs + 5 * 60_000 + 500 },
-      }),
-    );
-
-    // v2 历史消息（切换点前，$20）
-    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
-      'msg-v2-old',
-      's-legacy-2',
-      'assistant',
-      baseTs + 10 * 60_000,
-      JSON.stringify({
-        type: 'assistant',
-        model: { providerID: 'openai', id: 'gpt-5' },
-        cost: 20,
-        tokens: { input: 200, output: 100 },
-        time: { created: baseTs + 10 * 60_000, completed: baseTs + 10 * 60_000 + 500 },
-      }),
-    );
-
-    // 已经存在受管回执的消息（切换点前，$5）-> 必须被排除，不重复计费
-    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
-      'msg-already-managed',
-      's-legacy-1',
-      baseTs + 15 * 60_000,
-      JSON.stringify({
-        role: 'assistant',
-        providerID: 'anthropic',
-        modelID: 'claude-sonnet-4-5-20250929',
-        cost: 5,
-        tokens: { input: 50, output: 25 },
-        time: { created: baseTs + 15 * 60_000, completed: baseTs + 15 * 60_000 + 500 },
-      }),
-    );
-
-    // 切换点之后的消息（$99）-> 必须跳过，由受管运行时负责
-    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
-      'msg-after-cutover',
-      's-legacy-1',
-      cutoverTs + 60_000,
-      JSON.stringify({
-        role: 'assistant',
-        providerID: 'anthropic',
-        modelID: 'claude-sonnet-4-5-20250929',
-        cost: 99,
-        tokens: { input: 999, output: 999 },
-        time: { created: cutoverTs + 60_000, completed: cutoverTs + 61_000 },
-      }),
-    );
-    db.close();
-
-    const idA = makeIdentity('dev-a');
-    const idB = makeIdentity('dev-b');
+    const idA = makeIdentity('dev-clean');
     const usageA = await createUsage(
-      { network: networkHub.attach(idA), replica: replicaHub.attach(idA.instanceId), dataDir: makeDataDir('mig-a-') },
-      { now: () => cutoverTs + 120_000, resolveLegacySources: () => [legacyDbPath] },
-    );
-    const usageB = await createUsage(
-      { network: networkHub.attach(idB), replica: replicaHub.attach(idB.instanceId), dataDir: makeDataDir('mig-b-') },
-      { now: () => cutoverTs + 120_000, resolveLegacySources: () => [legacyDbPath] },
+      { network: networkHub.attach(idA), replica: replicaHub.attach(idA.instanceId), dataDir: makeDataDir('clean-a-') },
+      { now: () => baseTs },
     );
 
     try {
-      // 先在受管账本中记录 msg-already-managed ($5)
-      await usageA.beginCall({
-        requestId: 'msg-already-managed',
-        attemptId: '1',
-        projectId: '/repo/legacy',
-        sid: 's-legacy-1',
-        turnId: 'msg-already-managed',
-        provider: 'anthropic',
-        model: 'claude-sonnet-4-5-20250929',
-        observedAt: baseTs + 15 * 60_000,
-      });
-      await usageA.settleCall({
-        requestId: 'msg-already-managed',
-        attemptId: '1',
-        status: 'settled',
-        costUsd: 5,
-        tokens: { input: 50, output: 25 },
-      });
+      const api = usageA as unknown as Record<string, unknown>;
+      for (const removedKey of [
+        'migrateLegacyOpenCode',
+        'migrateLegacyRecords',
+        'isLegacyMigrationComplete',
+        'isManagedMessage',
+        'listReconciliation',
+        'resolveReconciliation',
+      ]) {
+        expect(api[removedKey]).toBeUndefined();
+      }
 
-      // 设备 A 执行旧库迁移
-      const report1 = await usageA.migrateLegacyOpenCode({ sourceId: 'legacy-oc-main', cutoverTs });
-      expect(report1.status).toBe('completed');
-      expect(report1.importedCount).toBe(2);
-      expect(report1.skippedManagedCount).toBe(1);
-      expect(report1.skippedAfterCutoverCount).toBe(1);
+      const checkpoint = (await usageA.getCheckpoint()) as unknown as Record<string, unknown>;
+      expect('pendingReconciliation' in checkpoint).toBe(false);
 
-      const sum1 = await usageA.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 });
-      expect(sum1.totals.costUsd).toBe(35); // 5 + 10 + 20
+      // 新账本为空时返回常规无用量状态，不误报 no_opencode_db
+      const emptyAnalytics = await usageA.getAnalytics({ range: '7d', groupBy: 'provider' });
+      expect(emptyAnalytics.summary.costUsd).toBe(0);
+      expect(emptyAnalytics.summary.turns).toBe(0);
+      expect(emptyAnalytics.meta.emptyReason).toBe('no_usage_in_range');
+      expect(emptyAnalytics.meta.swarm.sourceKind).toBe('swarm_managed');
 
-      // 重复导入同一旧库 -> 无副作用，总额仍为 35（S14）
-      const report2 = await usageA.migrateLegacyOpenCode({ sourceId: 'legacy-oc-main', cutoverTs });
-      expect(report2.status).toBe('completed');
-      expect(report2.importedCount).toBe(0);
-      expect(report2.skippedDuplicateCount).toBe(2);
-      expect((await usageA.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 })).totals.costUsd).toBe(35);
-
-      // 第二台机器尝试导入同一 sourceId -> 被单一导入者护栏拦截
-      const reportB = await usageB.migrateLegacyOpenCode({ sourceId: 'legacy-oc-main', cutoverTs });
-      expect(reportB.status).toBe('already_claimed_by_other');
-      expect((await usageB.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 })).totals.costUsd).toBe(35);
-
-      // 导入仅汇总且与已有时间桶重叠的外部历史 -> 不直接相加，进入待核对
-      const recReport = await usageA.migrateLegacyRecords(
-        'runmark-summary-export',
-        [
-          {
-            projectId: '/repo/legacy',
-            provider: 'anthropic',
-            model: 'claude-sonnet-4.5',
-            observedAt: baseTs + 20 * 60_000,
-            costUsd: 8,
-            tokens: { input: 80, output: 40 },
-            summaryOnly: true,
-          },
-          {
-            projectId: '/repo/legacy',
-            provider: 'anthropic',
-            model: 'claude-sonnet-4.5',
-            observedAt: baseTs + 25 * 60_000,
-            costUsd: 12,
-            tokens: { input: 120, output: 60 },
-            summaryOnly: true,
-          },
-        ],
-        { cutoverTs },
-      );
-      expect(recReport.conflictCount).toBe(2);
-      expect((await usageA.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 })).totals.costUsd).toBe(35);
-      const pending = usageA.listReconciliation();
-      expect(pending).toHaveLength(2);
-      expect((await usageA.getCheckpoint()).pendingReconciliation).toBe(2);
-
-      // 人工丢弃第一条（$8），接受第二条（$12）-> 总额变为 47 且同步到 B
-      await usageA.resolveReconciliation(pending[0]!.id, 'discard');
-      expect((await usageA.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 })).totals.costUsd).toBe(35);
-
-      await usageA.resolveReconciliation(pending[1]!.id, 'accept');
-      expect((await usageA.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 })).totals.costUsd).toBe(47);
-      expect((await usageB.getSummary({ startTs: baseTs - 3600_000, endTs: cutoverTs + 3600_000 })).totals.costUsd).toBe(47);
-      expect((await usageA.getCheckpoint()).pendingReconciliation).toBe(0);
+      // 历史导入与核对专属路由全部移除（返回 404）
+      const callerA: Caller = { principal: idA, signal: new AbortController().signal };
+      const removedRequests = [
+        new Request('http://local/api/yuri/swarm/usage/migrate/opencode', { method: 'POST', body: '{}' }),
+        new Request('http://local/api/yuri/swarm/usage/migrate/records', { method: 'POST', body: '{"sourceId":"s","records":[]}' }),
+        new Request('http://local/api/yuri/swarm/usage/reconciliation', { method: 'GET' }),
+        new Request('http://local/api/yuri/swarm/usage/reconciliation/rec-1', { method: 'POST', body: '{"decision":"accept"}' }),
+      ];
+      for (const req of removedRequests) {
+        const res = await usageA.handle(req, callerA);
+        expect(res.status).toBe(404);
+      }
     } finally {
       await usageA.close();
-      await usageB.close();
     }
   });
 });

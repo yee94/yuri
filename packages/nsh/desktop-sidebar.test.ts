@@ -374,16 +374,15 @@ describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConn
     await Promise.resolve();
     expect(snapshots).toEqual([['ready']]);
   });
-  it('filters connected remote devices identically to Electron DeviceConnections', () => {
+  it('filters online approved Swarm devices excluding self and revoked entries', () => {
     const parsed = parseDesktopConnectedDevices({
-      currentClientId: 'self-client',
-      clients: [
-        { id: 'self-client', label: 'Current Mac', connected: true, clientKind: 'desktop' },
-        { id: 'local-desktop', label: 'Local Desktop', connected: true, clientKind: 'desktop-local' },
-        { id: 'revoked-phone', label: 'Old iPhone', connected: true, revokedAt: '2026-01-01T00:00:00Z', devicePlatform: 'ios' },
-        { id: 'offline-pad', label: 'Offline iPad', connected: false, devicePlatform: 'ios' },
-        { id: 'live-ios', label: 'Yee iPhone', connected: true, clientKind: 'mobile', devicePlatform: 'iOS' },
-        { id: 'live-android', deviceName: 'Pixel 9', connected: true, clientKind: 'mobile', devicePlatform: 'android' },
+      self: { deviceId: 'self-device' },
+      devices: [
+        { deviceId: 'self-device', name: 'Current Mac', online: true, platform: 'macos' },
+        { deviceId: 'revoked-phone', name: 'Old iPhone', online: true, approvalState: 'revoked', platform: 'ios' },
+        { deviceId: 'offline-pad', name: 'Offline iPad', online: false, platform: 'ios' },
+        { deviceId: 'live-ios', name: 'Yee iPhone', online: true, platform: 'iOS' },
+        { deviceId: 'live-android', name: 'Pixel 9', online: true, platform: 'android' },
       ],
     });
     expect(parsed).toEqual([
@@ -391,7 +390,7 @@ describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConn
       { id: 'live-android', label: 'Pixel 9', devicePlatform: 'android' },
     ]);
     expect(() => parseDesktopConnectedDevices({})).toThrow('Invalid device list');
-    expect(() => parseDesktopConnectedDevices({ clients: [{ id: 'missing-presence' }] })).toThrow('Presence unavailable');
+    expect(() => parseDesktopConnectedDevices({ devices: [{ deviceId: 'missing-presence' }] })).toThrow('Presence unavailable');
   });
 
   it('maps connected device platforms to matching Electron sprite icons', () => {
