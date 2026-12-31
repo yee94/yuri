@@ -41,6 +41,8 @@ import {
   SettingsTextInput,
 } from './settings-controls';
 import { SettingsIntegration } from './settings-integration';
+import { SettingsSwarm } from './settings-swarm';
+import { mobileDownloadUrl, MobileDownloadHint, SyncCopyField, SyncIntro, SyncSecurity } from './settings-swarm-intro';
 import { SettingsProviders } from './settings-providers';
 import { scopedSettingsPath, settingsMutation, settingsObject, settingsRows } from './settings-protocol';
 import {
@@ -56,7 +58,6 @@ import { setupTourASRResources, createSetupTourDoubao } from './setup-tour-voice
 import { app } from './state';
 import {
   DESKTOP_GLASS_PILL_ACTIVE_STYLE,
-  DesktopConfirmPop,
   DesktopSpinner,
   DesktopSpringRefreshIcon,
   desktopGlassPillHoverStyle,
@@ -89,7 +90,7 @@ import {
 } from './desktop-tour-stage';
 
 export type DesktopSetupTourStep = 0 | 1 | 2 | 3 | 4;
-type TourSubPage = 'tour' | 'providers' | 'voice' | 'asr' | 'tts' | 'pair';
+type TourSubPage = 'login' | 'tour' | 'providers' | 'voice' | 'asr' | 'tts' | 'pair';
 type DesktopToolId = 'ego-lite' | 'cue';
 type DesktopToolStatus = 'installed' | 'missing' | 'unknown';
 type TourIconName = Parameters<typeof Icon>[0]['name'];
@@ -188,7 +189,6 @@ const CUE_URL = 'https://usecue.dev/';
 const VOLCENGINE_SPEECH_CONSOLE_URL = 'https://console.volcengine.com/speech/new';
 const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
 const RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-native';
-const RELEASES_URL = 'https://github.com/yee94/yuri/releases';
 
 const PROVIDER_CONSOLE_URLS: Readonly<Record<string, string>> = {
   openai: 'https://openai.com/codex/',
@@ -353,7 +353,7 @@ function DesktopTourStageHeader(props: {
     { step: 0, labelKey: 'tour.welcome' },
     { step: 1, labelKey: 'tour.models' },
     { step: 2, labelKey: 'tour.plugins' },
-    { step: 3, labelKey: 'tour.connect' },
+    { step: 3, labelKey: 'settings.swarm.page.title' },
     { step: 4, labelKey: 'tour.ready' },
   ];
 
@@ -595,7 +595,10 @@ function DesktopTourLoginInvitePanel(props: {
     if (expired()) return;
     const code = inviteUrl();
     if (!code) return;
-    await Clipboard.writeText(code).catch(() => {});
+    try { await Clipboard.writeText(code); }
+    catch { setSt('error', t('settings.swarm.toast.actionFailed')); return; }
+    if (code !== inviteUrl()) return;
+    setSt('error', '');
     setSt('copied', true);
     if (copyTimer !== undefined) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => setSt('copied', false), 2000);
@@ -693,7 +696,7 @@ function DesktopTourLoginInvitePanel(props: {
               label={t('tour.pairDownloadApp')}
               icon="external-link"
               bordered
-              onPress={() => { void openUrl(RELEASES_URL).catch(() => {}); }}
+              onPress={() => { void openUrl(mobileDownloadUrl).catch(() => {}); }}
             />
           </View>
         </View>
@@ -753,44 +756,11 @@ function DesktopTourLoginInvitePanel(props: {
               </Text>
             </If>
 
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              <Button
-                testID="desktop-tour-login-copy"
-                disabled={busy() || expired() || !inviteUrl()}
-                style={{
-                  ...desktopTourGlassCapsuleStyle({ variant: 'clear' }),
-                  height: 32,
-                  paddingHorizontal: 12,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  opacity: busy() || expired() || !inviteUrl() ? 0.45 : 1,
-                  ...desktopSpringTransition(),
-                }}
-                hoverStyle={
-                  busy() || expired() || !inviteUrl()
-                    ? undefined
-                    : hasMacGlass()
-                      ? { glassTintColor: tp().glassTintHover }
-                      : desktopGlassPillHoverStyle({ prominent: true })
-                }
-                activeStyle={busy() || expired() || !inviteUrl() ? undefined : DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                onPress={() => { void handleCopyCode(); }}
-              >
-                <DesktopConfirmPop active={() => st.copied()}>
-                  <Icon
-                    name={st.copied() ? 'check' : 'file-copy'}
-                    size={13}
-                    color={st.copied() ? tp().emerald : tp().fgMuted}
-                  />
-                </DesktopConfirmPop>
-                <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
-                  {st.copied()
-                    ? t('onboarding.common.status.copiedToClipboard')
-                    : t('settings.swarm.login.copy')}
-                </Text>
-              </Button>
-
+            <If when={ticket() !== null && !expired()}>
+              <SyncCopyField testID="desktop-tour-login-copy" value={inviteUrl()} label={t('settings.swarm.login.link')}
+                disabled={busy()} copied={st.copied()} copy={() => { void handleCopyCode(); }} />
+            </If>
+            <If when={ticket() !== null && expired() && !busy()}>
               <DesktopTourGhostCta
                 testID="desktop-tour-login-refresh"
                 label={t('settings.swarm.login.refresh')}
@@ -799,13 +769,9 @@ function DesktopTourLoginInvitePanel(props: {
                 onPress={() => { void issueTicket(); }}
               />
 
-              <DesktopTourGhostCta
-                label={t('tour.pairDownloadApp')}
-                icon="external-link"
-                bordered
-                onPress={() => { void openUrl(RELEASES_URL).catch(() => {}); }}
-              />
-            </View>
+            </If>
+            <If when={ticket() !== null && !!st.error()}><Text style={{ fontSize: 12, color: tp().fgMuted }}>{st.error()}</Text></If>
+            <MobileDownloadHint />
 
             <If when={pendingRequests().length > 0}>
               <View style={{ gap: 6 }}>
@@ -983,6 +949,8 @@ function DesktopTourDoubaoForm(props: {
 // ============================================================================
 
 export function DesktopSetupTour(props?: {
+  onSavingCredential?: (saving: boolean) => void;
+  syncEnabled?: () => boolean;
   open?: () => boolean;
   onSetupOpenCode?: () => void;
   firstRun?: boolean;
@@ -992,6 +960,13 @@ export function DesktopSetupTour(props?: {
 }) {
   const { desktopCurrentDirectory, desktopOpenNewSession, desktopState } = useDesktopWindowActions();
   const isOpen = () => props?.open?.() ?? true;
+  const syncEnabled = () => props?.syncEnabled?.() === true;
+  const savingCredential = signal(false);
+  const setSavingCredential = (saving: boolean) => {
+    savingCredential.set(saving);
+    props?.onSavingCredential?.(saving);
+  };
+  cleanup(() => props?.onSavingCredential?.(false));
   const tp = () => desktopTourPalette();
   const stage = createDesktopTourStageFx();
   const scopeLane = createScopeLane({ active: isOpen });
@@ -1244,7 +1219,7 @@ export function DesktopSetupTour(props?: {
         <DesktopTourStageHeader
           firstRun={props?.firstRun}
           activeStep={() => tour.step()}
-          disabled={() => tour.busy()}
+          disabled={() => tour.busy() || savingCredential()}
           onSelectStep={moveStep}
         />
 
@@ -1387,7 +1362,7 @@ export function DesktopSetupTour(props?: {
           </If>
 
           {/* Primary 5-Act Tour Views */}
-          <If when={tour.page() === 'tour' || tour.page() === 'pair'}>
+          <If when={tour.page() === 'tour' || tour.page() === 'pair' || tour.page() === 'login'}>
             {/* ============ ACT 0: WELCOME ============ */}
             <If when={tour.step() === 0}>
               <View
@@ -2030,19 +2005,30 @@ export function DesktopSetupTour(props?: {
                   ...(tour.page() === 'pair' ? {} : { flex: 1, justifyContent: 'center', paddingBottom: 10 }),
                 }}
               >
-                <DesktopTourRise delay={0} style={{ gap: 3 }}>
-                  <Text style={{ fontSize: 19, fontWeight: '600', color: tp().fg, letterSpacing: -0.35 }}>
-                    {t(tour.pairedDevice() ? 'tour.connectHeadingLinked' : 'tour.connectHeading')}
-                  </Text>
-                  <Text style={{ fontSize: 12.5, lineHeight: 18, color: tp().fgMuted }}>
-                    {t(tour.pairedDevice() ? 'tour.connectSubtitleLinked' : 'tour.connectSubtitle')}
-                  </Text>
-                </DesktopTourRise>
+                <If when={!syncEnabled() || tour.page() === 'login'}>
+                  <If when={tour.page() === 'tour'}>
+                    <View style={{ width: '100%', maxWidth: 490, alignSelf: 'center', gap: 24 }}>
+                      <SyncIntro optional />
+                      <SyncSecurity />
+                    </View>
+                  </If>
+                  <If when={tour.page() === 'login'}>
+                    <SettingsSwarm page="swarm" active={isOpen() && tour.page() === 'login'} onSavingCredential={setSavingCredential} onTourLogin={() => moveStep(4)} />
+                  </If>
+                </If>
+                <If when={syncEnabled() && tour.page() !== 'login'}>
+                  <DesktopTourRise delay={0} style={{ gap: 3 }}>
+                    <Text style={{ fontSize: 19, fontWeight: '600', color: tp().fg, letterSpacing: -0.35 }}>
+                      {t(tour.pairedDevice() ? 'tour.connectHeadingLinked' : 'settings.swarm.page.title')}
+                    </Text>
+                    <Text style={{ fontSize: 12.5, lineHeight: 18, color: tp().fgMuted }}>
+                      {t(tour.pairedDevice() ? 'tour.connectSubtitleLinked' : 'settings.swarm.login.inviteHint')}
+                    </Text>
+                  </DesktopTourRise>
 
-                <If
-                  when={tour.page() === 'pair'}
-                  else={
-                    <>
+                  <If
+                    when={tour.page() === 'pair'}
+                    else={
                       <DesktopTourRise delay={50}>
                         <DesktopTourConnectTopology
                           active={() => isOpen() && tour.step() === 3 && tour.page() === 'tour'}
@@ -2050,64 +2036,17 @@ export function DesktopSetupTour(props?: {
                           onOpenPairing={() => setTour('page', 'pair')}
                         />
                       </DesktopTourRise>
-
-                      {/* Unified 3-Column Liquid Glass Security Strip (replaces 3 boxed tiles) */}
-                      <DesktopTourRise
-                        delay={110}
-                        style={{
-                          ...desktopTourGlassCardStyle({ variant: 'regular', radius: 16 }),
-                          backgroundColor: tp().connectPanel,
-                          backgroundImage: tp().cardSheen,
-                          flexDirection: 'row',
-                          alignItems: 'stretch',
-                          paddingVertical: 11,
-                          paddingHorizontal: 4,
-                        }}
-                      >
-                        {(
-                          [
-                            { icon: 'shield-check' as TourIconName, title: 'tour.connectPillarE2eeTitle' as I18nKey, desc: 'tour.connectPillarE2eeDesc' as I18nKey, color: tp().emerald },
-                            { icon: 'lock' as TourIconName, title: 'tour.connectPillarNoAccountTitle' as I18nKey, desc: 'tour.connectPillarNoAccountDesc' as I18nKey, color: tp().cyan },
-                            { icon: 'refresh' as TourIconName, title: 'tour.connectPillarSyncTitle' as I18nKey, desc: 'tour.connectPillarSyncDesc' as I18nKey, color: tp().indigo },
-                          ] as const
-                        ).map((pillar, idx) => (
-                          <View
-                            style={{
-                              flex: 1,
-                              minWidth: 0,
-                              paddingHorizontal: 12,
-                              gap: 4,
-                              ...(idx > 0
-                                ? {
-                                    borderLeftWidth: 0.5,
-                                    borderLeftColor: desktopGlassDividerColor(),
-                                  }
-                                : {}),
-                            }}
-                          >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                              <Icon name={pillar.icon} size={13} color={pillar.color} />
-                              <Text style={{ fontSize: 12, fontWeight: '600', color: tp().fg, numberOfLines: 1 }}>
-                                {t(pillar.title)}
-                              </Text>
-                            </View>
-                            <Text style={{ fontSize: 11, lineHeight: 15.5, color: tp().fgMuted }}>
-                              {t(pillar.desc)}
-                            </Text>
-                          </View>
-                        ))}
-                      </DesktopTourRise>
-                    </>
-                  }
-                >
-                  <DesktopTourLoginInvitePanel
-                    active={() => isOpen() && tour.step() === 3 && tour.page() === 'pair'}
-                    pairedDevice={() => tour.pairedDevice()}
-                    onPaired={name => {
-                      setTour({ pairedDevice: name, page: 'tour' });
-                      stage.fx.burst(0.5, 0.42, 48, true);
-                    }}
-                  />
+                    }
+                  >
+                    <DesktopTourLoginInvitePanel
+                      active={() => isOpen() && tour.step() === 3 && tour.page() === 'pair'}
+                      pairedDevice={() => tour.pairedDevice()}
+                      onPaired={name => {
+                        setTour({ pairedDevice: name, page: 'tour' });
+                        stage.fx.burst(0.5, 0.42, 48, true);
+                      }}
+                    />
+                  </If>
                 </If>
               </View>
             </If>
@@ -2248,7 +2187,7 @@ export function DesktopSetupTour(props?: {
         </Scroll>
 
         {/* Open Floating Bottom Action Bar (no heavy hairline cut across the glass stage) */}
-        <If when={tour.step() > 0 || tour.page() !== 'tour'}>
+        <If when={!savingCredential() && (tour.step() > 0 || tour.page() !== 'tour')}>
           <View
             style={{
               position: 'relative',
@@ -2298,7 +2237,7 @@ export function DesktopSetupTour(props?: {
                   </Text>
                 </View>
               </If>
-              <If when={tour.step() === 3}>
+              <If when={tour.step() === 3 && syncEnabled()}>
                 <Button onPress={() => { void openUrl(RELAY_DOCS_URL).catch(() => {}); }}>
                   <Text style={{ fontSize: 11, color: tp().cyan }}>
                     {t('tour.connectRelayDocs')} ↗
@@ -2309,7 +2248,7 @@ export function DesktopSetupTour(props?: {
 
             {/* Right: Crisp Primary / Skip Action (zero duplicate skip buttons) */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <If when={!(tour.step() === 3 && tour.page() === 'tour' && !tour.pairedDevice())}>
+              <If when={tour.step() !== 3 || (syncEnabled() && (tour.page() === 'pair' || !!tour.pairedDevice()))}>
                 <DesktopTourGhostCta
                   testID="desktop-tour-later"
                   label={t('tour.later')}
@@ -2318,7 +2257,19 @@ export function DesktopSetupTour(props?: {
                 />
               </If>
 
-              <If when={tour.step() === 3 && tour.page() === 'tour'}>
+              <If when={tour.step() === 3 && !syncEnabled()}>
+                <If when={tour.page() === 'tour'}>
+                  <DesktopTourGhostCta testID="desktop-tour-sync-login" label={t('settings.swarm.account.signIn')}
+                    onPress={() => setTour('page', 'login')} />
+                </If>
+                <If when={tour.page() === 'tour'} else={
+                  <DesktopTourGhostCta testID="desktop-tour-sync-later" label={t('tour.later')} onPress={() => moveStep(4)} />
+                }>
+                  <DesktopTourPrimaryCta testID="desktop-tour-connect-skip" label={t('settings.swarm.login.local')}
+                    onPress={() => moveStep(4)} />
+                </If>
+              </If>
+              <If when={tour.step() === 3 && syncEnabled() && tour.page() === 'tour'}>
                 <If when={!tour.pairedDevice()}>
                   <DesktopTourGhostCta
                     testID="desktop-tour-connect-skip"
@@ -2328,7 +2279,7 @@ export function DesktopSetupTour(props?: {
                 </If>
                 <DesktopTourPrimaryCta
                   testID="desktop-tour-connect-primary"
-                  label={t(tour.pairedDevice() ? 'tour.nextStep' : 'tour.connectPairButton')}
+                  label={t(tour.pairedDevice() ? 'tour.nextStep' : 'settings.swarm.login.invite')}
                   trailingIcon={tour.pairedDevice() ? 'arrow-right' : undefined}
                   onPress={() => {
                     if (tour.pairedDevice()) moveStep(4);

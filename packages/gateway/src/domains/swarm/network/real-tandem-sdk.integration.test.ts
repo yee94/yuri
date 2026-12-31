@@ -25,6 +25,47 @@ afterEach(async () => {
 });
 
 describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + TCP + Encrypted Relay)', () => {
+  it('enrolls a fresh computer, pins the directory, and requires approval on a second computer', async () => {
+    const { TandemDirectoryServer } = await import(pathToFileURL(REAL_SDK_PATH!).href);
+    const server = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: true });
+    const options = { appId: 'yuri', sdkModulePath: REAL_SDK_PATH, nativeLibraryPath: REAL_NATIVE_LIB };
+    const dataDir = await makeTempDir();
+    let a = createNetworkService({ ...options, dataDir });
+    const b = createNetworkService({ ...options, dataDir: await makeTempDir() });
+    const send = (svc: typeof a, action: string, body: object) => svc.handleHttp(new Request(`http://localhost/api/yuri/swarm/account/${action}`, {
+      method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
+    }));
+    try {
+      const directoryUrl = server.directoryUrl;
+      const locked = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: false });
+      try {
+        expect((await send(a, 'register', { trial: true, directoryUrl: locked.directoryUrl })).ok).toBe(false);
+        expect((await a.status()).reason).toBe('profile_unconfigured');
+        expect(fs.existsSync(path.join(dataDir, 'tandem-deployment', 'profile.json'))).toBe(false);
+      } finally { await locked.close(); }
+      const trials = await Promise.all([1, 2].map(() => send(a, 'register', { trial: true, directoryUrl })));
+      expect(trials.filter(r => r.ok)).toHaveLength(1);
+      const created = await trials.find(r => r.ok)!.json();
+      expect(created.self.issuerId).toBe(server.issuerId);
+      expect(created.accountRecoveryKey.length).toBe(64);
+      expect((await send(a, 'register', { trial: true })).ok).toBe(false);
+      await a.close();
+      a = createNetworkService({ ...options, dataDir });
+      expect((await a.status()).connected).toBe(true);
+      const input = { directoryUrl, issuerId: server.issuerId, networkId: created.networkId, accountId: created.self.accountId };
+      expect((await send(b, 'signIn', { ...input, issuerId: 'f'.repeat(64) })).ok).toBe(false);
+      const joined = await (await send(b, 'signIn', input)).json();
+      expect(joined.state).toBe('pending');
+      expect(b.getNetwork()).toBeNull();
+      const joinRequestId = joined.joinRequest.requestId;
+      await a.account.approve({ joinRequestId, expectedEpoch: created.membershipEpoch });
+      expect((await b.account.claimDecision({ joinRequestId })).state).toBe('active');
+      expect((await b.status()).self?.networkId).toBe(created.networkId);
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+      await server.close();
+    }
+  });
   it('connects real Tandem nodes via explicit sdkModulePath, runs account lifecycle, direct TCP + encrypted relay streaming SSE, and enforces zero plaintext credentials', async () => {
     const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(REAL_SDK_PATH!).href)) as {
       TandemDirectoryServer: {

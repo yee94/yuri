@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { formatTandemEnrollment, parseTandemEnrollment, tandemDirectoryInput } from '../ui/src/lib/tandemLogin';
 import {
   connectErrorKey,
   isCameraScanCancelled,
@@ -12,6 +13,19 @@ const ISSUER = '0123456789abcdef'.repeat(4);
 const TICKET = 'fedcba9876543210'.repeat(4);
 
 describe('mobile initialization state machine & connect error mapping', () => {
+  test('admission accepts a complete SDK line but never reinterprets account secrets as a network ID', () => {
+    const input = { directoryUrl: 'https://directory.example.test', issuerId: ISSUER, accountId: 'dev-1', networkId: `net-${'a'.repeat(32)}` };
+    const line = formatTandemEnrollment(input);
+    expect(parseTandemEnrollment(` ${line.replaceAll(' ', '\n')} `)).toEqual(input);
+    expect(parseLoginLink(line).kind).toBe('invalid');
+    expect(parseTandemEnrollment(`${input.directoryUrl}/account ${ISSUER} dev-1 ${TICKET}`)).toBeNull();
+    expect(parseTandemEnrollment(`${input.directoryUrl} ${ISSUER} dev-1 ${TICKET}`)).toBeNull();
+    expect(parseTandemEnrollment(`${line} extra`)).toBeNull();
+    expect(tandemDirectoryInput(`${input.directoryUrl}/profile.json`)).toBe(input.directoryUrl);
+    for (const unsafe of [line, 'https://a:b@example.test', 'http://directory.example.test', `${input.directoryUrl}?ticket=test`]) {
+      expect(tandemDirectoryInput(unsafe)).toBeNull();
+    }
+  });
   test('maps structured native connect and camera errors without exposing raw payloads', () => {
     expect(isCameraScanCancelled(new Error('camera_cancelled'))).toBe(true);
     expect(isCameraScanCancelled(new Error('camera_scan_cancelled'))).toBe(true);

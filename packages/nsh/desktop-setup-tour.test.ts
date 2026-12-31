@@ -18,6 +18,41 @@ function runProviderTour(steps: string[]) {
 }
 
 const engineTest = test.skipIf(!process.env.NSH_BIN);
+engineTest('copying the account credential dismisses the one-time dialog and advances the tour', () => {
+  const result = runSettingsEngineFixture(root, 'desktop-tour-provider-fixture.tsx', 'tests/settings-swarm-host.js', [
+    'await app.setViewport(680, 588);',
+    'await app.waitFor("id:desktop-tour-step-tab-3");',
+    'await app.press("id:desktop-tour-step-tab-3");',
+    'await app.press("id:desktop-tour-sync-login");',
+    'await app.waitFor("id:swarm-sync-trial");',
+    'await app.press("id:swarm-sync-trial");',
+    'await app.waitFor("id:swarm-copy-enrollment");',
+    'expect(app.shows("id:desktop-tour-act-ready")).toBe(false);',
+    'await app.press("id:swarm-copy-enrollment");',
+    'await app.waitFor("id:desktop-tour-act-ready");',
+  ], 40000, ['camera.canScan'], 'windows');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 45000);
+engineTest('sync is optional and login can be completed without leaving onboarding', () => {
+  const result = runSettingsEngineFixture(root, 'desktop-tour-provider-fixture.tsx', 'tests/settings-swarm-host.js', [
+    'await app.setViewport(680, 588);',
+    'await app.waitFor("id:desktop-tour-step-tab-3");',
+    'await app.press("id:desktop-tour-step-tab-3");',
+    'await app.waitFor("id:desktop-tour-connect-skip");',
+    'expect(app.shows("id:swarm-sync-art")).toBe(true);',
+    'expect(app.shows("id:swarm-sync-security")).toBe(true);',
+    'expect(app.shows("id:settings-swarm-auth-invite")).toBe(false);',
+    'await app.press("id:desktop-tour-connect-skip");',
+    'await app.waitFor("id:desktop-tour-act-ready");',
+    'await app.press("id:desktop-tour-step-tab-3");',
+    'await app.press("id:desktop-tour-sync-login");',
+    'await app.waitFor("id:settings-swarm-auth-invite");',
+    `await app.type("id:settings-swarm-auth-invite", "yuri://login?issuer=${'a'.repeat(64)}&ticket=${'c'.repeat(64)}");`,
+    'await app.press("id:settings-swarm-auth-submit");',
+    'await app.waitFor("id:desktop-tour-act-ready");',
+  ], 40000, ['camera.canScan'], 'windows');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 45000);
 engineTest('Windows OpenCode celebration fills the original chooser window', () => {
   const result = runSettingsEngineFixture(root, 'desktop-onboarding-fixture.tsx', 'tests/desktop-tour-provider-host.js', [
     'await app.waitFor("id:desktop-onboarding-chooser");',
@@ -132,6 +167,8 @@ function loadPureSetupTourHelpers() {
     './settings-integration': { SettingsIntegration: noop },
     './settings-providers': { SettingsProviders: noop },
     './settings-protocol': { scopedSettingsPath: (p: string) => p, settingsMutation: () => ({}), settingsObject: () => ({}), settingsRows: () => [] },
+    './settings-swarm': { SettingsSwarm: noop },
+    './settings-swarm-intro': { SyncIntro: noop, SelfHostHint: noop, SyncSecurity: noop },
     './settings-swarm-core': {
       classifySwarmLoginError: () => 'other',
       createSwarmSettingsController: () => ({

@@ -9,6 +9,7 @@ import { resolveNshBinSync } from './nsh-toolchain.mjs';
 import { stageIsolatedNshRoot } from '../tests/isolated-nsh-fixture.mjs';
 import { createSwarmSettingsController } from '../settings-swarm-core.ts';
 import { formatSwarmRecovery } from '../swarm-account-input.ts';
+import { formatTandemEnrollment } from '../../ui/src/lib/tandemLogin.ts';
 import { settingsDict } from '../../ui/src/lib/i18n/messages/zh-CN.settings.ts';
 
 const waitForLabel = (key: keyof typeof settingsDict) => `await app.waitFor(${JSON.stringify(`text:${settingsDict[key]}`)});`;
@@ -62,6 +63,7 @@ const CORS_HEADERS = {
  */
 function startCorsPassThrough(targetPort: number) {
   const seenPaths = new Set<string>();
+  let registration: { accountRecoveryKey: string; membershipEpoch: number; networkId: string } | null = null;
   let lastCreatedLoginTicket: { issuerId: string; ticket: string; expiresAt: number } | null = null;
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -81,6 +83,9 @@ function startCorsPassThrough(targetPort: number) {
       const upstream = await fetch(upstreamUrl, { method: req.method, headers, body });
       const resBody = await upstream.arrayBuffer();
       seenPaths.add(`${req.method} ${incomingUrl.pathname}:${upstream.status}`);
+      if (incomingUrl.pathname === '/api/yuri/swarm/account/register' && upstream.ok) {
+        registration = JSON.parse(new TextDecoder().decode(resBody));
+      }
       if (
         req.method === 'POST' &&
         incomingUrl.pathname === '/api/yuri/swarm/account/createLoginTicket' &&
@@ -115,6 +120,11 @@ function startCorsPassThrough(targetPort: number) {
   return {
     port: server.port,
     seenPaths,
+    takeRegistration: () => {
+      const value = registration;
+      registration = null;
+      return value;
+    },
     takeLastLoginTicket: () => {
       const value = lastCreatedLoginTicket;
       lastCreatedLoginTicket = null;
@@ -127,7 +137,7 @@ async function runRealNshUiAgainstGateway(opts: {
   label: string;
   proxyPort: number;
   token: string;
-  surface: 'wide' | 'mobile';
+  surface: 'wide' | 'mobile' | 'tour';
   scanLink?: string;
   locale?: string;
   steps: string[];
@@ -161,7 +171,18 @@ async function runRealNshUiAgainstGateway(opts: {
 
     // Pure production surface wrapper (no test chrome buttons) so real NSH Chromium renders exact user UI.
     const appEntry =
-      opts.surface === 'wide'
+      opts.surface === 'tour'
+        ? `import { mount } from 'nsh';
+import { DesktopSetupTour } from './desktop-setup-tour';
+import { language } from './i18n';
+import { settingsEngineFixtureBoot } from './settings-engine-fixture-boot';
+language.set('zh-CN');
+function Tour() {
+  const boot = settingsEngineFixtureBoot();
+  return <If when={boot.mounted()}><DesktopSetupTour firstRun initialStep={3} /></If>;
+}
+mount(Tour);`
+        : opts.surface === 'wide'
         ? `import { mount } from 'nsh';
 import { createNavStack, NavStack } from 'nsh/base';
 import { language } from './i18n';
@@ -413,14 +434,29 @@ try {
 
   const gwA = await openGateway('A');
   const gwB = await openGateway('B');
-  const accountId = `live-${randomUUID().slice(0, 8)}`;
   console.log(`[1/6] Started real TandemDirectoryServer + Gateway A (:${gwA.port}) + Gateway B (:${gwB.port})`);
 
-  // Provision the isolated directory account outside the user login flow.
-  const provision = createSwarmSettingsController({ request: gwA.controllerRequest, current: () => true });
-  const registration = await provision.register({ accountId });
+  await runRealNshUiAgainstGateway({
+    label: 'A-trial', proxyPort: gwA.proxy.port, token: gwA.token, surface: 'wide', locale: 'zh-CN',
+    steps: [
+      'await app.setViewport(1180, 820);',
+      'await app.waitFor("id:swarm-sync-trial");',
+      ...(screenshotDir ? [`await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'trial.png'))});`] : []),
+      'await app.press("id:swarm-sync-trial");',
+      'await app.waitFor("id:swarm-copy-enrollment");',
+      ...(screenshotDir ? [`await app.wait(250); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'save.png'))});`] : []),
+      'await app.press("id:swarm-copy-enrollment");',
+      'await app.waitUntil(() => app.clipboard().includes(" net-"));',
+      'expect(app.clipboard().startsWith("YR1:")).toBe(false);',
+      'await app.waitFor("id:swarm-enrollment-receipt", {state:"gone"});',
+      'await app.waitFor("id:settings-swarm-account-summary");',
+    ],
+  });
+  const registration = gwA.proxy.takeRegistration();
+  assert.ok(registration);
+  const founder = (await gwA.http('status')).body.self;
+  const accountId = founder.accountId;
   const backup = formatSwarmRecovery({ ...registration, accountId });
-  provision.dispose();
   const localDeviceId = (await gwA.http('status')).body.self.deviceId;
   await runRealNshUiAgainstGateway({
     label: 'A-register-config',
@@ -457,9 +493,8 @@ try {
   assert.equal(statusA1.body.directoryUrl, authority.directoryUrl);
   assert.equal(Object.hasOwn(statusA1.body, 'relayUrl'), false);
   const networkId: string = statusA1.body.self.networkId;
-  const firstTicket = await gwA.http('account/createLoginTicket', 'POST', {});
-  assert.equal(firstTicket.status,200);
-  const invite = `yuri://login?issuer=${firstTicket.body.issuerId}&ticket=${firstTicket.body.ticket}`;
+  const enrollment = formatTandemEnrollment({ ...founder, directoryUrl: authority.directoryUrl });
+  assert.ok(!enrollment.includes(registration.accountRecoveryKey));
   assert.ok(backup.startsWith('YR1:'));
 
   const ctrlA = createSwarmSettingsController({ request: gwA.controllerRequest, current: () => true });
@@ -490,7 +525,6 @@ try {
 
   // Keep the joining UI open until approval on the other device.
   const joining = runRealNshUiAgainstGateway({
-    scanLink: invite,
     label: 'B-signIn-pending-zh',
     proxyPort: gwB.proxy.port,
     token: gwB.token,
@@ -502,7 +536,10 @@ try {
       'await app.press("id:settings-nav-swarm");',
       'await app.waitFor("id:settings-swarm-scan");',
       'expect(app.shows("id:settings-swarm-auth-mode-register")).toBe(false);',
-      'await app.press("id:settings-swarm-scan");',
+      'await app.press("id:settings-swarm-show-link");',
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+      `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(enrollment)});`,
+      'await app.press("id:settings-swarm-auth-submit");',
       'await app.waitFor("id:settings-swarm-join-pending-card");',
       'expect(app.shows("id:settings-swarm-claim-decision")).toBe(false);',
       'await app.waitFor("id:settings-swarm-account-summary", { timeout: 60000 });',
@@ -539,6 +576,37 @@ try {
 
   // STEP 3.5: Tandem one-time login invitation end-to-end (A creates QR/link -> refreshes -> C submits -> pending -> A approves -> C active -> signed-in C refuses implicit switch)
   const gwC = await openGateway('C');
+  await runRealNshUiAgainstGateway({
+    label: 'C-local-onboarding', proxyPort: gwC.proxy.port, token: gwC.token, surface: 'tour',
+    steps: [
+      'await app.setViewport(680, 588);',
+      'await app.waitFor("id:desktop-tour-connect-skip");',
+      ...(screenshotDir ? [`await app.wait(500); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'optional-sync.png'))});`] : []),
+      'await app.press("id:desktop-tour-connect-skip");',
+      'await app.waitFor("id:desktop-tour-act-ready");',
+    ],
+  });
+  assert.ok(![...gwC.proxy.seenPaths].some(path => path.includes('/swarm/account/')), 'Local onboarding must not request account credentials');
+  await runRealNshUiAgainstGateway({
+    label: 'C-sync-onboarding', proxyPort: gwC.proxy.port, token: gwC.token, surface: 'tour',
+    steps: [
+      'await app.setViewport(680, 588);',
+      'await app.waitFor("id:desktop-tour-sync-login");',
+      'await app.press("id:desktop-tour-sync-login");',
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+      ...(screenshotDir ? [`await app.wait(400); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'tour-login.png'))});`] : []),
+    ],
+  });
+  await runRealNshUiAgainstGateway({
+    label: 'C-sync-settings', proxyPort: gwC.proxy.port, token: gwC.token, surface: 'wide',
+    steps: [
+      'await app.setViewport(1180, 820);',
+      'await app.waitFor("id:settings-swarm-auth-invite");',
+      'expect(app.shows("id:settings-swarm-account-summary")).toBe(false);',
+      'expect(app.shows("id:settings-swarm-invite-create")).toBe(false);',
+      ...(screenshotDir ? [`await app.wait(300); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'sync-settings.png'))});`] : []),
+    ],
+  });
   const desktopInviteShot = screenshotDir ? path.join(screenshotDir, 'UI-swarm-login-invite-zh.png') : null;
   const mobileLoginPendingShot = screenshotDir ? path.join(screenshotDir, 'UI-swarm-login-pending-zh.png') : null;
 
@@ -551,29 +619,26 @@ try {
     steps: [
       'await app.setViewport(1180, 820);',
       'await app.waitFor("id:settings-swarm-invite-create");',
-      'await app.press("id:settings-swarm-invite-create");',
-      'await app.waitFor("id:settings-swarm-invite-qr");',
-      'await app.press("id:settings-swarm-invite-copy");',
-      'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer="));',
       'await app.waitFor("id:swarm-add-ssh");',
       'await app.press("id:swarm-add-ssh");',
       'await app.waitFor("id:swarm-deploy");',
       'await app.press("id:swarm-add-ssh");',
       'await app.waitFor("id:swarm-deploy", { state: "gone" });',
-      'const firstInviteLink = app.clipboard();',
-      'await app.press("id:settings-swarm-invite-refresh");',
+      'await app.press("id:settings-swarm-invite-create");',
       'await app.waitFor("id:settings-swarm-invite-qr");',
-      'await app.press("id:settings-swarm-invite-copy");',
-      'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer=") && app.clipboard().includes("&ticket=") && app.clipboard() !== firstInviteLink);',
-      // Scroll account summary card out of viewport before capturing redacted invite screenshot (this one-time ticket is immediately consumed by Device C below)
+      'await app.waitFor("id:swarm-mobile-download");',
+      'await app.waitFor("id:swarm-mobile-download-qr");',
+      'expect(app.texts()).toContain("前往 Yuri 官网下载");',
+      'expect(app.shows("id:settings-swarm-invite-refresh")).toBe(false);',
+      // Device C consumes this ticket before the screenshot is shared.
       ...(desktopInviteShot
         ? [
-            'await app.setViewport(1180, 560);',
-            'await app.scroll("id:settings-swarm-scroll", 200);',
             'await app.wait(200);',
             `await app.screenshot(${JSON.stringify(desktopInviteShot)});`,
           ]
         : []),
+      'await app.press("id:settings-swarm-invite-copy");',
+      'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer=") && app.clipboard().includes("&ticket=") && app.clipboard() === app.value("id:settings-swarm-invite-copy-input"));',
     ],
   });
 
@@ -595,6 +660,8 @@ try {
       'await app.setViewport(390, 844);',
       'await app.waitFor("id:settings-nav-swarm");',
       'await app.press("id:settings-nav-swarm");',
+      'await app.waitFor("id:swarm-sync-art");',
+      ...(screenshotDir ? [`await app.wait(400); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'sync-mobile.png'))});`] : []),
       'await app.press("id:settings-swarm-show-link");',
       'await app.waitFor("id:settings-swarm-auth-invite");',
       // Legacy pairing link must be rejected locally without calling redeemLoginTicket

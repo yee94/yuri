@@ -152,6 +152,7 @@ export function createHost() {
 
       if (path === '/api/yuri/swarm/status' && method === 'GET') {
         if (accountState !== 'active') {
+          if (mode === 'fresh') return { status: 200, body: { available: false, connected: false, devices: [], reason: 'profile_unconfigured' } };
           return {
             status: 200,
             body: {
@@ -189,22 +190,24 @@ export function createHost() {
       }
 
       if (path === '/api/yuri/swarm/account/register' && method === 'POST') {
+        if (mode === 'fresh' && body.directoryUrl !== 'https://tandem.example.test') return { status: 403, body: { code: 'denied' } };
         accountState = 'active';
         membershipEpoch = 1;
         return {
           status: 200,
           body: {
             state: 'active',
+            directoryUrl: 'https://tandem.example.test',
             self: {
-              issuerId: 'issuer-tandem',
-              accountId: body.accountId,
-              networkId: 'net-personal',
+              issuerId,
+              accountId: body.accountId || 'alice',
+              networkId: 'net-' + 'd'.repeat(32),
               appId: 'yuri',
               deviceId: 'dev-self',
               instanceId: 'inst-self',
             },
             membershipEpoch: 1,
-            networkId: 'net-personal',
+            networkId: 'net-' + 'd'.repeat(32),
             accountRecoveryKey: FIXTURE_RECOVERY_KEY,
           },
         };

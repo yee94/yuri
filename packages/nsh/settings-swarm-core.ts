@@ -1,5 +1,7 @@
 import {
   formatTandemLogin,
+  formatTandemEnrollment,
+  type TandemEnrollment,
   parseTandemLogin,
   type TandemLogin,
 } from '../ui/src/lib/tandemLogin';
@@ -107,6 +109,7 @@ export type SwarmPendingRequest = {
 
 /** One-time recovery credentials returned ONLY on POST /api/yuri/swarm/account/register. */
 export type SwarmRecoveryCredentials = {
+  readonly enrollment?: string;
   readonly accountId: string;
   readonly networkId: string;
   readonly accountRecoveryKey: string;
@@ -1572,21 +1575,26 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     }
   }
 
-  async function register(input: SwarmRegisterInput): Promise<SwarmRegisterResult> {
-    const accountId = input.accountId.trim();
-    if (!accountId) throw new Error('ACCOUNT_ID_REQUIRED');
-    const body: Record<string, unknown> = { accountId };
-    if (input.displayName?.trim()) body.displayName = input.displayName.trim();
+  async function register(input: SwarmRegisterInput | { trial: true; directoryUrl?: string }): Promise<SwarmRegisterResult> {
+    const trial = 'trial' in input;
+    const accountId = trial ? '' : input.accountId.trim();
+    if (!trial && !accountId) throw new Error('ACCOUNT_ID_REQUIRED');
+    const body: Record<string, unknown> = trial ? { trial: true } : { accountId };
+    if (trial && input.directoryUrl) body.directoryUrl = input.directoryUrl;
+    if (!trial && input.displayName?.trim()) body.displayName = input.displayName.trim();
 
     const result = await withAction('account:register', async lane => {
       const raw = settingsObject(await lane.request('/api/yuri/swarm/account/register', 'POST', body));
       const self = parseIdentity(raw.self);
       const networkId = optString(raw.networkId) ?? self?.networkId ?? '';
       const accountRecoveryKey = optString(raw.accountRecoveryKey) ?? '';
+      const enrollment = trial && self ? formatTandemEnrollment({ ...self, directoryUrl: text(raw.directoryUrl) }) : undefined;
+      if (trial && (!enrollment || !accountRecoveryKey || raw.state !== 'active')) throw new Error('INVALID_ENROLLMENT');
       const membershipEpoch = Math.max(0, Math.floor(optNumber(raw.membershipEpoch) ?? 1));
       if (lane.current() && accountRecoveryKey) {
         emit({
           recoveryCredentials: {
+            ...(enrollment ? { enrollment } : {}),
             accountId: self?.accountId || accountId,
             networkId,
             accountRecoveryKey,
@@ -1612,13 +1620,16 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     emit({ recoveryCredentials: null });
   }
 
-  async function signIn(input: SwarmSignInInput): Promise<SwarmSignInResult> {
+  async function signIn(input: SwarmSignInInput | TandemEnrollment): Promise<SwarmSignInResult> {
     const accountId = input.accountId.trim();
     if (!accountId) throw new Error('ACCOUNT_ID_REQUIRED');
     const networkId = input.networkId.trim();
     if (!networkId) throw new Error('NETWORK_ID_REQUIRED');
     const body: Record<string, unknown> = { accountId, networkId };
-    if (input.displayName?.trim()) body.displayName = input.displayName.trim();
+    if ('directoryUrl' in input) {
+      body.directoryUrl = input.directoryUrl;
+      body.issuerId = input.issuerId;
+    } else if (input.displayName?.trim()) body.displayName = input.displayName.trim();
 
     const result = await withAction('account:signIn', async lane => {
       const raw = settingsObject(await lane.request('/api/yuri/swarm/account/signIn', 'POST', body));

@@ -240,6 +240,8 @@ const LazyDesktopLoginRedeemDialog = createLazyComponent<{
   onClose: () => void;
 }>(() => import('./desktop-login-invite').then(m => m.DesktopLoginRedeemDialog));
 const LazyDesktopSetupTour = createLazyComponent<{
+  onSavingCredential?: (saving: boolean) => void;
+  syncEnabled?: () => boolean;
   open?: () => boolean;
   onSetupOpenCode?: () => void;
   firstRun?: boolean;
@@ -502,15 +504,18 @@ function DesktopHostScopeBridge(props: {
 
   let setupTourCheckedScope = '';
   const tourBlocked = () => desktopHasOpenModal() || desktopState.firstRunTourActive() || desktopState.setupTourOpen();
+  const canStartLocalTour = () => {
+    const phase = props.swarmCatalog?.phase() ?? 'unconfigured';
+    return phase === 'unconfigured' || phase === 'local_offline';
+  };
   effect(() => {
     const lane = scopeLane.lane();
     const projectsStatus = app.notificationCatalog().domains.projects;
     const conn = app.connection();
-    const swarmPhase = props.swarmCatalog ? props.swarmCatalog.phase() : 'unconfigured';
     if (!lane || !conn || projectsStatus !== 'complete') return;
     // Defer first-run tour until Swarm auth phase settles; authenticated/revoked Swarm users
     // enter the workspace directly without triggering legacy local model onboarding.
-    if (swarmPhase !== 'unconfigured') return;
+    if (!canStartLocalTour()) return;
     // Windows local setup already completed in the one-click chooser. Keep the tour available from the menu.
     if (platform.os === 'windows' && conn.id === 'local') return;
     const scopeId = `${conn.id}:${conn.url}`;
@@ -525,7 +530,7 @@ function DesktopHostScopeBridge(props: {
           !lane.current() ||
           untracked(app.projects).length > 0 ||
           untracked(tourBlocked) ||
-          (props.swarmCatalog && untracked(props.swarmCatalog.phase) !== 'unconfigured')
+          !untracked(canStartLocalTour)
         ) {
           return;
         }
@@ -1005,10 +1010,11 @@ function YuriDesktopShell(props: {
     syncRevision: () => desktopState.remoteCatalogSyncRevision(),
     windowFocused: () => winState.windowFocused(),
   });
+  const savingCredential = signal(false);
   // Authenticated Swarm enters the workspace directly; if the legacy first-run tour happened to be
   // open when Swarm authenticated (e.g. sign-in from another window/CLI), dismiss it immediately.
   effect(() => {
-    if (!swarmCatalog.authenticated()) return;
+    if (!swarmCatalog.authenticated() || savingCredential()) return;
     untracked(() => {
       if (desktopState.firstRunTourActive()) {
         desktopState.firstRunTourActive.set(false);
@@ -2129,6 +2135,8 @@ function YuriDesktopShell(props: {
         <View style={{ flex: 1, width: '100%', height: '100%' }}>
           <LazyDesktopSetupTour
             firstRun
+            onSavingCredential={value => savingCredential.set(value)}
+            syncEnabled={swarmCatalog.authenticated}
             onSetupOpenCode={() => setBoot('phase', 'needs-opencode')}
             onClose={() => {
               desktopState.firstRunTourActive.set(false);
@@ -2590,6 +2598,7 @@ function YuriDesktopShell(props: {
             >
               <LazyDesktopSetupTour
                 open={() => desktopState.setupTourOpen()}
+                syncEnabled={swarmCatalog.authenticated}
                 onSetupOpenCode={() => setBoot('phase', 'needs-opencode')}
                 onClose={() => desktopState.setupTourOpen.set(false)}
                 onStartChat={initialPrompt => {

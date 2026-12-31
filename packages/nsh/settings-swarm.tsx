@@ -1,12 +1,13 @@
-import { SyncDialog } from './settings-swarm-intro';
 import { Canvas, cleanup, Clipboard, computed, effect, lifecycle, platform, Scroll, Text, untracked, View, windowSize, type ScrollRef, type ViewRef } from 'nsh';
-import { Button } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
 import { native } from './runtime';
+import { parseTandemEnrollment, tandemDirectoryInput } from '../ui/src/lib/tandemLogin';
 import { isCameraScanCancelled } from './mobile-init-model';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { assistantQRMatrix } from './assistants-qr';
 import { NetworkRates } from './settings-swarm-traffic';
+import { MobileDownloadHint, SelfHostHint, SyncCopyField, SyncDialog, SyncIntro, SyncSecurity } from './settings-swarm-intro';
 import { nativeAccountLane } from './settings-swarm-native';
 import { createSwarmUpdates, DeployNode } from './settings-swarm-nodes';
 import { createLazyComponent } from './lazy-component';
@@ -444,7 +445,7 @@ function ToggleChip(props: {
  * Unified NSH Account & Devices settings surface (Desktop, iPad wide pane, Mobile):
  * Network monitoring belongs to the connection. Sync and sharing belong to this device.
  */
-export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { active?: boolean }) {
+export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | 'registerHeader'> & SettingsRoute & { active?: boolean; onTourLogin?: () => void; onSavingCredential?: (value: boolean) => void }) {
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const mobile = !isDesktop() ? nativeAccountLane(pageActive) : undefined;
   const [ui, setUi] = createStore({
@@ -453,6 +454,10 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     scanner: null as boolean | null,
     showLink: false,
     loginLinkDraft: '',
+    creatingAccount: false,
+    copyingCredential: false,
+    credentialFeedback: '',
+    inviteCopied: false,
     loginLinkError: '',
     loginNow: Date.now(),
     expandedDeviceId: null as string | null,
@@ -611,6 +616,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   effect(() => {
     if (st().status?.connected || st().status?.self) {
       untracked(() => {
+        if (pageActive() && st().status?.connected && !st().recoveryCredentials) props.onTourLogin?.();
         if (ui.loginLinkDraft() || ui.loginLinkError()) {
           setUi({ loginLinkDraft: '', loginLinkError: '' });
         }
@@ -621,16 +627,6 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
   cleanup(() => {
     lane.controller.clearLoginTicket();
   });
-
-  async function copyToClipboard(value: string) {
-    if (!value) return;
-    try {
-      await Clipboard.writeText(value);
-      showNotice(t('settings.swarm.account.copiedToast'));
-    } catch {
-      showError(t('settings.swarm.toast.actionFailed'));
-    }
-  }
 
   async function refreshCurrent() {
     setUi({ error: '', notice: '' });
@@ -650,7 +646,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     setUi({ error: '', notice: '' });
     try {
       await lane.controller.createLoginTicket();
-      setUi('loginNow', Date.now());
+      setUi({ loginNow: Date.now(), inviteCopied: false });
     } catch (error) {
       const kind = classifySwarmLoginError(error);
       if (kind === 'unavailable') showError(t('settings.swarm.status.unavailable'));
@@ -662,7 +658,10 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     if (loginTicketExpired()) return;
     const url = loginInviteUrl();
     if (!url) return;
-    await copyToClipboard(url);
+    try {
+      await Clipboard.writeText(url);
+      if (url === loginInviteUrl()) setUi('inviteCopied', true);
+    } catch { showError(t('settings.swarm.toast.actionFailed')); }
   }
 
   async function scanLogin() {
@@ -679,6 +678,24 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     }
   }
 
+  const needsDirectory = () => st().status?.reason === 'profile_unconfigured';
+  const canStart = () => !mobile && !signedIn() && !st().pendingJoinRequest &&
+    (needsDirectory() || (st().statusPhase === 'ready' && st().status?.accountState === 'signed_out'));
+  const directoryDraft = () => canStart() ? tandemDirectoryInput(ui.loginLinkDraft()) : null;
+  async function startTrial(directoryUrl?: string) {
+    if (!canStart() || busy()) return;
+    setUi({ error: '', notice: '', loginLinkError: '', creatingAccount: true, credentialFeedback: '' });
+    props.onSavingCredential?.(true);
+    try {
+      await lane.controller.register({ trial: true, directoryUrl });
+    } catch {
+      showError(t('settings.swarm.login.trialFailed'));
+    } finally {
+      setUi('creatingAccount', false);
+      if (!st().recoveryCredentials) props.onSavingCredential?.(false);
+    }
+  }
+
   async function submitLoginLink(raw: string) {
     if (busy()) return;
     setUi({ loginLinkError: '', error: '', notice: '' });
@@ -686,13 +703,14 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
       setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.alreadySignedIn') });
       return;
     }
+    const enrollment = parseTandemEnrollment(raw);
     const parsed = parseSwarmLoginLink(raw);
-    if (!parsed) {
-      setUi({ loginLinkError: t('settings.swarm.login.invalid') });
+    if (!parsed && !enrollment) {
+      setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.invalid') });
       return;
     }
     try {
-      const res = await lane.controller.redeemLoginTicket(parsed);
+      const res = enrollment ? await lane.controller.signIn(enrollment) : await lane.controller.redeemLoginTicket(parsed!);
       setUi({ loginLinkDraft: '', loginLinkError: '' });
       if (res.state === 'rejected') {
         showError(t('settings.swarm.joinPending.rejected'));
@@ -1039,7 +1057,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     operation: lane.lifetime.operation,
     owner: selfDeviceId,
     devices: grantableDevices,
-    active: () => isDesktop() && pageActive() && ui.tab() === 'account' && workspaceReady() && !st().recoveryCredentials,
+    active: () => !props.onTourLogin && isDesktop() && pageActive() && ui.tab() === 'account' && workspaceReady() && !st().recoveryCredentials,
   });
   const syncDisplay = computed(() => deriveSyncDisplay(st().sync, st().lastSyncTrigger));
 
@@ -1057,6 +1075,125 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     if (st().lastSignInOutcome === 'expired') return t('settings.swarm.joinPending.expired');
     return undefined;
   };
+
+  const loginForm = () => <If when={!signedIn() && (!!st().status || st().statusPhase === 'unavailable' || st().statusPhase === 'error')}>
+    <View style={{ alignSelf: 'center', width: '100%', maxWidth: 540, gap: props.onTourLogin ? 14 : 24 }}>
+      <SyncIntro compact={!!props.onTourLogin} />
+      <View>
+        {/* Unavailable state */}
+        <If when={(st().statusPhase === 'unavailable' && !needsDirectory()) || (st().statusPhase === 'error' && !st().status)}>
+          <SettingsGroup label={t('settings.swarm.account.section')}>
+            <SettingsRow
+              label={t('settings.swarm.status.unavailable')}
+            />
+          </SettingsGroup>
+        </If>
+
+        <If when={(st().statusPhase === 'ready' || needsDirectory()) && !signedIn()}>
+          <If when={st().pendingJoinRequest !== null}>
+            <SettingsGroup label={t('settings.swarm.devices.section')}>
+              <SettingsRow testID="settings-swarm-join-pending-card" label={st().pendingJoinRequest?.displayName || t('settings.swarm.devices.thisDevice')}>
+                <SettingsValue>{t('settings.swarm.joinPending.section')}</SettingsValue>
+              </SettingsRow>
+            </SettingsGroup>
+          </If>
+          <If when={!st().pendingJoinRequest}>
+            <SettingsGroup description={authFeedback()}>
+              <If when={ui.scanner() === true}>
+                <SettingsActionRow testID="settings-swarm-scan" label={t('settings.swarm.login.scan')} disabled={busy() || ui.scanning()} onPress={() => { void scanLogin(); }} />
+                <If when={!isDesktop() || narrow()}>
+                  <SettingsActionRow separated testID="settings-swarm-show-link" label={t('settings.swarm.login.paste')} disabled={busy() || ui.scanning()} onPress={() => setUi('showLink', !ui.showLink())} />
+                </If>
+              </If>
+              <If when={(isDesktop() && !narrow()) || needsDirectory() || ui.scanner() === false || ui.showLink()}>
+                <SettingsRow separated={ui.scanner() === true} layout="flush">
+                  <View class="flex-row items-center gap-2" style={{ paddingLeft: 16, paddingRight: 8, paddingVertical: 5 }}>
+                    <Input testID="settings-swarm-auth-invite" class="flex-1 min-w-0 bg-transparent text-foreground" masked autoCapitalize="none" autoCorrect={false}
+                      style={{ ...settingsType('label'), color: p().label, height: 40, padding: 0, borderWidth: 0, textAlign: 'left' }}
+                      accessibilityLabel={t('settings.swarm.login.input')} placeholder={t('settings.swarm.login.input')}
+                      value={ui.loginLinkDraft()} disabled={busy()} onChange={event => setUi({ loginLinkDraft: event.value, loginLinkError: '' })} />
+                    <View class="flex-row items-center gap-2">
+                      <If when={canStart()}>
+                        <SettingsActionButton testID="swarm-sync-trial" desktopPrimary={!ui.loginLinkDraft().trim()} label={t('settings.swarm.login.trial')}
+                          disabled={busy() || ui.scanning() || !!ui.loginLinkDraft().trim()} onPress={() => { void startTrial(); }} />
+                      </If>
+                      <SettingsActionButton testID="settings-swarm-auth-submit" desktopPrimary={!!ui.loginLinkDraft().trim()} label={t(directoryDraft() ? 'settings.swarm.account.register' : 'settings.swarm.account.signIn')}
+                        disabled={busy() || !ui.loginLinkDraft().trim()} onPress={() => { const url = directoryDraft(); if (url) void startTrial(url); else void submitLoginLink(ui.loginLinkDraft().trim()); }} />
+                    </View>
+                  </View>
+                </SettingsRow>
+              </If>
+            </SettingsGroup>
+          </If>
+        </If>
+        <If when={!st().pendingJoinRequest}>
+          <SelfHostHint active={pageActive()} onError={showError} />
+        </If>
+      </View>
+      <SyncSecurity />
+    </View>
+  </If>;
+
+  async function copyCredential() {
+    const receipt = st().recoveryCredentials;
+    if (!receipt?.enrollment || ui.copyingCredential()) return;
+    setUi({ copyingCredential: true, credentialFeedback: '' });
+    try {
+      await Clipboard.writeText(receipt.enrollment);
+      if (st().recoveryCredentials !== receipt) return;
+      lane.controller.acknowledgeRecoveryCredentials();
+      props.onSavingCredential?.(false);
+    } catch {
+      setUi('credentialFeedback', t('settings.swarm.toast.actionFailed'));
+    } finally {
+      setUi('copyingCredential', false);
+    }
+  }
+
+  const credentialDialog = () => <If when={ui.creatingAccount() || !!st().recoveryCredentials?.enrollment}>
+    <SyncDialog testID="swarm-enrollment-receipt" title={t(ui.creatingAccount() ? 'settings.swarm.login.trial' : 'settings.swarm.login.created')}>
+      <If when={!ui.creatingAccount()} else={<Text style={{ color: p().secondaryLabel }}>{t('common.loading')}</Text>}>
+        <Text style={{ ...settingsType('label'), color: p().label }}>{t('settings.swarm.login.saveOnce')}</Text>
+        <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>{t('settings.swarm.login.approval')}</Text>
+        <If when={!!ui.credentialFeedback()}><Text style={{ ...settingsType('helper'), color: p().label }}>{ui.credentialFeedback()}</Text></If>
+        <SyncCopyField testID="swarm-copy-enrollment" value={st().recoveryCredentials?.enrollment ?? ''}
+          label={t('settings.swarm.login.credential')} disabled={ui.copyingCredential()} copy={() => { void copyCredential(); }} />
+      </If>
+    </SyncDialog>
+  </If>;
+
+  const inviteDialog = () => <If when={!!st().loginTicket && pageActive() && signedIn()}>
+    <SyncDialog testID="settings-swarm-invite-qr-card" title={t('settings.swarm.login.invite')}
+      close={() => { if (!busy()) lane.controller.clearLoginTicket(); }}>
+      <Text style={{ ...settingsType('label'), color: p().secondaryLabel }}>{t('settings.swarm.login.inviteHint')}</Text>
+      <View class="items-center gap-3">
+        <View class="items-center justify-center" style={{ width: 196, height: 196, borderRadius: 16, backgroundColor: p().inset }}>
+          <If when={!loginTicketExpired() && Boolean(loginInviteUrl())} else={() => (
+            <StatusPill testID="settings-swarm-invite-expired" label={t('settings.swarm.login.expired')} tone="warn" />
+          )}>
+            <SwarmLoginQrCanvas testID="settings-swarm-invite-qr" value={loginInviteUrl} size={184} />
+          </If>
+        </View>
+        <If when={!loginTicketExpired()}>
+          <StatusPill testID="settings-swarm-invite-countdown" label={formatSwarmLoginRemaining(st().loginTicket?.expiresAt ?? 0, ui.loginNow())} tone="online" />
+        </If>
+      </View>
+      <If when={loginTicketExpired()} else={() => <SyncCopyField testID="settings-swarm-invite-copy" value={loginInviteUrl()}
+        label={t('settings.swarm.login.link')} disabled={busy()} copied={ui.inviteCopied()} copy={() => { void handleCopyLoginInvite(); }} />}>
+          <SettingsActionButton testID="settings-swarm-invite-refresh" compact desktopPrimary
+            disabled={busy()} spinning={st().busyAction === 'account:createLoginTicket'} active={pageActive()}
+            label={t('settings.swarm.login.refresh')} onPress={() => { void handleCreateLoginTicket(); }} />
+      </If>
+      <If when={!!ui.error()}><Text style={{ ...settingsType('helper'), color: p().badgeDot }}>{ui.error()}</Text></If>
+      <MobileDownloadHint />
+    </SyncDialog>
+  </If>;
+
+  if (props.onTourLogin) return <View style={{ gap: 12 }}>
+    {loginForm()}
+    {credentialDialog()}
+    <SettingsFeedback state={{ error: ui.error, notice: ui.notice }} testID="settings-swarm-feedback" />
+  </View>;
 
   return (
     <View class="flex-1" style={settingsCanvasStyle()}>
@@ -1113,40 +1250,10 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         {/* PRIMARY PAGE: ACCOUNT & DEVICES */}
         <If when={ui.tab() === 'account'}>
           <SettingsTarget id="swarm.account" target={props.target} onReveal={reveal}>
-            {/* Unavailable state */}
-            <If when={st().statusPhase === 'unavailable' || (st().statusPhase === 'error' && !st().status)}>
-              <SettingsGroup label={t('settings.swarm.account.section')}>
-                <SettingsRow
-                  label={t('settings.swarm.status.unavailable')}
-                />
-              </SettingsGroup>
-            </If>
-
-            <If when={st().statusPhase === 'ready' && !signedIn()}>
-              <If when={st().pendingJoinRequest !== null}>
-                <SettingsGroup label={t('settings.swarm.devices.section')}>
-                  <SettingsRow testID="settings-swarm-join-pending-card" label={st().pendingJoinRequest?.displayName || t('settings.swarm.devices.thisDevice')}>
-                    <SettingsValue>{t('settings.swarm.joinPending.section')}</SettingsValue>
-                  </SettingsRow>
-                </SettingsGroup>
-              </If>
-                <SettingsGroup description={authFeedback()}>
-                  <If when={ui.scanner() === true}>
-                    <SettingsActionRow testID="settings-swarm-scan" label={t('settings.swarm.login.scan')} disabled={busy() || ui.scanning()} onPress={() => { void scanLogin(); }} />
-                    <SettingsActionRow separated testID="settings-swarm-show-link" label={t('settings.swarm.login.paste')} disabled={busy() || ui.scanning()} onPress={() => setUi('showLink', !ui.showLink())} />
-                  </If>
-                  <If when={ui.scanner() === false || ui.showLink()}>
-                    <SettingsInputRow testID="settings-swarm-auth-invite" separated={ui.scanner() === true} label={t('settings.swarm.login.link')}
-                      placeholder={t('settings.swarm.login.paste')} value={ui.loginLinkDraft()} masked disabled={busy()}
-                      onChange={value => setUi({ loginLinkDraft: value, loginLinkError: '' })} />
-                    <SettingsActionRow testID="settings-swarm-auth-submit" separated label={t('settings.swarm.account.signIn')}
-                      disabled={busy() || !ui.loginLinkDraft().trim()} onPress={() => { void submitLoginLink(ui.loginLinkDraft().trim()); }} />
-                  </If>
-                </SettingsGroup>
-            </If>
+            {loginForm()}
 
             {/* Signed-in account summary */}
-            <If when={st().statusPhase !== 'unavailable' && signedIn() && !st().recoveryCredentials}>
+            <If when={st().statusPhase !== 'unavailable' && signedIn()}>
               <SettingsGroup alignWithRows label={t('settings.swarm.connection.title')} actions={
                 <View class="justify-center" style={{ minHeight: 28 }}>
                   <StatusPill label={t(st().status?.connected ? 'settings.swarm.status.connected' : 'settings.swarm.status.offline')}
@@ -1169,7 +1276,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
 
           <SettingsTarget id="swarm.devices" target={props.target} onReveal={reveal}>
             {/* Pending approvals by device name */}
-            <If when={!st().recoveryCredentials && st().pendingRequests.length > 0}>
+            <If when={st().pendingRequests.length > 0}>
               <SettingsGroup alignWithRows label={t('settings.swarm.pending.section')}>
                 <Each of={st().pendingRequests} key={req => req.requestId}>
                   {(req, idx) => (
@@ -1210,7 +1317,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
             </If>
 
             {/* Concise device list with on-demand per-device permissions */}
-            <If when={st().statusPhase !== 'unavailable' && signedIn() && !st().recoveryCredentials}>
+            <If when={st().statusPhase !== 'unavailable' && signedIn()}>
               <SettingsGroup alignWithRows label={t('settings.swarm.devices.section')} actions={
                 <View class="flex-row items-center gap-2">
                   <If when={!isDesktop()}>
@@ -1231,91 +1338,6 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   </SettingsHeaderIconButton>
                 </View>
               }>
-                <If when={!!st().loginTicket}>
-                  <SettingsTarget id="swarm.invite" target={props.target} onReveal={reveal}>
-                    <SettingsRow testID="settings-swarm-invite-qr-card" layout="stacked">
-                      <View class={narrow() ? 'items-center gap-3' : 'flex-row items-center gap-4'}>
-                        <View
-                          class="items-center justify-center shrink-0"
-                          style={{
-                            width: narrow() ? 196 : 176,
-                            height: narrow() ? 196 : 176,
-                            borderRadius: 16,
-                            borderWidth: 0.5,
-                            borderColor: p().cardBorder,
-                            backgroundColor: p().inset,
-                            padding: 6,
-                          }}
-                        >
-                          <If
-                            when={!loginTicketExpired() && Boolean(loginInviteUrl())}
-                            else={() => (
-                              <View class="items-center justify-center gap-2" style={{ paddingHorizontal: 12 }}>
-                                <Icon name="time" size={22} color={p().secondaryLabel} />
-                                <StatusPill
-                                  testID="settings-swarm-invite-expired"
-                                  label={t('settings.swarm.login.expired')}
-                                  tone="warn"
-                                />
-                              </View>
-                            )}
-                          >
-                            <SwarmLoginQrCanvas
-                              testID="settings-swarm-invite-qr"
-                              value={loginInviteUrl}
-                              size={narrow() ? 184 : 164}
-                            />
-                          </If>
-                        </View>
-                        <View class="flex-1 min-w-0" style={{ gap: 10 }}>
-                          <View class="flex-row flex-wrap items-center gap-2">
-                            <If
-                              when={!loginTicketExpired()}
-                              else={() => (
-                                <StatusPill
-                                  label={t('settings.swarm.login.expired')}
-                                  tone="warn"
-                                />
-                              )}
-                            >
-                              <StatusPill
-                                testID="settings-swarm-invite-countdown"
-                                label={formatSwarmLoginRemaining(st().loginTicket!.expiresAt, ui.loginNow())}
-                                tone="online"
-                              />
-                            </If>
-                          </View>
-                          <View class="flex-row flex-wrap items-center gap-2">
-                            <SettingsActionButton
-                              testID="settings-swarm-invite-copy"
-                              compact
-                              desktopPrimary={!loginTicketExpired()}
-                              disabled={busy() || loginTicketExpired() || !loginInviteUrl()}
-                              label={t('settings.swarm.login.copy')}
-                              onPress={() => { void handleCopyLoginInvite(); }}
-                            />
-                            <SettingsActionButton
-                              testID="settings-swarm-invite-refresh"
-                              compact
-                              desktopPrimary={loginTicketExpired()}
-                              disabled={busy()}
-                              spinning={st().busyAction === 'account:createLoginTicket'}
-                              active={pageActive()}
-                              label={t('settings.swarm.login.refresh')}
-                              onPress={() => { void handleCreateLoginTicket(); }}
-                            />
-                          </View>
-                        </View>
-                      </View>
-                    </SettingsRow>
-                    <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
-                      <DeployNode operation={lane.lifetime.operation()} owner={selfDeviceId() ?? ''} joined={() => {
-                        lane.controller.clearLoginTicket();
-                        void lane.controller.refreshStatus();
-                      }} />
-                    </If>
-                  </SettingsTarget>
-                </If>
                 <If when={(st().status?.devices.length ?? 0) === 0}>
                   <SettingsRow layout="stacked">
                     <Text style={{ ...settingsType('helper'), color: p().secondaryLabel }}>
@@ -1332,7 +1354,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     return (
                       <View testID={`settings-swarm-device-${device().deviceId}`}>
                         <SettingsRow
-                          separated={idx() > 0 || !!st().loginTicket}
+                          separated={idx() > 0}
                           centered
                           onLabelPress={mobile && isSelf() ? undefined : () => setUi('expandedDeviceId', expanded() ? null : device().deviceId)}
                           label={displayName()}
@@ -1443,6 +1465,9 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                     );
                   }}
                 </Each>
+                <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
+                  <DeployNode operation={lane.lifetime.operation()} owner={selfDeviceId() ?? ''} joined={() => { void lane.controller.refreshStatus(); }} />
+                </If>
               </SettingsGroup>
               {/* Subtle sign out at bottom */}
               <SettingsGroup>
@@ -2061,12 +2086,14 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         </If>
       </Scroll>
 
+      {credentialDialog()}
+      {inviteDialog()}
       <If when={ui.editingDeviceId() && workspaceReady() ? st().status?.devices.find(d => d.deviceId === ui.editingDeviceId() && d.approvalState === 'approved') : undefined}>
         {device => <DeviceProfileEditor device={device()} local={device().deviceId === selfDeviceId()} busy={busy()}
           close={() => setUi('editingDeviceId', null)} refresh={lane.controller.refreshStatus}
           save={(name, description, revision) => lane.controller.updateDeviceProfile(device().deviceId, name, description, revision)} />}
       </If>
-      <If when={anyLoading()}>
+      <If when={anyLoading() && !ui.creatingAccount()}>
         <SettingsSheetLoading active={pageActive()} />
       </If>
       <SettingsFeedback state={{ error: ui.error, notice: ui.notice }} testID="settings-swarm-feedback" />

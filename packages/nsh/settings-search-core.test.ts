@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
+import { SETTINGS_ENTRIES } from './settings-entries';
 import {
   createSettingsTargetNavigation,
   groupSettingsSearchResults,
@@ -11,6 +12,14 @@ import {
 const t = (key: keyof typeof en) => en[key];
 
 describe('Native Settings field search (streamlined 3-group layout)', () => {
+  it('keeps local settings first and makes optional sync discoverable', () => {
+    const pages = SETTINGS_ENTRIES.map(entry => entry.page);
+    expect(pages[0]).toBe('general');
+    expect(pages.indexOf('swarm')).toBe(pages.indexOf('usage') + 1);
+    for (const term of ['蜂群空间', '跨设备', 'Swarm Space', '跨端同步', '账号与设备', 'cross-device sync']) {
+      expect(searchSettingsFields(term, t).map(item => item.id)).toContain('swarm.account');
+    }
+  });
   it('indexes streamlined General, AI & Models, OpenCode, and About fields without ghost entries', () => {
     const ids = new Set(settingsSearchItems.map(item => item.id));
     expect(searchSettingsFields('归档', t).some(item => item.page === 'archived-sessions')).toBe(true);

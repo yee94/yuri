@@ -51,11 +51,11 @@ async function files(directory) {
   }))).flat();
 }
 const bundled = await files(path.join(app, 'nsh'));
-for (const name of ['yuri-b-mark-black.svg', 'yuri-b-mark-white.svg', 'yuri-wordmark-black.svg', 'yuri-wordmark-white.svg']) {
+for (const name of ['yuri-b-icon-light.svg', 'yuri-b-mark-black.svg', 'yuri-b-mark-white.svg', 'yuri-wordmark-black.svg', 'yuri-wordmark-white.svg']) {
   assert(bundled.some(file => path.basename(file) === name), `Missing imported NSH asset: ${name}`);
 }
 await writeFile(path.join(evidence, 'Info.json'), JSON.stringify(plist, null, 2));
 await writeFile(path.join(evidence, 'Assets.json'), JSON.stringify(assets, null, 2));
 await writeFile(path.join(evidence, 'Keychain-entitlements.txt'), entitlements);
 await writeFile(path.join(evidence, 'NSH-imported-assets.json'), JSON.stringify(bundled.map(file => path.relative(root, file)), null, 2));
-console.log(`Verified iPhone/iPad light+dark AppIcon, adaptive launch assets, compiled storyboard, signature, Keychain entitlements and all four NSH imported brand assets. Evidence: ${evidence}`);
+console.log(`Verified iPhone/iPad light+dark AppIcon, adaptive launch assets, compiled storyboard, signature, Keychain entitlements and NSH imported brand assets. Evidence: ${evidence}`);

@@ -157,14 +157,14 @@ describe('desktop-swarm-controller', () => {
     vi.useRealTimers();
   });
 
-  it('stays silent with zero catalog/watch calls and zero idle polling when /api/yuri/swarm/status reports disconnected', async () => {
+  it.each(['signed_out', 'directory_offline'])('uses local mode with zero catalog/watch calls or idle polling on initial %s', async reason => {
     vi.useFakeTimers();
     const calls: string[] = [];
     const scope: RuntimeScope = { hostID: 'local', lease: 'lease-1' };
     const lane = makeFakeHostLane(scope, async path => {
       calls.push(path);
       if (path === '/api/yuri/swarm/status') {
-        return { available: true, connected: false, devices: [], reason: 'signed_out' };
+        return { available: true, connected: false, devices: [], reason, accountState: reason === 'signed_out' ? 'signed_out' : 'offline' };
       }
       throw new Error(`unexpected ${path}`);
     });
@@ -181,6 +181,10 @@ describe('desktop-swarm-controller', () => {
     expect(calls).toEqual(['/api/yuri/swarm/status']);
     expect(ctrl.resolved()).toBe(true);
     expect(ctrl.authenticated()).toBe(false);
+    if (reason === 'directory_offline') {
+      expect(ctrl.phase()).toBe('local_offline');
+      expect(ctrl.allowLegacyPairing()).toBe(false);
+    }
     // Must NEVER poll while signed out and idle (even after 60s).
     await vi.advanceTimersByTimeAsync(60_000);
     expect(calls).toEqual(['/api/yuri/swarm/status']);
@@ -863,6 +867,12 @@ describe('desktop-swarm-controller', () => {
     const callsAfterRevoke = statusCalls;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(statusCalls).toBe(callsAfterRevoke);
+    for (const unavailable of ['directory_offline', 'http_error'] as const) {
+      mode = unavailable;
+      await ctrl.refresh();
+      expect(ctrl.phase()).toBe('revoked');
+      expect(ctrl.authenticated()).toBe(false);
+    }
 
     ctrl.dispose();
   });

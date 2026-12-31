@@ -21,6 +21,7 @@ export const DESKTOP_SWARM_AUTH_CHANGED_EVENT = 'desktop.swarm.authChanged';
 export type DesktopSwarmAuthPhase =
   | 'unknown'
   | 'unconfigured'
+  | 'local_offline'
   | 'connected'
   | 'authorized_offline'
   | 'revoked';
@@ -61,6 +62,7 @@ function classifySwarmPhase(
 
   // 1. Status HTTP / transport failure: NEVER treat as confirmed unconfigured!
   if (fetchFailed || reason === 'gateway_unreachable') {
+    if (prevPhase === 'revoked' || prevPhase === 'local_offline') return prevPhase;
     if (hadAuthorizedSession) return 'authorized_offline';
     return prevPhase === 'unconfigured' ? 'unconfigured' : 'unknown';
   }
@@ -92,7 +94,8 @@ function classifySwarmPhase(
     TRANSIENT_OFFLINE_REASONS.has(reason) ||
     hadAuthorizedSession
   ) {
-    return 'authorized_offline';
+    if (prevPhase === 'revoked') return 'revoked';
+    return hadAuthorizedSession ? 'authorized_offline' : 'local_offline';
   }
 
   // 6. Authoritative initial unconfigured / never-authorized signed-out: supports original local + explicit SSH.
@@ -303,12 +306,12 @@ export function createDesktopSwarmCatalogController(
         return;
       }
 
-      if (nextPhase === 'unconfigured') {
+      if (nextPhase === 'unconfigured' || nextPhase === 'local_offline') {
         stopWatchStream();
         batch(() => {
           statusSig.set(statusSnap.status);
           authorizedStatusSig.set(null);
-          phaseSig.set('unconfigured');
+          phaseSig.set(nextPhase);
           accountScopeKeySig.set('');
           verifiedNamesSig.set(EMPTY_DEVICE_MAP);
           baseContextSig.set(undefined);

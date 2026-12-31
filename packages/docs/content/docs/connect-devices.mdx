@@ -1,13 +1,31 @@
 ---
 title: Sign in and connect another device
-description: On the signed-in device, open Account & Devices and press the plus button beside Devices.
+description: On the signed-in device, open Swarm Space (Cross-device) and press the plus button beside Devices.
 ---
 
 # Sign in and connect another device
 
-1. On the signed-in device, open Account & Devices and press the plus button beside Devices.
-2. Choose Scan to sign in on your phone. The request appears in the device list. You can go back or use another device while you wait.
-3. Approve the request on your computer. The phone opens Projects automatically while the list is visible.
+You can use Yuri on one computer without signing in. Choose **Use locally** during setup. To continue a session on another device later, open **Settings → Swarm Space (Cross-device)**.
+
+## First computer
+
+If your Tandem directory allows self-registration, choose **Use a free node** to create an account and sign in on this computer. To use a self-hosted directory, paste its service URL and choose **Register**.
+
+**The dialog appears only once.** Select **Copy** next to the account credential. The dialog closes automatically. Save the credential in your password manager. Another device can use it to request access. A signed-in device must approve the request.
+
+## Invite another device
+
+1. On the signed-in device, open Swarm Space (Cross-device) and press the plus button beside Devices. To download Yuri for iOS or Android, scan the small QR code next to **Need the app?** with your phone camera or select the banner.
+2. Choose Scan to sign in on your phone, or paste the one-time `yuri://login` link into Swarm Space (Cross-device) on another computer and select Sign in. Share it only with the device you want to add. The link expires in five minutes.
+3. Check and approve the request on the signed-in device. The phone opens Projects automatically while the list is visible.
+
+## Getting a login link
+
+You can also paste a saved account credential. Legacy Tandem client credentials contain a private key and cannot enroll a device in the SDK directory. The [public Tandem trial](https://tandem.useyuri.top/) currently supports legacy accounts and device discovery only.
+
+For self-hosting, follow the [Tandem directory guide](https://github.com/yee94/tandem/blob/main/directory-host/README.md) to deploy `directory-host` with HTTPS and a native relay port (TCP 8082 by default). `TANDEM_ALLOW_SELF_REGISTRATION` controls self-registration. A pasted URL cannot replace an existing trusted directory.
+
+## Related tasks
 
 - [Add a node via SSH](/remote-instances/)
 - Run a local or terminal-managed host via [Web / CLI host management](/opencode-server/) and sign in through its browser address with a UI password or passkey.

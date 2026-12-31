@@ -1,7 +1,7 @@
 import { Clipboard, cleanup, colorScheme, computed, createAnimatedValue, effect, keyboardFrame, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, setAccessibilityFocus, signal, Storage, Text, untracked, View, windowSize, type GestureResponderEvent, type JSX, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
-import { formatTandemLogin } from '../ui/src/lib/tandemLogin';
+import { formatTandemLogin, parseTandemEnrollment } from '../ui/src/lib/tandemLogin';
 import { Icon } from './Icon';
 import { YuriMark, YuriWordmark } from './branding';
 import { NativeConfirmDialogHost, showNativeConfirm } from './confirm-dialog';
@@ -173,7 +173,7 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
   const openPanel = (next: WelcomePanel) => openWelcomePanel(props, next);
   const closeSheet = () => {
     if (disabled()) return;
-    if (/^yuri:\/\/(?:login|connect)\b/i.test(c.pairingLink().trim())) c.pairingLink.set('');
+    if (/^yuri:\/\/(?:login|connect)\b/i.test(c.pairingLink().trim()) || parseTandemEnrollment(c.pairingLink())) c.pairingLink.set('');
     openPanel(null);
   };
   const commitHeight = (next: boolean) => { if (!reduceMotion()) surface?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 }); setUi({ expanded: next, previewHeight: null }); };
@@ -218,14 +218,14 @@ export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & { acti
     if (disabled() || c.isPasting()) return;
     c.isPasting.set(true); c.pasteError.set('');
     const ticket = generation;
-    try { const value = await Clipboard.readText(); if (ticket !== generation || !sheetOpen()) return; c.pairingLink.set(value); props.setError(null); if (value.trim() && parseLoginLink(value).kind !== 'login') props.setError(t('settings.swarm.login.invalid')); }
+    try { const value = await Clipboard.readText(); if (ticket !== generation || !sheetOpen()) return; c.pairingLink.set(value); props.setError(null); if (value.trim() && parseLoginLink(value).kind !== 'login' && !parseTandemEnrollment(value)) props.setError(t('settings.swarm.login.invalid')); }
     catch { c.pasteError.set(t('mobile.connect.link.pasteFallback')); } finally { c.isPasting.set(false); }
   };
   const submitPairingLink = async () => {
     if (!sheetOpen() || c.panel() !== 'more' || disabled() || c.isPasting() || !c.pairingLink().trim()) return;
     const parsed = parseLoginLink(c.pairingLink());
-    if (parsed.kind !== 'login') { props.setError(t('settings.swarm.login.invalid')); return; }
-    await props.onRedeemPairing(formatTandemLogin(parsed.login));
+    if (parsed.kind !== 'login' && !parseTandemEnrollment(c.pairingLink())) { props.setError(t('settings.swarm.login.invalid')); return; }
+    await props.onRedeemPairing(parsed.kind === 'login' ? formatTandemLogin(parsed.login) : c.pairingLink().trim());
     if (!props.error()) {
       c.pairingLink.set('');
       if (props.swarm && (props.swarm.pendingJoinRequestId() || props.swarm.status().pendingJoinRequestId)) {

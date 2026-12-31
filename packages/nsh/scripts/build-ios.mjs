@@ -83,7 +83,7 @@ await mkdir(staging, { recursive: true });
 process.once('exit', () => rmSync(staging, { recursive: true, force: true }));
 const localBrand = path.join(packageRoot, 'assets/brand');
 await mkdir(localBrand, { recursive: true });
-for (const name of ['yuri-b-mark-black.svg', 'yuri-b-mark-white.svg', 'yuri-wordmark-black.svg', 'yuri-wordmark-white.svg']) {
+for (const name of ['yuri-b-icon-light.svg', 'yuri-b-mark-black.svg', 'yuri-b-mark-white.svg', 'yuri-wordmark-black.svg', 'yuri-wordmark-white.svg']) {
   await cp(path.join(workspaceRoot, 'assets/brand/yuri', name), path.join(localBrand, name));
 }
 // The dev host loads its JS from the hot-reload server, so no bundle is compiled or staged for it.

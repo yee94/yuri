@@ -39,11 +39,11 @@ export type SettingsEntry = {
 };
 
 const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID, IconName])[] = [
-  ['swarm', 'settings.swarm.page.title', 'general', 'devices-connected'],
   ['general', 'settings.nsh.page.general.title', 'general', 'settings-2'],
   ['notifications', 'settings.page.notifications.title', 'general', 'notification-3'],
   ['voice', 'settings.page.voice.title', 'general', 'mic'],
   ['usage', 'settings.page.usage.title', 'general', 'bar-chart-2'],
+  ['swarm', 'settings.swarm.page.title', 'general', 'devices-connected'],
   ['archived-sessions', 'settings.page.archivedSessions.title', 'general', 'archive'],
   ['plugins', 'settings.page.plugins.title', 'general', 'code-box'],
   ['providers', 'settings.page.providers.title', 'ai', 'cloud'],

@@ -34,6 +34,7 @@ import {
   type NetworkObservationEvent,
 } from './observability.ts';
 import { resolveDirectoryProfile } from './profile.ts';
+import { discoverDirectory, enrollmentUrl, pinDirectory, trialDirectory } from './enrollment.ts';
 import type {
   TandemCapability,
   TandemJoinDecision,
@@ -1528,6 +1529,59 @@ export function createNetworkService(
     }
   }
 
+  let enrolling = false;
+  async function enroll(input: Record<string, unknown>, trial: boolean) {
+    const permitted = trial ? ['trial', 'directoryUrl'] : ['directoryUrl', 'issuerId', 'accountId', 'networkId'];
+    if (Object.keys(input).some(key => !permitted.includes(key)) || (!trial &&
+        (typeof input.issuerId !== 'string' || !/^[a-f0-9]{64}$/.test(input.issuerId) ||
+        typeof input.accountId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(input.accountId) ||
+        typeof input.networkId !== 'string' || !/^net-[a-f0-9]{32}$/.test(input.networkId)))) {
+      throw new SwarmNetworkError({ code: 'invalid_argument', message: 'Invalid enrollment' });
+    }
+    enrolling = true;
+    let rollback: (() => void) | undefined;
+    try {
+      await ensureInitialized();
+      if (closed || currentIdentity || activeNetwork || pendingSessionRestore || accountState === 'pending' || await resolvePersistedGrant()) {
+        throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment requires a signed-out device' });
+      }
+      const expected = trial ? undefined : input.issuerId as string;
+      if (!sdkAvailable && unavailableReason === 'profile_unconfigured') {
+        const url = enrollmentUrl(input.directoryUrl ?? trialDirectory);
+        const profile = await discoverDirectory(url, expected);
+        if (closed) throw new SwarmNetworkError({ code: 'closed', message: 'Network closed' });
+        rollback = pinDirectory(args.dataDir, profile);
+        initPromise = initialize();
+        await initPromise;
+        if (!sdkAvailable || configuredIssuerId !== profile.issuerId || displayDirectoryUrl !== url) {
+          throw new SwarmNetworkError({ code: 'invalid_profile', message: 'Unable to pin Tandem directory' });
+        }
+      }
+      if ((expected && configuredIssuerId !== expected) || (input.directoryUrl !== undefined && enrollmentUrl(input.directoryUrl) !== displayDirectoryUrl) ||
+          (trial && (!deploymentProfile || enrollmentUrl(deploymentProfile.directoryUrl) !== displayDirectoryUrl))) {
+        throw new SwarmNetworkError({ code: 'invalid_profile', message: 'Directory does not match configured issuer' });
+      }
+      const result = trial
+        ? await account.register({ accountId: `yuri-${crypto.randomUUID()}` })
+        : await account.signIn({ accountId: input.accountId as string, networkId: input.networkId as string });
+      rollback = undefined;
+      return noStoreJson({ ...result, directoryUrl: displayDirectoryUrl });
+    } finally {
+      try {
+        if (rollback && !activeNetwork && !await resolvePersistedGrant()) {
+          await sdkHandle?.close().catch(() => {});
+          sdkHandle = null;
+          configuredIssuerId = null;
+          deploymentProfile = displayDirectoryUrl = undefined;
+          sdkAvailable = false;
+          unavailableReason = 'profile_unconfigured';
+          accountState = 'unavailable';
+          rollback();
+        }
+      } finally { enrolling = false; }
+    }
+  }
+
   async function handleHttp(request: Request): Promise<Response> {
     const url = new URL(request.url, 'http://127.0.0.1');
     const pathname = url.pathname.replace(/\/+$/, '');
@@ -1549,6 +1603,11 @@ export function createNetworkService(
         if (match) {
           const action = match[1]!;
           const payload = await parseJsonBody(request);
+          if (enrolling) throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment in progress' });
+          if ((action === 'register' && payload.trial === true) || (action === 'signIn' && ('issuerId' in payload || 'directoryUrl' in payload))) {
+            if (url.search) throw new SwarmNetworkError({ code: 'invalid_argument', message: 'Enrollment does not accept query parameters' });
+            return await enroll(payload, action === 'register');
+          }
           switch (action) {
             case 'register':
               return noStoreJson(await account.register(payload as Parameters<NetworkAccountService['register']>[0]));

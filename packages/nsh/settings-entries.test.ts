@@ -11,9 +11,9 @@ describe('streamlined NSH settings entries contract', () => {
       'notifications',
       'voice',
       'usage',
+      'swarm',
       'archived-sessions',
       'plugins',
-      'instances',
     ]);
     expect(SETTINGS_ENTRIES.filter(e => e.group === 'ai').map(e => e.page)).toEqual([
       'providers',

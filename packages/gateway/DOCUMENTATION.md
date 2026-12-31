@@ -222,7 +222,7 @@ Unread snapshots require the global revision to be at least as high as every ses
 
 Scheduled session rows include an optional `scheduledTaskKey` encoded as the JSON pair `[projectId, taskId]` or `legacy` for title-only matches. Startup recovers older unread associations from retained task runs. Muting delivery preserves read state.
 
-Password sign-in uses the normal session deadline. Retired pairing credentials cannot authenticate. The local owner may issue or redeem a single-use Tandem ticket. The destination uses its own trusted profile and verifies the issuer before redemption. Only the desktop installer provisions a missing directory profile, with lower priority than explicit, environment and packaged settings.
+Password sign-in uses the normal session deadline. Retired pairing credentials cannot authenticate. The local owner may issue or redeem a single-use Tandem ticket. The destination uses its own trusted profile and verifies the issuer before redemption. Explicit enrollment can bootstrap a missing directory profile via `/v1/issuer`. An existing trusted profile takes precedence and cannot be replaced by pasted data. Trial registration uses the directory's registration policy. A saved enrollment contains the directory, issuer, account and network IDs and only requests admission through `sign_in`. Recovery keys and device grants are separate.
 
 Connected `GET /api/yuri/swarm/status` responses include the directory address without query parameters or fragments. The signed-in directory supplies native link parameters per connection. SSH deployment transfers only the directory and issuer pin.
 

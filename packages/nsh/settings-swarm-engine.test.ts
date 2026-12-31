@@ -9,11 +9,61 @@ const FIXTURE_RECOVERY_BUNDLE =
   'YR1:alice:net-personal:1:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const FIXTURE_INVITE = `yuri://login?issuer=${'a'.repeat(64)}&ticket=${'c'.repeat(64)}`;
 
+test('a fresh computer can retry with a self-hosted URL after trial registration fails', () => {
+  const result = runSettingsEngineFixture(root, 'settings-swarm-fixture.tsx', 'tests/settings-swarm-host.js', [
+    'await app.setViewport(1180, 820);',
+    'await app.press("id:swarm-fixture-mode-fresh");',
+    'await app.press("id:swarm-fixture-open-wide");',
+    'await app.waitFor("id:swarm-sync-trial");',
+    'expect(app.texts()).toContain("One private network, no central device");',
+    'expect(app.texts().some(text => text.includes("share model settings") && text.includes("assign tasks"))).toBe(true);',
+    'await app.press("id:swarm-sync-trial");',
+    'await app.waitFor("id:settings-swarm-feedback");',
+    'expect(app.shows("id:swarm-copy-enrollment")).toBe(false);',
+    'await app.type("id:settings-swarm-auth-invite", "https://tandem.example.test/profile.json");',
+    'await app.press("id:settings-swarm-auth-submit");',
+    'await app.waitFor("id:swarm-copy-enrollment");',
+  ], 40000, EXTRA_CAPS, 'macos');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 45000);
+
+test('the free node opens a compact dialog and copying closes it without another confirmation', () => {
+  const result = runSettingsEngineFixture(root, 'settings-swarm-fixture.tsx', 'tests/settings-swarm-host.js', [
+    'await app.setViewport(1180, 820);',
+    'await app.press("id:swarm-fixture-open-wide");',
+    'await app.waitFor("id:swarm-sync-trial");',
+    'await app.press("id:swarm-sync-trial");',
+    'await app.waitFor("id:swarm-copy-enrollment");',
+    'expect(app.layout("id:swarm-enrollment-receipt").width).toBeLessThanOrEqual(400);',
+    'expect(app.shows("id:swarm-enrollment-done")).toBe(false);',
+    'expect(app.shows("id:swarm-copy-backup")).toBe(false);',
+    'const credential = app.value("id:swarm-copy-enrollment-input");',
+    'await app.press("id:swarm-copy-enrollment");',
+    'await app.waitUntil(() => app.clipboard().startsWith("https://tandem.example.test "));',
+    'expect(app.clipboard().endsWith(" net-" + "d".repeat(32))).toBe(true);',
+    'expect(credential === app.clipboard()).toBe(true);',
+    'await app.waitFor("id:swarm-enrollment-receipt", {state:"gone"});',
+    'await app.waitFor("id:settings-swarm-account-summary");',
+    'expect(app.shows("id:swarm-copy-enrollment")).toBe(false);',
+    'expect(app.shows("id:swarm-sync-trial")).toBe(false);',
+  ], 40000, EXTRA_CAPS, 'macos');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 45000);
+
 test('desktop checks node versions and waits for each restart before updating the next available node', () => {
   const result = runSettingsEngineFixture(root,'settings-swarm-fixture.tsx','tests/settings-swarm-host.js',[
     'await app.setViewport(1180, 900);',
     'await app.press("id:swarm-fixture-open-wide");',
     'await app.waitFor("id:settings-swarm-auth-invite");',
+    'const input = app.layout("id:settings-swarm-auth-invite");',
+    'const free = app.layout("id:swarm-sync-trial");',
+    'const submit = app.layout("id:settings-swarm-auth-submit");',
+    'expect(Math.abs(input.y + input.height / 2 - submit.y - submit.height / 2)).toBeLessThanOrEqual(1);',
+    'expect(Math.abs(free.y + free.height / 2 - submit.y - submit.height / 2)).toBeLessThanOrEqual(1);',
+    'expect(free.x).toBeGreaterThanOrEqual(input.x + input.width);',
+    'expect(submit.x).toBeGreaterThanOrEqual(free.x + free.width);',
+    'expect(submit.x - free.x - free.width).toBeLessThanOrEqual(10);',
+    'expect(app.layout("id:swarm-sync-self-host").y).toBeGreaterThanOrEqual(input.y + input.height);',
     `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(FIXTURE_INVITE)});`,
     'await app.press("id:settings-swarm-auth-submit");',
     'await app.waitFor("id:settings-swarm-device-dev-self");',
@@ -59,6 +109,8 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
       'await app.press("id:settings-nav-swarm");',
 
       'await app.waitFor("id:settings-swarm-auth-invite");',
+      'expect(app.layout("id:swarm-sync-art").width).toBeGreaterThan(260);',
+      'expect(app.shows("id:swarm-sync-security")).toBe(true);',
       'expect(app.shows("id:settings-swarm-auth-mode-register")).toBe(false);',
       `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(FIXTURE_RECOVERY_BUNDLE)});`,
       'await app.press("id:settings-swarm-auth-submit");',
@@ -71,6 +123,7 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
 
       // Signed-in main page: concise account row + Copy invite, no raw internal IDs, no raw service list
       'await app.waitFor("id:settings-swarm-account-summary");',
+      'expect(app.shows("id:swarm-sync-art")).toBe(false);',
       'await app.waitFor("id:settings-swarm-invite-create");',
       'const mainTexts = app.texts().join("\\n");',
       'expect(mainTexts).toContain("alice");',
@@ -108,16 +161,26 @@ test('SettingsSwarm single-page account & devices flow, invite/recovery isolatio
       'await app.waitFor("id:settings-swarm-invite-create");',
       'await app.press("id:settings-swarm-invite-create");',
       'await app.waitFor("id:settings-swarm-invite-qr");',
+      'await app.waitFor("id:swarm-mobile-download");',
+      'await app.waitFor("id:swarm-mobile-app-icon");',
+      'await app.waitFor("id:swarm-mobile-download-qr");',
+      'expect(app.layout("id:swarm-mobile-download-qr").width).toBeLessThan(app.layout("id:settings-swarm-invite-qr").width);',
+      'expect(app.texts()).toContain("iOS");',
+      'expect(app.texts()).toContain("Android");',
+      'expect(app.shows("id:settings-swarm-invite-refresh")).toBe(false);',
+      'expect(app.layout("id:swarm-mobile-download").height).toBeLessThan(90);',
       'await app.press("id:settings-swarm-invite-copy");',
       'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer="));',
       'const firstLoginLink = app.clipboard();',
+      'expect(app.value("id:settings-swarm-invite-copy-input") === firstLoginLink).toBe(true);',
       'await app.waitFor("id:settings-swarm-invite-expired");',
-      'expect(app.enabled("id:settings-swarm-invite-copy")).toBe(false);',
-      'await app.press("id:swarm-fixture-long-ttl");',
+      'expect(app.shows("id:settings-swarm-invite-copy")).toBe(false);',
       'await app.press("id:settings-swarm-invite-refresh");',
       'await app.waitFor("id:settings-swarm-invite-qr");',
       'await app.press("id:settings-swarm-invite-copy");',
       'await app.waitUntil(() => app.clipboard().startsWith("yuri://login?issuer=") && app.clipboard() !== firstLoginLink);',
+      'await app.press("id:swarm-invite-close");',
+      'await app.waitFor("id:settings-swarm-invite-qr", {state:"gone"});',
 
       // Expand Studio Desktop: clipboard is disabled until desktop is granted; turning desktop off also clears clipboard
       // Expand Studio Desktop: no Policy vN text, clipboard depends on desktop, preserves unknown service tokens
@@ -269,6 +332,8 @@ test('wide/desktop viewport renders clean unavailable state without empty second
       'await app.press("id:swarm-fixture-open-wide");',
       'await app.waitFor("id:wide-settings-nav-swarm");',
       'await app.waitFor("text:Unavailable");',
+      'await app.waitFor("id:swarm-sync-self-host");',
+      'expect(app.shows("id:settings-swarm-auth-invite")).toBe(false);',
       'expect(app.texts()).not.toContain("Swarm disabled");',
       'expect(app.shows("id:settings-swarm-tab-services")).toBe(false);',
       'expect(app.shows("id:settings-swarm-tab-sync")).toBe(false);',
@@ -294,6 +359,14 @@ test('signed-out SettingsSwarm validates pasted login link, submits once without
       'await app.waitFor("id:settings-swarm-auth-invite");',
 
       // Rejects legacy yuri://connect link cleanly without calling redeemLoginTicket
+      'expect(app.shows("id:swarm-sync-trial")).toBe(true);',
+      'expect(app.shows("id:swarm-sync-help")).toBe(false);',
+      'expect(app.shows("id:swarm-sync-self-host")).toBe(true);',
+      'expect(app.texts().join(" ")).toContain("your own public node");',
+      'await app.type("id:settings-swarm-auth-invite", "https://directory.example.test?password=invalid");',
+      'expect(app.enabled("id:swarm-sync-trial")).toBe(false);',
+      'await app.press("id:settings-swarm-auth-submit");',
+      'await app.waitFor("text:This login link is invalid or has expired.");',
       'await app.type("id:settings-swarm-auth-invite", "yuri://connect?v=2&p=legacy");',
       'await app.press("id:settings-swarm-auth-submit");',
       'await app.waitFor("text:This login link is invalid or has expired.");',

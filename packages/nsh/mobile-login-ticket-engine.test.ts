@@ -19,6 +19,7 @@ function runLoginEngineScenario(options: {
   initialDeepLink?: string;
   preview?: 'first-launch' | 'saved';
   holdApproval?: boolean;
+  unconfigured?: boolean;
   canScan?: boolean;
   steps: readonly string[];
 }) {
@@ -62,8 +63,8 @@ function runLoginEngineScenario(options: {
       `
       export function createHost(player) {
         const trustedIssuer = ${JSON.stringify(TRUSTED_ISSUER)};
-        let activeIssuer = trustedIssuer;
-        let accountState = 'signed_out';
+        let activeIssuer = ${options.unconfigured ? "''" : 'trustedIssuer'};
+        let accountState = activeIssuer ? 'signed_out' : 'unconfigured';
         let connected = false;
         let pendingJoinRequestId = null;
         let approved = false;
@@ -101,11 +102,11 @@ function runLoginEngineScenario(options: {
         const statusSnapshot = () => {
           const self = selfIdentity();
           return {
-            available: true,
+            available: !!activeIssuer,
             connected,
             accountState,
             issuerId: activeIssuer,
-            hasBuiltInProfile: true,
+            hasBuiltInProfile: ${!options.unconfigured},
             usingBuiltInProfile: activeIssuer === trustedIssuer,
             ...(pendingJoinRequestId ? { pendingJoinRequestId, accountId: 'Studio' } : {}),
             ...(connected ? {
@@ -174,6 +175,7 @@ function runLoginEngineScenario(options: {
                 activeIssuer = trustedIssuer;
               } else if (input && typeof input.issuerId === 'string' && /^[0-9a-f]{64}$/i.test(input.issuerId)) {
                 activeIssuer = input.issuerId.toLowerCase();
+                accountState = 'signed_out';
               }
               return statusSnapshot();
             }
@@ -229,6 +231,12 @@ function runLoginEngineScenario(options: {
                   data: { items: [] },
                 },
               };
+            }
+            if (name === 'swarm.account.signIn') {
+              if (input.accountId !== 'acc-login-1' || input.networkId !== 'net-' + 'c'.repeat(32) || Object.keys(input).length !== 2) throw new Error('invalid enrollment');
+              accountState = 'pending';
+              pendingJoinRequestId = 'jr-enrollment';
+              return { state: 'pending', pendingJoinRequestId };
             }
             if (name === 'swarm.account.redeemLoginTicket') {
               redeemCalls.push(input || {});
@@ -571,6 +579,23 @@ describe('Mobile NSH Tandem login ticket real headless engine E2E', () => {
       ],
     });
   }, 90_000);
+
+  test.each([false, true])('pasting a saved enrollment requests approval and configures only a fresh phone (unconfigured=%s)', unconfigured => {
+    const line = `https://directory.example.test ${TRUSTED_ISSUER} acc-login-1 net-${'c'.repeat(32)}`;
+    runLoginEngineScenario({ canScan: false, unconfigured, steps: [
+      'await app.waitFor("id:welcome-use-link");',
+      'await app.press("id:welcome-use-link");',
+      'await app.waitFor("id:welcome-pairing-link");',
+      `await app.type("id:welcome-pairing-link", ${JSON.stringify(line)});`,
+      'await app.press("id:welcome-pairing-submit");',
+      'await app.waitFor("id:swarm-pending-view");',
+      'expect(app.shows("text:Yuri Login Project")).toBe(false);',
+      'await app.waitFor("text:Yuri Login Project");',
+      'const audit = await readAudit();',
+      `expect(audit.configureCalls).toHaveLength(${unconfigured ? 1 : 0});`,
+      'expect(audit.redeemCalls).toHaveLength(0);',
+    ] });
+  }, 60000);
 
   test('paste login link in the sign-in form rejects legacy connect, submits directly, wipes ticket, and completes approval', () => {
     const validPasteUrl = `yuri://login?issuer=${TRUSTED_ISSUER}&ticket=${TICKET_TWO}`;

@@ -1,5 +1,5 @@
 import { cleanup, computed, platform, signal } from 'nsh';
-import { formatTandemLogin, type TandemLogin } from '../ui/src/lib/tandemLogin';
+import { formatTandemLogin, parseTandemEnrollment, type TandemEnrollment, type TandemLogin } from '../ui/src/lib/tandemLogin';
 import { nav, type Route } from './app-navigation';
 import type { ToastMessage } from './error-notice';
 import { t } from './i18n';
@@ -12,7 +12,7 @@ import { record, text } from './model';
 import { NavPage } from './navigation-page';
 import { native } from './runtime';
 import { app, getNativeSwarmTransport, refreshSwarmStatus, swarmStatus } from './state';
-import { swarmAccountAction } from './swarm-bridge';
+import { configureSwarm, swarmAccountAction } from './swarm-bridge';
 
 export const welcomeController = createWelcomeUiController();
 const welcomeBusy = signal(false);
@@ -125,7 +125,7 @@ export const homeSurface = computed(() => {
 export function resetWelcomeTransient() { welcomeController.resetAll(); }
 
 export async function handleTandemLogin(
-  login: TandemLogin,
+  login: TandemLogin | TandemEnrollment,
   options: {
     source: 'deeplink' | 'scan' | 'paste';
     fromConnectedHome?: boolean;
@@ -138,7 +138,7 @@ export async function handleTandemLogin(
   loginRedeemInFlight = true;
   const shouldToast = Boolean(options?.fromConnectedHome || options?.source === 'deeplink' || homeSurface().phase === 'connected');
   try {
-    const status = await refreshSwarmStatus().catch(() => swarmStatus());
+    const status = await refreshSwarmStatus();
     if (isSwarmAccountSignedIn(status)) {
       welcomeController.pairingLink.set('');
       options?.clearDraft?.();
@@ -152,6 +152,7 @@ export async function handleTandemLogin(
       return false;
     }
     if (options?.source === 'deeplink') {
+      if (!('ticket' in login)) return false;
       // External links may prepare a login, but only an in-app action can spend the ticket.
       if (welcomeController.pairingLink() || welcomeSwarmProps.pendingJoinRequestId()) return false;
       welcomeError.set(null);
@@ -162,9 +163,17 @@ export async function handleTandemLogin(
     }
     welcomeBusy.set(true);
     welcomeError.set(null);
-    const res = record(await swarmAccountAction('redeemLoginTicket', {
+    if ('directoryUrl' in login && !status.issuerId) {
+      if (status.accountState !== 'unconfigured' || status.hasBuiltInProfile || status.pendingJoinRequestId) throw new Error('invalid_argument');
+      const configured = await configureSwarm({ directoryUrl: login.directoryUrl, issuerId: login.issuerId });
+      if (configured.issuerId !== login.issuerId || isSwarmAccountSignedIn(configured)) throw new Error('invalid_argument');
+    }
+    const res = record('ticket' in login ? await swarmAccountAction('redeemLoginTicket', {
       ticket: login.ticket,
       issuerId: login.issuerId,
+    }) : await swarmAccountAction('signIn', {
+      accountId: login.accountId,
+      networkId: login.networkId,
     }));
     welcomeController.pairingLink.set('');
     options?.clearDraft?.();
@@ -201,6 +210,11 @@ export async function redeemFromWelcome(
   options?: { fromSheet?: boolean; openSwarmPanel?: () => void; clearDraft?: () => void },
 ) {
   const parsed = parseLoginLink(link);
+  const enrollment = parseTandemEnrollment(link);
+  if (enrollment) {
+    await handleTandemLogin(enrollment, { source: 'paste', ...options });
+    return;
+  }
   if (parsed.kind !== 'login') {
     welcomeError.set(t('settings.swarm.login.invalid'));
     return;

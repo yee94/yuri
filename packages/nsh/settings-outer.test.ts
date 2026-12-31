@@ -77,10 +77,12 @@ test('behavior retries only the failed stage and confirms the Host readback befo
   ]);
 }, 45_000);
 
-test('account & devices owns device navigation without a saved connections entry', () => {
+test('Swarm Space follows usage without a saved connections entry', () => {
   nativeTest([
     'await app.setViewport(390, 844);',
     'await app.waitFor("id:settings-nav-swarm");',
+    'expect(app.texts()).toContain("Swarm Space (Cross-device)");',
+    'expect(app.layout("id:settings-nav-swarm").y).toBeGreaterThan(app.layout("id:settings-nav-usage").y);',
     'expect(app.shows("id:settings-nav-instances")).toBe(false);',
     'await app.press("id:settings-nav-swarm");',
     'await app.waitFor("id:settings-swarm-scroll");',

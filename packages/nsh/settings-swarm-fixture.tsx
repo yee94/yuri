@@ -30,6 +30,7 @@ function SettingsSwarmFixtureApp() {
           >
             <Text>Wide</Text>
           </Button>
+          <Button testID="swarm-fixture-mode-fresh" onPress={() => { void host.call('swarm.fixture.mode', { mode: 'fresh' }); }}><Text>Fresh</Text></Button>
           <Button
             testID="swarm-fixture-mode-unavailable"
             onPress={() => {
