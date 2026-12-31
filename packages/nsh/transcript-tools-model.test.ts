@@ -12,6 +12,22 @@ import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
 import { hasUsableDiffBody, isCompleteTurnSource } from './desktop-diff-core';
 
+it('marks Fleet tool results without mistaking ordinary shell text, self or roster queries for remote work', () => {
+  const result = JSON.stringify({ hostId: 'swarm:dev-b', hostName: 'GPU "Studio"', stdout: 'x'.repeat(65536) });
+  const command = `bun '/fixture/fleet.mjs' 'binding' 'host-exec'`;
+  const shell = nativeToolDetails({ name: 'shell', state: { input: { command }, content: [{ type: 'text', text: result }] } });
+  expect(shell.fleetTarget).toBe('GPU "Studio"');
+  expect(nativeToolDescription(shell, '/repo')).not.toContain('binding');
+  expect(nativeToolDetails({ name: 'bash', state: { input: { command: 'cat data' }, output: result } }).fleetTarget).toBeUndefined();
+  expect(nativeToolDetails({ name: 'host_exec', state: { input: { host: 'self' }, output: '{"hostId":"self","hostName":"here"}' } }).fleetTarget).toBeUndefined();
+  expect(nativeToolDetails({ name: 'fleet_list', state: { input: { host: 'swarm:dev-b' } } }).fleetTarget).toBeUndefined();
+  expect(nativeToolDetails({ name: 'remote_delegate', state: { input: { host: 'swarm:dev-b' } } }).fleetTarget).toBe('dev-b');
+  expect(nativeToolDetails({ name: 'functions.shell', state: { status: 'running', input: { command: `echo '{"host":"swarm:dev-b"}' | ${command}` } } }).fleetTarget).toBe('dev-b');
+  expect(nativeToolDetails({ name: 'shell', state: { status: 'completed', input: { command: `echo '{"host":"self"}' | ${command}` }, output: '{"ok":true}' } }).fleetTarget).toBeUndefined();
+  expect(nativeToolDetails({ name: 'remote_delegation_status', state: { output: `{"delegation":${result}}` } }).fleetTarget).toBe('GPU "Studio"');
+  expect(nativeToolDetails({ name: 'shell', slim: true, state: { fleetTarget: 'GPU Studio' } }).fleetTarget).toBe('GPU Studio');
+});
+
 it('resolves read previews and desktop tabs against the host drive', () => {
   const project = 'D:\\project';
   for (const path of ['C:/Temp/图 1.png', 'C:\\Temp\\图 1.png']) {

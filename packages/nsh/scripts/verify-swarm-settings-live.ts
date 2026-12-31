@@ -727,6 +727,19 @@ try {
       ...(screenshotDir ? [`await app.wait(250); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'devices.png'))});`] : []),
       'expect(app.shows("id:swarm-tab-updates")).toBe(false);',
       'expect(app.shows("id:swarm-check")).toBe(false);',
+      `await app.press(${JSON.stringify(`id:swarm-profile-${deviceBId}`)});`,
+      'await app.waitFor("id:swarm-profile-dialog");',
+      'await app.type("id:swarm-profile-name", "GPU Studio");',
+      'await app.type("id:swarm-profile-description", "GPU · CUDA · Docker");',
+      'await app.press("id:swarm-profile-save");',
+      'await app.waitFor("text:GPU Studio");',
+      'await app.waitFor("id:swarm-profile-save", {state:"gone"});',
+      `await app.press(${JSON.stringify(`id:swarm-profile-${deviceBId}`)});`,
+      'await app.waitFor("id:swarm-profile-description");',
+      'expect(app.value("id:swarm-profile-description")).toBe("GPU · CUDA · Docker");',
+      ...(screenshotDir ? [`await app.wait(200); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'device-profile.png'))});`] : []),
+      'await app.press("id:swarm-profile-cancel");',
+      'await app.waitFor("id:swarm-profile-dialog", {state:"gone"});',
       `await app.press(${JSON.stringify(`id:settings-swarm-device-expand-${deviceBId}`)});`,
       // Verify clipboard is disabled until desktop is authorized
       `const clipId = "id:settings-swarm-service-" + ${JSON.stringify(deviceBId)} + "-clipboard";`,
@@ -819,6 +832,8 @@ try {
 
   const statusAAfterPerms = await gwA.http('status');
   const devBPolicy = statusAAfterPerms.body.devices.find((d: { deviceId: string }) => d.deviceId === deviceBId);
+  assert.equal(devBPolicy?.fleetProfile?.name, 'GPU Studio');
+  assert.equal(devBPolicy?.fleetProfile?.description, 'GPU · CUDA · Docker');
   assert.deepEqual(devBPolicy?.allowedServices, [...servicesToGrant].sort());
   assert.equal(devBPolicy?.policyRevision, initialRev + servicesToGrant.length);
   console.log(

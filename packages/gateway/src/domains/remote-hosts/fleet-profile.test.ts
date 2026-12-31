@@ -228,10 +228,10 @@ describe('fleet types', () => {
     expect(xml).toBe(
       [
         '<yuri-fleet hub="self">',
-        '  <node id="self" alias="macbook" role="hub" os="darwin/arm64" kind="macbook" hw="10c/32GB" tags="macos,ios" access="full">',
+        '  <node id="self" alias="macbook" role="hub" os="darwin/arm64" kind="macbook" hw="10c/32GB" tags="macos,ios" access="full" name="self">',
         '    Current Hub machine.',
         '  </node>',
-        '  <node id="ssh-123" alias="cpp-dev" via="ssh" os="linux/x64" kind="linux-server" hw="16c/64GB" gpus="2x RTX 4090 (24GB)" tags="linux,cpp,docker" access="full" default-workdir="/workspace">',
+        '  <node id="ssh-123" alias="cpp-dev" via="ssh" os="linux/x64" kind="linux-server" hw="16c/64GB" gpus="2x RTX 4090 (24GB)" tags="linux,cpp,docker" access="full" default-workdir="/workspace" name="ssh-123">',
         '    C++ build and test server.',
         '  </node>',
         '</yuri-fleet>',
@@ -1031,8 +1031,8 @@ describe('remote hosts fleet', () => {
     await call(router, 'PATCH', '/api/hosts/h2/metadata', { agentAccess: 'off', alias: 'secret' }, AUTH);
     const xml = await service.formatFleetContext();
     expect(xml.startsWith('<yuri-fleet hub="self">')).toBe(true);
-    expect(xml).toContain('<node id="self" role="hub" os="darwin/arm64" kind="macbook" hw="10c/32GB" access="full">');
-    expect(xml).toContain('<node id="h1" alias="cpp-dev" via="direct" os="linux/x64" kind="linux-server" hw="16c/64GB" gpus="RTX 4090 (24GB)" tags="cpp" access="delegate" default-workdir="/workspace">');
+    expect(xml).toContain('<node id="self" role="hub" os="darwin/arm64" kind="macbook" hw="10c/32GB" access="full" name="Hub Mac">');
+    expect(xml).toContain('<node id="h1" alias="cpp-dev" via="direct" os="linux/x64" kind="linux-server" hw="16c/64GB" gpus="RTX 4090 (24GB)" tags="cpp" access="delegate" default-workdir="/workspace" name="Remote">');
     expect(xml).toContain('Build &lt;fast&gt; &amp; "test"');
     expect(xml).not.toContain('secret');
     expect(xml).not.toContain('h2');

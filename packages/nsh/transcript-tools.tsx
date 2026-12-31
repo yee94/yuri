@@ -130,6 +130,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   });
   const filePath = () => { const d = details(); return d.name === 'lsp' || d.name === 'skill' || isTodo() ? '' : d.path || (d.files.length === 1 ? d.files[0].path : ''); };
   const descriptionText = () => skillName() || nativeToolDescription(details(), props.target.directory);
+  const remoteName = () => details().fleetTarget || props.target.remoteProject?.hostLabel;
   const descriptionIsPath = () => !skillName() && nativeToolDescriptionIsPath(details());
   const totals = computed(() => nativeToolLineDiffTotals(props.tool, details().name));
   const directFile = () => {
@@ -202,6 +203,13 @@ export function NativeToolRow(props: NativeToolRowProps) {
         <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${toolID()}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5'} activeStyle={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 5%, transparent)` }} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
           <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: desktop ? 24 : 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<If when={isTodo() && details().todos.length > 0} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeTaskProgress completed={todoDone()} total={details().todos.length} active={current()} size={14} color={palette()?.icon} /></If>}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
           <If when={active() || taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : titleColor(), flexShrink: 0 }} text={title()} current={current} />}><NativeShimmerText testID={details().task && details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} shimmerBaseColor={titleColor()} highlightColor={palette()?.foreground} style={{ ...rowStyle(), color: titleColor(), flexShrink: 0 }} current={current} /></If>
+          <If when={!!remoteName() || !!props.target.remote}>
+            <View testID={`tool-remote-${toolID()}`} accessible accessibilityLabel={[t('settings.swarm.profile.remote'), remoteName()].filter(Boolean).join(' · ')}
+              class="flex-row items-center bg-accent" style={{ height: 16, borderRadius: 4, gap: 3, paddingHorizontal: 4, maxWidth: '28%', flexShrink: 1 }}>
+              <Icon name="devices-connected" size={10} color={titleColor()} />
+              <If when={!!remoteName()}><Text style={{ fontSize: 10, lineHeight: 12, color: titleColor(), maxWidth: 95, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{remoteName()}</Text></If>
+            </View>
+          </If>
           <If when={(shell() || codeExec()) && !!durationText()}><Text testID={`tool-duration-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), opacity: .8, fontVariant: ['tabular-nums'], flexShrink: 0 }}>{durationText()}</Text></If>
           <If when={multi().length > 0} else={
             <View class="flex-1 min-w-0 flex-row items-center gap-1.5">

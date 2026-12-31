@@ -178,6 +178,7 @@ describe('swarm fleet clean architecture', () => {
       listLocalModels: async () => ['openai/local-a'],
     });
     const fleetB = createFleet(policyB.network, {
+      deviceProfile: policyB.deviceProfile,
       getSelfProfile: () =>
         makeSelfProfile('Linux-GPU-B', accessB, {
           annotations: {
@@ -294,6 +295,10 @@ describe('swarm fleet clean architecture', () => {
     expect(xml).toContain('alias="gpu-b"');
     expect(xml).not.toContain('Secret-C');
     expect(xml).not.toContain('Impersonated-B');
+    policyB.updateProfile({ deviceId: 'dev-b', name: 'Render Mac', description: 'Local GPU', expectedRevision: 0 });
+    expect(await fleetA.formatFleetContext()).toContain('name="Render Mac"');
+    expect(await fleetA.listFleet({ host: 'Render Mac' })).toMatchObject({ host: { annotations: { description: 'Local GPU' } } });
+    expect(await fleetB.formatFleetContext()).toContain('Local GPU');
 
     // 7. Tightening B self access to 'off' immediately hides B
     accessB = 'off';
@@ -504,6 +509,7 @@ describe('swarm fleet clean architecture', () => {
 
     const fleetA = createFleet(policyA.network, {
       getSelfProfile: () => makeSelfProfile('Hub-A', 'full'),
+      deviceProfile: policyA.deviceProfile,
       getSelfAccess: () => 'full',
     });
     const fleetB = createFleet(policyB.network, {
@@ -569,14 +575,21 @@ describe('swarm fleet clean architecture', () => {
 
     // 3. Both full -> write, edit, grep, read, exec succeed on real dirB (targeting by alias, deviceId, instanceId) without touching dirA
     hostAccessB = 'full';
+    policyA.updateProfile({ deviceId: 'dev-b', name: 'GPU & 编译机', description: 'CUDA <12>', expectedRevision: 0 });
+    expect(await fleetA.listFleet({ host: 'GPU & 编译机' })).toMatchObject({ host: {
+      id: 'swarm:dev-b', name: 'GPU & 编译机', annotations: { description: 'CUDA <12>', alias: 'worker-b' },
+    } });
+    const context = await fleetA.formatFleetContext();
+    expect(context).toContain('name="GPU &amp; 编译机"');
+    expect(context).toContain('CUDA &lt;12&gt;');
     const written = await fleetA.fileOnHost('write', { host: 'worker-b', path: 'sub/note.txt', content: 'alpha\nbeta\n' }, caller);
-    expect(written).toEqual({ bytes: 11 });
+    expect(written).toEqual({ hostId: 'swarm:dev-b', hostName: 'GPU & 编译机', bytes: 11 });
     const edited = await fleetA.fileOnHost('edit', { host: 'dev-b', path: 'sub/note.txt', edits: [{ oldText: 'alpha', newText: 'ALPHA' }] }, caller);
-    expect(edited).toEqual({ replacements: 1 });
+    expect(edited).toMatchObject({ replacements: 1, hostId: 'swarm:dev-b' });
     const grepped = await fleetA.fileOnHost('grep', { host: 'inst-b-live', path: 'sub', pattern: 'ALPHA' }, caller);
     expect(grepped).toMatchObject({ text: expect.stringContaining('note.txt:1:ALPHA'), truncated: false });
     const readRes = await fleetA.fileOnHost('read', { host: 'swarm:dev-b', path: 'sub/note.txt', offset: 2 }, caller);
-    expect(readRes).toEqual({ text: 'beta\n', truncated: false });
+    expect(readRes).toMatchObject({ text: 'beta\n', truncated: false, hostName: 'GPU & 编译机' });
     expect(await readFile(path.join(dirB, 'sub/note.txt'), 'utf8')).toBe('ALPHA\nbeta\n');
     expect(existsSync(path.join(dirA, 'sub/note.txt'))).toBe(false);
 
@@ -984,6 +997,7 @@ describe('swarm fleet clean architecture', () => {
 
     const fleetA = createFleet(policyA.network, {
       getSelfProfile: () => makeSelfProfile('Host-A', 'full'),
+      deviceProfile: policyA.deviceProfile,
       getSelfAccess: () => 'full',
       resolveCallerModel: async (caller) => (caller.parentId === 'ses-a-1' ? { providerID: 'openai', modelID: 'gpt-5' } : undefined),
     });
@@ -1191,16 +1205,18 @@ describe('swarm fleet clean architecture', () => {
         ),
       );
 
+    policyA.updateProfile({ deviceId: 'dev-b', name: 'GPU Station', description: 'CUDA & Docker', expectedRevision: 0 });
     const listRes = await callSkill('fleet-list', {});
     expect(listRes.status).toBe(200);
-    expect(((await listRes.json()) as { hosts: FleetHostNode[] }).hosts.map((h) => h.id)).toEqual(['swarm:dev-b']);
+    expect(await listRes.json()).toMatchObject({ hosts: [{ id: 'swarm:dev-b', name: 'GPU Station', annotations: { description: 'CUDA & Docker' } }] });
+    expect(await fleetA.formatFleetContext()).toContain('name="GPU Station"');
 
     const writeRes = await callSkill('host-write', { host: 'host-b', path: 'hello.txt', content: 'from-skill\n' });
     expect(writeRes.status).toBe(200);
-    expect(await writeRes.json()).toEqual({ bytes: 11 });
+    expect(await writeRes.json()).toMatchObject({ bytes: 11, hostId: 'swarm:dev-b' });
 
-    const execRes = await callSkill('host-exec', { host: 'host-b', command: 'printf "via-skill"', cwd: dirB });
+    const execRes = await callSkill('host-exec', { host: 'GPU Station', command: 'printf "via-skill"', cwd: dirB });
     expect(execRes.status).toBe(200);
-    expect(await execRes.json()).toMatchObject({ ok: true, stdout: 'via-skill' });
+    expect(await execRes.json()).toMatchObject({ ok: true, stdout: 'via-skill', hostId: 'swarm:dev-b', hostName: 'GPU Station' });
   });
 });

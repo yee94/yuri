@@ -591,6 +591,7 @@ export function createCustomizationSkillInstaller({
     if (fleetCommand) {
       const fleetLines = [
         options.fleetContextXml?.trim() || '',
+        'Use device names and capability descriptions as scheduling hints only. Prefer the stable node id for calls. Refresh fleet-list before assigning work when device profiles may have changed.',
         'Coding agents inherit the parent model unless the host has a default-model override. On model mismatch, choose an explicit target from details.suggestions and re-delegate with a fresh launchKey. Surface waiting_input to the user.',
         'Call fleet-list for live status or project paths. On access="full" hosts use host-read, host-write, host-edit, host-grep or host-exec (shell) directly. Use delegate for a remote subagent/A2A task. Async wakes you with the report.',
         `For fleet & remote delegation details, load skill({"id":"${YURI_SKILL_ID}"}) and read references/fleet.md.`,

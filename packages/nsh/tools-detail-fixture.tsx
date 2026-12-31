@@ -116,6 +116,7 @@ function Fixture() {
   const openedChat = signal('');
   const openedFile = signal('');
   const toastError = signal('');
+  const fleetHost = signal('GPU Studio');
   const target = { kind: 'session' as const, id: 'fixture', title: 'Fixture', directory: '/fixture' };
   return <View class="flex-1 bg-background px-3 py-4">
     <NativeToolRow tool={deferredSkill()} target={target} current={current} materializeTool={async () => {
@@ -123,6 +124,7 @@ function Fixture() {
       deferredSkill.set({ ...skill, id: 'deferred' });
     }} />
     <NativeToolRow tool={tool()} target={target} current={current} />
+    <NativeToolRow tool={{ id: 'fleet-shell', name: 'shell', state: { status: 'completed', input: { command: 'bun /fixture/fleet.mjs binding host-exec', description: 'nvidia-smi' }, output: JSON.stringify({ hostId: fleetHost() ? 'swarm:gpu' : 'self', hostName: fleetHost(), stdout: 'ok' }) } }} target={target} current={current} />
     <NativeToolRow tool={jsonShell} target={target} current={current} />
     <NativeToolRow tool={logShell} target={target} current={current} />
     <NativeToolRow tool={eventShell} target={target} current={current} />
@@ -139,6 +141,7 @@ function Fixture() {
     <Text testID="fixture-toast-error">{`toast:${toastError()}`}</Text>
     <Button testID="replace-tool" onPress={() => tool.set({ id: 'literal-shell', tool: 'shell', state: { status: 'error', input: { command: 'printf replacement' }, metadata: { exitCode: 2 }, error: 'fixture failure' } })}><Text class="text-muted-foreground">Replace fixture tool</Text></Button>
     <Button testID="expire-page" onPress={() => current.set(false)}><Text class="text-muted-foreground">Expire fixture page</Text></Button>
+    <Button testID="toggle-host" onPress={() => fleetHost.set(fleetHost() ? '' : 'GPU Studio long device name for training')}><Text>Toggle host</Text></Button>
   </View>;
 }
 mount(Fixture);

@@ -31,6 +31,11 @@ it('restores the verified device, restricts grants to members and closes the wor
     expect((await update('mobile')).status).toBe(403);
     offline = false;
     expect((await update('mobile')).status).toBe(200);
+    const profile = { deviceId: 'mobile', name: 'GPU 机器', description: '双卡 4090', expectedRevision: 0 };
+    expect((await send('device-profile', 'PATCH', { ...profile, deviceId: 'unknown' })).status).toBe(403);
+    expect(await (await send('device-profile', 'PATCH', profile)).json()).toEqual({ name: profile.name, description: profile.description, revision: 1 });
+    await expect(send('device-profile', 'PATCH', profile)).rejects.toMatchObject({ status: 409 });
+    expect(await (await send('status')).json()).toMatchObject({ devices: [{ fleetProfile: { name: profile.name, description: profile.description } }] });
     expect(await (await send('status')).json()).toMatchObject({ devices: [{ deviceId: 'mobile', allowedServices: ['catalog'], policyRevision: 1 }] });
     expect((await send('catalog/page')).status).toBe(200);
     expect((await send('account/signOut', 'POST', {})).status).toBe(200);

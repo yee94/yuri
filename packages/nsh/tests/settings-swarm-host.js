@@ -353,6 +353,12 @@ export function createHost() {
         };
       }
 
+      if (path === '/api/yuri/swarm/device-profile' && method === 'PATCH') {
+        const device = devices.find(d => d.deviceId === body.deviceId);
+        if (!device || body.expectedRevision !== (device.fleetProfile?.revision ?? 0)) return { status: 409, body: {} };
+        device.fleetProfile = { name: body.name, description: body.description, revision: body.expectedRevision + 1 };
+        return { status: 200, body: device.fleetProfile };
+      }
       if (path === '/api/yuri/swarm/permissions' && method === 'PATCH') {
         const target = devices.find(d => d.deviceId === body?.deviceId);
         if (!target) return { status: 404, body: { error: 'Device not found' } };

@@ -134,7 +134,7 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     }));
     const db = await openSqliteDb(path.join(dataDir, 'fleet.sqlite'));
     resources.push(() => db.close());
-    const fleet = createFleet(network, { ...bindings.fleet, db });
+    const fleet = createFleet(network, { ...bindings.fleet, db, deviceProfile: policies.deviceProfile });
     resources.push(() => fleet.close());
     signal.throwIfAborted();
     bindings.setFleet?.(fleet);

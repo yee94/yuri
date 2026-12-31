@@ -74,9 +74,9 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
       return json({ ...status, workspaceReady: host.ready,
         ...(status.connected && !host.ready ? { workspaceError: 'workspace_initialization_failed' } : {}),
         devices: status.devices.map(device =>
-        device.pending || !policies ? device : { ...device, ...policies.read(device.deviceId) }) });
+        device.pending || !policies ? device : { ...device, ...policies.read(device.deviceId), fleetProfile: policies.deviceProfile(device.deviceId) }) });
     }
-    if (path === 'permissions' && request.method === 'PATCH') {
+    if ((path === 'permissions' || path === 'device-profile') && request.method === 'PATCH') {
       const grants = policies;
       if (!grants) return json({ code: 'workspace_unavailable' }, 503);
       const input = await readBody(request);
@@ -88,7 +88,7 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
         !status.devices.some(d => !d.pending && d.deviceId === input.deviceId)) {
         return json({ code: 'member_required' }, 403);
       }
-      return json(grants.update(input));
+      return json(path === 'device-profile' ? grants.updateProfile(input) : grants.update(input));
     }
     return host.handle(request);
   }

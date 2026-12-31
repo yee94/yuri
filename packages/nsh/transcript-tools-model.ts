@@ -2,6 +2,7 @@ import { list, record, text, type ChatTarget, type Row } from './model';
 import { nativeAttachmentSource } from './attachment-presentation';
 import { resolveResourcePath, resourceAbsolute, resourceKind, resourcePath } from './resources-model';
 import { projectionToolOutput, projectionToolTime } from '../ui/src/sync/session-tool-content';
+import { fleetToolTarget } from '../ui/src/lib/fleetTool';
 import { parseQuestionOutput } from '../ui/src/sync/recover-pending-questions';
 import { isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { isTaskToolName, normalizeTaskToolName, normalizeTaskSummaryEntries, prepareTaskOutputForDisplay, readTaskSessionIdFromOutput, readTaskSessionIdFromRecord, resolveTaskAgentName } from '../ui/src/components/chat/message/parts/taskToolModel';
@@ -90,6 +91,7 @@ export function nativeToolDetails(tool: Row) {
   }
   const line = READ_TOOLS.has(name) ? positiveLine(input.offset) : name === 'lsp' ? positiveLine(input.line) : WRITE_TOOLS.has(name) ? 1 : DIFF_FILE_TOOLS.has(name) ? firstChangedLineFromDiff(files[0]?.patch) : undefined, isShell = SHELL_TOOLS.has(name), isCodeExec = CODE_EXEC_TOOLS.has(name);
   return {
+    fleetTarget: (tool.slim === true && text(state.fleetTarget)) || fleetToolTarget(name, input, output),
     name, task, slim: tool.slim === true, status: text(state.status), title: text(state.title), description: text(input.description) || text(metadata.description) || text(state.title),
     input, path, line, active: isToolPartActive({ state: { status: state.status, time: clock } }),
     // Preserve raw incomplete streamed input rather than pretending it is parsed.
@@ -107,6 +109,7 @@ const firstNonEmptyLinePreview = (source: string, maxLength = 100): string => {
 };
 /** Display-only shortening never changes the source path passed to navigation. */
 export function nativeToolDescription(d: ReturnType<typeof nativeToolDetails>, directory: string): string {
+  if (d.fleetTarget && d.command) return d.description && !d.description.includes('fleet.mjs') ? d.description : '';
   // Web ToolPart summary for the question tool; the wording is not localized there either.
   if (d.name === 'question' && Array.isArray(d.input.questions)) return `Asked ${d.input.questions.length} question${d.input.questions.length !== 1 ? 's' : ''}`;
   if (d.name === 'lsp') {

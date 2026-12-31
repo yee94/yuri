@@ -40,6 +40,18 @@ test('shell tool opens NativeSheet inspector directly without inline expansion a
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
     input: [
       'await app.waitFor("id:tool-expand-literal-shell");',
+      'await app.waitFor("id:tool-remote-fleet-shell");',
+      'expect(app.shows("id:tool-remote-literal-shell")).toBe(false);',
+      'expect(app.texts()).toContain("GPU Studio");',
+      'expect(app.texts()).not.toContain("Remote · GPU Studio");',
+      'expect(app.layout("id:tool-remote-fleet-shell").height).toBeLessThanOrEqual(16);',
+      'const originalRow = app.layout("id:tool-expand-fleet-shell");',
+      'await app.press("id:toggle-host"); await app.waitFor("id:tool-remote-fleet-shell", {state:"gone"});',
+      'expect(app.layout("id:tool-expand-fleet-shell")).toEqual(originalRow);',
+      'await app.press("id:toggle-host"); await app.waitFor("id:tool-remote-fleet-shell");',
+      'expect(app.layout("id:tool-expand-fleet-shell")).toEqual(originalRow);',
+      // The row and badge edges are independently rounded to whole pixels.
+      'expect(app.layout("id:tool-remote-fleet-shell").width).toBeLessThanOrEqual(Math.ceil(originalRow.width * .28) + 1);',
       'expect(app.shows("id:tool-duration-literal-shell")).toBe(true);',
       'expect(app.texts()).toContain("11.4s");',
       'expect(app.shows("id:tool-shell-inspector-sheet")).toBe(false);',

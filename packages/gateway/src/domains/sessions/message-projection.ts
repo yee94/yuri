@@ -3,6 +3,7 @@
  * L1 diff summary and slim turn-page projections. Pure: no I/O, no logging.
  */
 import { shake } from 'radashi';
+import { fleetToolTarget } from '../../../../ui/src/lib/fleetTool.ts';
 import { isPlainObject, type Json } from './shared.ts';
 
 export interface MessageRecord {
@@ -149,6 +150,13 @@ const identity = (part: Json): Json => {
   return out;
 };
 
+const fleetLocator = (part: Json, state: Json) => {
+  const name = part.tool ?? part.name;
+  if (typeof name !== 'string') return;
+  const output = state.output ?? state.content?.[0]?.text;
+  return fleetToolTarget(name.slice(name.lastIndexOf('.') + 1).toLowerCase(), state.input ?? {}, typeof output === 'string' ? output : '');
+};
+
 const slimPart = (part: Json, userRow: boolean): Json => {
   if (part.type === 'file') {
     const url = typeof part.url === 'string' && part.url.startsWith('data:') ? part.url : '';
@@ -169,7 +177,9 @@ const slimPart = (part: Json, userRow: boolean): Json => {
   const out: Json = { ...identity(part), type: 'tool', slim: true };
   for (const key of ['callID', 'tool']) if (part[key] !== undefined) out[key] = part[key];
   if (state) {
+    const fleetTarget = fleetLocator(part, state);
     out.state = {
+      ...(fleetTarget ? { fleetTarget } : {}),
       ...(state.status === undefined ? {} : { status: state.status }),
       ...(state.title === undefined ? {} : { title: state.title }),
       ...(state.time === undefined ? {} : { time: state.time }),
@@ -423,6 +433,8 @@ const slimRawToolPart = (part: Json): Json => {
     }
     nextState[k] = v;
   }
+  const fleetTarget = fleetLocator(part, state);
+  if (fleetTarget) nextState.fleetTarget = fleetTarget;
   return { ...part, slim: true, state: nextState };
 };
 

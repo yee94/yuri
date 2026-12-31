@@ -12,6 +12,7 @@ import { settingsDict as uk } from '../ui/src/lib/i18n/messages/uk.settings';
 
 const SWARM_SUFFIXES = [
   'page.title',
+  'profile.title', 'profile.description', 'profile.local', 'profile.peer', 'profile.conflict', 'profile.remote',
   'tabs.account',
   'tabs.services',
   'tabs.sync',

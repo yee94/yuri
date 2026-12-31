@@ -1,3 +1,4 @@
+import { SyncDialog } from './settings-swarm-intro';
 import { Canvas, cleanup, Clipboard, computed, effect, lifecycle, platform, Scroll, Text, untracked, View, windowSize, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { native } from './runtime';
@@ -10,7 +11,7 @@ import { nativeAccountLane } from './settings-swarm-native';
 import { createSwarmUpdates, DeployNode } from './settings-swarm-nodes';
 import { createLazyComponent } from './lazy-component';
 import { listSwarmDesktopTargets, type SwarmDesktopTarget } from './swarm-desktop';
-import { AGENT_HOST_ACCESS_LEVELS, type AgentHostAccess } from './desktop-host-profile-core';
+import { AGENT_HOST_ACCESS_LEVELS, DESCRIPTION_MAX_LENGTH, type AgentHostAccess } from './desktop-host-profile-core';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createInterval } from './kit';
@@ -30,6 +31,7 @@ import {
   SettingsGroup,
   SettingsHeaderIconButton,
   SettingsInputRow,
+  SettingsTextInput,
   SettingsPageActions,
   SettingsRow,
   SettingsSelectRow,
@@ -321,6 +323,50 @@ function StatusPill(props: { label: string; tone: 'online' | 'warn' | 'neutral';
   );
 }
 
+function DeviceProfileEditor(props: {
+  device: SwarmDevice; local: boolean; busy: boolean;
+  close: () => void;
+  save: (name: string, description: string, revision: number) => Promise<void>;
+  refresh: () => Promise<void>;
+}) {
+  const profile = props.device.fleetProfile;
+  const [draft, set] = createStore({ name: profile?.name ?? '', description: profile?.description ?? '', error: '' });
+  const close = () => { if (!props.busy) props.close(); };
+  async function save() {
+    if (props.busy) return;
+    try {
+      await props.save(draft.name().trim(), draft.description().trim(), profile?.revision ?? 0);
+      props.close();
+    } catch (error) {
+      if ((error as { status?: number })?.status === 409) {
+        await props.refresh();
+        set('error', t('settings.swarm.profile.conflict'));
+      } else set('error', t('settings.swarm.toast.actionFailed'));
+    }
+  }
+  return <SyncDialog testID="swarm-profile-dialog" title={t('settings.swarm.profile.title')} close={close} closeTestID="swarm-profile-close">
+    <View class="gap-1.5">
+      <Text style={{ ...settingsType('label'), color: settingsPalette().label }}>{t('settings.swarm.account.deviceName')}</Text>
+      <SettingsTextInput testID="swarm-profile-name" accessibilityLabel={t('settings.swarm.account.deviceName')} fullWidth bordered
+        inputStyle={{ textAlign: 'left' }} placeholder={props.device.name || t('settings.swarm.account.deviceNamePlaceholder')}
+        value={draft.name()} disabled={props.busy} onChange={value => set('name', value.slice(0, 128))} />
+    </View>
+    <View class="gap-1.5">
+      <Text style={{ ...settingsType('label'), color: settingsPalette().label }}>{t('settings.swarm.profile.description')}</Text>
+      <SettingsTextInput testID="swarm-profile-description" accessibilityLabel={t('settings.swarm.profile.description')} multiline bordered
+        inputStyle={{ minHeight: 80 }} placeholder={t('settings.remoteInstances.agentProfile.description.placeholder')}
+        value={draft.description()} disabled={props.busy} onChange={value => set('description', value.slice(0, DESCRIPTION_MAX_LENGTH))} />
+      <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{t(props.local ? 'settings.swarm.profile.local' : 'settings.swarm.profile.peer')}</Text>
+    </View>
+    <If when={!!draft.error()}><Text class="text-destructive" style={settingsType('helper')}>{draft.error()}</Text></If>
+    <View class="flex-row items-center justify-end gap-2">
+      <SettingsActionButton testID="swarm-profile-cancel" label={t('settings.common.actions.cancel')} disabled={props.busy} onPress={close} />
+      <SettingsActionButton testID="swarm-profile-save" label={t('settings.common.actions.saveChanges')} desktopPrimary disabled={props.busy}
+        onPress={() => { void save(); }} />
+    </View>
+  </SyncDialog>;
+}
+
 function NavEntryRow(props: { expanded?: boolean; testID: string; label: string; value?: string; separated?: boolean; onPress: () => void }) {
   const p = () => settingsPalette();
   return (
@@ -410,6 +456,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
     loginLinkError: '',
     loginNow: Date.now(),
     expandedDeviceId: null as string | null,
+    editingDeviceId: null as string | null,
     expandedCallId: null as string | null,
     showServices: false,
     showFileActions: false,
@@ -687,6 +734,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         tab: 'account',
         showLink: false,
         expandedDeviceId: null,
+        editingDeviceId: null,
         configEditorOpen: false,
         configDraft: '',
         configSavedContent: '',
@@ -1279,7 +1327,7 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                   {(device, idx) => {
                     const isSelf = () => device().deviceId === selfDeviceId();
                     const expanded = () => ui.expandedDeviceId() === device().deviceId;
-                    const displayName = () => device().name?.trim() || t('settings.swarm.devices.unknown');
+                    const displayName = () => device().fleetProfile?.name || device().name?.trim() || t('settings.swarm.devices.unknown');
                     const updateStatus = () => updates.status(device().deviceId);
                     return (
                       <View testID={`settings-swarm-device-${device().deviceId}`}>
@@ -1309,6 +1357,14 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
                                 )}
                                 tone={device().approvalState === 'revoked' ? 'neutral' : device().online ? 'online' : 'neutral'}
                               />
+                            </If>
+                            <If when={!mobile && workspaceReady() && device().approvalState === 'approved'}>
+                              <Button testID={`swarm-profile-${device().deviceId}`} disabled={busy()}
+                                accessibilityLabel={`${t('settings.swarm.profile.title')} · ${displayName()}`}
+                                class="items-center justify-center rounded-md active:opacity-70" hoverStyle={{ backgroundColor: p().rowHover }}
+                                style={{ width: isDesktop() ? 24 : 32, height: isDesktop() ? 24 : 32 }} onPress={() => setUi('editingDeviceId', device().deviceId)}>
+                                <Icon name="pencil" size={14} color={p().secondaryLabel} />
+                              </Button>
                             </If>
                             <If when={!mobile || !isSelf()}><Button
                               testID={`settings-swarm-device-expand-${device().deviceId}`}
@@ -2005,6 +2061,11 @@ export function SettingsSwarm(props: SettingsCallbacks & SettingsRoute & { activ
         </If>
       </Scroll>
 
+      <If when={ui.editingDeviceId() && workspaceReady() ? st().status?.devices.find(d => d.deviceId === ui.editingDeviceId() && d.approvalState === 'approved') : undefined}>
+        {device => <DeviceProfileEditor device={device()} local={device().deviceId === selfDeviceId()} busy={busy()}
+          close={() => setUi('editingDeviceId', null)} refresh={lane.controller.refreshStatus}
+          save={(name, description, revision) => lane.controller.updateDeviceProfile(device().deviceId, name, description, revision)} />}
+      </If>
       <If when={anyLoading()}>
         <SettingsSheetLoading active={pageActive()} />
       </If>

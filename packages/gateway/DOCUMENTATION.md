@@ -52,6 +52,10 @@ While a Swarm workspace is active, session instructions, assistants and scripts 
 
 ## Fleet delegation
 
+`PATCH /api/yuri/swarm/device-profile` stores a workspace-local name and capability description for a verified member. `expectedRevision` protects edits independently of access grants. A local device advertises its own profile to authorized peers. Edits to another device override its advertised fields only on this caller. Empty fields inherit the underlying Fleet profile. `fleet-list` and the OpenCode session roster use this same resolution after authorization. New sessions capture a snapshot and existing sessions can refresh with `fleet-list`.
+
+Cross-device Fleet results carry the resolved `hostId` and `hostName` before the result body. Compact history retains the display label in `state.fleetTarget` when dropping that body. Labels never grant access.
+
 `fleetCapabilities.hostFiles` advertises direct text operations. The bound helper (`host-read`, `host-write`, `host-edit`, `host-grep`), Assistant (`host_*`) and Code Mode (`yuri.fleet.*`) share `fileOnHost`. Direct shell commands keep `host_exec`. All require `full` and the same caller and pinned lease checks. The target independently checks its own access on `POST /api/yuri/host/{read,write,edit,grep,exec}`. Unsupported remote operations fail without local fallback. File paths resolve on the target against explicit `cwd`, configured `defaultWorkdir` or home. The working directory is not a sandbox. Same-file Fleet mutations serialize within a Gateway process. After a lost response, inspect the file before retrying.
 
 The bound session helper, Assistant tools and automation `yuri.fleet` methods share the active Fleet adapter. Standalone Fleet resolves only the local machine. Signing out or losing the Swarm workspace cannot make a paired Relay or direct host eligible. Delegation history is filtered by the allowed host set before pagination. Status, follow-up and cancellation use the recorded caller. Direct HTTP callers cannot choose a parent session. Saved scripts keep an owner across runs and use `run.state` to track delegation IDs.

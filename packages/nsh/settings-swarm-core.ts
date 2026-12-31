@@ -80,6 +80,7 @@ export function swarmDeviceIcon(name = '', platform = ''): IconName {
 }
 
 export type SwarmDevice = {
+  readonly fleetProfile?: { name: string; description: string; revision: number };
   readonly deviceId: string;
   readonly name: string;
   readonly online: boolean;
@@ -708,6 +709,12 @@ function displayEndpoint(value: unknown): string | undefined {
   return address && /^(?:https?|wss?):\/\/[^@\s/\\]+(?:\/[^\s\\]*)?$/i.test(address) ? address : undefined;
 }
 
+function parseDeviceProfile(value: unknown): SwarmDevice['fleetProfile'] {
+  const { name, description, revision } = asRecord(value);
+  if (typeof name !== 'string' || typeof description !== 'string' || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return;
+  return { name, description, revision };
+}
+
 export function parseSwarmStatus(value: unknown): SwarmStatus {
   const raw = settingsObject(value);
   const available = raw.available !== false;
@@ -748,6 +755,7 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
     devices.push({
       deviceId,
       name: item.name === deviceId ? '' : optString(item.name) ?? '',
+      fleetProfile: parseDeviceProfile(item.fleetProfile),
       online: item.online === true,
       services: stringList(item.services),
       access: isAgentHostAccess(rawAccess) ? rawAccess : 'off',
@@ -1843,6 +1851,17 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     }
   }
 
+  async function updateDeviceProfile(deviceId: string, name: string, description: string, expectedRevision: number) {
+    return withAction(`profile:${deviceId}`, async lane => {
+      const saved = parseDeviceProfile(await lane.request('/api/yuri/swarm/device-profile', 'PATCH', {
+        deviceId, name, description, expectedRevision,
+      }));
+      if (!saved || !lane.current() || !state.status || saved.revision !== expectedRevision + 1) throw new Error('profile_not_saved');
+      emit({ status: { ...state.status, devices: state.status.devices.map(device =>
+        device.deviceId === deviceId ? { ...device, fleetProfile: saved } : device) } });
+    });
+  }
+
   async function updateDevicePermission(deviceId: string, patch: SwarmDevicePermissionPatch): Promise<SwarmDevicePermissionResult> {
     const existing = state.status?.devices.find(device => device.deviceId === deviceId);
     const expectedRevision = existing?.policyRevision ?? 0;
@@ -2063,6 +2082,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     rejectJoinRequest,
     revokeDevice,
     updateDevicePermission,
+    updateDeviceProfile,
     updateSyncPolicy,
     triggerSync,
     saveConfig,

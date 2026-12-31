@@ -64,7 +64,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     // Swarm (Account, Login Invitation, Device Approvals & Permissions, Services & Traffic, Folio Sync, Shared Config)
     ['swarm', 'swarm.account', 'settings.swarm.account.section', 'swarm tandem connection service address 连接信息 服务地址 账号ID account sign in sign out login link paste scan 账号 登录 退出 蜂群 扫码 粘贴 登录链接'],
     ['swarm', 'swarm.invite', 'settings.swarm.login.invite', 'swarm tandem add device invite login qr code link scan ssh deploy 添加 设备 邀请 登录 二维码 扫码 链接 部署'],
-    ['swarm', 'swarm.devices', 'settings.swarm.devices.section', 'swarm devices approve reject revoke permission fleet access nodes update remote desktop lock on disconnect 设备 审批 批准 拒绝 撤销 权限 授权 节点更新 批量更新 远程桌面 远控 断开锁屏'],
+    ['swarm', 'swarm.devices', 'settings.swarm.devices.section', 'swarm devices approve reject revoke permission fleet profile name description gpu access nodes update remote desktop lock on disconnect 设备 设备名称 设备资料 特性描述 审批 批准 拒绝 撤销 权限 授权 节点更新 批量更新 远程桌面 远控 断开锁屏'],
     ['swarm', 'swarm.services', 'settings.swarm.tabs.services', 'swarm services traffic routing direct relay latency speed transfer upload download 网络 监看 服务 流量 选路 直连 中继 延迟 上行 下行 速度 网速 速率'],
     ['swarm', 'swarm.sync', 'settings.swarm.sync.section', 'swarm folio sync scope hosted relay transit 同步 分区 托管 中继 密文'],
     ['swarm', 'swarm.config', 'settings.swarm.traffic.models', 'swarm yuri.jsonc shared config import opencode provider 配置 共享配置 模型共享 提供商 导入'],

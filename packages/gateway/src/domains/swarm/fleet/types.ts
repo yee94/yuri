@@ -44,6 +44,7 @@ export interface FleetLocalDelegation {
 }
 
 export interface SwarmFleetOptions {
+  readonly deviceProfile?: (deviceId: string) => Pick<import('../permissions.ts').DeviceProfile, 'name' | 'description'> | null | undefined;
   /** Local display name fallback when getSelfProfile() does not supply one. */
   readonly selfName?: string;
   /** Local gateway version advertised in profile. */

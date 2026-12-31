@@ -2,7 +2,7 @@ import path from 'node:path';
 import { openSqliteDb } from '../../core/sqlite.ts';
 import { isRecord } from '../../core/values.ts';
 import { httpError } from '../auth/http.ts';
-import { AGENT_HOST_ACCESS_VALUES, type AgentHostAccess } from '../remote-hosts/fleet-types.ts';
+import { AGENT_HOST_ACCESS_VALUES, normalizeHostAnnotationsPatch, type AgentHostAccess } from '../remote-hosts/fleet-types.ts';
 import type { Network } from './contracts.ts';
 import { bindResponse } from './stream.ts';
 
@@ -17,10 +17,33 @@ const isAccess = (value: unknown): value is AgentHostAccess => AGENT_HOST_ACCESS
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 512 && value === value.trim();
 
 export type DevicePolicy = { access: AgentHostAccess; allowedServices: string[]; policyRevision: number };
+export type DeviceProfile = { name: string; description: string; revision: number };
 
 /** Device-local settings. A replicated config must never be able to expand inbound permissions. */
 export async function openDevicePolicies(directory: string, transport: Network, hostAccess?: () => Promise<AgentHostAccess>) {
   const db = await openSqliteDb(path.join(directory, 'permissions.sqlite'));
+  db.exec(`CREATE TABLE IF NOT EXISTS device_profiles (
+    device_id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, revision INTEGER NOT NULL
+  )`);
+  const profileQuery = db.prepare('SELECT name, description, revision FROM device_profiles WHERE device_id = ?');
+  const saveProfile = db.prepare(`INSERT INTO device_profiles (device_id, name, description, revision) VALUES (?, ?, ?, ?)
+    ON CONFLICT(device_id) DO UPDATE SET name=excluded.name, description=excluded.description, revision=excluded.revision`);
+  const deviceProfile = (deviceId: string) => closed ? undefined : profileQuery.get<DeviceProfile>(deviceId);
+  function updateProfile(input: Record<string, unknown>) {
+    const { deviceId, name, description, expectedRevision } = input;
+    if (!validId(deviceId) || typeof name !== 'string' || typeof description !== 'string' || !Number.isSafeInteger(expectedRevision)
+      || name.trim().length > 128 || /[\p{Cc}\u2028\u2029]/u.test(name)) {
+      throw httpError(400, 'Invalid device profile', 'invalid_profile');
+    }
+    const normalized = normalizeHostAnnotationsPatch({ description });
+    return db.transaction(() => {
+      const revision = deviceProfile(deviceId)?.revision ?? 0;
+      if (revision !== expectedRevision) throw httpError(409, 'Device profile changed', 'stale_profile');
+      const next = { name: name.trim(), description: normalized.description ?? '', revision: revision + 1 };
+      saveProfile.run(deviceId, next.name, next.description, next.revision);
+      return next;
+    });
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS grants (
     device_id TEXT PRIMARY KEY, access TEXT NOT NULL, services TEXT NOT NULL, revision INTEGER NOT NULL
   )`);
@@ -108,7 +131,7 @@ export async function openDevicePolicies(directory: string, transport: Network, 
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }
-  return { network, read, update, onChange, close() {
+  return { network, read, update, deviceProfile, updateProfile, onChange, close() {
     if (closed) return;
     closed = true;
     listeners.clear();

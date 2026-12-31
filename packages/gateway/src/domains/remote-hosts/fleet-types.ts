@@ -322,6 +322,7 @@ export function formatFleetContext(snapshot: FleetSnapshot): string {
     attrs.push(['access', annotations.agentAccess]);
     if (annotations.defaultWorkdir) attrs.push(['default-workdir', annotations.defaultWorkdir]);
     if (annotations.defaultModel) attrs.push(['default-model', annotations.defaultModel]);
+    attrs.push(['name', node.name]);
     const description = annotations.description.trim();
     const summary = node.role === 'hub' ? ['Current Hub machine.', description].filter(Boolean).join(' ') : description || node.name;
     lines.push(`  <node ${attrs.map(([key, val]) => `${key}="${escapeAttr(val)}"`).join(' ')}>`);

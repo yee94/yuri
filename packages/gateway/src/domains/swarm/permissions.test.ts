@@ -23,6 +23,27 @@ function channel() {
   return { network, call };
 }
 
+it('persists device profiles separately from grants and rejects invalid or stale writes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'yuri-profiles-'));
+  const { network } = channel();
+  let store = await openDevicePolicies(root, network);
+  try {
+    const input = { deviceId: 'node', name: ' GPU Lab ', description: 'CUDA\r\nDocker', expectedRevision: 0 };
+    expect(() => store.updateProfile({ ...input, name: 'x\ny' })).toThrow();
+    expect(() => store.updateProfile({ ...input, description: 'x'.repeat(1001) })).toThrow();
+    store.updateProfile({ ...input, access: 'full', allowedServices: ['desktop'] });
+    store.close();
+    store = await openDevicePolicies(root, network);
+    expect(store.deviceProfile('node')).toEqual({ name: 'GPU Lab', description: 'CUDA\nDocker', revision: 1 });
+    expect(store.read('node')).toEqual({ access: 'off', allowedServices: [], policyRevision: 0 });
+    expect(() => store.updateProfile(input)).toThrow();
+    expect(store.updateProfile({ ...input, name: '', description: '', expectedRevision: 1 })).toEqual({ name: '', description: '', revision: 2 });
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('preserves on-demand service discovery through the device policy boundary', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'yuri-discovery-'));
   const { network } = channel();

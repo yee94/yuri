@@ -6,6 +6,7 @@ import type { FleetSkillCaller } from '../../gui-customization/fleet.ts';
 import { isTerminalStatus } from '../../remote-delegation/store.ts';
 import type { RemoteDelegationRecord } from '../../remote-delegation/types.ts';
 import {
+  defaultHostAnnotations,
   formatFleetContext as formatFleetContextXml,
   type AgentHostAccess,
   type FleetHostNode,
@@ -42,6 +43,12 @@ import type {
   SwarmFleetOptions,
 } from './types.ts';
 
+// Keep routing provenance first so compact transcripts need only the response prefix.
+function remoteResult(node: FleetHostNode, result: Record<string, unknown>) {
+  const { hostId: _id, hostName: _name, ...fields } = result;
+  return { hostId: node.id, hostName: node.name, ...fields };
+}
+
 function groupOffersByDevice(
   offers: readonly Offer[],
   self: Network['self'],
@@ -71,7 +78,18 @@ function groupOffersByDevice(
   return grouped;
 }
 
-export function createFleet(network: Network, options: SwarmFleetOptions = {}): SwarmFleet {
+export function createFleet(network: Network, bindings: SwarmFleetOptions = {}): SwarmFleet {
+  // Only the device's own profile is advertised. Peer edits stay with the requesting workspace.
+  const options: SwarmFleetOptions = !bindings.deviceProfile ? bindings : {
+    ...bindings,
+    async getSelfProfile() {
+      const base = await bindings.getSelfProfile?.() ?? {};
+      const local = bindings.deviceProfile?.(network.self.deviceId);
+      if (!local) return base;
+      const annotations = base.annotations ?? { ...defaultHostAnnotations('self'), agentAccess: 'off' as const };
+      return { ...base, name: local.name || base.name, annotations: { ...annotations, description: local.description || annotations.description } };
+    },
+  };
   const now = options.now ?? Date.now;
   const profileTimeoutMs = options.profileTimeoutMs ?? DEFAULT_PROFILE_TIMEOUT_MS;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
@@ -155,7 +173,11 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
         error: new GatewayHttpError({ status: 502, code: 'remote_response_invalid', message: 'Invalid peer profile response' }),
       };
     }
-    return { ok: true, profile };
+    const local = options.deviceProfile?.(profile.deviceId);
+    return { ok: true, profile: !local ? profile : {
+      ...profile, name: local.name || profile.name,
+      annotations: { ...profile.annotations, description: local.description || profile.annotations.description },
+    } };
   };
 
   const discoverSwarmPeers = async (signal?: AbortSignal): Promise<DiscoveredSwarmPeer[]> => {
@@ -394,7 +416,7 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
         message: `Invalid host_${tool} response.`,
       });
     }
-    return result;
+    return remoteResult(target.peer.node, result);
   };
 
   const execOnHost: SwarmFleetAdapter['execOnHost'] = async (input, caller, signal) => {
@@ -432,7 +454,8 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
       const execRunner = options.runLocalExec ?? ((inp, sig) => runHostExec(inp as HostExecInput, sig));
       return execRunner(payload as unknown as HostExecInput, signal);
     }
-    return requestPeerJson(target.peer.offers, 'exec', payload, signal, 'remote_exec_failed');
+    const result = await requestPeerJson(target.peer.offers, 'exec', payload, signal, 'remote_exec_failed');
+    return remoteResult(target.peer.node, result);
   };
 
   /**
@@ -483,11 +506,11 @@ export function createFleet(network: Network, options: SwarmFleetOptions = {}): 
         message: 'Remote host returned an invalid delegation record.',
       });
     }
-    const base = raw as unknown as RemoteDelegationRecord;
+    const { hostId: _id, hostName: _name, hostAlias: _alias, ...base } = raw as unknown as RemoteDelegationRecord;
     return {
-      ...base,
       hostId: meta.hostId,
       hostName: meta.hostName,
+      ...base,
       ...(meta.hostAlias ? { hostAlias: meta.hostAlias } : {}),
       parentKind: caller.parentKind,
       parentId: caller.parentId,
