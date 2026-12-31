@@ -77,6 +77,7 @@ import { createNativeHistoryList } from './history-list';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { NativeHistoryLoading } from './history-loading';
 import { createNativeHistoryRows } from './history-rows';
+import { markdownSessionLink, openScopedSessionLink } from './deep-links';
 import { language, t } from './i18n';
 import { Icon } from './Icon';
 import { createStore, createTimeout } from './kit';
@@ -347,10 +348,18 @@ export function Chat(props: ChatPageProps) {
     showEditor();
     requestAnimationFrame(() => { if (pageUi.openingEditor() && canEditDraft() && !selection.selectionBar()) { if (caret !== undefined) dispatch.referenceKeyboard.restoreSelection(caret, true); else editor?.focus(); } });
   }
+  function handleSessionLink(href: string, request: (path: string) => Promise<unknown>, current: () => boolean) {
+    const link = markdownSessionLink(href);
+    if (!link) return false;
+    void openScopedSessionLink(link, { current, request },
+      session => openChat(scopedChatTarget({ ...session, kind: 'session' })),
+      () => showChatError('sessions.toast.linkUnavailable'));
+    return true;
+  }
   function openBtwMarkdownLink(href: string) {
     const lane = overlays.btwOperations?.operation();
     const linkCurrent = () => lane === overlays.btwOperations?.operation() && !!lane?.current() && overlays.btwOnTop() && lifecycle() === 'active';
-    if (!lane?.scope || !linkCurrent()) return;
+    if (!lane?.scope || !linkCurrent() || handleSessionLink(href, lane.request, linkCurrent)) return;
     if (resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
       loopbackPreview.set({ url: href, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
       return;
@@ -580,7 +589,7 @@ export function Chat(props: ChatPageProps) {
   function openChatMarkdownLink(href: string) {
     const lane = operations.operation();
     const linkCurrent = () => lane === operations.operation() && !!lane?.current() && statusCurrent() && isRouteOnTop();
-    if (!lane?.scope || !linkCurrent()) return;
+    if (!lane?.scope || !linkCurrent() || handleSessionLink(href, lane.request, linkCurrent)) return;
     if (resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
       loopbackPreview.set({ url: href, expectedHost: lane.scope, ...(props.target.remote ? { remote: props.target.remote } : {}) });
       return;

@@ -506,6 +506,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.history.openSession': 'セッションを開く',
   'sessions.scheduledTasks.history.filter.aria': '{name} の履歴',
   'sessions.scheduledTasks.history.filter.clearAria': 'すべての履歴を表示',
+  'sessions.toast.linkUnavailable': '会話を開けません。ホスト接続とプロジェクトのパスを確認してください。',
   'sessions.toast.openFailed': '会話 {sessionId} を読み込めません',
   'sessions.toast.openFailedMissingDirectory': '会話 {sessionId} を読み込めません。ワークスペースパスがありません。',
   'sessions.toast.openFailedMissingSessionId': '会話を開けません。セッション ID がありません。',

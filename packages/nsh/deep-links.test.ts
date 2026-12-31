@@ -1,6 +1,38 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildDeepLink } from '../ui/src/apps/deepLinks';
-import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+import { deepLinkSettingsPage, markdownSessionLink, nativePairingLink, openScopedSessionLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+
+describe('chat Markdown session links', () => {
+  it('only accepts existing-session navigation and preserves encoded directories', async () => {
+    for (const url of ['yuri://connect?x=1', 'yuri://new?prompt=send', 'yuri://project/a', 'yuri://settings', 'unknown://session/a', 'https://example.org', 'file:///a']) {
+      expect(markdownSessionLink(url)).toBeNull();
+    }
+    const directory = '/workspace/项目 B';
+    const link = markdownSessionLink(buildDeepLink({ type: 'session', sessionId: 'ses_b', directory }));
+    expect(link).toEqual({ type: 'session', sessionId: 'ses_b', directory });
+    const open = vi.fn(), failure = vi.fn();
+    const request = vi.fn().mockResolvedValue({ id: 'ses_b', directory, title: 'B' });
+    await openScopedSessionLink(link!, { request, current: () => true }, open, failure);
+    expect(request).toHaveBeenCalledExactlyOnceWith(`/api/session/ses_b?directory=${encodeURIComponent(directory)}`);
+    expect(open).toHaveBeenCalledExactlyOnceWith({ id: 'ses_b', directory, title: 'B', updated: 0 });
+    expect(failure).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing or mismatched sessions and ignores stale results', async () => {
+    const link = markdownSessionLink('yuri://session/ses_b?directory=%2FB')!;
+    const open = vi.fn(), failure = vi.fn();
+    let active = true;
+    const request = vi.fn().mockRejectedValueOnce(new Error('missing')).mockResolvedValueOnce({ id: 'ses_a', directory: '/B' })
+      .mockResolvedValueOnce({ id: 'ses_b', directory: '/A' }).mockResolvedValue({ id: 'ses_b', directory: '/B' });
+    const follow = () => openScopedSessionLink(link, { request, current: () => active }, open, failure);
+    await follow(); await follow(); await follow();
+    const pending = follow();
+    active = false;
+    await pending;
+    expect(failure).toHaveBeenCalledTimes(3);
+    expect(open).not.toHaveBeenCalled();
+  });
+});
 
 describe('NSH external deep links', () => {
   it('accepts the Yuri vocabulary and receive-only aliases', () => {

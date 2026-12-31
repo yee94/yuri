@@ -511,6 +511,7 @@ export const dict = {
   'sessions.scheduledTasks.history.openSession': 'Open session',
   'sessions.scheduledTasks.history.filter.aria': 'History for {name}',
   'sessions.scheduledTasks.history.filter.clearAria': 'Show all history',
+  'sessions.toast.linkUnavailable': 'Unable to open this conversation. Check the host connection and project path.',
   'sessions.toast.openFailed': 'Unable to load conversation {sessionId}',
   'sessions.toast.openFailedMissingDirectory': 'Unable to load conversation {sessionId}. Workspace path is missing.',
   'sessions.toast.openFailedMissingSessionId': 'Unable to open conversation. Session id is missing.',

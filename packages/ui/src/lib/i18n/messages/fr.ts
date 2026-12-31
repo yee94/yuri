@@ -276,6 +276,7 @@ export const dict = {
   'sessions.scheduledTasks.history.openSession': 'Ouvrir la session',
   'sessions.scheduledTasks.history.filter.aria': 'Historique de {name}',
   'sessions.scheduledTasks.history.filter.clearAria': 'Afficher tout l’historique',
+  'sessions.toast.linkUnavailable': 'Impossible d’ouvrir cette conversation. Vérifiez la connexion à l’hôte et le chemin du projet.',
   'sessions.toast.openFailed': 'Impossible de charger la conversation {sessionId}',
   'sessions.toast.openFailedMissingDirectory': 'Impossible de charger la conversation {sessionId}. Le chemin de l’espace de travail est manquant.',
   'sessions.toast.openFailedMissingSessionId': 'Impossible d’ouvrir la conversation. L’identifiant de session est manquant.',
