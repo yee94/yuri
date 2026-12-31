@@ -1,0 +1,49 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.9-beta.13",
+  "platforms": {
+    "macos-aarch64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-mac-arm64.tar.gz",
+      "sha256": "5f7c3104e1d978cab1c19b1036ed234a9c9cf3f4eee78ea8948841708887be6a",
+      "size": 120766665,
+      "deltas": [
+        {
+          "from": "0.4.9-beta.12",
+          "base": "7c89704675e71b846b0207ec7c49acbe2a5a1a33dfc0b65d01482a371f1f0e00",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-macos-aarch64.from-0.4.9-beta.12.patch",
+          "sha256": "81e4cf066fd2c034b18e79ca0454befd739d31a9f19ab6c666e34532bed12dc3",
+          "size": 4334739,
+          "result": "620b21e04b52d02199c4cdcf8e6018e7ecfec5c1166fafc2061aa34659eebda1"
+        }
+      ]
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-win-x64.zip",
+      "sha256": "993aec5cebbc1a887b380354855ff6b453a3f3c9d99c22b27160fc5ad6fa83e3",
+      "size": 144534299,
+      "deltas": [
+        {
+          "from": "0.4.9-beta.12",
+          "base": "748bf7e0e70e5a7606a535fe2dead8a8162f13c529bf5d27c2e803da245d2b68",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.13/Yuri-0.4.9-beta.13-windows-x86_64.from-0.4.9-beta.12.patch",
+          "sha256": "48e5c3a260cce9501a9e8033694fa330a2766b02ed2fda767bdd57b149afc595",
+          "size": 3853810,
+          "result": "48b925028a468bf3ca0cff242349fad76ed992f8b3895114375e76322dc01ec8"
+        }
+      ]
+    }
+  },
+  "package": {
+    "version": "0.4.9-beta.13",
+    "build": 1346,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/102/bundles/yuri-nsh-desktop-beta-1346.nshpkg",
+    "sha256": "dfa30b99af4ab977352646bd7d96cb2fa5d01fde0dc68685946ba3f22747dffa",
+    "size": 6235858,
+    "minRuntime": "0.12.0",
+    "parts": [
+      "diff",
+      "editor",
+      "term"
+    ]
+  }
+}
