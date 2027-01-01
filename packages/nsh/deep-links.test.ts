@@ -54,7 +54,9 @@ describe('NSH external deep links', () => {
     expect(parseNativeDeepLink('yuri://view/instances')).toBeNull();
     expect(parseNativeDeepLink('yuri://sessions?filter=attention')).toEqual({ type: 'sessions', filter: 'attention' });
     expect(deepLinkSettingsPage('providers')).toBe('providers');
-    expect(deepLinkSettingsPage('global-config')).toBe('opencode');
+    expect(deepLinkSettingsPage('global-config')).toBe('global-config');
+    expect(deepLinkSettingsPage('opencode')).toBe('global-config');
+    expect(deepLinkSettingsPage('mcp')).toBe('global-config');
     expect(deepLinkSettingsPage('appearance')).toBe('general');
     expect(deepLinkSettingsPage('notifications')).toBe('notifications');
     expect(deepLinkSettingsPage('voice')).toBe('voice');

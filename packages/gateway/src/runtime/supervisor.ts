@@ -26,6 +26,8 @@ import type { BuiltinCatalog, BuiltinHistoryReader, TurnExecutor } from './drive
 import { BUILTIN_INSTANCE_ID, OpenCodeBuiltinDriver, type BuiltinServerBootstrap } from './drivers/opencode-builtin.ts';
 import { createLocalOpenCodeCatalog, createOpenCodeHistoryReader } from './drivers/opencode-local-state.ts';
 import { OpenCodeRemoteDriver, remoteEndpoint } from './drivers/opencode-remote.ts';
+import { bootManagedOpenCodeServer } from './drivers/opencode-managed.ts';
+import { importBuiltinSessions, privateOpenCodeEnv } from './drivers/private-opencode.ts';
 import {
   OpenCodeSharedServiceDriver,
   SHARED_SERVICE_INSTANCE_ID,
@@ -85,6 +87,8 @@ export class RuntimeSupervisor extends Context.Service<RuntimeSupervisor, Runtim
 ) {}
 
 export interface RuntimeSupervisorOptions {
+  readonly privateOpenCodeConfigDir?: string;
+  readonly privatePluginOptions?: () => Parameters<typeof privateOpenCodeEnv>[2];
   readonly bootstrap?: BuiltinServerBootstrap;
   readonly bundleModule?: string;
   readonly turnExecutor?: TurnExecutor;
@@ -235,15 +239,24 @@ export const makeRuntimeSupervisorLive = (options: RuntimeSupervisorOptions = {}
         for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
           if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
         }
+        const configDir = options.privateOpenCodeConfigDir;
+        const bootstrap: BuiltinServerBootstrap | undefined = options.bootstrap ?? (configDir ? (input) => Effect.gen(function* () {
+          const server = yield* bootManagedOpenCodeServer({
+            ...input, bus, instanceId: BUILTIN_INSTANCE_ID, binaryPath: readConfiguredOpenCodeBinary(),
+            privateEnv: privateOpenCodeEnv(config.dataDir, configDir, options.privatePluginOptions?.()),
+          });
+          yield* Effect.promise(() => importBuiltinSessions(db, server));
+          return server;
+        }) : undefined);
         const useLocalOpenCodeState =
-          config.runtime !== 'test' && !options.catalog && !options.loadCatalog && !options.bootstrap;
+          config.runtime !== 'test' && !options.catalog && !options.loadCatalog && !bootstrap;
         const builtin = yield* OpenCodeBuiltinDriver.make({
           bus,
           db,
           version: config.opencodePinnedVersion,
           directory: config.opencodeWorkspaceDir,
           disableOpenCodeNativeAutomations: config.disableOpenCodeNativeAutomations,
-          bootstrap: options.bootstrap,
+          bootstrap,
           bundleModule: options.bundleModule,
           turnExecutor: options.turnExecutor,
           catalog: options.catalog,

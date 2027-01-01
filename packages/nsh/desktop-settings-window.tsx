@@ -110,7 +110,8 @@ const DESKTOP_SETTINGS_ENTRIES: readonly DesktopSettingsNavEntry[] = (() => {
 })();
 
 const DESKTOP_PAGE_TITLE = (page: SettingsSearchItem['page'] | DesktopSettingsNavID) => {
-  const entry = DESKTOP_SETTINGS_ENTRIES.find(e => e.page === page);
+  const normalized = page === 'opencode' ? 'global-config' : page;
+  const entry = DESKTOP_SETTINGS_ENTRIES.find(e => e.page === normalized);
   return entry ? t(entry.title) : page;
 };
 
@@ -459,7 +460,7 @@ function DesktopSettingsWindowBody(props: {
                         const selected = () =>
                           item().page === 'shortcuts'
                             ? ui.shortcutsActive()
-                            : !ui.shortcutsActive() && activeRoute().page === item().page;
+                            : !ui.shortcutsActive() && (activeRoute().page === item().page || (item().page === 'global-config' && activeRoute().page === 'opencode'));
                         return (
                           <Button
                             testID={`desktop-settings-nav-${item().page}`}

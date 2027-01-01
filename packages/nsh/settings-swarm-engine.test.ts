@@ -440,6 +440,22 @@ function applyHostConfigSteps(payload: Record<string, unknown>): string[] {
   ];
 }
 
+test('desktop keeps login hidden during offline recovery and restores account details automatically', () => {
+  const result = runSettingsEngineFixture(root, 'settings-swarm-fixture.tsx', 'tests/settings-swarm-host.js', [
+    'await app.setViewport(1180, 820);',
+    ...applyHostConfigSteps({ accountState: 'offline' }),
+    'await app.press("id:swarm-fixture-open-wide");',
+    'await app.waitFor("text:Reconnecting");',
+    'expect(app.shows("id:settings-swarm-auth-invite")).toBe(false);',
+    'expect(app.shows("id:swarm-sync-trial")).toBe(false);',
+    ...applyHostConfigSteps({ accountState: 'active' }),
+    'await app.waitFor("id:settings-swarm-account-summary", { timeout: 8000 });',
+    'expect(app.shows("id:settings-swarm-auth-invite")).toBe(false);',
+  ], 60_000, EXTRA_CAPS, 'macos');
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('desktop restores pending approval from /status, keeps Back to sign in steady across claim polling, preserves request on cancel failure, and returns to login on success', () => {
   const result = runSettingsEngineFixture(
     root,

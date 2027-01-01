@@ -12,9 +12,10 @@ export type SettingsPageID =
   | 'memory'
   | 'behavior'
   | 'agents'
-  | 'opencode'
+  | 'global-config'
   | 'about'
   // Retained route IDs for deep links, secondary triggers, and MCP item editing:
+  | 'opencode'
   | 'appearance'
   | 'chat'
   | 'notifications'
@@ -53,7 +54,7 @@ const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID,
   ['behavior', 'settings.behavior.page.title', 'ai', 'brain'],
   ['agents', 'settings.page.agents.title', 'ai', 'node-tree'],
   ['assistants', 'settings.page.assistants.title', 'ai', 'robot-2'],
-  ['opencode', 'settings.view.navigation.groups.opencode', 'engine', 'file-code'],
+  ['global-config', 'settings.nsh.page.globalConfig.title', 'engine', 'file-code'],
   ['about', 'settings.page.about.title', 'engine', 'information'],
 ];
 
@@ -65,6 +66,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = ENTRY_SPECS.map(
 export function normalizeSettingsPage(page: SettingsPageID, options?: { hasEntity?: boolean; create?: boolean }): SettingsPageID {
   if (page === 'appearance' || page === 'chat') return 'general';
   if (page === 'sessions') return 'summary-ai';
-  if (page === 'mcp' && !options?.hasEntity && !options?.create) return 'opencode';
+  if (page === 'opencode') return 'global-config';
+  if (page === 'mcp' && !options?.hasEntity && !options?.create) return 'global-config';
   return page;
 }

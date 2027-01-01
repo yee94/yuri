@@ -38,7 +38,7 @@ export function createNativeAgentScopeMove(input: AgentScopeMovePlan, send: Sett
   const verifyTarget = async (lane: SettingsRequestLane) => {
     if (!journal) throw new Error('Scope journal missing');
     if (journal.global) {
-      const response = settingsObject(await lane.request('/api/config/global/opencode', 'GET')); check(lane);
+      const response = settingsObject(await lane.request('/api/config/global/yuri', 'GET')); check(lane);
       if (typeof response.content !== 'string' || !collectionValuesEqual(collectionJSONCEntry(response.content, 'agent', plan.name).value, journal.config)) throw new Error('Scope target differs; original definition retained');
     } else if (await read(lane, journal.target) !== journal.raw) throw new Error('Scope target differs; original definition retained');
   };
@@ -86,7 +86,7 @@ export function createNativeAgentScopeMove(input: AgentScopeMovePlan, send: Sett
         if (key === 'system') delete targetConfig.prompt;
         patchField(targetConfig, key, value);
       }
-      const response = settingsObject(await lane.request('/api/config/global/opencode', 'GET')); check(lane);
+      const response = settingsObject(await lane.request('/api/config/global/yuri', 'GET')); check(lane);
       if (typeof response.content !== 'string') throw new Error('Invalid global configuration source');
       return { target: 'opencode', raw: collectionJSONCInsert(response.content, 'agent', plan.name, JSON.stringify(targetConfig)), global: true, config: targetConfig, sources: captured };
     }
@@ -115,7 +115,7 @@ export function createNativeAgentScopeMove(input: AgentScopeMovePlan, send: Sett
         journal = await capture(lane); check(lane); phase = 'write-unknown';
         const content = journal.raw; if (journal.global) journal.raw = '';
         let result: unknown;
-        try { result = await lane.request(journal.global ? '/api/config/global/opencode' : scopedSettingsPath('/api/fs/write', plan.directory), journal.global ? 'PUT' : 'POST', journal.global ? { content } : { path: journal.target, content }); }
+        try { result = await lane.request(journal.global ? '/api/config/global/yuri' : scopedSettingsPath('/api/fs/write', plan.directory), journal.global ? 'PUT' : 'POST', journal.global ? { content } : { path: journal.target, content }); }
         catch (error) { if (collectionWriteRejected(error)) { phase = 'draft'; journal = undefined; } throw error; }
         if (result != null && result !== true) settingsObject(result);
         phase = 'copied'; check(lane);

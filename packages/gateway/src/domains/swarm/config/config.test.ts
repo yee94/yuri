@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '../contracts.ts';
 import { createConfig } from './index.ts';
+import { parseYuriJsoncText } from './file-store.ts';
 import { createTestNetwork, createTestReplica, makeIdentity } from './test-helpers.ts';
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -26,6 +27,38 @@ function makeContext(deviceId = 'dev-a'): { context: Context; dir: string } {
 }
 
 describe('Y4 yuri.jsonc single commit entry, comment preservation, and recovery', () => {
+  it('keeps OpenCode plugin syntax, order and inline comments through Swarm patches', async () => {
+    const { context, dir } = makeContext();
+    const cfg = createConfig(context, { configPath: path.join(dir, 'yuri.jsonc'), watchFile: false });
+    cleanups.push(() => cfg.close());
+    const original = `{
+      "plugins": [
+        "z-last", // first on this device
+        "-blocked",
+        { "package": "@demo/pkg@1", "options": { "theme": "dark" } },
+      ],
+      "projects": { "p": { "plugins": ["local-example"] } },
+    }`;
+    expect((await cfg.commitRawFile(original, 'array')).ok).toBe(true);
+    expect(cfg.readRawFile().content).toBe(original);
+    expect(cfg.getSnapshot().config.plugins.blocked?.enabled).toBe(false);
+    expect(cfg.getSnapshot().config.plugins['demo-pkg']?.options).toEqual({ theme: 'dark' });
+    expect((await cfg.patch({ scope: 'shared', operationId: 'add', changes: { plugins: {
+      alpha: { package: 'alpha' }, blocked: { package: 'blocked', enabled: true },
+    } } })).ok).toBe(true);
+    const text = cfg.readRawFile().content;
+    expect(text).toContain('// first on this device');
+    expect(text.indexOf('z-last')).toBeLessThan(text.indexOf('alpha'));
+    expect(text).toContain('"blocked"');
+    expect(text).not.toContain('"enabled"');
+    const roundTrip = parseYuriJsoncText(text);
+    expect(roundTrip.ok && roundTrip.document.plugins).toEqual(cfg.getSnapshot().config.plugins);
+    expect(roundTrip.ok && roundTrip.document.projects?.p?.plugins?.['local-example']?.package).toBe('local-example');
+    for (const item of [null, 2, '-', { package: 'test', options: 'invalid' }, { package: 'test', token: 'private' }]) {
+      expect((await cfg.commitRawFile(JSON.stringify({ plugins: [item] }), 'bad')).ok).toBe(false);
+      expect(cfg.readRawFile().content).toBe(text);
+    }
+  });
   it('does not repeatedly stat a quiet workspace while the directory watcher is healthy', async () => {
     const { context, dir } = makeContext();
     const configPath = path.join(dir, 'yuri.jsonc');

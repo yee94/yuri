@@ -505,7 +505,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
       const syncStatus = await readMonitorStatus();
       if (syncStatus) {
         const syncTask = projectSwarmSync(syncStatus, {
-          join: syncStatus.mirrorReady ? undefined : catalog?.getJoinProgress?.(),
+          join: catalog?.getJoinProgress?.(),
           sourceInstance: self.instanceId,
           deviceName,
           now,

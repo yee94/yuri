@@ -44,7 +44,7 @@ test('global copies use the global configuration protocol and preserve both sour
   let target = '{\n// existing global note\n"other": true,\n}\n';
   const send = vi.fn(async (path: string, method = 'GET', body?: unknown): Promise<unknown> => {
     if (path.startsWith('/api/config/commands/')) return { sources: { md: { exists: false }, json: { exists: false } } };
-    expect(path).toBe('/api/config/global/opencode');
+    expect(path).toBe('/api/config/global/yuri');
     if (method === 'PUT') { target = (body as { content: string }).content; return { application: 'watch' }; }
     return { content: target };
   });

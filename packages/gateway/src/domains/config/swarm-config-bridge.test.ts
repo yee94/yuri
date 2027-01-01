@@ -173,10 +173,11 @@ describe('domains/config Swarm bridge via setSwarmConfig (zero native intrusion 
     const h = setupHarness();
     h.configService.setSwarmConfig(h.swarmA);
 
-    // 1. /api/config/global lists yuri.jsonc for opencode target and keeps non-shared targets visible.
+    // 1. The catalog advertises Yuri once. Older clients can still call the legacy URL.
     const targetsRes = await h.call('GET', '/api/config/global');
     expect(targetsRes.status).toBe(200);
-    expect(targetsRes.data.targets).toContainEqual({ target: 'opencode', fileName: 'yuri.jsonc' });
+    expect(targetsRes.data.targets).toContainEqual({ target: 'yuri', fileName: 'yuri.jsonc' });
+    expect(targetsRes.data.targets).not.toContainEqual(expect.objectContaining({ target: 'opencode' }));
 
     // 2. PUT /api/config/global/opencode commits through yuri.jsonc unified entry, preserves comments, syncs to B, rejects raw secrets.
     const badGlobal = await h.call('PUT', '/api/config/global/opencode', {

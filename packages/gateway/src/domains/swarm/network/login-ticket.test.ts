@@ -53,6 +53,7 @@ function createTicketHarness(opts: {
   omitTicketMethods?: boolean;
   returnMalformedTicket?: string;
   directoryAvailable?: () => boolean;
+  denySavedSession?: boolean;
 } = {}) {
   const issuerId = opts.issuerId ?? 'a'.repeat(64);
   const now = opts.now ?? (() => Date.now());
@@ -108,6 +109,7 @@ function createTicketHarness(opts: {
         membership: null,
       };
       nodes.set(profile.instanceId, node);
+      const denied = opts.denySavedSession && Boolean(await keyStore.get('tandem.session.grant'));
 
       const accountBase: TandemNetworkHandle['account'] = {
         async register(params) {
@@ -235,6 +237,7 @@ function createTicketHarness(opts: {
         },
 
         async status() {
+          if (denied) return { available: true, connected: false, membershipEpoch: epoch, devices: [], reason: 'denied' };
           if (opts.directoryAvailable && !opts.directoryAvailable()) {
             return { available: false, connected: false, membershipEpoch: epoch, devices: [], reason: 'unavailable' };
           }
@@ -277,6 +280,7 @@ function createTicketHarness(opts: {
         };
 
         accountBase.redeemLoginTicket = async (params) => {
+          if (denied) throw makeErr('denied', 'Already signed in');
           redeemCalls += 1;
           const customErr = opts.onRedeemError?.(params.ticket);
           if (customErr) throw customErr;
@@ -687,6 +691,34 @@ describe('Swarm login ticket wiring (createLoginTicket & redeemLoginTicket)', ()
       expect(svcB.getNetwork()).toBeNull();
     } finally {
       await Promise.allSettled([svcA.close(), svcB.close()]);
+    }
+  });
+
+  it.each(['signIn', 'redeemLoginTicket'])('accepts %s after the directory denied a saved session on restart', async action => {
+    const harness = createTicketHarness({ denySavedSession: true });
+    const open = (dataDir: string) => createNetworkService({
+      dataDir, deviceName: 'Restart',
+      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId },
+      sdkLoader: async () => ({ ok: true, driver: harness.driver, source: 'harness' }),
+    });
+    const dir = await makeTempDir();
+    const old = open(dir);
+    await old.account.register({ accountId: 'old' });
+    await old.close();
+    const issuer = open(await makeTempDir());
+    const restarted = open(dir);
+    try {
+      await issuer.account.register({ accountId: 'alice' });
+      const { ticket } = await issuer.account.createLoginTicket();
+      expect(await restarted.status()).toMatchObject({ accountState: 'signed_out', reason: 'denied' });
+      const response = await restarted.handleHttp(new Request(`http://localhost/api/yuri/swarm/account/${action}`, {
+        method: 'POST', body: JSON.stringify({ issuerId: harness.issuerId, ...(action === 'signIn'
+          ? { accountId: 'alice', networkId: `net-${'a'.repeat(32)}` } : { ticket }) }),
+      }));
+      expect(await response.json()).toMatchObject({ state: 'pending' });
+      expect((await restarted.status()).accountState).toBe('pending');
+    } finally {
+      await Promise.all([issuer.close(), restarted.close()]);
     }
   });
 

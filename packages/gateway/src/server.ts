@@ -148,6 +148,9 @@ import {
   type YuriPluginHostOptions,
   type YuriPluginHostService,
 } from './plugins/plugin-host.ts';
+import { defaultConfigLocations } from './plugins/config-files.ts';
+import { ensureLocalOpenCodeMigration } from './plugins/opencode-migration.ts';
+import { projectPrivateOpenCodeConfig } from './runtime/drivers/private-opencode.ts';
 import { isLoopbackHostname } from './runtime/drivers/opencode-shared-service.ts';
 import {
   makeRuntimeSupervisorLive,
@@ -1216,9 +1219,31 @@ export async function startGatewayServer(
   const coreLayer = Layer.mergeAll(baseLayer, eventBusLayer);
 
   const providerSlot = createProviderSlot();
-  const supervisorLayer = makeRuntimeSupervisorLive({ providerTransport: providerSlot.transport, ...options.runtimeOptions }).pipe(Layer.provide(coreLayer));
+  const nativeLocations = options.pluginHostOptions?.configLocations ?? defaultConfigLocations;
+  const yuriConfigDir = options.pluginHostOptions?.yuriWorkspaceDir ?? options.pluginHostOptions?.yuriConfigDir ?? options.workspaceOptions?.config?.yuriConfigDir ?? path.join(config.dataDir, 'yuri-config');
+  const privateRuntime = config.opencodeMode === 'builtin' && config.runtime === 'desktop' &&
+    !options.runtimeOptions?.bootstrap && !options.runtimeOptions?.turnExecutor && !options.runtimeOptions?.bundleModule &&
+    !process.env.YURI_OPENCODE_SERVER_ENTRY && process.env.NODE_ENV !== 'test' && !process.env.VITEST;
+  if (privateRuntime) {
+    const migration = ensureLocalOpenCodeMigration(nativeLocations(), yuriConfigDir);
+    if (migration.status === 'failed') console.warn('[gateway] Yuri configuration import pending', migration.error?.code);
+  }
+  let privatePlugins: Parameters<typeof projectPrivateOpenCodeConfig>[2];
+  const supervisorLayer = makeRuntimeSupervisorLive({
+    providerTransport: providerSlot.transport,
+    ...(privateRuntime ? { privateOpenCodeConfigDir: yuriConfigDir, privatePluginOptions: () => privatePlugins } : {}),
+    ...options.runtimeOptions,
+  }).pipe(Layer.provide(coreLayer));
   const pluginHostLayer = makeYuriPluginHostLive({
-    yuriConfigDir: path.join(config.dataDir, 'yuri-config'),
+    yuriConfigDir,
+    onRuntimeConfigChange: privateRuntime ? active => {
+      try {
+        privatePlugins = active?.getSnapshot().config.plugins;
+        projectPrivateOpenCodeConfig(config.dataDir, yuriConfigDir, privatePlugins);
+      } catch {
+        console.warn('[gateway] Could not refresh private runtime configuration');
+      }
+    } : undefined,
     ...options.pluginHostOptions,
     isolateNative: true,
   }).pipe(
@@ -2183,7 +2208,7 @@ export async function startGatewayServer(
       ...options.workspaceOptions?.ops,
       isOwner: ctx => isGatewayOwner(ctx, services.auth),
       llm: options.workspaceOptions?.ops?.llm ?? services.llm.delegate,
-      voiceConfigLocations: options.workspaceOptions?.ops?.voiceConfigLocations ?? options.pluginHostOptions?.configLocations,
+      voiceConfigLocations: options.workspaceOptions?.ops?.voiceConfigLocations ?? (() => ({ ...nativeLocations(), yuriWorkspaceDir: yuriConfigDir, isolateNative: true })),
       onSpeechSettingsChanged: () => {
         options.workspaceOptions?.ops?.onSpeechSettingsChanged?.();
         void Effect.runPromise(
@@ -2215,6 +2240,8 @@ export async function startGatewayServer(
     },
     config: {
       ...options.workspaceOptions?.config,
+      pluginHost: services.pluginHost,
+      yuriConfigDir,
       version: yuriVersion,
       onRetryOpenCode: async () => {
         const probe = await Effect.runPromise(

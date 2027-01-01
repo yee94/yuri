@@ -24,6 +24,7 @@ import {
 import {
   deletePersistedPendingJoin,
   readPersistedPendingJoin,
+  sdkSessionKey,
   syncPendingSdkSessionIdentity,
   writePersistedPendingJoin,
   type PersistedPendingJoin,
@@ -646,6 +647,39 @@ export function createNetworkService(
     } catch {
       return '';
     }
+  }
+
+  // A rejected session can still have both a cached SDK grant and a persisted grant.
+  // Only an explicit login may replace it, after a fresh response from the directory.
+  async function prepareLogin(): Promise<void> {
+    const handle = sdkHandle;
+    const store = keyStore;
+    const issuer = configuredIssuerId;
+    if (!handle || !store || !issuer || closed || activeNetwork || currentIdentity || pendingJoin ||
+        pendingSessionRestore || directoryOffline || accountState !== 'signed_out' || !await resolvePersistedGrant()) return;
+    const status = await handle.account.status();
+    if (!status.available) throw new SwarmNetworkError({ code: 'unavailable', message: 'Directory unavailable' });
+    if (status.connected || (status.reason !== 'denied' && status.reason !== 'unauthorized')) return;
+    if (closed || sdkHandle !== handle || activeNetwork || currentIdentity || pendingJoin || pendingSessionRestore ||
+        directoryOffline || accountState !== 'signed_out') return;
+
+    // Reopen without the rejected session. Keep device keys, pending metadata and workspace files.
+    sdkHandle = null;
+    sdkAvailable = false;
+    currentGrant = '';
+    initPromise = (async () => {
+      await handle.close();
+      await store.delete('tandem.session.grant');
+      await store.delete(sdkSessionKey(appId, issuer, activeInstanceId));
+      await initialize();
+    })();
+    try {
+      await initPromise;
+    } catch (error) {
+      initPromise = null;
+      throw error;
+    }
+    await requireSdkHandle();
   }
 
   function scheduleReconnect(): void {
@@ -1861,7 +1895,7 @@ export function createNetworkService(
         });
       }
 
-      const handle = await requireSdkHandle();
+      await requireSdkHandle();
 
       // Verify issuerId BEFORE submitting the ticket to the directory or SDK.
       if (!configuredIssuerId || !HEX64_RE.test(configuredIssuerId)) {
@@ -1877,6 +1911,8 @@ export function createNetworkService(
         });
       }
 
+      await prepareLogin();
+      const handle = await requireSdkHandle();
       // Refuse implicit account switching BEFORE submitting the ticket to the SDK.
       if (
         activeNetwork !== null ||
@@ -2020,7 +2056,7 @@ export function createNetworkService(
     let rollback: (() => void) | undefined;
     try {
       await ensureInitialized();
-      if (closed || currentIdentity || activeNetwork || pendingSessionRestore || accountState === 'pending' || await resolvePersistedGrant()) {
+      if (closed || currentIdentity || activeNetwork || pendingSessionRestore || directoryOffline || accountState === 'pending') {
         throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment requires a signed-out device' });
       }
       const expected = trial ? undefined : input.issuerId as string;
@@ -2038,6 +2074,10 @@ export function createNetworkService(
       if ((expected && configuredIssuerId !== expected) || (input.directoryUrl !== undefined && enrollmentUrl(input.directoryUrl) !== displayDirectoryUrl) ||
           (trial && (!deploymentProfile || enrollmentUrl(deploymentProfile.directoryUrl) !== displayDirectoryUrl))) {
         throw new SwarmNetworkError({ code: 'invalid_profile', message: 'Directory does not match configured issuer' });
+      }
+      await prepareLogin();
+      if (closed || currentIdentity || activeNetwork || pendingSessionRestore || directoryOffline || pendingJoin || await resolvePersistedGrant()) {
+        throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment requires a signed-out device' });
       }
       const result = trial
         ? await account.register({ accountId: `yuri-${crypto.randomUUID()}` })
@@ -2081,7 +2121,7 @@ export function createNetworkService(
         if (match) {
           const action = match[1]!;
           const payload = await parseJsonBody(request);
-          if (enrolling) throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment in progress' });
+          if (enrolling) throw new SwarmNetworkError({ code: 'unavailable', message: 'Enrollment in progress' });
           if ((action === 'register' && payload.trial === true) || (action === 'signIn' && ('issuerId' in payload || 'directoryUrl' in payload))) {
             if (url.search) throw new SwarmNetworkError({ code: 'invalid_argument', message: 'Enrollment does not accept query parameters' });
             return await enroll(payload, action === 'register');
@@ -2127,9 +2167,12 @@ export function createNetworkService(
                   message: 'Query parameters are not allowed on login ticket endpoints',
                 });
               }
-              return noStoreJson(
-                await account.redeemLoginTicket(payload as Parameters<NetworkAccountService['redeemLoginTicket']>[0]),
-              );
+              enrolling = true;
+              try {
+                return noStoreJson(
+                  await account.redeemLoginTicket(payload as Parameters<NetworkAccountService['redeemLoginTicket']>[0]),
+                );
+              } finally { enrolling = false; }
             }
             default:
               return noStoreJson({ error: `Unknown swarm account action: ${action}`, code: 'NOT_FOUND' }, 404);

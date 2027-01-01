@@ -30,6 +30,8 @@ Notifications, permission handling, question delegation and next prompts subscri
 
 ## Swarm workspaces
 
+An explicit enrollment or login ticket may replace a saved session when the Gateway is signed out and a fresh, reachable directory again reports `denied` or `unauthorized`. Reopen the SDK without the rejected session and grant, preserving device keys and workspace files. Offline recovery and pending approvals remain separate from signed-out login.
+
 Memory, matter and background summary extraction use `ops/small-model.ts` with their own system prompts. Automatic selection follows Summary AI, including custom endpoints and the host default. An explicit selection overrides only that extraction call. In-process metering records the resolved model before dispatch and receives the provider request ID and usage without changing the public generation response.
 
 `GET /api/yuri/swarm/automation/knowledge/model` lists eligible models and the current selection. `POST` stores a validated provider/model pair or clears the override with `selected: null`. Folio synchronizes identifiers only. The source passes the selection with the authorized input fragment for memory, matter and background summary jobs. Suggestions and notifications retain their own model resolution. The selected model does not silently fall back when unavailable. `GET …/knowledge/runs` pages through the serving node's memory jobs and exposes stage, state, timestamps, retries and source references. Model identifiers come from completed inference receipts. No prompt, result text, lease or grant is returned.
@@ -119,6 +121,16 @@ Managed desktop callers can supply `fallbackPorts` for a loopback listener. Only
 | `src/core/legacy-migration-upgrade.ts` | Restores local settings, projects, pinned and recent sessions before startup. The background scan checkpoints in `local-upgrade.sqlite`, reconciles IDs and parent links, and reads message bodies from the source engine on demand. Old network identities and credentials are excluded. The older `legacy-migration.ts` converter stays out of startup. |
 
 ## Multi-Runtime & Plugins
+
+Explicit Swarm plugin edits preserve OpenCode `options` values, including string API keys. These values are part of the shared configuration and are readable by devices with configuration access, including in their local `yuri.jsonc` files. Automatic native imports still exclude credentials. Provider keys retain the separate `secretRef` contract. The private desktop runtime applies the active space's options only to matching local package specifications, without merging local credentials into changed endpoints. Disconnecting the space restores the local options.
+
+Local and Swarm `yuri.jsonc` files accept OpenCode-style plugin arrays such as `"plugins": ["example", "-disabled", { "package": "@example/tool@1", "options": { "mode": "safe" } }]`. JSONC comments and trailing commas are supported. Shared and project patches still use plugin IDs internally. Explicit IDs are retained in the file when a package name alone cannot reconstruct them. Older object maps remain readable. A one-time upgrade simplifies generated local files and skips commented maps to preserve user edits.
+
+Run `bun packages/gateway/scripts/private-chat-smoke.ts` from the repository root with `YURI_SMOKE_PLUGIN`, `YURI_SMOKE_PROVIDER` and `YURI_SMOKE_MODEL` set to an installed provider plugin and a vision-capable model. This opt-in test uses a temporary configuration and session database, sends a text prompt and a synthetic image to the configured model, checks both replies, then verifies persistence across a Gateway restart. The requests consume model quota.
+
+The desktop `builtin` mode uses a private managed OpenCode process when no custom server or turn executor is supplied. `runtime/drivers/private-opencode.ts` projects local Yuri settings into the child's private config, data and state directories. Existing built-in sessions are imported by ID through the session transfer API with their messages and staged attachments. Only confirmed imports advance the checkpoint. A failed turn stays in history and is never resubmitted automatically. The default `shared-service` mode retains its external session database.
+
+`plugins/opencode-migration.ts` reads compatible native declarations once into `yuri-config/yuri.jsonc`. Existing Yuri entries win. Invalid files leave migration retryable. A signed-in space imports the local declarations separately, excluding local permissions and inline credentials. The global editor uses `GET` and `PUT /api/config/global/yuri`. The `opencode` path remains a compatibility alias for older clients and is omitted from discovery.
 
 The Hub refreshes linked project icons and colors from `/api/projects` when a peer event stream opens or reports a project catalog change. Only matching remote project IDs update the saved appearance. Failed reads keep the last known metadata, and successful removal leaves Hub labels, workspace paths, and project order intact.
 

@@ -1770,6 +1770,15 @@ export function DesktopSidebar(props: {
     if (!legacyRemoteEnabled()) return EMPTY_SWARM_DESKTOP_PROJECTION.remoteTasks;
     return remoteSidebar.snapshot().tasks;
   });
+  const localProjectHostBadge = computed(() => {
+    if (!swarmAuthenticated() && mergedRemoteProjects().length === 0) return null;
+    const label = t('settings.swarm.devices.thisDevice');
+    const localDeviceName = effectiveSourceDeviceContext()?.localDeviceName?.trim();
+    return {
+      label,
+      tooltip: localDeviceName ? `${localDeviceName} · ${label}` : label,
+    };
+  });
 
   // Unified O(1) leaf flags keyed by entityKey (`local:<id>` / `remote:<identity>`): live status ticks
   // notify only the 1-2 affected cells and never rebuild structural sidebar rows.
@@ -4599,6 +4608,7 @@ export function DesktopSidebar(props: {
     canDragProjects: () => canDragProjects(),
     isProjectCollapsed: projectId => collapsedProjectFlags.has(projectId),
     isLocalProjectLoadingMore: projectId => loadingMoreProjectIds.has(projectId),
+    localProjectHostBadge: () => localProjectHostBadge(),
     isActive: entityKey => activeEntityFlags.has(entityKey),
     isBusy: entityKey => busyEntityFlags.has(entityKey),
     isUnread: entityKey => unreadEntityFlags.has(entityKey),

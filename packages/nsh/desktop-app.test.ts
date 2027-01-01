@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; streamPromptReply?: string; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -60,6 +60,8 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
       const pinnedSessions = ${JSON.stringify(options?.pinnedSessions === true)};
       const configSyncDemo = ${JSON.stringify(options?.configSyncDemo === true)};
       const longHistoryCount = ${JSON.stringify(options?.longHistoryCount ?? 0)};
+      const streamPromptReply = ${JSON.stringify(options?.streamPromptReply ?? '')};
+      let streamReplySeq = 0;
       const createdWriteTool = ${JSON.stringify(options?.createdWriteTool === true)};
       const overwrittenWriteTool = ${JSON.stringify(options?.overwrittenWriteTool === true)};
       const configSyncApplies = [];
@@ -696,6 +698,41 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
             nextPrompt = '';
             sent = true;
             sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text, files: input.body.files });
+            if (streamPromptReply && chatStream) {
+              const { key, ownerID, expectedHost } = chatStream;
+              const userId = input.body.id;
+              const replySeq = ++streamReplySeq;
+              const asstId = 'asst_stream_' + replySeq;
+              const replyText = replySeq === 1 ? streamPromptReply : streamPromptReply + '_' + replySeq;
+              const emitPayload = payload => player.hostEvent('runtime.event', {
+                key, ownerID, expectedHost,
+                data: JSON.stringify({ directory: '/workspace/yuri', payload }),
+              });
+              setTimeout(() => {
+                emitPayload({ type: 'session.status', properties: { sessionID: 'ses_desk_1', status: { type: 'busy' } } });
+                emitPayload({ type: 'message.updated', properties: { info: { id: userId, sessionID: 'ses_desk_1', role: 'user', time: { created: Date.now() } } } });
+              }, 40);
+              setTimeout(() => {
+                const now = Date.now();
+                sentSessionUsers.unshift({
+                  id: asstId,
+                  type: 'assistant',
+                  parentID: userId,
+                  finish: 'stop',
+                  modelID: 'claude-4',
+                  providerID: 'anthropic',
+                  time: { created: now, completed: now + 180 },
+                  content: [{ type: 'text', text: replyText }],
+                });
+                emitPayload({ type: 'message.updated', properties: { info: { id: asstId, sessionID: 'ses_desk_1', parentID: userId, role: 'assistant', modelID: 'claude-4', providerID: 'anthropic', time: { created: now } } } });
+                emitPayload({ type: 'message.part.updated', properties: { part: { id: 'p_' + asstId, sessionID: 'ses_desk_1', messageID: asstId, type: 'text', text: replyText } } });
+              }, 220);
+              setTimeout(() => {
+                const now = Date.now();
+                emitPayload({ type: 'message.updated', properties: { info: { id: asstId, sessionID: 'ses_desk_1', parentID: userId, role: 'assistant', modelID: 'claude-4', providerID: 'anthropic', finish: 'stop', time: { created: now - 180, completed: now } } } });
+                emitPayload({ type: 'session.status', properties: { sessionID: 'ses_desk_1', status: { type: 'idle' } } });
+              }, 420);
+            }
             const suggest = input.body.text === 'Check the implementation';
             if ((starPrompt || suggest) && chatStream) {
               const { key, ownerID, expectedHost } = chatStream;
@@ -3281,7 +3318,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.setViewport(1280, 800);
       await app.waitFor("id:desktop-work-status-backdrop", { state: "gone" });
       await app.waitFor("id:desktop-work-status-changes");
-    `, { platform: 'windows' });
+    `, { platform: 'windows', localConnection: true });
   }, 60_000);
 
   test('adapts session and welcome column widths responsively across viewports and avoids inline WorkStatus overlap', () => {
@@ -3347,7 +3384,91 @@ describe('Yuri NSH Desktop PC client', () => {
         const c = app.layout("id:desktop-composer-card");
         return c && c.width < 700 && c.x >= 260 && c.x + c.width <= 900;
       });
-    `, { platform: 'macos' });
+    `, { platform: 'macos', localConnection: true });
+  }, 60_000);
+
+  test('aligns desktop composer with transcript messages across viewports, sidebar, workbench, WorkStatus, chrome slots, and assistants', () => {
+    runDesktopSmoke(`
+      const key = 'desktop-appearance-v1.main.desktop-fixture-transport';
+      const styled = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos',
+        width: 1375,
+        height: 822,
+        network: 'live',
+        storage: {
+          [key]: JSON.stringify({
+            useSystemTheme: false,
+            themeVariant: 'dark',
+            themeId: 'christmas-dark',
+            darkThemeId: 'christmas-dark',
+          }),
+        },
+      });
+      await styled.waitFor("Yuri Workspace");
+      await styled.press("Desktop smoke session");
+      await styled.waitFor("Welcome to Yuri Desktop NSH");
+      await styled.waitFor("id:desktop-composer-card");
+
+      const expectAligned = async (check?: (geo: { chat: any; msg: any; card: any; ws: any; frame: any }) => boolean) => {
+        await styled.waitUntil(() => {
+          const chat = styled.layout("id:desktop-chat-view");
+          const msg = styled.layout("text:Welcome to Yuri Desktop NSH");
+          const card = styled.layout("id:desktop-composer-card");
+          const ws = styled.shows("id:desktop-work-status-panel") ? styled.layout("id:desktop-work-status-panel") : null;
+          const frame = styled.shows("id:chrome-slot-composer.frame") ? styled.layout("id:chrome-slot-composer.frame") : null;
+          if (!chat || !msg || !card) return false;
+          if (Math.abs(card.x - msg.x) > 1 || Math.abs(card.width - msg.width) > 1) return false;
+          if (ws && card.x + card.width > ws.x) return false;
+          if (frame && (Math.abs(frame.x - card.x) > 2 || Math.abs(frame.width - card.width) > 2)) return false;
+          return check ? check({ chat, msg, card, ws, frame }) : true;
+        });
+      };
+
+      // 1375x822 with sidebar open and active GUI chrome decorations (window/workspace/composer slots)
+      await expectAligned(({ chat, card, frame }) =>
+        chat.x >= 260 && card.x > chat.x + 150 && Math.abs(card.width - 752) <= 1 && frame !== null,
+      );
+
+      // Collapsing left sidebar re-centers both transcript and composer together
+      await styled.press("id:desktop-sidebar-toggle-button");
+      await expectAligned(({ chat, card }) => chat.x <= 2 && card.x > 280 && Math.abs(card.width - 752) <= 1);
+
+      // Re-open left sidebar and open right workbench panel (narrower chat pane at 1375px and wide centered pane at 1920px)
+      await styled.press("id:desktop-sidebar-toggle-button");
+      await expectAligned(({ chat }) => chat.x >= 260);
+      await styled.press("id:desktop-header-right-panel-button");
+      await styled.waitFor("id:desktop-files-tree");
+      await expectAligned(({ chat, card }) => chat.width < 700 && card.width < 650);
+      await styled.setViewport(1920, 1080);
+      await expectAligned(({ chat, card }) => chat.width > 960 && card.x > chat.x + 40 && Math.abs(card.width - 912) <= 1);
+
+      // Close right workbench and verify inline WorkStatus on/off at 1440px and 1680px
+      await styled.press("id:desktop-header-right-panel-button");
+      await styled.setViewport(1440, 900);
+      await styled.waitFor("id:desktop-work-status-panel");
+      await expectAligned(({ card, ws }) => ws !== null && Math.abs(card.width - 752) <= 1 && card.x + card.width <= ws.x);
+      const inline1440 = styled.layout("id:desktop-composer-card");
+      await styled.press("id:desktop-header-work-status-toggle");
+      await styled.waitFor("id:desktop-work-status-panel", { state: "gone" });
+      await expectAligned(({ card }) => card.x > inline1440.x + 90 && Math.abs(card.width - 752) <= 1);
+
+      await styled.press("id:desktop-header-work-status-toggle");
+      await styled.setViewport(1680, 960);
+      await styled.waitFor("id:desktop-work-status-panel");
+      await expectAligned(({ card, ws }) => ws !== null && Math.abs(card.width - 912) <= 1 && card.x + card.width <= ws.x);
+
+      // Assistant chat surface also centers its 728px composer column (696px inner card)
+      await styled.setViewport(1440, 900);
+      await styled.press("id:desktop-nav-assistants");
+      await styled.waitFor("id:desktop-assistants-view");
+      await styled.waitUntil(() => {
+        const aChat = styled.layout("id:desktop-chat-view");
+        const aCard = styled.layout("id:desktop-composer-card");
+        if (!aChat || !aCard) return false;
+        const expectedX = aChat.x + (aChat.width - 728) / 2 + 16;
+        return Math.abs(aCard.width - 696) <= 1 && Math.abs(aCard.x - expectedX) <= 2;
+      });
+    `, { platform: 'macos', localConnection: true });
   }, 60_000);
 
   test('downloads markdown files from the desktop file preview toolbar via desktop.saveFile', () => {
@@ -4184,5 +4305,51 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(wideSidebarBox.x).toBeGreaterThanOrEqual(-1);
       expect(wideSidebarBox.x).toBeLessThanOrEqual(2);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('keeps streamed plain-text reply CHAT_OK completely above the composer at 1280x673 after overflowing history (from bottom and from slight upward scroll)', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 673);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-card");
+      await app.wait(250);
+
+      // 1. Send plain-text message while following at bottom -> CHAT_OK must stay fully above composer card.
+      await app.type("id:desktop-composer-input", "Reply only CHAT_OK. No tools.");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "Reply only CHAT_OK. No tools.");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("CHAT_OK", { timeout: 6000 });
+      await app.wait(600);
+
+      const card1 = app.layout("id:desktop-composer-card");
+      const chatOk1 = app.layout("text:CHAT_OK");
+      const inset1 = app.layout("id:desktop-transcript-composer-inset");
+      expect(card1).not.toBeNull();
+      expect(chatOk1).not.toBeNull();
+      expect(inset1).not.toBeNull();
+      expect(chatOk1.y + chatOk1.height).toBeLessThanOrEqual(card1.y - 24);
+      expect(inset1.y).toBeGreaterThanOrEqual(chatOk1.y + chatOk1.height);
+      expect(app.shows("id:desktop-scroll-to-bottom")).toBe(false);
+
+      // 2. Scroll slightly up (< JUMP_BUTTON_THRESHOLD, detaching following without showing jump button),
+      //    then send another message -> reply must still auto-scroll cleanly above the composer.
+      await app.scroll("id:desktop-chat-transcript", -60);
+      await app.wait(150);
+      expect(app.shows("id:desktop-scroll-to-bottom")).toBe(false);
+      await app.type("id:desktop-composer-input", "Second turn after slight scroll");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "Second turn after slight scroll");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("CHAT_OK_2", { timeout: 6000 });
+      await app.wait(600);
+
+      const card2 = app.layout("id:desktop-composer-card");
+      const chatOk2 = app.layout("text:CHAT_OK_2");
+      expect(card2).not.toBeNull();
+      expect(chatOk2).not.toBeNull();
+      expect(chatOk2.y + chatOk2.height).toBeLessThanOrEqual(card2.y - 24);
+      expect(app.shows("id:desktop-scroll-to-bottom")).toBe(false);
+    `, { platform: 'macos', localConnection: true, longHistoryCount: 6, streamPromptReply: 'CHAT_OK' });
   }, 60_000);
 });

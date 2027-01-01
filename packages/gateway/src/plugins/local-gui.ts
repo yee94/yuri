@@ -50,23 +50,46 @@ function localPath(entry: Entry) {
   if (isPathSpec(entry.spec)) return resolvePathSpec(entry.spec, os.homedir(), path.dirname(entry.sourcePath));
 }
 
+function sameLocalPath(a: string | undefined, b: string): boolean {
+  if (!a) return false;
+  if (a === b || path.resolve(a) === path.resolve(b)) return true;
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+function matchesNpmTarget(spec: string, target: string, version: string): boolean {
+  if (spec === target) return true;
+  const parsed = parseNpmSpec(spec);
+  if (!('name' in parsed) || parsed.name !== target) return false;
+  return parsed.version === null || parsed.version === version || parsed.version === 'latest';
+}
+
 /** Only global config can authorize code. The runtime supplies the active id and exact installed version. */
 export function localGuiResolver(store: Store) {
   let entries: Entry[];
-  try { entries = store.listEntries(null); } catch { return; }
+  try {
+    entries = store
+      .listEntries(null)
+      .filter((entry) => entry.enabled !== false && entry.options?.enabled !== false);
+  } catch {
+    return;
+  }
   if (!entries.length) return;
   return async (row: unknown): Promise<Gui | undefined> => {
     if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.state) || row.state.status !== 'active'
       || !isRecord(row.features) || row.features.gui === true || !isRecord(row.source)) return;
     const source = row.source;
     try {
-      if (source.type === 'package' && typeof source.version === 'string') {
-        const entry = entries.find(item => item.spec === source.target);
+      if (source.type === 'package' && typeof source.target === 'string' && typeof source.version === 'string') {
+        const entry = entries.find((item) => matchesNpmTarget(item.spec, source.target as string, source.version as string));
         const file = entry && await npmExport(entry.spec, source.version);
         if (entry && file) return { file, local: false, options: entry.options ?? {} };
       }
       if (source.type === 'local' && typeof source.path === 'string') {
-        const entry = entries.find(item => localPath(item) === source.path);
+        const entry = entries.find((item) => sameLocalPath(localPath(item), source.path as string));
         const file = entry && await resolveExport(source.path);
         if (entry && file) return { file, local: true, options: entry.options ?? {} };
       }

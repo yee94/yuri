@@ -61,6 +61,7 @@ const settingsTitles = new Map<SettingsPageID, I18nKey>([
   ['usage-insights', 'usageInsights.title'],
   ['magic-prompts', 'settings.page.magicPrompts.title'],
   ['mcp', 'settings.page.mcp.title'],
+  ['opencode', 'settings.nsh.page.globalConfig.title'],
   ['appearance', 'settings.page.appearance.title'],
   ['chat', 'settings.page.chat.title'],
   ['notifications', 'settings.page.notifications.title'],
@@ -179,13 +180,13 @@ export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { direct
   const collectionNav = signal<SettingsCollectionNavigation>({ blocked: false, back: () => undefined }), header = createSettingsHeader();
   const onCollectionNav = (next: SettingsCollectionNavigation) => { collectionNav.set(next); props.onCollectionNavigation?.(next); };
   const collectionPages: readonly SettingsPageID[] = ['providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed'];
-  const dedicatedPages: readonly SettingsPageID[] = ['swarm', 'memory', 'general', 'opencode', 'appearance', 'chat', 'git', 'usage-insights', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects', ...collectionPages];
+  const dedicatedPages: readonly SettingsPageID[] = ['swarm', 'memory', 'general', 'global-config', 'opencode', 'appearance', 'chat', 'git', 'usage-insights', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects', ...collectionPages];
   return <NavPage title={pageTitle(props.page)} headerBackTitle="" overlayContent class="flex-1" style={header.canvasStyle?.()} fadeColor={header.fadeColor?.()} headerRight={header.render()}
     popOnBack={!collectionNav().blocked} popOnSwipe={!collectionNav().blocked} onBackPress={() => { if (collectionNav().blocked) collectionNav().back(); }}>
     <If when={props.page === 'swarm'}><SettingsSwarm {...props} registerHeader={header.register} /></If>
     <If when={props.page === 'memory'}><SettingsMemory {...props} registerHeader={header.register} active={props.active} /></If>
     <If when={props.page === 'general'}><SettingsGeneral {...props} registerHeader={header.register} /></If>
-    <If when={props.page === 'opencode'}><SettingsOpenCode {...props} registerHeader={header.register} /></If>
+    <If when={props.page === 'global-config' || props.page === 'opencode'}><SettingsOpenCode {...props} registerHeader={header.register} /></If>
     <If when={props.page === 'appearance' || props.page === 'chat'}><SettingsPreferences {...props} registerHeader={header.register} onCollectionNavigation={onCollectionNav} /></If>
     <If when={props.page === 'git'}><SettingsGit {...props} active={props.active} /></If>
     <If when={props.page === 'usage'}><SettingsUsage {...props} active={props.active} selectedEntity={props.selectedEntity} /></If>

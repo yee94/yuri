@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { derivePluginKeyFromSpec } from '../../../plugins/opencode-migration.ts';
+import { isPathSpec } from '../../../plugins/plugin-config.ts';
 import type {
   ConfigPatchChanges,
   ConfigValidationError,
@@ -213,10 +215,11 @@ export function validatePluginConfig(pluginId: string, raw: unknown, prefix = 'p
     if (!isPlainObject(raw.options)) {
       return { field: `${fieldBase}.options`, code: 'INVALID_TYPE', message: `options must be an object at ${fieldBase}.options` };
     }
-    const secretErr = scanForInlineSecrets(raw.options, `${fieldBase}.options`);
-    if (secretErr) return secretErr;
   }
-  return null;
+  // OpenCode passes user-supplied options verbatim to the plugin. Keep credential
+  // checks on the surrounding manifest and on every non-plugin config section.
+  const { options: _options, ...manifest } = raw;
+  return scanForInlineSecrets(manifest, fieldBase);
 }
 
 export function validatePatchChanges(
@@ -305,11 +308,57 @@ export function validatePatchChanges(
   return null;
 }
 
-export function validateSharedDocument(raw: unknown): { ok: true; document: YuriSharedConfigDocument } | { ok: false; error: ConfigValidationError } {
+/** The editor accepts OpenCode syntax. Replicated patches still address each plugin by stable ID. */
+function normalizePluginList(section: Record<string, unknown>, prefix = 'plugins'): ConfigValidationError | null {
+  if (!Array.isArray(section.plugins)) return null;
+  const plugins: Record<string, SharedPluginConfig> = Object.create(null);
+  for (const [i, item] of section.plugins.entries()) {
+    const field = `${prefix}[${i}]`;
+    const invalid = { field, code: 'INVALID_PLUGIN', message: `Invalid plugin at ${field}` };
+    const raw = typeof item === 'string' ? { package: item.trim() } : item;
+    if (!isPlainObject(raw)) return invalid;
+    const { id, package: name, localPath, ...rest } = raw;
+    if (name !== undefined && localPath !== undefined) return invalid;
+    const spec = name ?? localPath ?? id;
+    if (typeof spec !== 'string' || !spec.trim() || spec.includes('\0')) return invalid;
+    const disabled = spec.startsWith('-');
+    const value = disabled ? spec.slice(1) : spec;
+    if (!value.trim()) return invalid;
+    const key = id ?? derivePluginKeyFromSpec(value);
+    if (typeof key !== 'string' || !ENTITY_ID_PATTERN.test(key) || Object.hasOwn(plugins, key)) return invalid;
+    const plugin = {
+      enabled: true,
+      ...rest,
+      ...(localPath || isPathSpec(value) || value.startsWith('file://') ? { localPath: value } : { package: value }),
+      ...(disabled ? { enabled: false } : {}),
+    };
+    const error = validatePluginConfig(key, plugin, prefix);
+    if (error) return error;
+    plugins[key] = plugin;
+  }
+  section.plugins = { ...plugins };
+  return null;
+}
+
+export function validateSharedDocument(input: unknown): { ok: true; document: YuriSharedConfigDocument } | { ok: false; error: ConfigValidationError } {
+  const raw = isPlainObject(input) ? { ...input } : input;
   if (!isPlainObject(raw)) {
     return { ok: false, error: { field: '$', code: 'INVALID_SCHEMA', message: 'Root yuri.jsonc must be a JSON object' } };
   }
   const version = raw.version ?? 1;
+  const pluginError = normalizePluginList(raw);
+  if (pluginError) return { ok: false, error: pluginError };
+  if (isPlainObject(raw.projects)) {
+    const projects = { ...raw.projects };
+    for (const [id, project] of Object.entries(projects)) {
+      if (!isPlainObject(project) || !Array.isArray(project.plugins)) continue;
+      const copy = { ...project };
+      const error = normalizePluginList(copy, `projects.${id}.plugins`);
+      if (error) return { ok: false, error };
+      projects[id] = copy;
+    }
+    raw.projects = projects;
+  }
   if (version !== 1) {
     return { ok: false, error: { field: 'version', code: 'UNSUPPORTED_VERSION', message: 'Unsupported yuri.jsonc schema version' } };
   }

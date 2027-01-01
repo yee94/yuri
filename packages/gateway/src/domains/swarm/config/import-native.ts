@@ -84,9 +84,11 @@ export function previewNativeOpenCodeImport(
         const baseURL =
           typeof rawProvider.baseURL === 'string'
             ? rawProvider.baseURL
-            : isPlainObject(rawProvider.options) && typeof rawProvider.options.baseURL === 'string'
-              ? rawProvider.options.baseURL
-              : null;
+            : isPlainObject(rawProvider.settings) && typeof rawProvider.settings.baseURL === 'string'
+              ? rawProvider.settings.baseURL
+              : isPlainObject(rawProvider.options) && typeof rawProvider.options.baseURL === 'string'
+                ? rawProvider.options.baseURL
+                : null;
         if (!baseURL) continue;
         const stripped: string[] = [];
         const warnings: string[] = [];
@@ -96,6 +98,9 @@ export function previewNativeOpenCodeImport(
           hasInlineKey = true;
         } else if (isPlainObject(rawProvider.options) && typeof rawProvider.options.apiKey === 'string') {
           stripped.push('options.apiKey');
+          hasInlineKey = true;
+        } else if (isPlainObject(rawProvider.settings) && typeof rawProvider.settings.apiKey === 'string') {
+          stripped.push('settings.apiKey');
           hasInlineKey = true;
         }
         const safeHeaders = isPlainObject(rawProvider.headers)
@@ -135,27 +140,95 @@ export function previewNativeOpenCodeImport(
       }
     }
 
-    // 2. Native plugins (`plugins` or `plugin`)
-    const rawPlugins = Array.isArray(config.plugins)
-      ? config.plugins
-      : Array.isArray(config.plugin)
-        ? config.plugin
-        : [];
-    for (let i = 0; i < rawPlugins.length; i += 1) {
-      const entry = rawPlugins[i];
-      let spec: string | null = null;
-      let rawOptions: Record<string, unknown> | undefined;
-      if (typeof entry === 'string') {
-        spec = entry.trim();
-      } else if (Array.isArray(entry) && typeof entry[0] === 'string') {
-        spec = entry[0].trim();
-        if (isPlainObject(entry[1])) rawOptions = entry[1];
-      } else if (isPlainObject(entry) && typeof entry.package === 'string') {
-        spec = entry.package.trim();
-        if (isPlainObject(entry.options)) rawOptions = entry.options;
+    // 2. Native plugins (`plugins` or `plugin`: array OR object map, preserving disabled entries)
+    const rawPluginSection = config.plugins !== undefined ? config.plugins : config.plugin;
+    const pluginCandidates: Array<{
+      idHint?: string;
+      spec: string;
+      enabled: boolean;
+      rawOptions?: Record<string, unknown>;
+    }> = [];
+    if (Array.isArray(rawPluginSection)) {
+      for (const entry of rawPluginSection) {
+        let spec: string | null = null;
+        let rawOptions: Record<string, unknown> | undefined;
+        let enabled = true;
+        let idHint: string | undefined;
+        if (typeof entry === 'string') {
+          spec = entry.trim();
+          if (spec.startsWith('-')) {
+            spec = spec.slice(1);
+            enabled = false;
+          }
+        } else if (Array.isArray(entry) && typeof entry[0] === 'string') {
+          spec = entry[0].trim();
+          if (isPlainObject(entry[1])) {
+            rawOptions = { ...entry[1] };
+            if (rawOptions.enabled === false) {
+              enabled = false;
+              delete rawOptions.enabled;
+            }
+          }
+        } else if (isPlainObject(entry)) {
+          const candidate =
+            typeof entry.package === 'string'
+              ? entry.package
+              : typeof entry.localPath === 'string'
+                ? entry.localPath
+                : typeof entry.path === 'string'
+                  ? entry.path
+                  : typeof entry.spec === 'string'
+                    ? entry.spec
+                    : '';
+          spec = candidate.trim() || null;
+          if (typeof entry.id === 'string' && entry.id.trim()) idHint = entry.id.trim();
+          if (entry.enabled === false || entry.disabled === true) enabled = false;
+          if (isPlainObject(entry.options)) {
+            rawOptions = { ...entry.options };
+            if (rawOptions.enabled === false) {
+              enabled = false;
+              delete rawOptions.enabled;
+            }
+          }
+        }
+        if (spec) pluginCandidates.push({ idHint, spec, enabled, rawOptions });
       }
-      if (!spec) continue;
-
+    } else if (isPlainObject(rawPluginSection)) {
+      for (const [key, entry] of Object.entries(rawPluginSection)) {
+        let spec: string | null = null;
+        let rawOptions: Record<string, unknown> | undefined;
+        let enabled = true;
+        if (typeof entry === 'boolean') {
+          spec = key.trim();
+          enabled = entry;
+        } else if (typeof entry === 'string') {
+          spec = entry.trim();
+        } else if (isPlainObject(entry)) {
+          const candidate =
+            typeof entry.package === 'string'
+              ? entry.package
+              : typeof entry.localPath === 'string'
+                ? entry.localPath
+                : typeof entry.path === 'string'
+                  ? entry.path
+                  : typeof entry.spec === 'string'
+                    ? entry.spec
+                    : key;
+          spec = candidate.trim() || null;
+          if (entry.enabled === false || entry.disabled === true) enabled = false;
+          if (isPlainObject(entry.options)) {
+            rawOptions = { ...entry.options };
+            if (rawOptions.enabled === false) {
+              enabled = false;
+              delete rawOptions.enabled;
+            }
+          }
+        }
+        if (spec) pluginCandidates.push({ idHint: key, spec, enabled, rawOptions });
+      }
+    }
+    for (let i = 0; i < pluginCandidates.length; i += 1) {
+      const { idHint, spec, enabled, rawOptions } = pluginCandidates[i]!;
       const stripped: string[] = [];
       const warnings: string[] = [];
       const safeOptions = rawOptions ? sanitizeObjectStripSecrets(rawOptions, 'options', stripped) : undefined;
@@ -164,14 +237,15 @@ export function previewNativeOpenCodeImport(
       if (isLocal) {
         warnings.push('Local path plugin remains bound to origin machine and will not sync its absolute path');
       }
-      const pluginId = normalizePluginId(spec, i);
+      const pluginId = idHint || normalizePluginId(spec, i);
       const normalized: SharedPluginConfig = {
         ...(isLocal ? { localPath: resolvedLocal } : { package: spec }),
-        enabled: true,
+        enabled,
         ...(safeOptions && Object.keys(safeOptions).length > 0 ? { options: safeOptions } : {}),
       };
       const duplicateEntry = Object.entries(existing.plugins).find(
-        ([, val]) =>
+        ([k, val]) =>
+          k === pluginId ||
           (normalized.package && val.package === normalized.package) ||
           (normalized.localPath && val.localPath === normalized.localPath),
       );
@@ -186,9 +260,12 @@ export function previewNativeOpenCodeImport(
       });
     }
 
-    // 3. Native MCP definitions (`mcp`)
+    // 3. Native MCP definitions (`mcp` flat or nested `mcp.servers`)
     if (isPlainObject(config.mcp)) {
-      for (const [mcpId, rawMcp] of Object.entries(config.mcp)) {
+      const mcpSource = isPlainObject(config.mcp.servers)
+        ? (config.mcp.servers as Record<string, unknown>)
+        : config.mcp;
+      for (const [mcpId, rawMcp] of Object.entries(mcpSource)) {
         if (!isPlainObject(rawMcp)) continue;
         const stripped: string[] = [];
         const sanitized = sanitizeObjectStripSecrets(rawMcp, '', stripped);
@@ -202,6 +279,33 @@ export function previewNativeOpenCodeImport(
           ...(duplicateOf ? { duplicateOf } : {}),
           warnings: stripped.length > 0 ? ['Inline credentials stripped from MCP definition'] : [],
         });
+      }
+    }
+
+    // 4. Native agents (`agent` / `agents`), commands (`command` / `commands`), skills (`skill` / `skills`)
+    const extraSections = [
+      { kind: 'agent' as const, existingMap: existing.agents, sources: [config.agent, config.agents] },
+      { kind: 'command' as const, existingMap: existing.commands, sources: [config.command, config.commands] },
+      { kind: 'skill' as const, existingMap: existing.skills, sources: [config.skill, config.skills] },
+    ];
+    for (const sec of extraSections) {
+      for (const src of sec.sources) {
+        if (!isPlainObject(src)) continue;
+        for (const [id, rawVal] of Object.entries(src)) {
+          if (!isPlainObject(rawVal)) continue;
+          const stripped: string[] = [];
+          const sanitized = sanitizeObjectStripSecrets(rawVal, '', stripped);
+          const duplicateOf = Object.hasOwn(sec.existingMap, id) ? id : undefined;
+          items.push({
+            id: `native:${sec.kind}:${id}`,
+            kind: sec.kind,
+            sourcePath: layer.path,
+            value: sanitized,
+            strippedSecretFields: stripped,
+            ...(duplicateOf ? { duplicateOf } : {}),
+            warnings: stripped.length > 0 ? [`Inline credentials stripped from ${sec.kind} definition`] : [],
+          });
+        }
       }
     }
   }
@@ -222,6 +326,9 @@ export async function applyNativeOpenCodeImport(
   const providers: Record<string, ProviderConfig> = {};
   const plugins: Record<string, SharedPluginConfig> = {};
   const mcp: Record<string, Record<string, unknown>> = {};
+  const agents: Record<string, Record<string, unknown>> = {};
+  const commands: Record<string, Record<string, unknown>> = {};
+  const skills: Record<string, Record<string, unknown>> = {};
 
   for (const item of preview.items) {
     if (!wanted.has(item.id)) continue;
@@ -232,6 +339,12 @@ export async function applyNativeOpenCodeImport(
       plugins[entityId] = item.value as unknown as SharedPluginConfig;
     } else if (item.kind === 'mcp') {
       mcp[entityId] = item.value;
+    } else if (item.kind === 'agent') {
+      agents[entityId] = item.value;
+    } else if (item.kind === 'command') {
+      commands[entityId] = item.value;
+    } else if (item.kind === 'skill') {
+      skills[entityId] = item.value;
     }
   }
 
@@ -243,6 +356,9 @@ export async function applyNativeOpenCodeImport(
       ...(Object.keys(providers).length > 0 ? { providers } : {}),
       ...(Object.keys(plugins).length > 0 ? { plugins } : {}),
       ...(Object.keys(mcp).length > 0 ? { mcp } : {}),
+      ...(Object.keys(agents).length > 0 ? { agents } : {}),
+      ...(Object.keys(commands).length > 0 ? { commands } : {}),
+      ...(Object.keys(skills).length > 0 ? { skills } : {}),
     },
   });
 }

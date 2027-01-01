@@ -1,5 +1,6 @@
 import type { Context, Feature, Handler } from '../contracts.ts';
 import type { ConfigLocations } from '../../../plugins/config-files.ts';
+import type { OpenCodeMigrationResult } from '../../../plugins/opencode-migration.ts';
 import type { YuriPluginHostService } from '../../../plugins/plugin-host.ts';
 
 export type DeviceRole = 'full' | 'mobile';
@@ -489,6 +490,7 @@ export interface SwarmConfigFeature extends Feature {
 
   readonly previewNativeImport: (directory?: string | null) => NativeImportPreview;
   readonly applyNativeImport: (input: NativeImportSelection) => Promise<ConfigPatchResult>;
+  readonly migrateFromOpenCode?: (options?: { readonly localYuriConfigDir?: string }) => Promise<OpenCodeMigrationResult>;
 
   readonly bindPluginHost: (host: YuriPluginHostService) => () => void;
   readonly listPluginMethods: (filter?: PluginMethodFilter) => readonly UnifiedPluginMethod[];

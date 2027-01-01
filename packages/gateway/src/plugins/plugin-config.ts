@@ -15,6 +15,12 @@ import {
   type ConfigLocations,
   type ConfigObject,
 } from './config-files.ts';
+import {
+  derivePluginKeyFromSpec,
+  pluginFileEntry,
+  ensureLocalOpenCodeMigration,
+} from './opencode-migration.ts';
+import type { SharedPluginConfig, SwarmConfigFeature } from '../domains/swarm/config/types.ts';
 
 export type PluginScope = 'user' | 'project';
 
@@ -94,52 +100,165 @@ function validateFileName(fileName: unknown): string {
   return fileName;
 }
 
-function parseRaw(raw: unknown): { spec: string; options?: ConfigObject } {
-  if (typeof raw === 'string') return { spec: validateSpec(raw) };
+export interface ParsedPluginEntry {
+  readonly key?: string;
+  readonly spec: string;
+  readonly enabled: boolean;
+  readonly options?: ConfigObject;
+  readonly rawExtra?: ConfigObject;
+}
+
+function parseRaw(raw: unknown, fallbackKey?: string): ParsedPluginEntry {
+  if (typeof raw === 'string') {
+    const spec = raw.trim();
+    const disabled = spec.startsWith('-');
+    return { ...(fallbackKey ? { key: fallbackKey } : {}), spec: validateSpec(disabled ? spec.slice(1) : spec), enabled: !disabled };
+  }
+  if (typeof raw === 'boolean' && fallbackKey) {
+    return { key: fallbackKey, spec: validateSpec(fallbackKey), enabled: raw };
+  }
   if (Array.isArray(raw) && raw.length === 2 && isPlainObject(raw[1])) {
-    return { spec: validateSpec(raw[0]), options: { ...raw[1] } };
+    const opts = { ...raw[1] };
+    const enabled = opts.enabled !== false;
+    return {
+      ...(fallbackKey ? { key: fallbackKey } : {}),
+      spec: validateSpec(raw[0]),
+      enabled,
+      options: opts,
+    };
   }
   if (isPlainObject(raw) && (raw.options === undefined || isPlainObject(raw.options))) {
+    const candidateSpec =
+      raw.package !== undefined
+        ? raw.package
+        : raw.localPath !== undefined
+          ? raw.localPath
+          : raw.path !== undefined
+            ? raw.path
+            : raw.spec !== undefined
+              ? raw.spec
+              : fallbackKey ?? raw.id;
+    const spec = validateSpec(candidateSpec);
+    const options = raw.options === undefined ? undefined : { ...(raw.options as ConfigObject) };
+    const enabled =
+      raw.enabled === false || raw.disabled === true || options?.enabled === false
+        ? false
+        : true;
+    const rawExtra: ConfigObject = {};
+    for (const extraKey of ['version', 'digest', 'permissions', 'originInstance'] as const) {
+      if (raw[extraKey] !== undefined) rawExtra[extraKey] = raw[extraKey];
+    }
     return {
-      spec: validateSpec(raw.package),
-      ...(raw.options === undefined ? {} : { options: { ...(raw.options as ConfigObject) } }),
+      key: fallbackKey ?? (typeof raw.id === 'string' ? raw.id : undefined),
+      spec,
+      enabled,
+      ...(options === undefined ? {} : { options }),
+      ...(Object.keys(rawExtra).length > 0 ? { rawExtra } : {}),
     };
   }
   throw codedError('Plugin spec must be a string or { package, options } object', 'INVALID_SPEC');
 }
 
-function serializeEntry(spec: unknown, options: unknown) {
+function serializeObjectEntry(
+  spec: unknown,
+  options: unknown,
+  enabled = true,
+  extra?: ConfigObject,
+): SharedPluginConfig {
   const name = validateSpec(spec);
-  return isPlainObject(options) && Object.keys(options).length > 0 ? { package: name, options: { ...options } } : name;
+  const isLocal = isPathSpec(name) || name.startsWith('file://');
+  const nextOptions = isPlainObject(options) ? { ...(options as ConfigObject) } : undefined;
+  let effectiveEnabled = enabled;
+  if (nextOptions && typeof nextOptions.enabled === 'boolean') {
+    if (nextOptions.enabled === false) effectiveEnabled = false;
+    delete nextOptions.enabled;
+  }
+  const hasOptions = nextOptions && Object.keys(nextOptions).length > 0;
+  return {
+    ...(extra ?? {}),
+    ...(isLocal ? { localPath: name } : { package: name }),
+    enabled: effectiveEnabled,
+    ...(hasOptions ? { options: nextOptions } : {}),
+  };
 }
 
-const pluginArray = (config: ConfigObject): unknown[] => {
-  if (Array.isArray(config.plugins)) return config.plugins;
-  return Array.isArray(config.plugin) ? config.plugin : [];
-};
+export function extractConfigPluginEntries(config: ConfigObject): { mode: 'array' | 'object'; entries: ParsedPluginEntry[] } {
+  const raw = Object.hasOwn(config, 'plugins') ? config.plugins : config.plugin;
+  if (Array.isArray(raw)) {
+    const entries: ParsedPluginEntry[] = [];
+    for (const item of raw) {
+      try {
+        entries.push(parseRaw(item));
+      } catch {
+        // Skip malformed individual entries without hiding valid plugins.
+      }
+    }
+    return { mode: 'array', entries };
+  }
+  if (isPlainObject(raw)) {
+    const entries: ParsedPluginEntry[] = [];
+    for (const [key, value] of Object.entries(raw)) {
+      if (value === null || value === undefined) continue;
+      try {
+        entries.push(parseRaw(value, key));
+      } catch {
+        // Skip malformed individual entries without hiding valid plugins.
+      }
+    }
+    return { mode: 'object', entries };
+  }
+  return { mode: 'object', entries: [] };
+}
 
-function writePluginArray(
+function allocatePluginObjectKey(spec: string, map: Record<string, unknown>): string {
+  const base = derivePluginKeyFromSpec(spec, Object.keys(map).length);
+  if (!Object.hasOwn(map, base)) return base;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${base}-${suffix}`;
+    if (!Object.hasOwn(map, candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+function writePluginsToConfig(
   config: ConfigObject,
-  plugins: unknown[],
+  entries: readonly ParsedPluginEntry[],
   filePath: string,
   options?: { readonly forbidNativeTarget?: boolean },
 ) {
   const next: ConfigObject = { ...config };
+  const useObjectMap = isPlainObject(config.plugins ?? config.plugin);
   delete next.plugin;
-  if (plugins.length > 0) {
-    next.plugins = plugins.map((raw) => {
-      const parsed = parseRaw(raw);
-      return Array.isArray(raw) ? serializeEntry(parsed.spec, parsed.options) : raw;
-    });
+
+  if (useObjectMap) {
+    const map: Record<string, SharedPluginConfig> = {};
+    for (const entry of entries) {
+      const key = entry.key && !Object.hasOwn(map, entry.key) ? entry.key : allocatePluginObjectKey(entry.spec, map);
+      map[key] = serializeObjectEntry(entry.spec, entry.options, entry.enabled, entry.rawExtra);
+    }
+    next.plugins = map;
+  } else if (entries.length > 0) {
+    next.plugins = entries.map(entry => pluginFileEntry(serializeObjectEntry(entry.spec, entry.options, entry.enabled, entry.rawExtra), entry.key));
   } else {
     delete next.plugins;
   }
-  writeConfig(next, filePath, options);
+  writeConfig(next, filePath, { forbidNativeTarget: options?.forbidNativeTarget });
 }
 
-export function createPluginConfigStore(locations: () => ConfigLocations) {
+export interface PluginConfigStoreOptions {
+  readonly getSwarmConfig?: () => SwarmConfigFeature | null;
+}
+
+export function createPluginConfigStore(locations: () => ConfigLocations, storeOptions?: PluginConfigStoreOptions) {
   const isIsolated = (loc: ConfigLocations): string | null =>
     loc.yuriWorkspaceDir ? path.resolve(loc.yuriWorkspaceDir) : null;
+
+  const activeSwarm = (): SwarmConfigFeature | null => storeOptions?.getSwarmConfig?.() ?? null;
+
+  const ensureMigratedForLocal = (loc: ConfigLocations, yuriDir: string | null) => {
+    if (!yuriDir) return;
+    ensureLocalOpenCodeMigration(loc, yuriDir);
+  };
 
   const projectConfigPath = (yuriWorkspaceDir: string, directory: string) => {
     const hash = createHash('sha256').update(path.resolve(directory)).digest('hex').slice(0, 16);
@@ -149,33 +268,87 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
   const sources = (directory: string | null) => {
     const loc = locations();
     const yuriDir = isIsolated(loc);
-    if (yuriDir) {
-      const layers = readYuriWorkspaceLayers(yuriDir);
-      const projectDocs = directory && fs.existsSync(projectConfigPath(yuriDir, directory))
-        ? [{ path: projectConfigPath(yuriDir, directory), scope: 'project' as const, config: readConfigFile(projectConfigPath(yuriDir, directory)) }]
-        : [];
+    const swarm = activeSwarm();
+
+    if (swarm) {
+      const snap = swarm.getSnapshot().config;
+      const swarmUserSource = {
+        config: { version: 1, plugins: snap.plugins } as ConfigObject,
+        filePath: swarm.configPath,
+        scope: 'user' as PluginScope,
+        swarmBacked: true as const,
+      };
+      const projectDocs =
+        yuriDir && directory && fs.existsSync(projectConfigPath(yuriDir, directory))
+          ? [
+              {
+                path: projectConfigPath(yuriDir, directory),
+                scope: 'project' as const,
+                config: readConfigFile(projectConfigPath(yuriDir, directory)),
+              },
+            ]
+          : [];
       return {
         isolated: true as const,
         yuriDir,
+        swarm,
+        layers: {
+          documents: [{ path: swarm.configPath, scope: 'user' as const, config: swarmUserSource.config }],
+          projectLayers: projectDocs,
+          paths: { userPath: swarm.configPath, customPath: null as string | null },
+        },
+        sources: [
+          swarmUserSource,
+          ...projectDocs.map((layer) => ({
+            config: layer.config,
+            filePath: layer.path,
+            scope: 'project' as PluginScope,
+            swarmBacked: false as const,
+          })),
+        ],
+      };
+    }
+
+    if (yuriDir) {
+      ensureMigratedForLocal(loc, yuriDir);
+      const layers = readYuriWorkspaceLayers(yuriDir);
+      const projectDocs =
+        directory && fs.existsSync(projectConfigPath(yuriDir, directory))
+          ? [
+              {
+                path: projectConfigPath(yuriDir, directory),
+                scope: 'project' as const,
+                config: readConfigFile(projectConfigPath(yuriDir, directory)),
+              },
+            ]
+          : [];
+      return {
+        isolated: true as const,
+        yuriDir,
+        swarm: null as SwarmConfigFeature | null,
         layers: { ...layers, projectLayers: projectDocs },
         sources: [
           ...layers.documents.map((layer) => ({
             config: layer.config,
             filePath: layer.path,
             scope: 'user' as PluginScope,
+            swarmBacked: false as const,
           })),
           ...projectDocs.map((layer) => ({
             config: layer.config,
             filePath: layer.path,
             scope: 'project' as PluginScope,
+            swarmBacked: false as const,
           })),
         ],
       };
     }
+
     const layers = readConfigLayers(loc, directory);
     return {
       isolated: false as const,
       yuriDir: null as string | null,
+      swarm: null as SwarmConfigFeature | null,
       layers,
       sources: [
         ...layers.documents.filter((layer) => layer.scope !== 'project').reverse(),
@@ -184,6 +357,7 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
         config: layer.config,
         filePath: layer.path,
         scope: (layer.scope === 'project' ? 'project' : 'user') as PluginScope,
+        swarmBacked: false as const,
       })),
     };
   };
@@ -194,7 +368,7 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
       const existing = readConfigFile(targetPath);
       return {
         targetPath,
-        config: { version: 1, ...existing } as ConfigObject,
+        config: existing,
       };
     }
     const targetPath = layers.paths.customPath || layers.paths.userPath;
@@ -207,40 +381,49 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
 
   const listEntries = (directory: string | null) =>
     sources(directory).sources.flatMap((source) =>
-      pluginArray(source.config).map((raw) => {
-        const parsed = parseRaw(raw);
-        return {
-          id: encodePluginId('config', `${source.scope}:${parsed.spec}`),
-          spec: parsed.spec,
-          ...(parsed.options !== undefined ? { options: parsed.options } : {}),
-          scope: source.scope,
-          kind: 'config' as const,
-          parsedKind: isPathSpec(parsed.spec) ? ('path' as const) : ('npm' as const),
-          sourcePath: source.filePath,
-        };
-      }),
+      extractConfigPluginEntries(source.config).entries.map((parsed) => ({
+        id: encodePluginId('config', `${source.scope}:${parsed.spec}`),
+        spec: parsed.spec,
+        enabled: parsed.enabled,
+        ...(parsed.key ? { pluginKey: parsed.key } : {}),
+        ...(parsed.options !== undefined ? { options: parsed.options } : {}),
+        scope: source.scope,
+        kind: 'config' as const,
+        parsedKind: isPathSpec(parsed.spec) || parsed.spec.startsWith('file://') ? ('path' as const) : ('npm' as const),
+        sourcePath: source.filePath,
+      })),
     );
 
   const target = (id: string, directory: string | null) => {
     const { scope, value: spec } = decodePluginId(id, 'config');
-    const source = sources(directory).sources.find(
-      (candidate) => candidate.scope === scope && pluginArray(candidate.config).some((raw) => parseRaw(raw).spec === spec),
+    const resolved = sources(directory);
+    const source = resolved.sources.find(
+      (candidate) =>
+        candidate.scope === scope && extractConfigPluginEntries(candidate.config).entries.some((item) => item.spec === spec),
     );
     if (!source) throw codedError('Plugin entry not found', 'NOT_FOUND');
-    const plugins = [...pluginArray(source.config)];
-    return { source, plugins, index: plugins.findIndex((raw) => parseRaw(raw).spec === spec) };
+    const extracted = extractConfigPluginEntries(source.config);
+    return {
+      source,
+      swarm: resolved.swarm,
+      yuriDir: resolved.yuriDir,
+      entries: [...extracted.entries],
+      index: extracted.entries.findIndex((item) => item.spec === spec),
+    };
   };
 
   const pluginDir = (scope: PluginScope, directory: string | null) => {
     const loc = locations();
     const yuriDir = isIsolated(loc);
-    if (yuriDir) {
+    const swarm = activeSwarm();
+    const isolatedRoot = yuriDir ?? (swarm ? path.dirname(swarm.configPath) : null);
+    if (isolatedRoot) {
       if (scope === 'project') {
         if (!directory) throw codedError('Project scope requires working directory', 'INVALID_SCOPE');
         const hash = createHash('sha256').update(path.resolve(directory)).digest('hex').slice(0, 16);
-        return path.join(yuriDir, 'projects', hash, 'plugins');
+        return path.join(isolatedRoot, 'projects', hash, 'plugins');
       }
-      return path.join(yuriDir, 'plugins');
+      return path.join(isolatedRoot, 'plugins');
     }
     if (scope === 'project') {
       if (!directory) throw codedError('Project scope requires working directory', 'INVALID_SCOPE');
@@ -263,21 +446,37 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
       ...layers.projectLayers.toReversed(),
     ];
     return ordered.flatMap((layer) =>
-      pluginArray(layer.config).map((raw) => {
-        const parsed = parseRaw(raw);
+      extractConfigPluginEntries(layer.config).entries.map((parsed) => {
         const scope: PluginScope = layer.scope === 'project' ? 'project' : 'user';
         return {
           id: encodePluginId('config', `${scope}:${parsed.spec}`),
           spec: parsed.spec,
+          enabled: parsed.enabled,
           ...(parsed.options !== undefined ? { options: parsed.options } : {}),
           scope,
           kind: 'config' as const,
-          parsedKind: isPathSpec(parsed.spec) ? ('path' as const) : ('npm' as const),
+          parsedKind: isPathSpec(parsed.spec) || parsed.spec.startsWith('file://') ? ('path' as const) : ('npm' as const),
           sourcePath: layer.path,
           readonly: true as const,
         };
       }),
     );
+  };
+
+  const commitSwarmPlugins = async (
+    swarm: SwarmConfigFeature,
+    pluginChanges: Record<string, SharedPluginConfig | null>,
+    opPrefix: string,
+  ): Promise<void> => {
+    const res = await swarm.patch({
+      scope: 'shared',
+      operationId: `plugin-host:${opPrefix}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      source: 'ui',
+      changes: { plugins: pluginChanges },
+    });
+    if (!res.ok) {
+      throw codedError(res.error?.message ?? 'Failed to save plugin configuration', res.error?.code ?? 'INVALID_SPEC');
+    }
   };
 
   return {
@@ -289,7 +488,7 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
       if (!entry) throw codedError('Plugin entry not found', 'NOT_FOUND');
       return entry;
     },
-    ensureUserEntries: (specs: unknown) => {
+    ensureUserEntries: (specs: unknown): void | Promise<void> => {
       if (!Array.isArray(specs) || specs.length > 100) {
         throw codedError('Expected up to 100 plugin package names', 'INVALID_SPEC');
       }
@@ -303,69 +502,154 @@ export function createPluginConfigStore(locations: () => ConfigLocations) {
         }),
       );
       if (!wanted.size) return;
+
+      const swarm = activeSwarm();
+      if (swarm) {
+        const currentPlugins = swarm.getSnapshot().config.plugins;
+        for (const parsed of extractConfigPluginEntries({ plugins: currentPlugins }).entries) {
+          if (isPathSpec(parsed.spec)) continue;
+          const npm = parseNpmSpec(parsed.spec);
+          if ('name' in npm) wanted.delete(npm.name);
+        }
+        if (!wanted.size) return;
+        const additions: Record<string, SharedPluginConfig> = {};
+        const workingMap: Record<string, unknown> = { ...currentPlugins };
+        for (const name of wanted) {
+          const key = allocatePluginObjectKey(name, workingMap);
+          workingMap[key] = true;
+          additions[key] = { package: name, enabled: true };
+        }
+        return commitSwarmPlugins(swarm, additions, 'ensure');
+      }
+
       const loc = locations();
       const yuriDir = isIsolated(loc);
+      ensureMigratedForLocal(loc, yuriDir);
       const layers = yuriDir ? readYuriWorkspaceLayers(yuriDir) : readConfigLayers(loc, null);
       for (const { config } of layers.documents) {
         const key = Object.hasOwn(config, 'plugins') ? 'plugins' : 'plugin';
-        if (Object.hasOwn(config, key) && !Array.isArray(config[key])) {
-          throw codedError('Expected an array of configured plugins', 'INVALID_SPEC');
+        if (Object.hasOwn(config, key) && !Array.isArray(config[key]) && !isPlainObject(config[key])) {
+          throw codedError('Expected an array or object of configured plugins', 'INVALID_SPEC');
         }
-        for (const raw of pluginArray(config)) {
-          const { spec } = parseRaw(raw);
-          if (isPathSpec(spec)) continue;
-          const parsed = parseNpmSpec(spec);
-          if ('name' in parsed) wanted.delete(parsed.name);
+        for (const parsed of extractConfigPluginEntries(config).entries) {
+          if (isPathSpec(parsed.spec)) continue;
+          const npm = parseNpmSpec(parsed.spec);
+          if ('name' in npm) wanted.delete(npm.name);
         }
       }
       if (!wanted.size) return;
       const { targetPath, config } = userTarget(layers, yuriDir);
-      writePluginArray(config, [...pluginArray(config), ...wanted], targetPath, {
+      const currentEntries = extractConfigPluginEntries(config).entries;
+      const nextEntries: ParsedPluginEntry[] = [
+        ...currentEntries,
+        ...[...wanted].map((spec) => ({ spec, enabled: true })),
+      ];
+      writePluginsToConfig(config, nextEntries, targetPath, {
         forbidNativeTarget: Boolean(yuriDir || loc.isolateNative),
       });
     },
-    createEntry: (entry: ConfigObject, directory: string | null) => {
+    createEntry: (entry: ConfigObject, directory: string | null): void | Promise<void> => {
       const spec = validateSpec(entry.spec);
       const scope = validateScope(entry.scope || 'user');
-      const { layers, sources: existing, yuriDir, isolated } = sources(directory);
-      if (existing.some((source) => source.scope === scope && pluginArray(source.config).some((raw) => parseRaw(raw).spec === spec))) {
+      const enabled =
+        entry.enabled === false || (isPlainObject(entry.options) && entry.options.enabled === false) ? false : true;
+      const { layers, sources: existing, yuriDir, isolated, swarm } = sources(directory);
+      if (
+        existing.some(
+          (source) =>
+            source.scope === scope &&
+            extractConfigPluginEntries(source.config).entries.some((item) => item.spec === spec),
+        )
+      ) {
         throw codedError(`Plugin "${spec}" already exists`, 'ENTRY_EXISTS');
       }
+
+      if (swarm && scope === 'user') {
+        const currentPlugins = swarm.getSnapshot().config.plugins;
+        const key = allocatePluginObjectKey(spec, currentPlugins);
+        return commitSwarmPlugins(
+          swarm,
+          { [key]: serializeObjectEntry(spec, entry.options, enabled) },
+          `create-${key}`,
+        );
+      }
+
       let destination: { targetPath: string; config: ConfigObject };
       if (scope === 'project') {
         if (!directory) throw codedError('Project scope requires working directory', 'INVALID_SCOPE');
-        const targetPath = yuriDir
-          ? projectConfigPath(yuriDir, directory)
+        const isolatedRoot = yuriDir ?? (swarm ? path.dirname(swarm.configPath) : null);
+        const targetPath = isolatedRoot
+          ? projectConfigPath(isolatedRoot, directory)
           : path.join(directory, '.opencode', 'opencode.json');
         destination = { targetPath, config: readConfigFile(targetPath) };
       } else {
         destination = userTarget(layers, yuriDir);
       }
-      writePluginArray(
-        destination.config,
-        [...pluginArray(destination.config), serializeEntry(spec, entry.options)],
-        destination.targetPath,
-        { forbidNativeTarget: isolated || Boolean(locations().isolateNative) },
-      );
-    },
-    updateEntry: (id: string, updates: ConfigObject, directory: string | null) => {
-      const found = target(id, directory);
-      const existing = parseRaw(found.plugins[found.index]);
-      found.plugins[found.index] = serializeEntry(
-        updates.spec === undefined ? existing.spec : updates.spec,
-        updates.options === undefined ? existing.options : updates.options,
-      );
-      const loc = locations();
-      writePluginArray(found.source.config, found.plugins, found.source.filePath, {
-        forbidNativeTarget: Boolean(isIsolated(loc) || loc.isolateNative),
+      const nextEntries: ParsedPluginEntry[] = [
+        ...extractConfigPluginEntries(destination.config).entries,
+        {
+          spec,
+          enabled,
+          ...(isPlainObject(entry.options) ? { options: { ...entry.options } } : {}),
+        },
+      ];
+      writePluginsToConfig(destination.config, nextEntries, destination.targetPath, {
+        forbidNativeTarget: isolated || Boolean(locations().isolateNative),
       });
     },
-    deleteEntry: (id: string, directory: string | null) => {
+    updateEntry: (id: string, updates: ConfigObject, directory: string | null): void | Promise<void> => {
       const found = target(id, directory);
-      found.plugins.splice(found.index, 1);
+      const existing = found.entries[found.index]!;
+      const nextSpec = updates.spec === undefined ? existing.spec : validateSpec(updates.spec);
+      const nextOptions =
+        updates.options === undefined
+          ? existing.options
+          : isPlainObject(updates.options)
+            ? { ...updates.options }
+            : undefined;
+      const nextEnabled =
+        typeof updates.enabled === 'boolean'
+          ? updates.enabled
+          : isPlainObject(nextOptions) && typeof nextOptions.enabled === 'boolean'
+            ? nextOptions.enabled
+            : existing.enabled;
+
+      if (found.source.swarmBacked && found.swarm) {
+        const key = existing.key ?? allocatePluginObjectKey(nextSpec, found.swarm.getSnapshot().config.plugins);
+        return commitSwarmPlugins(
+          found.swarm,
+          { [key]: serializeObjectEntry(nextSpec, nextOptions, nextEnabled, existing.rawExtra) },
+          `update-${key}`,
+        );
+      }
+
+      found.entries[found.index] = {
+        ...existing,
+        spec: nextSpec,
+        enabled: nextEnabled,
+        ...(nextOptions !== undefined ? { options: nextOptions } : { options: undefined }),
+      };
       const loc = locations();
-      writePluginArray(found.source.config, found.plugins, found.source.filePath, {
-        forbidNativeTarget: Boolean(isIsolated(loc) || loc.isolateNative),
+      const yuriDir = isIsolated(loc);
+      writePluginsToConfig(found.source.config, found.entries, found.source.filePath, {
+        forbidNativeTarget: Boolean(yuriDir || loc.isolateNative),
+      });
+    },
+    deleteEntry: (id: string, directory: string | null): void | Promise<void> => {
+      const found = target(id, directory);
+      const removed = found.entries[found.index]!;
+
+      if (found.source.swarmBacked && found.swarm) {
+        const key = removed.key;
+        if (!key) throw codedError('Plugin entry not found', 'NOT_FOUND');
+        return commitSwarmPlugins(found.swarm, { [key]: null }, `delete-${key}`);
+      }
+
+      found.entries.splice(found.index, 1);
+      const loc = locations();
+      const yuriDir = isIsolated(loc);
+      writePluginsToConfig(found.source.config, found.entries, found.source.filePath, {
+        forbidNativeTarget: Boolean(yuriDir || loc.isolateNative),
       });
     },
     listFiles: (directory: string | null) => {

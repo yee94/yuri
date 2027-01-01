@@ -110,6 +110,44 @@ export function stageWindowAppearance(env, args) {
     ['env: self.class_env,', 'env: self.window_environment(key),', 3],
     ['&self.class_env,', '&self.window_environment(key),'],
   ]);
+  // Keep forward desktop transcript Lists aligned with mobile OTA SDK (`scripts/build-ota-sdk.mjs`):
+  // preserve `own_end()` when re-enabling `follow_end`, wait for an unmeasured tail row before
+  // scrolling so `estimatedItemSize` never overshoots and rolls back, and ignore negative follow
+  // steps after platform overscroll.
+  edit('nsh-core/src/core/list.rs', [
+    [`        if threshold != self.follow_end {
+            self.follow_end = threshold;
+            if !self.bottom() && !self.inverted {
+                self.anchored_end = f32::NAN;
+            }
+            self.dirty = true;
+        }`, `        if threshold != self.follow_end {
+            let enabling = self.follow_end.is_none() && threshold.is_some();
+            self.follow_end = threshold;
+            if enabling && !self.inverted && self.viewport > 0.0 {
+                self.anchored_end = self.own_end();
+            } else if !self.bottom() && !self.inverted {
+                self.anchored_end = f32::NAN;
+            }
+            self.dirty = true;
+        }`],
+    [
+      'if bottom && !self.anchored_end.is_nan() && self.last_row_being_measured() {',
+      'if !self.anchored_end.is_nan() && self.last_row_being_measured() {',
+    ],
+    [`            if grew && !opening && delta <= 0.0 {
+                self.offset = end;
+                return 0.0;
+            }`, `            if !opening && delta <= 0.0 {
+                if grew {
+                    self.offset = end;
+                    return 0.0;
+                }
+                if !bottom {
+                    return 0.0;
+                }
+            }`],
+  ]);
   if (mac) {
     patchNshBaseTerminalCellPress(path.join(out, 'crates', 'nsh-base'), { root, dependency });
     edit('nsh-platform-macos/src/mount.rs', [['                crate::input::props_changed(surface, view, old);', `                if old.window_dark != props.window_dark {

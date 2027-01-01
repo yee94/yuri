@@ -1,7 +1,7 @@
 import { cleanup, context, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { hasMacGlass, androidGlassFinish } from './glass-surface';
-import { AlertDialog, Button, Editor, Input, type InputProps, type SelectItem } from 'nsh/base';
+import { AlertDialog, Button, Editor, Input, type EditorRef, type EditorDiagnostic, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
 export { createInterval, createStore, createTimeout };
 import { NativeSelect as Select, type NativeSelectProps } from './native-select';
@@ -446,7 +446,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
 
 /** iOS 26 gradient squircle tile palette for every Settings destination. */
 export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, string]>> = {
-  swarm: ['#0EA5E9', '#2563EB'], general: ['#6366F1', '#4F46E5'], opencode: ['#0EA5E9', '#0284C7'],
+  swarm: ['#0EA5E9', '#2563EB'], general: ['#6366F1', '#4F46E5'], 'global-config': ['#0EA5E9', '#0284C7'], opencode: ['#0EA5E9', '#0284C7'],
   'usage-insights': ['#34C759', '#1FA849'], appearance: ['#6366F1', '#4F46E5'], chat: ['#38BDF8', '#0284C7'],
   notifications: ['#FF5E57', '#FF3B30'], sessions: ['#2DD4BF', '#0D9488'], 'archived-sessions': ['#94A3B8', '#64748B'], 'summary-ai': ['#A855F7', '#7E22CE'], memory: ['#14B8A6', '#0D9488'],
   projects: ['#3B82F6', '#1D4ED8'], git: ['#FB923C', '#EA580C'], providers: ['#06B6D4', '#0284C7'], agents: ['#8B5CF6', '#6D28D9'],
@@ -807,6 +807,10 @@ export function SettingsInputRow(props: { label?: string; description?: string; 
 
 /** Share the syntax editor across platforms, falling back only on hosts without Editor. */
 export function SettingsCodeEditor(props: {
+  editorRef?: (editor: EditorRef) => void;
+  diagnostics?: EditorDiagnostic[];
+  onFocus?: () => void;
+  onBlur?: () => void;
   testID?: string;
   accessibilityLabel?: string;
   value: string;
@@ -868,6 +872,10 @@ export function SettingsCodeEditor(props: {
     >
       <View style={containerStyle()}>
         <Editor
+          ref={editor => props.editorRef?.(editor)}
+          diagnostics={props.diagnostics}
+          onFocus={props.onFocus}
+          onBlur={props.onBlur}
           testID={props.testID}
           accessibilityLabel={props.accessibilityLabel}
           value={props.value}

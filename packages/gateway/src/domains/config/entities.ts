@@ -49,15 +49,19 @@ export async function readJsonc(filePath: string): Promise<Body> {
 export async function writeJsonc(filePath: string, keys: string[], value: unknown): Promise<void> {
   await readJsonc(filePath);
   const raw = await fsp.readFile(filePath, 'utf8').catch(() => '');
-  const source = raw.trim() ? raw : '{\n  "$schema": "https://opencode.ai/config.json"\n}\n';
+  const source = raw.trim() ? raw : path.basename(filePath) === 'yuri.jsonc' ? '{\n  "version": 1\n}\n' : '{\n  "$schema": "https://opencode.ai/config.json"\n}\n';
   const edits = modify(source, keys, value, { formattingOptions: { insertSpaces: true, tabSize: 2 } });
   await writeFileAtomic(filePath, applyEdits(source, edits));
 }
 
 export interface ConfigRoots {
   readonly user: string;
+  readonly userJson?: string;
   readonly project: string | null;
 }
+
+const scopedFile = (roots: ConfigRoots, base: string) =>
+  base === roots.user && roots.userJson ? roots.userJson : configFile(base);
 
 export const projectConfigDir = (directory: string) => path.join(directory, '.opencode');
 
@@ -98,7 +102,7 @@ async function locate(kind: MarkdownKind, name: string, roots: ConfigRoots) {
       if (!markdown && (await exists(file))) markdown = { path: file, scope: candidate.scope };
     }
     for (const base of candidate.jsonBases) {
-      const file = await configFile(base);
+      const file = await scopedFile(roots, base);
       const config = await readJsonc(file);
       for (const key of [kind.directory, kind.legacy]) {
         const value = (config[key] as Body | undefined)?.[name];
@@ -181,7 +185,7 @@ export async function updateEntity(kind: MarkdownKind, name: string, updates: Bo
     return;
   }
   // Built-ins get a JSON override in the user config rather than a shadow markdown file.
-  const target = entry?.path ?? (await configFile(roots.user));
+  const target = entry?.path ?? (await scopedFile(roots, roots.user));
   const key = entry?.key ?? kind.directory;
   for (const [field, value] of Object.entries({ ...envelope(entry?.value), ...fields, ...(content !== undefined ? { [kind.bodyKeys[0]!]: content || null } : {}) })) {
     await writeJsonc(target, [key, name, field], value === null ? undefined : value);
@@ -219,7 +223,7 @@ async function mcpEntries(roots: ConfigRoots) {
   const entries = new Map<string, { path: string; keys: string[]; scope: Scope; value: Body }>();
   for (const candidate of scopes(roots)) {
     for (const base of candidate.jsonBases) {
-      const file = await configFile(base);
+      const file = await scopedFile(roots, base);
       const mcp = (await readJsonc(file)).mcp;
       if (!isRecord(mcp)) continue;
       const nested = isRecord(mcp.servers);
@@ -254,7 +258,7 @@ export async function saveMcp(name: string, input: Body, roots: ConfigRoots, mod
     return;
   }
   const base = scope === 'project' && roots.project ? projectConfigDir(roots.project) : roots.user;
-  const file = await configFile(base);
+  const file = await scopedFile(roots, base);
   const mcp = (await readJsonc(file)).mcp;
   await writeJsonc(file, isRecord(mcp) && isRecord(mcp.servers) ? ['mcp', 'servers', name] : ['mcp', name], value);
 }

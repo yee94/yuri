@@ -133,7 +133,7 @@ test('project to global uses the global raw-config route, keeps null/false/exten
   const markdown = '---\ncustom:\n  retained: true\nnullable: null\nhidden: false\n---\n\nComplete prompt\n';
   let present = true, global = '{\n// global comment\n"unrelated": {"keep": true},\n}\n';
   const send = vi.fn(async (path: string, method = 'GET', body?: unknown): Promise<unknown> => {
-    if (path === '/api/config/global/opencode') { if (method === 'PUT') { global = (body as { content: string }).content; return { application: 'watch' }; } return { content: global }; }
+    if (path === '/api/config/global/yuri') { if (method === 'PUT') { global = (body as { content: string }).content; return { application: 'watch' }; } return { content: global }; }
     if (path.startsWith('/api/fs/read')) { if (!present) throw Object.assign(new Error('missing'), { status: 404 }); return markdown; }
     if (method === 'DELETE') { expect(body).toEqual({ scope: 'project' }); present = false; return { success: true }; }
     return { sources: { md: { exists: present, scope: 'project', path: source }, json: { exists: global.includes('"agent"'), scope: 'user', path: '/global/opencode.jsonc' }, projectMd: { exists: present, path: source }, userMd: { exists: false, path: '/global/agents/agent.md' } } };
@@ -189,7 +189,7 @@ test.each(['user', 'project'] as const)('JSON cleanup never deletes an uncapture
   let global = '{}';
   const oldMarkdown = () => files.has(plural) ? plural : files.has(legacy) ? legacy : plural;
   const send = vi.fn(async (path: string, method = 'GET', body?: unknown): Promise<unknown> => {
-    if (path === '/api/config/global/opencode') { if (method === 'PUT') { global = (body as { content: string }).content; return { application: 'watch' }; } return { content: global }; }
+    if (path === '/api/config/global/yuri') { if (method === 'PUT') { global = (body as { content: string }).content; return { application: 'watch' }; } return { content: global }; }
     if (path.startsWith('/api/fs/read')) {
       const file = new URL(path, 'https://fixture.invalid').searchParams.get('path')!;
       if (!files.has(file)) throw Object.assign(new Error('missing'), { status: 404 }); return files.get(file);

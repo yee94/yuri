@@ -620,6 +620,7 @@ export function DesktopWorkStatusPanel(props: {
             overflow: 'hidden',
             zIndex: isOverlay() ? 30 : 20,
             display: visible() ? 'flex' : 'none',
+            flexDirection: 'column',
             pointerEvents: visible() ? 'auto' : 'none',
             ...(isOverlay()
               ? { ...desktopGlassPopoverStyle(16), borderCurve: 'continuous' as const, padding: 8 }

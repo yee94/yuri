@@ -43,3 +43,42 @@ it('reports actual join phases without exposing source directories or inventing 
     expect(JSON.stringify(task)).not.toContain('private-path');
   }
 });
+
+it('projects a ready solo node with all synced scopes as completed with stable join timestamp', () => {
+  const sync: SwarmSyncStatusResponse = {
+    state: 'idle',
+    paused: false,
+    allowRelayTransit: true,
+    mirrorReady: true,
+    missingSources: [],
+    hosted: { enabled: false, confirmed: false, hostedScopes: [] },
+    scopes: [
+      { scope: 'catalog:space:projects', state: 'synced', appliedEntries: 1, totalEntries: 1 },
+      { scope: 'catalog:space:sessions:0', state: 'synced', appliedEntries: 3, totalEntries: 3 },
+      { scope: 'config:acct:yuri', state: 'synced', appliedEntries: 10, totalEntries: 10 },
+      { scope: 'tasks:space:catalog', state: 'synced', appliedEntries: 1, totalEntries: 1 },
+    ],
+  };
+  let nowMs = 1_000;
+  const join = {
+    phase: 'ready' as const,
+    localScanComplete: true,
+    partialDirectories: [],
+    syncedScopes: 4,
+    totalScopes: 4,
+    updatedAt: 250,
+    mirrorReady: true,
+  };
+  const first = projectSwarmSync(sync, { sourceInstance: 'solo', now: () => nowMs, join });
+  nowMs = 9_999;
+  const second = projectSwarmSync(sync, { sourceInstance: 'solo', now: () => nowMs, join });
+  expect(first).toMatchObject({
+    state: 'completed',
+    phase: 'mirror_ready',
+    updatedAt: 250,
+    revision: 250,
+    detail: { syncedScopes: 4, totalScopes: 4, gaps: 0, mirrorReady: true },
+  });
+  expect(second.updatedAt).toBe(250);
+  expect(second.revision).toBe(250);
+});

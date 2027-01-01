@@ -185,7 +185,7 @@ export type SwarmStatus = {
   readonly directoryUrl?: string;
   readonly workspaceReady: boolean;
   readonly mirrorReady?: boolean;
-  readonly accountState: SwarmAccountState;
+  readonly accountState: SwarmAccountState | 'offline';
   readonly pendingJoinRequestId?: string;
   readonly membershipEpoch: number;
   readonly pendingCount: number;
@@ -742,7 +742,7 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
   const workspaceReady = raw.workspaceReady === true;
   const self = parseIdentity(raw.self);
   const rawAccountState = text(raw.accountState);
-  const accountState: SwarmAccountState = VALID_ACCOUNT_STATES.has(rawAccountState)
+  const accountState = rawAccountState === 'offline' ? 'offline' : VALID_ACCOUNT_STATES.has(rawAccountState)
     ? (rawAccountState as SwarmAccountState)
     : connected
       ? 'active'
@@ -2093,7 +2093,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     if (!canonical) {
       throw Object.assign(new Error('INVALID_LOGIN_LINK'), { code: 'invalid_argument', status: 400 });
     }
-    if (state.status?.connected || state.status?.self || state.status?.accountState === 'active') {
+    if (state.status?.connected || state.status?.self || state.status?.accountState === 'active' || state.status?.accountState === 'offline') {
       throw Object.assign(new Error('ALREADY_SIGNED_IN'), { code: 'already_signed_in', status: 409 });
     }
     const body: Record<string, unknown> = {

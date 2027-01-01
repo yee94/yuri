@@ -24,9 +24,12 @@ describe('streamlined NSH settings entries contract', () => {
       'assistants',
     ]);
     expect(SETTINGS_ENTRIES.filter(e => e.group === 'engine').map(e => e.page)).toEqual([
-      'opencode',
+      'global-config',
       'about',
     ]);
+    expect(SETTINGS_ENTRIES.find(e => e.page === 'global-config')?.title).toBe(
+      'settings.nsh.page.globalConfig.title',
+    );
   });
 
   it('normalizes legacy page IDs without breaking MCP entity editing', () => {
@@ -35,7 +38,8 @@ describe('streamlined NSH settings entries contract', () => {
     expect(normalizeSettingsPage('notifications')).toBe('notifications');
     expect(normalizeSettingsPage('voice')).toBe('voice');
     expect(normalizeSettingsPage('sessions')).toBe('summary-ai');
-    expect(normalizeSettingsPage('mcp')).toBe('opencode');
+    expect(normalizeSettingsPage('opencode')).toBe('global-config');
+    expect(normalizeSettingsPage('mcp')).toBe('global-config');
     expect(normalizeSettingsPage('mcp', { hasEntity: true })).toBe('mcp');
     expect(normalizeSettingsPage('mcp', { create: true })).toBe('mcp');
     expect(normalizeSettingsPage('plugins')).toBe('plugins');

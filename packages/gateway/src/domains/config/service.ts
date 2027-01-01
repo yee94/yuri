@@ -10,6 +10,9 @@ import { body, fail, isRecord, json, required, requestDirectory, route, text, ty
 import * as entities from './entities.ts';
 import { localProjects, writeFileAtomic, type Settings, type SettingsStore } from './settings-store.ts';
 import type { SwarmConfigFeature } from '../swarm/config/types.ts';
+import { yuriConfigFilePath, type ConfigLocations } from '../../plugins/config-files.ts';
+import { ensureLocalOpenCodeMigration, ensureSwarmOpenCodeMigration } from '../../plugins/opencode-migration.ts';
+import type { YuriPluginHostService } from '../../plugins/plugin-host.ts';
 import {
   assertPatchOk,
   buildSwarmCustomProviderConfig,
@@ -39,6 +42,8 @@ export interface ConfigServiceDeps {
   readonly config: GatewayConfigData;
   readonly settings: SettingsStore;
   readonly swarmConfig?: SwarmConfigFeature | null;
+  readonly pluginHost?: YuriPluginHostService | null;
+  readonly yuriConfigDir?: string;
   readonly runtimeRequest?: RuntimeRequestFn;
   readonly fetchImpl?: typeof fetch;
   readonly opencodeConfigDir?: string;
@@ -248,15 +253,53 @@ export async function discoverCustomModels(input: Body, fetchImpl: typeof fetch)
   });
 }
 
+const DEFAULT_YURI_GLOBAL_CONTENT = '{\n  "plugins": []\n}\n';
+
 export function createConfigService(deps: ConfigServiceDeps) {
   const { config, settings, runtimeRequest } = deps;
-  let swarmConfig: SwarmConfigFeature | null = deps.swarmConfig ?? null;
-  const setSwarmConfig = (next: SwarmConfigFeature | null): void => {
-    swarmConfig = next;
-  };
   const fetchImpl = deps.fetchImpl ?? fetch;
   const home = deps.homeDir ?? os.homedir();
   const userConfigDir = deps.opencodeConfigDir ?? process.env.OPENCODE_CONFIG_DIR ?? path.join(home, '.config', 'opencode');
+  const yuriConfigDir = deps.yuriConfigDir ?? path.join(config.dataDir, 'yuri-config');
+  const localYuriPath = yuriConfigFilePath(yuriConfigDir);
+  const localPrivateTuiPath = path.join(yuriConfigDir, 'tui.jsonc');
+  const nativeLocations = (): ConfigLocations => ({
+    configDir: userConfigDir,
+    customPath: process.env.OPENCODE_CONFIG ? path.resolve(process.env.OPENCODE_CONFIG) : null,
+  });
+
+  const ensureLocalMigrated = () => ensureLocalOpenCodeMigration(nativeLocations(), yuriConfigDir);
+  let swarmMigrationInFlight: { config: SwarmConfigFeature; promise: Promise<void> } | null = null;
+  const ensureSwarmMigrated = async (activeSwarm: SwarmConfigFeature): Promise<void> => {
+    if (swarmMigrationInFlight && swarmMigrationInFlight.config === activeSwarm) {
+      await swarmMigrationInFlight.promise;
+      return;
+    }
+    const promise = ensureSwarmOpenCodeMigration(activeSwarm, nativeLocations(), {
+      localYuriConfigDir: yuriConfigDir,
+    })
+      .then((res) => {
+        if (res.migrated) deps.pluginHost?.refreshConfig?.('migration.swarm');
+      })
+      .finally(() => {
+        if (swarmMigrationInFlight?.promise === promise) swarmMigrationInFlight = null;
+      });
+    swarmMigrationInFlight = { config: activeSwarm, promise };
+    await promise;
+  };
+
+  let swarmConfig: SwarmConfigFeature | null = deps.swarmConfig ?? null;
+  const setSwarmConfig = (next: SwarmConfigFeature | null): void => {
+    swarmConfig = next;
+    deps.pluginHost?.setSwarmConfig?.(next);
+    if (next) {
+      void ensureSwarmMigrated(next).catch(() => {});
+    }
+  };
+  if (swarmConfig) {
+    deps.pluginHost?.setSwarmConfig?.(swarmConfig);
+    void ensureSwarmMigrated(swarmConfig).catch(() => {});
+  }
   const startedAt = new Date().toISOString();
   const version = deps.version ?? '0.5.0-alpha.1';
 
@@ -272,7 +315,8 @@ export function createConfigService(deps: ConfigServiceDeps) {
     if (!activePath) return null;
     return (await fsp.stat(activePath).catch(() => null))?.isDirectory() ? activePath : null;
   };
-  const roots = async (ctx: RouteContext): Promise<entities.ConfigRoots> => ({ user: userConfigDir, project: await projectDirectory(ctx) });
+  const userJson = () => deps.yuriConfigDir && !swarmConfig ? localYuriPath : undefined;
+  const roots = async (ctx: RouteContext): Promise<entities.ConfigRoots> => ({ user: userConfigDir, userJson: userJson(), project: await projectDirectory(ctx) });
 
   const runtime = async (requestPath: string, init?: RequestInit): Promise<unknown> => {
     if (!runtimeRequest) throw fail(503, 'runtime_unavailable', 'Agent runtime is not available');
@@ -302,7 +346,7 @@ export function createConfigService(deps: ConfigServiceDeps) {
   const configPaths = async (ctx: RouteContext) => {
     const project = await projectDirectory(ctx);
     return {
-      user: await entities.configFile(userConfigDir),
+      user: userJson() ?? await entities.configFile(userConfigDir),
       project: project ? await entities.configFile(entities.projectConfigDir(project)) : null,
       custom: process.env.OPENCODE_CONFIG || null,
     };
@@ -370,7 +414,7 @@ export function createConfigService(deps: ConfigServiceDeps) {
       return { providerId };
     }
 
-    const file = await entities.configFile(userConfigDir);
+    const file = userJson() ?? await entities.configFile(userConfigDir);
     const existing = (await entities.readJsonc(file)).providers;
     const used = new Set(Object.keys(isRecord(existing) ? existing : {}));
     const slug = text(provider.name).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'custom-provider';
@@ -442,8 +486,10 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.get('/api/config/global', route(async () => {
       const activeSwarm = swarmConfig;
       if (activeSwarm) {
+        await ensureSwarmMigrated(activeSwarm);
+        const fileName = path.basename(activeSwarm.configPath);
         const targets: Array<{ target: string; fileName: string }> = [
-          { target: 'opencode', fileName: path.basename(activeSwarm.configPath) },
+          { target: 'yuri', fileName },
         ];
         const hasSwarmAgents = typeof activeSwarm.getSnapshot().config.preferences.agentsMd === 'string';
         const nativeAgents = await globalTarget('agents');
@@ -454,16 +500,26 @@ export function createConfigService(deps: ConfigServiceDeps) {
         else if (nativeTui?.exists) targets.push({ target: 'tui', fileName: nativeTui.fileName });
         return json({ targets });
       }
-      const found = await Promise.all(Object.keys(GLOBAL_TARGETS).map(async (target) => ({ target, ...(await globalTarget(target))! })));
-      return json({ targets: found.filter((entry) => entry.exists).map(({ target, fileName }) => ({ target, fileName })) });
+      ensureLocalMigrated();
+      const targets: Array<{ target: string; fileName: string }> = [
+        { target: 'yuri', fileName: 'yuri.jsonc' },
+      ];
+      const nativeAgents = await globalTarget('agents');
+      if (nativeAgents?.exists) targets.push({ target: 'agents', fileName: nativeAgents.fileName });
+      const hasLocalTui = Boolean(await fsp.stat(localPrivateTuiPath).catch(() => null));
+      const nativeTui = await globalTarget('tui');
+      if (hasLocalTui) targets.push({ target: 'tui', fileName: 'tui.jsonc' });
+      else if (nativeTui?.exists) targets.push({ target: 'tui', fileName: nativeTui.fileName });
+      return json({ targets });
     }));
     router.get('/api/config/global/:target', route(async (ctx) => {
       const targetName = ctx.params.target!;
       const activeSwarm = swarmConfig;
       if (activeSwarm) {
-        if (targetName === 'opencode') {
+        if (targetName === 'yuri' || targetName === 'opencode') {
+          await ensureSwarmMigrated(activeSwarm);
           const raw = activeSwarm.readRawFile();
-          return json({ target: 'opencode', fileName: raw.fileName, content: raw.content });
+          return json({ target: targetName, fileName: raw.fileName, content: raw.content });
         }
         if (targetName === 'agents') {
           const shared = activeSwarm.getSnapshot().config.preferences.agentsMd;
@@ -485,10 +541,26 @@ export function createConfigService(deps: ConfigServiceDeps) {
         }
         throw fail(404, 'not_found', 'Global configuration file does not exist');
       }
+      if (targetName === 'yuri' || targetName === 'opencode') {
+        ensureLocalMigrated();
+        const content = await fsp.readFile(localYuriPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return DEFAULT_YURI_GLOBAL_CONTENT;
+          throw error;
+        });
+        return json({ target: targetName, fileName: 'yuri.jsonc', content });
+      }
+      if (targetName === 'tui') {
+        if (await fsp.stat(localPrivateTuiPath).catch(() => null)) {
+          return json({ target: 'tui', fileName: 'tui.jsonc', content: await fsp.readFile(localPrivateTuiPath, 'utf8') });
+        }
+        const nativeTui = await globalTarget('tui');
+        if (!nativeTui?.exists) throw fail(404, 'not_found', 'tui.json does not exist');
+        return json({ target: 'tui', fileName: nativeTui.fileName, content: await fsp.readFile(nativeTui.filePath, 'utf8') });
+      }
       const target = await globalTarget(targetName);
       if (!target) throw fail(404, 'not_found', 'Global configuration file does not exist');
-      if (!target.exists && targetName !== 'opencode') throw fail(404, 'not_found', `${target.fileName} does not exist`);
-      const content = target.exists ? await fsp.readFile(target.filePath, 'utf8') : '{\n  "$schema": "https://opencode.ai/config.json"\n}\n';
+      if (!target.exists) throw fail(404, 'not_found', `${target.fileName} does not exist`);
+      const content = await fsp.readFile(target.filePath, 'utf8');
       return json({ target: targetName, fileName: target.fileName, content });
     }));
     router.put('/api/config/global/:target', route(async (ctx) => {
@@ -497,9 +569,11 @@ export function createConfigService(deps: ConfigServiceDeps) {
       if (typeof content !== 'string') throw fail(400, 'validation_error', 'content is required');
       const activeSwarm = swarmConfig;
       if (activeSwarm) {
-        if (targetName === 'opencode') {
-          assertPatchOk(await activeSwarm.commitRawFile(content, nextSwarmOpId('global-opencode')));
-          return json({ target: 'opencode', fileName: path.basename(activeSwarm.configPath), content, requiresManualRestart: false, application: 'watch' });
+        if (targetName === 'yuri' || targetName === 'opencode') {
+          await ensureSwarmMigrated(activeSwarm);
+          assertPatchOk(await activeSwarm.commitRawFile(content, nextSwarmOpId(`global-${targetName}`)));
+          deps.pluginHost?.refreshConfig?.(`global.${targetName}`);
+          return json({ target: targetName, fileName: path.basename(activeSwarm.configPath), content, requiresManualRestart: false, application: 'watch' });
         }
         if (targetName === 'agents') {
           assertPatchOk(await activeSwarm.patch({
@@ -519,6 +593,30 @@ export function createConfigService(deps: ConfigServiceDeps) {
           return json({ target: 'tui', fileName: 'tui.jsonc', content, requiresManualRestart: false, application: 'watch' });
         }
         throw fail(404, 'not_found', 'Unknown global configuration target');
+      }
+      if (targetName === 'yuri' || targetName === 'opencode') {
+        ensureLocalMigrated();
+        const { parse } = await import('jsonc-parser');
+        const errors: never[] = [];
+        const parsed: unknown = parse(content.replace(/^\uFEFF/, ''), errors, { allowTrailingComma: true });
+        if (!isRecord(parsed) || errors.length) {
+          throw fail(400, 'validation_error', 'Configuration must be a valid JSON object');
+        }
+        if (parsed.version !== undefined && parsed.version !== 1) {
+          throw fail(400, 'validation_error', 'Unsupported yuri.jsonc schema version');
+        }
+        await writeFileAtomic(localYuriPath, content, 0o600);
+        deps.pluginHost?.refreshConfig?.(`global.${targetName}`);
+        return json({ target: targetName, fileName: 'yuri.jsonc', content, requiresManualRestart: false, application: 'watch' });
+      }
+      if (targetName === 'tui') {
+        const { parse } = await import('jsonc-parser');
+        const errors: never[] = [];
+        if (!isRecord(parse(content, errors, { allowTrailingComma: true })) || errors.length) {
+          throw fail(400, 'validation_error', 'Configuration must be a valid JSON object');
+        }
+        await writeFileAtomic(localPrivateTuiPath, content, 0o600);
+        return json({ target: 'tui', fileName: 'tui.jsonc', content, requiresManualRestart: false, application: 'watch' });
       }
       const target = await globalTarget(targetName);
       if (!target) throw fail(404, 'not_found', 'Unknown global configuration target');
@@ -653,7 +751,7 @@ export function createConfigService(deps: ConfigServiceDeps) {
         return json({ providerId, modelId });
       }
 
-      const file = await entities.configFile(userConfigDir);
+      const file = userJson() ?? await entities.configFile(userConfigDir);
       const current = (await entities.readJsonc(file)).providers as Record<string, { models?: Record<string, Body> }> | undefined;
       const existing = current?.[providerId]?.models?.[modelId] ?? {};
       await entities.writeJsonc(file, ['providers', providerId, 'models', modelId], buildModelEntry(existing));

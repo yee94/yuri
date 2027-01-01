@@ -29,6 +29,7 @@ export const OPENCODE_BUILTIN_CAPABILITIES: RuntimeCapabilities = Object.freeze(
 
 /** Portless web handler of an in-process or locally managed OpenCode server. */
 export interface BuiltinServerHandler {
+  readonly providerTransportCapability?: () => ProviderTransportCapability;
   readonly fetch: (request: Request) => Promise<Response>;
   readonly version?: string;
   readonly activeTurns?: () => number;
@@ -177,17 +178,19 @@ export class OpenCodeBuiltinDriver implements AgentRuntimeDriver {
     ).pipe(Effect.uninterruptible);
   }
 
-  readonly capabilities = () => OPENCODE_BUILTIN_CAPABILITIES;
+  readonly capabilities = () => this.handler?.providerTransportCapability
+    ? { ...OPENCODE_BUILTIN_CAPABILITIES, builtinInProcess: false }
+    : OPENCODE_BUILTIN_CAPABILITIES;
 
   readonly providerTransportCapability = (): ProviderTransportCapability =>
-    this.options.providerTransport
+    this.handler?.providerTransportCapability?.() ?? (this.options.providerTransport
       ? { supported: true, mode: 'in-process', isolated: true }
       : {
           supported: false,
           mode: 'unsupported',
           isolated: true,
           reason: 'provider_transport_unconfigured',
-        };
+        });
 
   readonly activeTurns = () => Effect.sync(() => this.handler?.activeTurns?.() ?? 0);
 

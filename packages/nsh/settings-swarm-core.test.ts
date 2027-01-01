@@ -963,6 +963,7 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
     expect(status.devices[1]?.mirrorReady).toBe(true);
     expect(status.devices[2]).not.toHaveProperty('mirrorReady');
 
+    expect(parseSwarmStatus({ connected: false, accountState: 'offline' }).accountState).toBe('offline');
     const legacyStatus = parseSwarmStatus({ available: true, connected: true, workspaceReady: true, devices: [] });
     expect(legacyStatus).not.toHaveProperty('mirrorReady');
     expect(isSwarmMirrorJoining(null, null, legacyStatus.mirrorReady)).toBe(false);

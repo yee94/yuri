@@ -468,13 +468,13 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
                 ] : [],
               } };
             }
-            if (verifySettings && p === '/api/config/global/opencode') {
+            if (verifySettings && p === '/api/config/global/yuri') {
               if (!settings || scope.lease !== snapshot().leases[scope.hostID]?.lease) throw new Error('Unscoped config request');
               if (input.method === 'PUT') {
-                if (scope.hostID !== remote.id || Object.keys(settings.shortcutOverrides).length !== 0) throw new Error('Expected the remote shortcut reset before saving OpenCode configuration');
+                if (scope.hostID !== remote.id || Object.keys(settings.shortcutOverrides).length !== 0) throw new Error('Expected the remote shortcut reset before saving Yuri configuration');
                 settings.config = input.body.content;
               }
-              return { status: 200, body: { fileName: 'opencode.json', content: settings.config } };
+              return { status: 200, body: { fileName: 'yuri.jsonc', content: settings.config } };
             }
             if (verifySettings && p === '/api/config/settings' && input.method === 'PUT' && input.body?.shortcutOverrides) {
               if (scope?.hostID !== remote.id || scope.lease !== remoteScope.lease) throw new Error('Shortcut write sent to the wrong Host');

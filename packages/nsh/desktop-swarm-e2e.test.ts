@@ -1185,8 +1185,9 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
 
     const steps = [
       'await app.setViewport(1280, 800);',
-      // 1. Starts signed out: local session renders cleanly with NO peer sessions and ZERO idle polling!
+      // 1. Starts signed out: local session renders cleanly with NO peer sessions, NO local host tag, and ZERO idle polling!
       'await app.waitFor("id:desktop-session-row-ses-local-1");',
+      'expect(app.shows("id:desktop-local-project-host-proj-local")).toBe(false);',
       `expect(app.shows(${JSON.stringify(peerRowId)})).toBe(false);`,
       'await new Promise(resolve => setTimeout(resolve, 400));',
       // 2. Open Settings -> real POST /api/yuri/swarm/account/signIn emits desktop.swarm.authChanged -> main shell refreshes IMMEDIATELY without restarting or polling, and evicts poisoned Legacy Ghost Repo!
@@ -1196,6 +1197,9 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       'await app.keyboard.press("Escape");',
       'await app.waitFor("id:desktop-settings-window", { state: "gone" });',
       `await app.waitFor(${JSON.stringify(peerRowId)});`,
+      'await app.waitFor("id:desktop-local-project-host-proj-local");',
+      'expect(app.layout("id:desktop-local-project-host-proj-local").width).toBeGreaterThan(0);',
+      'expect(app.shows("id:desktop-local-project-host-proj-local >> text:This device") || app.shows("id:desktop-local-project-host-proj-local >> text:本机")).toBe(true);',
       `expect(app.shows(${JSON.stringify(`${peerHeaderId} >> text:Mac Studio`)})).toBe(true);`,
       'expect(app.shows("id:desktop-session-row-ses-local-1 >> text:MacBook Pro")).toBe(true);',
       'expect(app.shows("text:Legacy Ghost Repo")).toBe(false);',

@@ -1,5 +1,5 @@
-import { effect, lifecycle, platform, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
-import { Button } from 'nsh/base';
+import { cleanup, computed, effect, keymap, lifecycle, platform, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
+import { Button, type EditorRef } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -26,24 +26,24 @@ import {
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { SettingsTarget } from './settings-target';
 import {
-  readOpencodeGlobalConfig,
   readOpencodeMcpRows,
-  saveOpencodeGlobalConfig,
-  validateOpencodeGlobalJsonc,
+  readYuriGlobalConfig,
+  saveYuriGlobalConfig,
+  diagnoseJsoncObject,
   type OpencodeMcpRow,
 } from './settings-opencode-core';
 
 const isDesktop = () => platform?.desktop === true;
 
 /**
- * OpenCode engine-specific configuration surface:
- * global ~/.config/opencode/opencode.json(c) editor + MCP server status/actions.
+ * Yuri global configuration surface:
+ * global yuri.jsonc editor + MCP server status/actions.
  */
 export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean }) {
   const pageCurrent = () => props.active !== false && lifecycle() === 'active';
   const state = settingsPageLifetime(pageCurrent);
   const [s, setS] = createStore({
-    fileName: 'opencode.json',
+    fileName: 'yuri.jsonc',
     content: '',
     savedContent: '',
     mcpRows: [] as OpencodeMcpRow[],
@@ -58,13 +58,47 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
   );
 
   const dirty = () => s.content() !== s.savedContent();
-  const validJson = () => !s.content().trim() || validateOpencodeGlobalJsonc(s.content());
+  let editor: EditorRef | undefined;
+  const problem = computed(() => state.ready() ? diagnoseJsoncObject(s.content()) : null);
+  const location = () => {
+    const issue = problem();
+    return issue ? t('settings.nsh.jsonc.position', { line: issue.line + 1, column: issue.column + 1 }) : '';
+  };
+  const message = () => {
+    const issue = problem();
+    if (!issue) return '';
+    const reason = issue.issue === 'root' ? t('settings.nsh.opencode.invalidJson')
+      : issue.expected === ',' ? t('settings.nsh.jsonc.comma')
+      : issue.expected === ':' ? t('settings.nsh.jsonc.colon')
+      : issue.expected === '"' ? t('settings.nsh.jsonc.quote')
+      : t(`settings.nsh.jsonc.${issue.issue}`, { token: issue.expected });
+    return `${location()} · ${reason}`;
+  };
+  const diagnostics = computed(() => {
+    const issue = problem();
+    if (!issue) return [];
+    const start = { line: issue.line, column: issue.column };
+    return [{ range: { start, end: start }, severity: 'error' as const, message: message() }];
+  });
+  const revealProblem = () => {
+    const start = diagnostics()[0]?.range.start;
+    if (!start || !editor) return;
+    editor.focus();
+    editor.setSelections([{ anchor: start, head: start }]);
+    editor.revealPosition(start, true);
+  };
+  const resolvedTarget = () =>
+    props.target === 'opencode.global-config'
+      ? 'yuri.global-config'
+      : props.target === 'opencode.mcp'
+        ? 'yuri.mcp'
+        : props.target;
 
   async function load(op: SettingsOperation | null = state.operation()) {
     if (!op?.current()) return;
     await state.perform(async lane => {
       const [doc, mcpRows] = await Promise.all([
-        readOpencodeGlobalConfig(lane.request),
+        readYuriGlobalConfig(lane.request),
         readOpencodeMcpRows(lane.request, props.directory).catch(() => [] as OpencodeMcpRow[]),
       ]);
       if (!lane.current()) return;
@@ -79,12 +113,10 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
   }
 
   async function save() {
-    if (!validJson()) {
-      state.error.set(t('settings.nsh.opencode.invalidJson'));
-      return;
-    }
+    if (problem()) return revealProblem();
+    if (locked() || !dirty()) return;
     await state.perform(async lane => {
-      const saved = await saveOpencodeGlobalConfig(
+      const saved = await saveYuriGlobalConfig(
         (path, method = 'PUT', body) => lane.transaction(path, method, body),
         s.content(),
       );
@@ -132,6 +164,13 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
   });
 
   const locked = () => state.busy() || !state.ready();
+  let unbind: (() => void) | undefined;
+  const onBlur = () => { unbind?.(); unbind = undefined; };
+  const onFocus = () => {
+    if (!isDesktop() || unbind) return;
+    unbind = keymap.bind('mod+s', () => { if (pageCurrent()) void save(); }, { when: 'always', forFocus: true });
+  };
+  cleanup(onBlur);
 
   return (
     <View class="flex-1">
@@ -154,10 +193,10 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
               <Icon name="refresh" size={isDesktop() ? 14 : 18} />
             </SettingsHeaderIconButton>
             <SettingsConfirmButton
-              inNavigationBar={!!props.registerHeader}
+              inNavigationBar={!!props.registerHeader && !isDesktop()}
               testID="settings-opencode-global-save"
               label={t('settings.common.actions.saveChanges')}
-              disabled={locked() || !dirty() || !validJson()}
+              disabled={locked() || !dirty() || !!problem()}
               onPress={() => { void save(); }}
             />
           </View>
@@ -165,17 +204,24 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
 
         <SettingsFeedback state={state} />
 
-        <SettingsTarget id="opencode.global-config" target={props.target} onReveal={navigation.reveal}>
+        <SettingsTarget id="yuri.global-config" target={resolvedTarget()} onReveal={navigation.reveal}>
           <SettingsGroup
-            label={t('settings.globalConfig.title')}
-            description={!validJson() ? t('settings.nsh.opencode.invalidJson') : undefined}
+            label={t('settings.nsh.page.globalConfig.title')}
           >
             <SettingsRow label={s.fileName()}>
-              <SettingsValue>{validJson() ? 'JSONC' : '!'}</SettingsValue>
+              <If when={!!problem()} else={<SettingsValue>JSONC</SettingsValue>}>
+                <Button testID="settings-yuri-jsonc-error" accessibilityLabel={message()} onPress={revealProblem}>
+                  <Text class="text-xs text-destructive">{message()}</Text>
+                </Button>
+              </If>
             </SettingsRow>
             <SettingsRow separated layout="flush">
               <SettingsCodeEditor
                 testID="settings-opencode-global-editor"
+                editorRef={node => { editor = node; }}
+                diagnostics={diagnostics()}
+                onFocus={onFocus}
+                onBlur={onBlur}
                 accessibilityLabel={s.fileName()}
                 value={s.content()}
                 language="json"
@@ -187,13 +233,17 @@ export function SettingsOpenCode(props: SettingsCallbacks & SettingsRoute & { di
                 fontFamily={nativeEditorTextStyle().fontFamily}
                 fontSize={nativeEditorTextStyle().fontSize}
                 lineHeight={nativeEditorTextStyle().lineHeight}
-                onChange={next => setS('content', next)}
+                onChange={next => {
+                  setS('content', next);
+                  state.notice.set('');
+                  state.error.set('');
+                }}
               />
             </SettingsRow>
           </SettingsGroup>
         </SettingsTarget>
 
-        <SettingsTarget id="opencode.mcp" target={props.target} onReveal={navigation.reveal}>
+        <SettingsTarget id="yuri.mcp" target={resolvedTarget()} onReveal={navigation.reveal}>
           <SettingsGroup
             label={t('settings.page.mcp.title')}
             actions={

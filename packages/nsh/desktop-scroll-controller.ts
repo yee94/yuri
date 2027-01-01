@@ -130,6 +130,8 @@ export type DesktopScrollControllerDeps = Readonly<{
   isLoadingOlderHistory?: () => boolean;
   onNeedOlderHistory?: () => void;
   autoLoadCooldownMs?: number;
+  canAutoPin?: () => boolean;
+  scheduleFrame?: (callback: () => void) => () => void;
 }>;
 export type DesktopScrollController = Readonly<{
   following: Signal<boolean>;
@@ -144,6 +146,9 @@ export type DesktopScrollController = Readonly<{
   onMomentumEnd: () => void;
   onScroll: (event: DesktopScrollInput) => void;
   onScrollEnd: (event?: DesktopScrollEndInput) => void;
+  onViewportLayout: (viewportHeight: number) => void;
+  onContentSizeChange: (contentHeight: number) => void;
+  reconcileBottom: () => void;
   resumeFollowing: (options?: { animated?: boolean }) => void;
   pinImmediately: () => void;
   restoreSnapshot: (snapshot: DesktopSessionScrollSnapshot) => boolean;
@@ -178,6 +183,16 @@ const calcDist = (contentHeight: number, viewportHeight: number, y: number) =>
  */
 export function createDesktopScrollController(deps: DesktopScrollControllerDeps): DesktopScrollController {
   const now = deps.now ?? (() => Date.now());
+  const scheduleFrame =
+    deps.scheduleFrame ??
+    ((callback: () => void) => {
+      if (typeof requestAnimationFrame === 'function') {
+        const id = requestAnimationFrame(callback);
+        return () => cancelAnimationFrame(id);
+      }
+      const id = setTimeout(callback, 0);
+      return () => clearTimeout(id);
+    });
   const guardMs = deps.programmaticGuardMs ?? DEFAULT_PROGRAMMATIC_GUARD_MS;
   const anchorDebounceMs = deps.anchorDebounceMs ?? DEFAULT_ANCHOR_DEBOUNCE_MS;
   const autoLoadCooldownMs = deps.autoLoadCooldownMs ?? HISTORY_AUTO_LOAD_COOLDOWN_MS;
@@ -195,6 +210,9 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     prevY: seededDetached ? Math.max(0, seededDetached.scrollY) : (null as number | null),
     prevContentHeight: null as number | null,
     prevViewportHeight: null as number | null,
+    latestContentHeight: null as number | null,
+    latestViewportHeight: null as number | null,
+    cancelBottomCheck: null as (() => void) | null,
     wheelUpAccum: 0,
     upwardFrames: 0,
     sawUpwardSinceRest: false,
@@ -209,6 +227,13 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     anchorTimer: null as ReturnType<typeof setTimeout> | null,
     lastDetachedScrollAt: 0,
   };
+
+  function clearBottomCheck() {
+    if (s.cancelBottomCheck !== null) {
+      s.cancelBottomCheck();
+      s.cancelBottomCheck = null;
+    }
+  }
 
   function clearAnchorTimer() {
     if (s.anchorTimer !== null) {
@@ -298,6 +323,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
   }
 
   function pinToEnd(animated: boolean) {
+    clearBottomCheck();
     clearAnchor();
     resetUpwardTrackers();
     s.dragActiveSession = false;
@@ -306,10 +332,67 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     deps.listRef()?.scrollToEnd({ animated });
   }
 
+  function reconcileBottom() {
+    clearBottomCheck();
+    if (!untracked(following) || s.dragging || s.momentum || s.sawUpwardSinceRest) return;
+    if (deps.canAutoPin?.() === false) return;
+    const ch = s.latestContentHeight ?? s.prevContentHeight;
+    const vh = s.latestViewportHeight ?? s.prevViewportHeight;
+    if (ch === null || vh === null || !(vh > 0) || ch <= vh + PIN_DRIFT_TOLERANCE) return;
+    const dist = calcDist(ch, vh, s.prevY ?? 0);
+    if (dist !== untracked(distanceFromBottom)) distanceFromBottom.set(dist);
+    if (dist > PIN_DRIFT_TOLERANCE) pinToEnd(false);
+  }
+
+  function scheduleBottomCheck() {
+    if (s.cancelBottomCheck !== null) return;
+    if (!untracked(following) || s.dragging || s.momentum || s.sawUpwardSinceRest) return;
+    if (deps.canAutoPin?.() === false) return;
+    s.cancelBottomCheck = scheduleFrame(() => {
+      s.cancelBottomCheck = null;
+      reconcileBottom();
+    });
+  }
+
+  function onViewportLayout(viewportHeight: number) {
+    if (!Number.isFinite(viewportHeight) || !(viewportHeight > 0)) return;
+    const prevVh = s.latestViewportHeight ?? s.prevViewportHeight;
+    s.latestViewportHeight = viewportHeight;
+    const ch = s.latestContentHeight ?? s.prevContentHeight;
+    if (ch !== null && ch > viewportHeight + PIN_DRIFT_TOLERANCE) {
+      const dist = calcDist(ch, viewportHeight, s.prevY ?? 0);
+      if (s.prevY !== null || dist > PIN_DRIFT_TOLERANCE) {
+        distanceFromBottom.set(dist);
+      }
+      if (prevVh !== null && viewportHeight < prevVh - 1 && dist > PIN_DRIFT_TOLERANCE) {
+        scheduleBottomCheck();
+      }
+    }
+  }
+
+  function onContentSizeChange(contentHeight: number) {
+    if (!Number.isFinite(contentHeight) || contentHeight < 0) return;
+    const prevKnown = s.latestContentHeight ?? s.prevContentHeight;
+    s.latestContentHeight = contentHeight;
+    const vh = s.latestViewportHeight ?? s.prevViewportHeight;
+    if (vh !== null && vh > 0) {
+      if (s.prevY !== null) {
+        distanceFromBottom.set(calcDist(contentHeight, vh, s.prevY));
+      } else if (contentHeight > vh + PIN_DRIFT_TOLERANCE) {
+        distanceFromBottom.set(calcDist(contentHeight, vh, 0));
+      }
+    }
+    const grew = prevKnown === null || contentHeight > prevKnown + 0.5;
+    if (grew && untracked(following) && !s.dragging && !s.momentum && !s.sawUpwardSinceRest) {
+      scheduleBottomCheck();
+    }
+  }
+
   function restoreSnapshot(snapshot: DesktopSessionScrollSnapshot): boolean {
     if (snapshot.following) return false;
     const list = deps.listRef();
     if (!list) return false;
+    clearBottomCheck();
     clearAnchorTimer();
     resetUpwardTrackers();
     s.dragActiveSession = false;
@@ -377,6 +460,8 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     s.prevY = y;
     s.prevContentHeight = contentHeight;
     s.prevViewportHeight = viewportHeight;
+    s.latestContentHeight = contentHeight;
+    if (viewportHeight > 0) s.latestViewportHeight = viewportHeight;
   }
 
   function onScroll(raw: DesktopScrollInput) {
@@ -396,6 +481,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
 
     const dist = calcDist(contentHeight, viewportHeight, y);
     distanceFromBottom.set(dist);
+    if (dist <= PIN_DRIFT_TOLERANCE) clearBottomCheck();
 
     const prevMaxY =
       s.prevContentHeight !== null && s.prevViewportHeight !== null
@@ -430,6 +516,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     // Track cumulative upward travel across frames so smooth mouse-wheel / slow trackpad ticks
     // and upward wheel scrolling during streaming growth reliably detach from bottom-following.
     if (dy > 0.5 && !clampedByShrink) {
+      clearBottomCheck();
       s.sawUpwardSinceRest = true;
       if (sameViewport && (sameContent || contentHeight >= (s.prevContentHeight ?? contentHeight) - 1)) {
         s.wheelUpAccum += dy;
@@ -525,8 +612,8 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
 
     let dist = untracked(distanceFromBottom);
     const y = raw && 'offset' in raw && raw.offset ? raw.offset.y : raw?.y;
-    const contentHeight = raw?.contentHeight ?? s.prevContentHeight;
-    const viewportHeight = raw?.viewportHeight ?? s.prevViewportHeight;
+    const contentHeight = raw?.contentHeight ?? s.latestContentHeight ?? s.prevContentHeight;
+    const viewportHeight = raw?.viewportHeight ?? s.latestViewportHeight ?? s.prevViewportHeight;
     const finalMovedUp =
       typeof y === 'number' &&
       Number.isFinite(y) &&
@@ -541,11 +628,14 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
 
     if (untracked(following)) {
       if ((sawUpward || finalMovedUp) && dist > BOTTOM_ENGAGE_THRESHOLD) {
+        clearBottomCheck();
         s.interaction++;
         following.set(false);
         sampleAnchor();
       } else if (dist > PIN_DRIFT_TOLERANCE) {
         pinToEnd(false);
+      } else {
+        clearBottomCheck();
       }
     } else if (wasDraggingOrMomentum && dist <= BOTTOM_ENGAGE_THRESHOLD) {
       following.set(true);
@@ -556,6 +646,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
   }
 
   function resetForNewSession() {
+    clearBottomCheck();
     readingHold.cancel();
     clearAnchor();
     resetUpwardTrackers();
@@ -565,6 +656,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     s.interaction = 0;
     s.hasObservedScroll = false;
     s.prevY = s.prevContentHeight = s.prevViewportHeight = null;
+    s.latestContentHeight = s.latestViewportHeight = null;
     s.programmaticTarget = null;
     s.programmaticUntilMs = 0;
     s.lastAutoLoadAt = -Infinity;
@@ -582,6 +674,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     showJumpToBottom,
     viewport: () => s.lastViewport,
     onScrollDragStart() {
+      clearBottomCheck();
       s.dragging = true;
       s.dragActiveSession = true;
       s.interaction++;
@@ -606,6 +699,9 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     },
     onScroll,
     onScrollEnd,
+    onViewportLayout,
+    onContentSizeChange,
+    reconcileBottom,
     resumeFollowing(options?: { animated?: boolean }) {
       following.set(true);
       pinToEnd(options?.animated ?? true);
@@ -621,6 +717,7 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
     holdReadingPosition: () => readingHold.prepare(),
     resetForNewSession,
     dispose() {
+      clearBottomCheck();
       clearAnchor();
       readingHold.cancel();
     },

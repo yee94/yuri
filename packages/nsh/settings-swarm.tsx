@@ -549,12 +549,12 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
   // (from QR invite or pasted credentials) and mirror completion appear promptly without flickering.
   createInterval(
     () => {
-      if (pageActive() && ui.tab() === 'account' && signedIn() && !st().recoveryCredentials && !busy()) {
+      if (pageActive() && ui.tab() === 'account' && (signedIn() || reconnecting()) && !st().recoveryCredentials && !busy()) {
         void lane.controller.refreshStatus({ background: true });
       }
     },
     () => {
-      if (!pageActive() || ui.tab() !== 'account' || !signedIn() || st().recoveryCredentials) return false;
+      if (!pageActive() || ui.tab() !== 'account' || (!signedIn() && !reconnecting()) || st().recoveryCredentials) return false;
       if (st().loginTicket !== null && !loginTicketExpired()) return 2000;
       if (selfMirrorJoining() || anyPeerMirrorJoining()) return 2500;
       return 3000;
@@ -695,8 +695,8 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
   async function submitLoginLink(raw: string) {
     if (busy()) return;
     setUi({ loginLinkError: '', error: '', notice: '' });
-    if (signedIn()) {
-      setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.alreadySignedIn') });
+    if (signedIn() || reconnecting()) {
+      setUi({ loginLinkDraft: '' });
       return;
     }
     const enrollment = parseTandemEnrollment(raw);
@@ -716,7 +716,9 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
     } catch (error) {
       const kind = classifySwarmLoginError(error);
       if (kind === 'already_signed_in') {
-        setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.alreadySignedIn') });
+        setUi({ loginLinkDraft: '' });
+        await lane.controller.refreshStatus();
+        if (!signedIn() && !reconnecting() && !hasPendingJoin()) showError(t('settings.swarm.toast.actionFailed'));
       } else if (kind === 'invalid') {
         setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.invalid') });
       } else {
@@ -1051,6 +1053,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
 
   const selfDeviceId = () => st().status?.self?.deviceId;
   const signedIn = () => Boolean(st().status?.connected || st().status?.self);
+  const reconnecting = () => !signedIn() && (st().status?.accountState === 'offline' || st().status?.accountState === 'active');
   const selfMirrorJoining = () =>
     Boolean(st().status?.connected) &&
     (st().status?.mirrorReady === false ||
@@ -1061,7 +1064,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
       d => d.deviceId !== selfDeviceId() && d.approvalState === 'approved' && d.online && d.mirrorReady === false,
     ) ?? false);
   effect(() => {
-    if (!pageActive() || signedIn() || st().statusPhase !== 'ready' || ui.scanner() !== null) return;
+    if (!pageActive() || signedIn() || reconnecting() || st().statusPhase !== 'ready' || ui.scanner() !== null) return;
     let current = true;
     cleanup(() => { current = false; });
     void native<boolean>('camera.canScan').catch(() => false).then(available => {
@@ -1104,7 +1107,14 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
 
   const loginForm = () => <If when={!signedIn() && (!!st().status || st().statusPhase === 'unavailable' || st().statusPhase === 'error')}>
     <View style={{ alignSelf: 'center', width: '100%', maxWidth: 540, gap: props.onTourLogin ? 14 : 24 }}>
-      <SyncIntro compact={!!props.onTourLogin} />
+      <If when={!reconnecting()}><SyncIntro compact={!!props.onTourLogin} /></If>
+      <If when={reconnecting()}>
+        <SettingsGroup label={t('settings.swarm.connection.title')}>
+          <SettingsRow centered label={t('settings.swarm.status.offline')}>
+            <SettingsValue>{t('settings.remoteInstances.relay.state.reconnecting')}</SettingsValue>
+          </SettingsRow>
+        </SettingsGroup>
+      </If>
       <View>
         {/* Unavailable state */}
         <If when={(st().statusPhase === 'unavailable' && !needsDirectory()) || (st().statusPhase === 'error' && !st().status)}>
@@ -1115,7 +1125,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
           </SettingsGroup>
         </If>
 
-        <If when={(st().statusPhase === 'ready' || needsDirectory()) && !signedIn()}>
+        <If when={(st().statusPhase === 'ready' || needsDirectory()) && !signedIn() && !reconnecting()}>
           <If when={hasPendingJoin()}>
             <SettingsGroup label={t('settings.swarm.devices.section')}>
               <SettingsRow centered testID="settings-swarm-join-pending-card" label={st().pendingJoinRequest?.displayName || t('settings.swarm.devices.thisDevice')}>
@@ -1167,7 +1177,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
             </SettingsGroup>
           </If>
         </If>
-        <If when={!hasPendingJoin()}>
+        <If when={!hasPendingJoin() && !reconnecting()}>
           <SyncLoginHelp desktop={desktopLogin()} active={pageActive()} unavailable={st().statusPhase === 'unavailable' && !needsDirectory()} onError={showError}
             trial={canStart() && !ui.loginLinkDraft().trim() ? () => { void startTrial(); } : undefined} busy={busy()} />
         </If>

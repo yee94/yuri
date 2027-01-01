@@ -1,16 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { pluginFileEntry } from '../../../plugins/opencode-migration.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import {
-  applyEdits,
-  createScanner,
-  findNodeAtLocation,
-  modify,
-  parse,
-  parseTree,
-  type ParseError,
-} from 'jsonc-parser';
+import { parse, type ParseError } from 'jsonc-parser';
+import { editConfig } from '../../../plugins/config-files.ts';
 import { isPlainObject, sha256Hex, validateSharedDocument } from './schema.ts';
 import type { ConfigValidationError, YuriSharedConfigDocument } from './types.ts';
 
@@ -156,89 +149,31 @@ export function readYuriJsoncFile(filePath: string): ReadYuriFileResult {
   };
 }
 
-function removalEdits(text: string, propertyPath: string[]) {
-  const root = parseTree(text);
-  const node = root ? findNodeAtLocation(root, propertyPath)?.parent : undefined;
-  const parent = node?.parent;
-  if (!node || parent?.type !== 'object' || !parent.children) {
-    throw new Error('Cannot locate configuration property');
-  }
-  const siblings = parent.children;
-  const index = siblings.indexOf(node);
-  const end = node.offset + node.length;
-  const scanner = createScanner(text, true);
-  const comma = (start: number, stop: number) => {
-    scanner.setPosition(start);
-    scanner.scan();
-    const offset = scanner.getTokenOffset();
-    return text[offset] === ',' && offset < stop ? offset : -1;
+export function serializeCleanDocument(doc: YuriSharedConfigDocument, previous: Record<string, unknown> = {}): Record<string, unknown> {
+  const prior = validateSharedDocument(previous);
+  const list = (plugins: YuriSharedConfigDocument['plugins'], ordered = {}) => {
+    const ids = new Set([...Object.keys(ordered), ...Object.keys(plugins)]);
+    return [...ids].filter(id => Object.hasOwn(plugins, id)).map(id => pluginFileEntry(plugins[id]!, id));
   };
-  let separator = comma(end, siblings[index + 1]?.offset ?? parent.offset + parent.length - 1);
-  if (separator < 0) {
-    const previous = siblings[index - 1];
-    separator = comma(previous ? previous.offset + previous.length : parent.offset + 1, node.offset);
+  const clean = { ...previous };
+  for (const key of ['providers', 'agents', 'skills', 'commands', 'mcp', 'preferences'] as const) {
+    if (Object.keys(doc[key]).length || previous[key] !== undefined) clean[key] = doc[key];
   }
-  return [
-    { offset: node.offset, length: node.length, content: '' },
-    ...(separator < 0 ? [] : [{ offset: separator, length: 1, content: '' }]),
-  ];
-}
-
-function editJsoncPreservingComments(existing: string, desired: Record<string, unknown>): string {
-  const parsed = parseJsoncObject(existing);
-  if (!parsed.ok || !existing.trim() || !parseTree(existing.replace(/^\uFEFF/, ''))) {
-    return `${JSON.stringify(desired, null, 2)}\n`;
+  clean.plugins = list(doc.plugins, prior.ok ? prior.document.plugins : {});
+  delete clean.projects;
+  if (doc.projects && Object.keys(doc.projects).length > 0) {
+    clean.projects = Object.fromEntries(Object.entries(doc.projects).map(([id, project]) => [id,
+      project.plugins ? { ...project, plugins: list(project.plugins, prior.ok ? prior.document.projects?.[id]?.plugins : {}) } : project,
+    ]));
   }
-  const bom = existing.startsWith('\uFEFF') ? '\uFEFF' : '';
-  let text = existing.slice(bom.length);
-  const indentation = text.match(/\n([\t ]+)"/)?.[1] ?? '  ';
-  const formattingOptions = {
-    insertSpaces: !indentation.includes('\t'),
-    tabSize: indentation.length,
-    eol: text.includes('\r\n') ? '\r\n' : '\n',
-  };
-  const visit = (before: unknown, after: unknown, keys: string[]) => {
-    if (isDeepStrictEqual(before, after)) return;
-    if (isPlainObject(before) && isPlainObject(after)) {
-      for (const key of Object.keys(before)) {
-        if (!Object.hasOwn(after, key)) {
-          text = applyEdits(text, removalEdits(text, [...keys, key]));
-        }
-      }
-      for (const key of Object.keys(after)) {
-        visit(before[key], after[key], [...keys, key]);
-      }
-    } else {
-      text = applyEdits(text, modify(text, keys, after, { formattingOptions }));
-    }
-  };
-  visit(parsed.value, desired, []);
-  const roundTripped = parseJsoncObject(text);
-  if (!roundTripped.ok || !isDeepStrictEqual(roundTripped.value, desired)) {
-    throw new Error('JSONC comment-preserving edit failed round-trip verification');
-  }
-  return bom + text;
-}
-
-export function serializeCleanDocument(doc: YuriSharedConfigDocument): Record<string, unknown> {
-  const clean: Record<string, unknown> = {
-    version: 1,
-    providers: doc.providers,
-    plugins: doc.plugins,
-  };
-  if (Object.keys(doc.agents).length > 0) clean.agents = doc.agents;
-  if (Object.keys(doc.skills).length > 0) clean.skills = doc.skills;
-  if (Object.keys(doc.commands).length > 0) clean.commands = doc.commands;
-  if (Object.keys(doc.mcp).length > 0) clean.mcp = doc.mcp;
-  if (Object.keys(doc.preferences).length > 0) clean.preferences = doc.preferences;
-  if (doc.projects && Object.keys(doc.projects).length > 0) clean.projects = doc.projects;
   return JSON.parse(JSON.stringify(clean)) as Record<string, unknown>;
 }
 
 export function writeYuriJsoncAtomic(filePath: string, doc: YuriSharedConfigDocument): { digest: string; changed: boolean } {
-  const desired = serializeCleanDocument(doc);
   const existing = readTextOrNull(filePath) ?? '';
-  const content = editJsoncPreservingComments(existing, desired);
+  const parsed = parseJsoncObject(existing);
+  const desired = serializeCleanDocument(doc, parsed.ok ? parsed.value : {});
+  const content = editConfig(existing, desired, filePath);
   const nextDigest = sha256Hex(content);
   if (existing && sha256Hex(existing) === nextDigest) {
     return { digest: nextDigest, changed: false };

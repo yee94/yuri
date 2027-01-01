@@ -124,7 +124,6 @@ function createReactiveViewModel() {
   return {
     vm,
     mode: () => { void rev(); return vm.mode(); },
-    full: () => { void rev(); return vm.full(); },
     category: () => { void rev(); return vm.category(); },
     device: () => { void rev(); return vm.device(); },
     query: () => { void rev(); return vm.query(); },
@@ -716,7 +715,6 @@ export function TaskCenterSurface(props: {
   tasks: () => readonly Task[];
   desktop: boolean;
   sheet?: boolean;
-  full?: () => boolean;
   category: () => TaskCategoryId;
   device: () => string;
   query: () => string;
@@ -732,8 +730,6 @@ export function TaskCenterSurface(props: {
   onClearFilters: () => void;
   onToggleRowExpanded: (key: string) => void;
   onCollapseAllDetails: () => void;
-  onToggleFull?: () => void;
-  onShrink?: () => void;
   onClose: () => void;
   onCommand: (task: Task, action: TaskAction) => void;
 }) {
@@ -915,30 +911,6 @@ export function TaskCenterSurface(props: {
         </Text>
 
         <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 2 }}>
-          <If when={props.desktop && !compactNav() && !!props.onToggleFull}>
-            <Button
-              testID="task-center-toggle-full"
-              tooltip={<Tooltip><Text>{t('taskCenter.toggleSizeAria')}</Text></Tooltip>}
-              accessibilityLabel={t('taskCenter.toggleSizeAria')}
-              style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
-              hoverStyle={{ backgroundColor: pal().hover }}
-              onPress={() => props.onToggleFull?.()}
-            >
-              <Icon name={props.full?.() ? 'fullscreen-exit' : 'fullscreen'} size={15} color={pal().muted} />
-            </Button>
-          </If>
-          <If when={props.desktop && !!props.onShrink}>
-            <Button
-              testID="task-center-shrink"
-              tooltip={<Tooltip><Text>{t('taskCenter.shrinkAria')}</Text></Tooltip>}
-              accessibilityLabel={t('taskCenter.shrinkAria')}
-              style={{ width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', ...DESKTOP_BTN_TRANSITION }}
-              hoverStyle={{ backgroundColor: pal().hover }}
-              onPress={() => props.onShrink?.()}
-            >
-              <Icon name="collapse-diagonal" size={15} color={pal().muted} />
-            </Button>
-          </If>
           <Button
             testID="task-center-close"
             tooltip={<Tooltip><Text>{t('taskCenter.closeAria')}</Text></Tooltip>}
@@ -1550,7 +1522,7 @@ export function DesktopSidebarTaskCenterEntry(props: {
                 flex: 1,
                 alignItems: 'center',
                 justifyContent: 'center',
-                padding: view.full() ? 0 : 18,
+                padding: 18,
                 pointerEvents: 'box-none',
               }}
             >
@@ -1559,20 +1531,15 @@ export function DesktopSidebarTaskCenterEntry(props: {
                 testID="task-center-modal"
                 accessibilityLabel={t('taskCenter.title')}
                 style={{
-                  ...(view.full()
-                    ? { width: '100%', height: '100%', borderRadius: 0 }
-                    : {
-                        ...desktopGlassModalStyle(19),
-                        width: Math.min(1100, Math.max(320, windowSize().width - 36)),
-                        height: Math.min(820, Math.max(400, Math.round(windowSize().height * 0.92))),
-                      }),
+                  ...desktopGlassModalStyle(19),
+                  width: Math.min(1100, Math.max(320, windowSize().width - 36)),
+                  height: Math.min(820, Math.max(400, Math.round(windowSize().height * 0.92))),
                   overflow: 'hidden',
                 }}
               >
                 <TaskCenterSurface
                   tasks={host.tasks}
                   desktop
-                  full={view.full}
                   category={view.category}
                   device={view.device}
                   query={view.query}
@@ -1588,8 +1555,6 @@ export function DesktopSidebarTaskCenterEntry(props: {
                   onClearFilters={view.vm.clearFilters}
                   onToggleRowExpanded={view.vm.toggleRowExpanded}
                   onCollapseAllDetails={view.vm.collapseAllDetails}
-                  onToggleFull={view.vm.toggleFull}
-                  onShrink={view.vm.shrinkToQuick}
                   onClose={view.vm.closeAll}
                   onCommand={(target, action) => host.command(target, action)}
                 />

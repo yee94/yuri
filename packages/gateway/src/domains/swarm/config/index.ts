@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Context, Handler, Mutation, Offer } from '../contracts.ts';
 import { defaultConfigLocations } from '../../../plugins/config-files.ts';
+import { ensureSwarmOpenCodeMigration } from '../../../plugins/opencode-migration.ts';
+import type { YuriPluginHostService } from '../../../plugins/plugin-host.ts';
 import { createDistributedPluginCoordinator } from './distributed-plugins.ts';
 import {
   parseYuriJsoncText,
@@ -1158,9 +1160,8 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     },
   });
 
-  if (options.pluginHost) {
-    distributedPlugins.bindPluginHost(options.pluginHost);
-  }
+  let boundPluginHost: YuriPluginHostService | null = null;
+  let unbindDistributedPluginHost: (() => void) | null = null;
 
   const refreshPluginOffers = async (): Promise<void> => {
     if (options.artifactLoader) {
@@ -2220,7 +2221,26 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     return applyNativeOpenCodeImport(input, preview, patch);
   };
 
-  return {
+  const bindPluginHost = (host: YuriPluginHostService): (() => void) => {
+    if (boundPluginHost && boundPluginHost !== host) {
+      unbindDistributedPluginHost?.();
+      boundPluginHost.setSwarmConfig?.(null);
+    }
+    boundPluginHost = host;
+    const unbindDist = distributedPlugins.bindPluginHost(host);
+    unbindDistributedPluginHost = unbindDist;
+    host.setSwarmConfig?.(feature);
+    return () => {
+      unbindDist();
+      if (boundPluginHost === host) {
+        unbindDistributedPluginHost = null;
+        boundPluginHost = null;
+        host.setSwarmConfig?.(null);
+      }
+    };
+  };
+
+  const feature: SwarmConfigFeature = {
     handle,
     configPath,
     async close() {
@@ -2228,6 +2248,12 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
       closed = true;
       unsubReplica();
       unpublishSecretGrantService();
+      if (boundPluginHost) {
+        const prevHost = boundPluginHost;
+        boundPluginHost = null;
+        unbindDistributedPluginHost = null;
+        prevHost.setSwarmConfig?.(null);
+      }
       distributedPlugins.close();
       fileWatcher?.close();
       fileWatcher = null;
@@ -2277,7 +2303,13 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     checkAuthorization,
     previewNativeImport,
     applyNativeImport,
-    bindPluginHost: distributedPlugins.bindPluginHost,
+    migrateFromOpenCode: (migrateOpts) =>
+      ensureSwarmOpenCodeMigration(
+        feature,
+        options.nativeConfigLocations ? options.nativeConfigLocations() : defaultConfigLocations(),
+        migrateOpts,
+      ),
+    bindPluginHost,
     listPluginMethods: distributedPlugins.listPluginMethods,
     invokePluginMethod: distributedPlugins.invokePluginMethod,
     getPluginReceipt: distributedPlugins.getPluginReceipt,
@@ -2285,4 +2317,10 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     fetchRemotePluginGui: distributedPlugins.fetchRemotePluginGui,
     refreshPluginOffers,
   };
+
+  if (options.pluginHost) {
+    bindPluginHost(options.pluginHost);
+  }
+
+  return feature;
 }

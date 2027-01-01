@@ -2274,6 +2274,7 @@ function YuriDesktopShell(props: {
                       style={{
                         flex: 1,
                         minHeight: 0,
+                        flexDirection: 'column',
                         display:
                           desktopState.activeMainTab() === 'plugin' &&
                           desktopState.activePluginPageKey() === pageKey()
@@ -2291,6 +2292,7 @@ function YuriDesktopShell(props: {
                   style={{
                     flex: 1,
                     minHeight: 0,
+                    flexDirection: 'column',
                     display: isExclusive() ? 'none' : 'flex',
                     position: 'relative',
                   }}

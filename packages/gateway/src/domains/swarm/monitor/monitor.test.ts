@@ -1113,6 +1113,126 @@ describe('swarm monitor — Slice 3: sync status, policy persistence, confirmati
     }
   });
 
+  it('keeps solo-node local writes synced until another joined peer or hosted target exists', async () => {
+    const dataDir = await makeTempDir();
+    const clock = 1_700_000_150_000;
+    const catValue = JSON.stringify({ title: 'Solo Project' });
+    const transcriptValue = 'large body excluded from hosted';
+    const devices: Array<{ deviceId: string; name: string; online: boolean; services: string[]; pending?: boolean }> = [
+      { deviceId: 'dev-local', name: 'Mac mini', online: true, services: ['folio', 'catalog'] },
+      { deviceId: 'dev-pending', name: 'Pending Phone', online: true, services: [], pending: true },
+    ];
+    let failStatus = false;
+    const env = createStubEnv({
+      status: {
+        available: true,
+        connected: true,
+        self: makeIdentity('dev-local', 'inst-local'),
+        devices,
+      },
+      scopes: {
+        catalog: {
+          entries: [['project/1', [catValue]]],
+          vector: { 'dev-local:inst-local': 1 },
+        },
+        'transcript:sid-1': {
+          entries: [['turn/1', [transcriptValue]]],
+          vector: { 'dev-local:inst-local': 1 },
+        },
+      },
+    });
+    const origStatus = env.accounts.status;
+    env.accounts.status = async () => {
+      if (failStatus) throw new Error('status_unavailable');
+      return origStatus();
+    };
+
+    const monitor = await createMonitor(
+      { network: env.network, replica: env.replica, dataDir, accounts: env.accounts, isMirrorReady: () => true },
+      {
+        now: () => clock,
+        hosted: {
+          getStatus: async () => ({ reachable: true, mode: 'hosted', v2Enabled: true }),
+          enableHosted: async () => ({ reachable: true, mode: 'hosted', v2Enabled: true }),
+          disableHosted: async () => ({ mode: 'peer', remoteWritesStopped: true }),
+        },
+      },
+    );
+
+    const caller = { principal: env.self, signal: new AbortController().signal };
+    const readStatus = async () =>
+      (await (await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller)).json()) as {
+        state: string;
+        mirrorReady?: boolean;
+        scopes: Array<{ scope: string; state: string; remainingBytes?: number }>;
+      };
+
+    try {
+      // Solo node writes locally (only self + unapproved pending device, hosted disabled) -> scopes remain synced
+      env.emitReplicaChange('catalog', ['project/1']);
+      env.emitReplicaChange('transcript:sid-1', ['turn/1']);
+      const solo = await readStatus();
+      expect(solo.state).toBe('idle');
+      expect(solo.mirrorReady).toBe(true);
+      expect(solo.scopes.find((s) => s.scope === 'catalog')).toMatchObject({ state: 'synced' });
+      expect(solo.scopes.find((s) => s.scope === 'catalog')?.remainingBytes).toBeUndefined();
+      expect(solo.scopes.find((s) => s.scope === 'transcript:sid-1')).toMatchObject({ state: 'synced' });
+      expect(solo.scopes.find((s) => s.scope === 'transcript:sid-1')?.remainingBytes).toBeUndefined();
+
+      // Enabling hosted storage makes hostable scopes pending with preserved dirty bytes, while non-hostable stays synced
+      const enableRes = await monitor.handle(
+        new Request('http://local/api/yuri/swarm/sync/policy', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ hostedEnabled: true, hostedConfirmed: true }),
+        }),
+        caller,
+      );
+      expect(enableRes.status).toBe(200);
+      const hostedPending = await readStatus();
+      expect(hostedPending.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+        state: 'pending',
+        remainingBytes: Buffer.byteLength('project/1', 'utf8') + Buffer.byteLength(catValue, 'utf8'),
+      });
+      expect(hostedPending.scopes.find((s) => s.scope === 'transcript:sid-1')).toMatchObject({ state: 'synced' });
+
+      // Disable hosted again -> back to solo synced
+      await monitor.handle(
+        new Request('http://local/api/yuri/swarm/sync/policy', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ hostedEnabled: false }),
+        }),
+        caller,
+      );
+      expect((await readStatus()).scopes.find((s) => s.scope === 'catalog')?.state).toBe('synced');
+
+      // Fail-closed when accounts.status() fails: unknown peer topology must not masquerade dirty writes as synced
+      failStatus = true;
+      const unknownPeerStatus = await readStatus();
+      expect(unknownPeerStatus.state).toBe('offline');
+      expect(unknownPeerStatus.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+        state: 'pending',
+        remainingBytes: Buffer.byteLength('project/1', 'utf8') + Buffer.byteLength(catValue, 'utf8'),
+      });
+      failStatus = false;
+
+      // Once a second device is approved and joins, preserved local dirty writes become pending for peer sync
+      devices.push({ deviceId: 'dev-desk', name: 'Studio Desktop', online: true, services: ['folio'] });
+      const withPeer = await readStatus();
+      expect(withPeer.scopes.find((s) => s.scope === 'catalog')).toMatchObject({
+        state: 'pending',
+        remainingBytes: Buffer.byteLength('project/1', 'utf8') + Buffer.byteLength(catValue, 'utf8'),
+      });
+      expect(withPeer.scopes.find((s) => s.scope === 'transcript:sid-1')).toMatchObject({
+        state: 'pending',
+        remainingBytes: Buffer.byteLength('turn/1', 'utf8') + Buffer.byteLength(transcriptValue, 'utf8'),
+      });
+    } finally {
+      await monitor.close();
+    }
+  });
+
   it('enforces hosted confirmation gate, separates allowRelayTransit/paused, persists across restarts, and rolls back failed hooks', async () => {
     const dataDir = await makeTempDir();
     const clock = 1_700_000_200_000;

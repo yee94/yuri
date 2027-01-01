@@ -67,6 +67,7 @@ const EXTRA_TITLES: Partial<Record<SettingsPageID, I18nKey>> = {
   'usage-insights': 'usageInsights.title',
   'magic-prompts': 'settings.page.magicPrompts.title',
   mcp: 'settings.page.mcp.title',
+  opencode: 'settings.nsh.page.globalConfig.title',
   appearance: 'settings.page.appearance.title',
   chat: 'settings.page.chat.title',
   notifications: 'settings.page.notifications.title',

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,10 +26,16 @@ import type {
 } from '../core/types.ts';
 import { RuntimeSupervisor, type TrackedRuntimeDriver } from '../runtime/supervisor.ts';
 import type { ScriptCaller, ScriptTaskRef } from '../domains/scripts/contract.ts';
+import type { SwarmConfigFeature } from '../domains/swarm/config/types.ts';
 import { validPluginToolSegment } from './tool-name.ts';
 import { isRecord } from '../core/values.ts';
 import { localGuiResolver, localGuiWatches, readLocalGui } from './local-gui.ts';
-import { defaultConfigLocations, type ConfigLocations } from './config-files.ts';
+import { defaultConfigLocations, yuriConfigFilePath, type ConfigLocations } from './config-files.ts';
+import {
+  ensureLocalOpenCodeMigration,
+  ensureSwarmOpenCodeMigration,
+  type OpenCodeMigrationResult,
+} from './opencode-migration.ts';
 import {
   CAPABLE_HEADER,
   preparePluginGuiRequest,
@@ -120,6 +127,10 @@ export interface YuriPluginHostService {
   } | undefined;
   readonly setDistributedToolProvider?: (provider: (() => readonly YuriPluginTool[]) | null) => () => void;
   readonly onChange?: (listener: () => void) => () => void;
+  readonly setSwarmConfig?: (config: SwarmConfigFeature | null) => void;
+  readonly refreshConfig?: (reason?: string) => void;
+  readonly ensureMigrated?: () => Promise<OpenCodeMigrationResult>;
+  readonly getYuriConfigPath?: () => string | null;
   readonly channels: () => ReadonlyArray<ChannelAdapter>;
   /** Mounts the Yuri plugin routes, then every plugin route registered before or after this call. */
   readonly attach: (router: GatewayRouter) => void;
@@ -135,6 +146,7 @@ export interface YuriPluginHostOptions {
   readonly yuriWorkspaceDir?: string;
   /** Alias for `yuriWorkspaceDir` matching Gateway wiring conventions. */
   readonly yuriConfigDir?: string;
+  readonly onRuntimeConfigChange?: (config: SwarmConfigFeature | null) => void;
   /** Forbid writing to native `opencode.json(c)` files. */
   readonly isolateNative?: boolean;
   readonly getNpmInfo?: GetNpmInfo;
@@ -149,6 +161,12 @@ const ERROR_STATUS: Record<string, number> = {
   INVALID_FILENAME: 400,
   INVALID_SCOPE: 400,
   INVALID_SPEC: 400,
+  INVALID_ID: 400,
+  INVALID_TYPE: 400,
+  INVALID_PLUGIN: 400,
+  INVALID_SCHEMA: 400,
+  INLINE_SECRET_FORBIDDEN: 400,
+  NATIVE_CONFIG_READONLY: 403,
   EINVAL: 400,
 };
 
@@ -282,8 +300,133 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             : {}),
         };
       };
-      const store = createPluginConfigStore(resolvedLocations);
+      let swarmConfig: SwarmConfigFeature | null = null;
+      let unsubSwarmConfig: (() => void) | null = null;
+      const store = createPluginConfigStore(resolvedLocations, { getSwarmConfig: () => swarmConfig });
       const getNpmInfo = options.getNpmInfo ?? createNpmInfo();
+
+      const publishPluginsChanged = (source: string) => {
+        const event = {
+          type: 'yuri:plugins-changed' as const,
+          properties: { source, occurredAt: Date.now() },
+          persist: false,
+        };
+        if (bus.publishSync) bus.publishSync(event);
+        else Effect.runFork(bus.publish(event));
+      };
+
+      const computePluginConfigDigest = (): string => {
+        try {
+          const entries = store.listEntries(null);
+          return createHash('sha256')
+            .update(JSON.stringify(entries.map((e) => [e.scope, e.spec, e.enabled, e.options ?? null])))
+            .digest('hex');
+        } catch {
+          return '';
+        }
+      };
+
+      const syncNativeToolStatesFromConfig = (): boolean => {
+        if (pluginTools.size === 0) return false;
+        let entries: ReturnType<typeof store.listEntries>;
+        try {
+          entries = store.listEntries(null);
+        } catch {
+          return false;
+        }
+        let changed = false;
+        for (const [pluginId, group] of pluginTools) {
+          const match = entries.find((item) => item.pluginKey === pluginId || item.spec === pluginId);
+          if (!match) continue;
+          const desiredEnabled = match.enabled !== false && match.options?.enabled !== false;
+          if (group.enabled !== desiredEnabled) {
+            group.enabled = desiredEnabled;
+            changed = true;
+          }
+        }
+        if (changed) refreshTools();
+        return changed;
+      };
+
+      let lastPluginConfigDigest = '';
+      if (yuriDir) {
+        ensureLocalOpenCodeMigration(resolvedLocations(), yuriDir);
+        lastPluginConfigDigest = computePluginConfigDigest();
+      }
+
+      const refreshConfig = (reason = 'config.changed', opts?: { readonly onlyIfChanged?: boolean }) => {
+        const nextDigest = computePluginConfigDigest();
+        options.onRuntimeConfigChange?.(swarmConfig);
+        if (opts?.onlyIfChanged && nextDigest === lastPluginConfigDigest) return;
+        lastPluginConfigDigest = nextDigest;
+        syncNativeToolStatesFromConfig();
+        notifyHostChanged();
+        publishPluginsChanged(reason);
+      };
+
+      const setSwarmConfig = (next: SwarmConfigFeature | null) => {
+        if (swarmConfig === next) return;
+        unsubSwarmConfig?.();
+        unsubSwarmConfig = null;
+        swarmConfig = next;
+        if (next) {
+          unsubSwarmConfig = next.subscribe((event) => {
+            if (
+              event.changedSections.length === 0 ||
+              event.changedSections.includes('plugins') ||
+              event.changedPlugins.length > 0
+            ) {
+              refreshConfig('swarm.config', { onlyIfChanged: true });
+            }
+          });
+        }
+        refreshConfig(next ? 'swarm.attached' : 'swarm.detached', { onlyIfChanged: true });
+      };
+
+      const ensureMigrated = async (): Promise<OpenCodeMigrationResult> => {
+        const loc = resolvedLocations();
+        if (swarmConfig) {
+          const res = await ensureSwarmOpenCodeMigration(swarmConfig, loc, {
+            ...(yuriDir ? { localYuriConfigDir: yuriDir } : {}),
+          });
+          if (res.migrated) refreshConfig('migration.swarm', { onlyIfChanged: true });
+          return res;
+        }
+        if (!yuriDir) {
+          return { status: 'already_completed', migrated: false, sourceFiles: [], strippedSecretFields: [] };
+        }
+        const res = ensureLocalOpenCodeMigration(loc, yuriDir);
+        if (res.migrated) refreshConfig('migration.local', { onlyIfChanged: true });
+        return res;
+      };
+
+      let localConfigWatcher: fs.FSWatcher | null = null;
+      if (yuriDir) {
+        const resolvedYuriDir = path.resolve(yuriDir);
+        try {
+          fs.mkdirSync(resolvedYuriDir, { recursive: true, mode: 0o700 });
+          localConfigWatcher = fs.watch(resolvedYuriDir, { persistent: false }, (_event, fileName) => {
+            if (!fileName || fileName === 'yuri.jsonc') {
+              if (swarmConfig) options.onRuntimeConfigChange?.(swarmConfig);
+              else refreshConfig('config.file', { onlyIfChanged: true });
+            }
+          });
+          localConfigWatcher.on('error', () => {
+            localConfigWatcher?.close();
+            localConfigWatcher = null;
+          });
+        } catch {
+          // Watching is best-effort; reads always query disk directly.
+        }
+      }
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          unsubSwarmConfig?.();
+          unsubSwarmConfig = null;
+          localConfigWatcher?.close();
+          localConfigWatcher = null;
+        }),
+      );
 
       const mount = (router: GatewayRouter, plugin: YuriPlugin) => {
         for (const route of plugin.routes ?? []) {
@@ -599,14 +742,18 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
         const idOf = (ctx: RouteContext) => ctx.params.id ?? ctx.query.get('id') ?? '';
         const body = (ctx: RouteContext) => readJsonBody<Record<string, unknown>>(ctx.request);
 
-        scoped('GET', '/api/config/plugins', 'Failed to list plugins', (_ctx, directory) =>
-          Response.json({ entries: store.listEntries(directory), files: store.listFiles(directory) }),
-        );
+        scoped('GET', '/api/config/plugins', 'Failed to list plugins', async (_ctx, directory) => {
+          if (yuriDir && swarmConfig) {
+            await ensureMigrated();
+          }
+          return Response.json({ entries: store.listEntries(directory), files: store.listFiles(directory) });
+        });
         router.put(
           '/api/config/plugins',
           (ctx) =>
             configRoute('Failed to save plugin configuration', async () => {
-              store.ensureUserEntries((await body(ctx)).specs);
+              await store.ensureUserEntries((await body(ctx)).specs);
+              refreshConfig('plugins.ensure');
               return new Response(null, { status: 204 });
             }),
           tier,
@@ -618,12 +765,14 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
         );
 
         scoped('POST', '/api/config/plugins/entry', 'Failed to create plugin entry', async (ctx, directory) => {
-          store.createEntry(await body(ctx), directory);
+          await store.createEntry(await body(ctx), directory);
+          refreshConfig('plugins.create');
           return mutation('Plugin entry created.');
         });
         scoped('POST', '/api/config/plugins/file', 'Failed to create plugin file', async (ctx, directory) => {
           const input = await body(ctx);
           store.writeFile(input, directory);
+          refreshConfig('plugins.file');
           return mutation('Plugin file created.');
         });
 
@@ -636,12 +785,22 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           for (const method of ['PUT', 'PATCH'] as const) {
             scoped(method, entry, 'Failed to update plugin entry', async (ctx, directory) => {
               const input = await body(ctx);
-              store.updateEntry(idOf(ctx), { spec: input.spec, options: input.options }, directory);
+              await store.updateEntry(
+                idOf(ctx),
+                {
+                  spec: input.spec,
+                  options: input.options,
+                  ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+                },
+                directory,
+              );
+              refreshConfig('plugins.update');
               return mutation('Plugin entry updated.');
             });
           }
-          scoped('DELETE', entry, 'Failed to delete plugin entry', (ctx, directory) => {
-            store.deleteEntry(idOf(ctx), directory);
+          scoped('DELETE', entry, 'Failed to delete plugin entry', async (ctx, directory) => {
+            await store.deleteEntry(idOf(ctx), directory);
+            refreshConfig('plugins.delete');
             return mutation('Plugin entry deleted.');
           });
           scoped('GET', file, 'Failed to read plugin file', (ctx, directory) =>
@@ -651,10 +810,12 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             const existing = store.readFile(idOf(ctx) || encodePluginId('file', ''), directory);
             const input = await body(ctx);
             store.writeFile({ ...existing, content: input.content }, directory, true);
+            refreshConfig('plugins.file');
             return mutation('Plugin file updated.');
           });
           scoped('DELETE', file, 'Failed to delete plugin file', (ctx, directory) => {
             store.deleteFile(idOf(ctx), directory);
+            refreshConfig('plugins.file');
             return mutation('Plugin file deleted.');
           });
         }
@@ -722,6 +883,13 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           return () => {
             changeListeners.delete(listener);
           };
+        },
+        setSwarmConfig,
+        refreshConfig: (reason) => refreshConfig(reason),
+        ensureMigrated,
+        getYuriConfigPath: () => {
+          if (swarmConfig) return swarmConfig.configPath;
+          return yuriDir ? yuriConfigFilePath(yuriDir) : null;
         },
         channels: () => [...plugins.values()].flatMap((plugin) => plugin.channels ?? []),
         attach,

@@ -819,7 +819,6 @@ export function taskHasDetail(task: Task, fmt: TaskDetailFormatters): boolean {
 
 export function createTaskCenterViewModel() {
   let modeValue: TaskCenterMode = 'closed';
-  let fullValue = false;
   let categoryValue: TaskCategoryId = 'all';
   let deviceValue = TASK_CENTER_ALL_DEVICES;
   let queryValue = '';
@@ -848,7 +847,6 @@ export function createTaskCenterViewModel() {
       };
     },
     mode: () => modeValue,
-    full: () => fullValue,
     category: () => categoryValue,
     device: () => deviceValue,
     query: () => queryValue,
@@ -917,10 +915,6 @@ export function createTaskCenterViewModel() {
       pendingFocusValue = null;
       notify();
     },
-    toggleFull() {
-      fullValue = !fullValue;
-      notify();
-    },
     setCategory(next: TaskCategoryId) {
       if (categoryValue === next) return;
       categoryValue = next;
@@ -980,7 +974,6 @@ export function createTaskCenterViewModel() {
     },
     resetForIdentity() {
       modeValue = 'closed';
-      fullValue = false;
       clearFilters();
       pendingFocusValue = null;
       expandedSet = new Set();

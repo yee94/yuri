@@ -5,6 +5,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNetworkService } from './index.ts';
+import { createEncryptedFileKeyStore, ensurePersistentInstanceId } from './keystore.ts';
+import { sdkSessionKey } from './pending-join.ts';
 
 const REAL_SDK_PATH = process.env.YURI_TANDEM_SDK_PATH;
 const REAL_NATIVE_LIB = process.env.YURI_TANDEM_NATIVE_LIB ?? process.env.TANDEM_SDK_LIB_PATH;
@@ -25,6 +27,36 @@ afterEach(async () => {
 });
 
 describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + TCP + Encrypted Relay)', () => {
+  it('reopens a denied saved session for login without losing the device identity', async () => {
+    const { TandemDirectoryServer } = await import(pathToFileURL(REAL_SDK_PATH!).href);
+    const server = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: true });
+    const profile = { directoryUrl: server.directoryUrl, issuerId: server.issuerId };
+    const opts = { appId: 'yuri', profile, sdkModulePath: REAL_SDK_PATH, nativeLibraryPath: REAL_NATIVE_LIB };
+    const dataDir = await makeTempDir();
+    const issuer = createNetworkService({ ...opts, dataDir: await makeTempDir() });
+    const client = createNetworkService({ ...opts, dataDir });
+    try {
+      const owner = await issuer.account.register({ accountId: 'owner' });
+      const instanceId = await ensurePersistentInstanceId(dataDir, opts.appId);
+      const store = createEncryptedFileKeyStore({ dataDir, instanceId, appId: opts.appId });
+      const session = sdkSessionKey(opts.appId, profile.issuerId, instanceId);
+      await store.set(session, new TextEncoder().encode(JSON.stringify({ accountId: 'owner', networkId: owner.networkId, appGrant: 'invalid' })));
+      await store.set('tandem.session.grant', new TextEncoder().encode('invalid'));
+      expect(await client.status()).toMatchObject({ accountState: 'signed_out', reason: 'denied' });
+      expect(await store.get('tandem.session.grant')).not.toBeNull();
+      const { ticket } = await issuer.account.createLoginTicket();
+      const joined = await client.account.redeemLoginTicket({ ticket, issuerId: profile.issuerId });
+      expect(joined.state).toBe('pending');
+      const joinRequestId = joined.joinRequest!.requestId;
+      await issuer.account.approve({ joinRequestId, expectedEpoch: owner.membershipEpoch });
+      await client.account.claimDecision({ joinRequestId });
+      expect(await client.status()).toMatchObject({ connected: true, self: { instanceId, accountId: 'owner' } });
+    } finally {
+      await Promise.all([issuer.close(), client.close()]);
+      await server.close();
+    }
+  });
+
   it('enrolls a fresh computer, pins the directory, and requires approval on a second computer', async () => {
     const { TandemDirectoryServer } = await import(pathToFileURL(REAL_SDK_PATH!).href);
     const server = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: true });

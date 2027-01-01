@@ -933,6 +933,7 @@ function DesktopMultiRepoGitChanges(props: {
                   testID={`git-repo-body-${dir}`}
                   style={{
                     display: layout().expanded ? 'flex' : 'none',
+                    flexDirection: 'column',
                     ...(layout().fillsRemainingSpace ? { flex: 1, minHeight: 0 } : { flexShrink: 0 }),
                     overflow: 'hidden',
                   }}
@@ -2151,6 +2152,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
           testID="desktop-file-gui-plugin-preview"
           style={{
             flex: 1,
+            flexDirection: 'column',
             display: showingGuiPreview() ? 'flex' : 'none',
           }}
         >
@@ -4931,14 +4933,14 @@ export function DesktopWorkbench() {
                   borderLeftColor: desktopGlassDividerColor(),
                 }}
               >
-                <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'files' ? 'flex' : 'none' }}>
+                <View style={{ flex: 1, flexDirection: 'column', display: desktopState.rightSidebarTab() === 'files' ? 'flex' : 'none' }}>
                   <If when={filesMounted()}>
                     <Each of={[`${connKey()}:${remoteScopeKey()}`]} key={k => k}>
                       {() => <DesktopFilesTreePane directory={directory()} remote={activeRemote()} />}
                     </Each>
                   </If>
                 </View>
-                <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'git' ? 'flex' : 'none' }}>
+                <View style={{ flex: 1, flexDirection: 'column', display: desktopState.rightSidebarTab() === 'git' ? 'flex' : 'none' }}>
                   <If when={gitMounted()}>
                     <DesktopGitSidebarPane
                       directory={directory()}

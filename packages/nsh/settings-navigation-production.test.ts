@@ -80,10 +80,11 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     // Recent searches have their own store contract (search-recents.test.ts); keep this wire file-search only.
     './search-recents': { recentSearches: { items: () => [], refresh: async () => {}, record: async () => {}, remove: async () => {}, clear: async () => {} } },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
-    './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
+    './android-glass/fusion': { createGlassFusion: () => ({ available: () => false, fill: () => null }), GlassFusionPlate: 'GlassFusionPlate' },
+    './glass-surface': { androidGlass: () => false, androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
     './mobile-press-motion': { mobilePressClass: () => '' },
     // Settings search never enables remote project results; the inert list keeps the local-only path under test.
-    './projects-remote-list': { createRemoteProjectsList: () => ({ current: () => false, search: async () => [] }) },
+    './projects-remote-list': { createRemoteProjectsList: () => ({ current: () => false, searchCurrent: () => false, search: async () => [] }) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
   };
   const pageOperationsSource = ts.transpileModule(readFileSync(path.join(root, 'page-operations.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;

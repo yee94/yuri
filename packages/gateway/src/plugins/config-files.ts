@@ -71,7 +71,7 @@ export function readConfigFile(filePath: string | null): ConfigObject {
 }
 
 const NAMES = ['opencode.json', 'opencode.jsonc'];
-const NATIVE_FILE_NAMES = new Set(NAMES);
+const NATIVE_FILE_NAMES = new Set([...NAMES, 'config.json']);
 
 export const yuriConfigFilePath = (yuriWorkspaceDir: string): string =>
   path.join(path.resolve(yuriWorkspaceDir), 'yuri.jsonc');
@@ -135,10 +135,11 @@ export function readConfigLayers(locations: ConfigLocations, workingDirectory: s
   };
 }
 
-function removalEdits(text: string, propertyPath: string[]) {
-  const node = findNodeAtLocation(parseTree(text)!, propertyPath)?.parent;
+function removalEdits(text: string, propertyPath: (string | number)[]) {
+  const item = findNodeAtLocation(parseTree(text)!, propertyPath);
+  const node = item?.parent?.type === 'array' ? item : item?.parent;
   const parent = node?.parent;
-  if (!node || parent?.type !== 'object') throw new Error('Cannot locate configuration property');
+  if (!node || !parent || (parent.type !== 'object' && parent.type !== 'array')) throw new Error('Cannot locate configuration property');
   const siblings = parent.children!;
   const index = siblings.indexOf(node);
   const end = node.offset + node.length;
@@ -160,7 +161,7 @@ function removalEdits(text: string, propertyPath: string[]) {
   ];
 }
 
-function editConfig(existing: string, desired: ConfigObject, filePath: string): string {
+export function editConfig(existing: string, desired: ConfigObject, filePath: string): string {
   const current = parseConfigObject(existing, filePath);
   const bom = existing.startsWith('\uFEFF') ? '\uFEFF' : '';
   let text = existing.slice(bom.length);
@@ -173,8 +174,44 @@ function editConfig(existing: string, desired: ConfigObject, filePath: string): 
     tabSize: indentation.length,
     eol: text.includes('\r\n') ? '\r\n' : '\n',
   };
-  const visit = (before: unknown, after: unknown, keys: string[]) => {
+  const visit = (before: unknown, after: unknown, keys: (string | number)[]) => {
     if (isDeepStrictEqual(before, after)) return;
+    if (Array.isArray(before) && Array.isArray(after) && keys.at(-1) === 'plugins') {
+      // Edit the affected nodes only. Replacing the array would erase inline JSONC comments.
+      let index = 0;
+      for (let i = 0; i < before.length; i++) {
+        if (index === after.length || (before.length - i > after.length - index &&
+            !isDeepStrictEqual(before[i], after[index]) && before.slice(i + 1).some(v => isDeepStrictEqual(v, after[index])))) {
+          text = applyEdits(text, removalEdits(text, [...keys, index]));
+        } else {
+          visit(before[i], after[index], [...keys, index]);
+          index++;
+        }
+      }
+      if (index < after.length) {
+        const array = findNodeAtLocation(parseTree(text)!, keys)!;
+        const last = array.children?.at(-1);
+        const end = array.offset + array.length - 1;
+        const scanner = createScanner(text, true);
+        scanner.setPosition(last ? last.offset + last.length : array.offset + 1);
+        scanner.scan();
+        const trailing = text[scanner.getTokenOffset()] === ',';
+        const indent = text.slice(0, array.offset).split('\n').at(-1)!.match(/^\s*/)?.[0] ?? '';
+        const eol = formattingOptions.eol;
+        const additions = after.slice(index).map(entry => JSON.stringify(entry, null, indentation).replaceAll('\n', eol + indent + indentation));
+        const lines = additions.join(',' + eol + indent + indentation);
+        const insert = `${indentation}${lines}${trailing ? ',' : ''}${eol}${indent}`;
+        const prefix = text.slice(0, end);
+        const lineStart = prefix.slice(prefix.lastIndexOf('\n') + 1);
+        const padding = lineStart === indent ? '' : eol + indent;
+        text = prefix + padding + insert + text.slice(end);
+        if (last && !trailing) {
+          const pos = last.offset + last.length;
+          text = text.slice(0, pos) + ',' + text.slice(pos);
+        }
+      }
+      return;
+    }
     if (isPlainObject(before) && isPlainObject(after)) {
       for (const key of Object.keys(before)) {
         if (!Object.hasOwn(after, key)) text = applyEdits(text, removalEdits(text, [...keys, key]));

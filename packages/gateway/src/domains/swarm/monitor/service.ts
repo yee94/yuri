@@ -793,6 +793,9 @@ export async function createMonitor(
       if (target) allScopeNames.add(target);
     }
 
+    const hasPeerSyncTarget =
+      accountStatus === null || hasOtherJoinedDevices || remoteFolioOffers.length > 0;
+
     const scopes: SwarmSyncScopeView[] = [];
     for (const scope of [...allScopeNames].sort()) {
       const vec = replica.vector(scope);
@@ -801,6 +804,8 @@ export async function createMonitor(
       const dirtyBytes = computeDirtyBytes(scope);
       const gapCount = persisted ? countGapEntries(persisted.gaps) : 0;
       const syncingNow = isScopeCurrentlySyncing(scope);
+      const hasScopeSyncTarget =
+        hasPeerSyncTarget || (policy.hostedEnabled && isSmallDataHostableScope(scope));
 
       let scopeState: SwarmSyncScopeState;
       let reason = persisted?.reason;
@@ -813,7 +818,7 @@ export async function createMonitor(
         if (!reason && gapCount > 0) {
           reason = `missing ${gapCount} entries`;
         }
-      } else if (dirtyBytes !== undefined && dirtyBytes > 0) {
+      } else if (hasScopeSyncTarget && dirtyBytes !== undefined && dirtyBytes > 0) {
         scopeState = 'pending';
         reason = undefined;
       } else if (persisted?.state === 'synced') {
@@ -832,7 +837,9 @@ export async function createMonitor(
         scope,
         state: scopeState,
         ...(totalEntries !== undefined ? { appliedEntries, totalEntries } : {}),
-        ...(dirtyBytes !== undefined && dirtyBytes > 0 ? { remainingBytes: dirtyBytes } : {}),
+        ...(hasScopeSyncTarget && dirtyBytes !== undefined && dirtyBytes > 0
+          ? { remainingBytes: dirtyBytes }
+          : {}),
         ...(Object.keys(vec).length > 0 ? { vector: vec } : {}),
         ...(persisted?.lastSyncedAt !== undefined ? { lastSyncedAt: persisted.lastSyncedAt } : {}),
         ...(reason ? { reason } : {}),

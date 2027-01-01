@@ -10,6 +10,16 @@ const nshBin = resolveNshBinSync();
 describe('desktop and mobile session list source device rendering (NSH headless)', () => {
   it('renders compact source device names on desktop task cards and session rows without adding single-machine noise or changing row heights', () => {
     const steps = [
+      // Plain local project header shows no host badge; Swarm local project header shows matching local tag with identical height.
+      'await app.waitFor("id:desktop-project-row-proj_plain");',
+      'expect(app.shows("id:desktop-local-project-host-proj_plain")).toBe(false);',
+      'await app.waitFor("id:desktop-local-project-host-proj_swarm_local");',
+      'await app.waitFor("id:desktop-remote-project-host-proj_remote");',
+      'expect(app.shows("id:wrap-proj-local-swarm >> text:本机")).toBe(true);',
+      'expect(app.shows("id:wrap-proj-remote >> text:build-box")).toBe(true);',
+      'expect(app.layout("id:desktop-local-project-host-proj_swarm_local").width).toBeGreaterThan(0);',
+      'expect(Math.abs(app.layout("id:wrap-proj-local-swarm").height - app.layout("id:wrap-proj-plain").height)).toBeLessThanOrEqual(1);',
+      'expect(Math.abs(app.layout("id:wrap-proj-local-swarm").height - app.layout("id:wrap-proj-remote").height)).toBeLessThanOrEqual(1);',
       // Single-machine local rows show zero source device noise.
       'await app.waitFor("id:desktop-session-row-local_plain");',
       'expect(app.shows("id:desktop-task-source-device-local_plain")).toBe(false);',

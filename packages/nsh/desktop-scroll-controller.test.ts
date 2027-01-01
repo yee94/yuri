@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { DesktopScrollListRef } from './desktop-scroll-controller';
 
@@ -918,5 +921,132 @@ describe('createDesktopScrollController', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('re-pins on the next frame when content grows while following and native follow_end stalls (e.g. +132px reply behind composer)', () => {
+    const queued: Array<() => void> = [];
+    const scheduleFrame = (cb: () => void) => {
+      queued.push(cb);
+      return () => {
+        const idx = queued.indexOf(cb);
+        if (idx >= 0) queued.splice(idx, 1);
+      };
+    };
+    const { ref, scrollToEnd } = makeListRef();
+    const ctrl = createDesktopScrollController({
+      listRef: () => ref,
+      scheduleFrame,
+    });
+
+    // Resting at bottom of 1280x673 viewport after user message lands (y=248, ch=921, vh=673)
+    ctrl.onViewportLayout(673);
+    ctrl.onScroll({ x: 0, y: 248, contentWidth: 1018, contentHeight: 921, viewportWidth: 1018, viewportHeight: 673 });
+    expect(ctrl.following()).toBe(true);
+    expect(ctrl.distanceFromBottom()).toBe(0);
+
+    // Assistant reply ("CHAT_OK" + header + footer + gap = +132px) grows List content,
+    // while native follow_end fails to scroll (no catch-up onScroll before next frame).
+    ctrl.onContentSizeChange(1053);
+    expect(ctrl.distanceFromBottom()).toBe(132);
+    expect(ctrl.showJumpToBottom()).toBe(false);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    expect(queued).toHaveLength(1);
+
+    // Next frame detects drift > 4 while following & idle and re-pins to bottom.
+    queued.shift()!();
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    expect(ctrl.following()).toBe(true);
+
+    // When native follow_end DOES catch up before the frame fires, no extra scrollToEnd is issued.
+    scrollToEnd.mockClear();
+    ctrl.onScroll({ x: 0, y: 380, contentWidth: 1018, contentHeight: 1053, viewportWidth: 1018, viewportHeight: 673 });
+    ctrl.onContentSizeChange(1153);
+    expect(queued).toHaveLength(1);
+    ctrl.onScroll({ x: 0, y: 480, contentWidth: 1018, contentHeight: 1153, viewportWidth: 1018, viewportHeight: 673 });
+    expect(queued).toHaveLength(0);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    ctrl.dispose();
+  });
+
+  it('re-pins when a short transcript crosses viewport height without prior onScroll, and never pulls a detached or gesturing user', () => {
+    const queued: Array<() => void> = [];
+    const scheduleFrame = (cb: () => void) => {
+      queued.push(cb);
+      return () => {
+        const idx = queued.indexOf(cb);
+        if (idx >= 0) queued.splice(idx, 1);
+      };
+    };
+    let autoPinAllowed = true;
+    const { ref, scrollToEnd } = makeListRef();
+    const ctrl = createDesktopScrollController({
+      listRef: () => ref,
+      canAutoPin: () => autoPinAllowed,
+      scheduleFrame,
+    });
+
+    // 1. Short transcript (500 <= 673) stays un-scrolled; crossing 673 -> 805 re-pins if native missed it.
+    ctrl.onViewportLayout(673);
+    ctrl.onContentSizeChange(500);
+    if (queued.length) queued.shift()!();
+    expect(scrollToEnd).not.toHaveBeenCalled();
+
+    ctrl.onContentSizeChange(805);
+    expect(queued).toHaveLength(1);
+    queued.shift()!();
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+
+    // 2. Hidden / background warm-pooled view (canAutoPin = false) does not schedule auto-pin.
+    scrollToEnd.mockClear();
+    ctrl.onScroll({ x: 0, y: 132, contentWidth: 1018, contentHeight: 805, viewportWidth: 1018, viewportHeight: 673 });
+    autoPinAllowed = false;
+    ctrl.onContentSizeChange(960);
+    expect(queued).toHaveLength(0);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    autoPinAllowed = true;
+
+    // 3. User starts dragging before frame fires -> pending auto-pin is cancelled and never snaps back.
+    ctrl.onContentSizeChange(1040);
+    expect(queued).toHaveLength(1);
+    ctrl.onScrollDragStart();
+    expect(queued).toHaveLength(0);
+    expect(ctrl.following()).toBe(false);
+    ctrl.onScroll({ x: 0, y: 100, contentWidth: 1018, contentHeight: 1040, viewportWidth: 1018, viewportHeight: 673 });
+    ctrl.onScrollDragEnd();
+    ctrl.onScrollEnd({ offset: { y: 100 } });
+    expect(ctrl.following()).toBe(false);
+
+    // 4. Detached user receiving more content updates distanceFromBottom accurately but NEVER auto-scrolls.
+    ctrl.onContentSizeChange(1200);
+    expect(queued).toHaveLength(0);
+    expect(ctrl.distanceFromBottom()).toBe(1200 - 673 - 100);
+    expect(ctrl.showJumpToBottom()).toBe(true);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+
+    // 5. reconcileBottom() is a no-op when detached, and re-pins when following with residual drift (e.g. post send-flight).
+    ctrl.reconcileBottom();
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    ctrl.following.set(true);
+    ctrl.reconcileBottom();
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    ctrl.dispose();
+  });
+
+  it('keeps desktop native nsh-core list.rs follow_end patches and desktop-chat scroll wiring in sync', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const stageSource = readFileSync(path.join(dir, 'desktop/window-appearance/stage.mjs'), 'utf8');
+    expect(stageSource).toContain("edit('nsh-core/src/core/list.rs'");
+    expect(stageSource).toContain('let enabling = self.follow_end.is_none() && threshold.is_some();');
+    expect(stageSource).toContain('if !self.anchored_end.is_nan() && self.last_row_being_measured() {');
+    expect(stageSource).toContain('if !opening && delta <= 0.0 {');
+
+    const chatSource = readFileSync(path.join(dir, 'desktop-chat.tsx'), 'utf8');
+    expect(chatSource).toContain('scroll.onContentSizeChange(height)');
+    expect(chatSource).toContain('scroll.onViewportLayout(e.bounds.size.height)');
+    expect(chatSource).toContain('scroll.reconcileBottom()');
+    expect(chatSource).toContain('const wasAtBottom = wasFollowing && untracked(scroll.distanceFromBottom) <= 4;');
   });
 });

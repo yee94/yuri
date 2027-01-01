@@ -208,6 +208,7 @@ function extractDirectory(
 }
 
 export interface ManagedOpenCodeOptions {
+  readonly privateEnv?: NodeJS.ProcessEnv;
   readonly bus: CanonicalEventBusService;
   readonly instanceId: string;
   readonly directory: string;
@@ -248,7 +249,7 @@ export function bootManagedOpenCodeServer(
 
 async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Promise<ManagedOpenCodeServer> {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const explicitUrl = options.upstreamUrl?.trim() || process.env.YURI_OPENCODE_URL?.trim();
+  const explicitUrl = options.privateEnv ? undefined : options.upstreamUrl?.trim() || process.env.YURI_OPENCODE_URL?.trim();
 
   let baseUrl: string;
   let authHeader: string | null = null;
@@ -256,9 +257,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
   let child: ChildProcess | null = null;
   let childExited = false;
   let childExitSummary = '';
-  const providerBridge = options.providerTransport
-    ? await startIsolatedProviderLoopbackBridge(options.providerTransport)
-    : undefined;
+  let providerBridge: IsolatedProviderLoopbackBridge | undefined;
 
   if (explicitUrl) {
     baseUrl = explicitUrl.replace(/\/+$/, '');
@@ -280,8 +279,9 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     authHeader = buildBasicAuthHeader(password);
 
     const cwd = fs.existsSync(options.directory) ? options.directory : os.homedir();
+    if (options.providerTransport) providerBridge = await startIsolatedProviderLoopbackBridge(options.providerTransport);
     const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...(options.privateEnv ?? process.env),
       OPENCODE_SERVER_PASSWORD: password,
       ...(options.disableOpenCodeNativeAutomations ? { OPENCODE_DISABLE_AUTOMATIONS: '1' } : {}),
       ...(providerBridge
@@ -300,6 +300,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
       windowsHide: true,
     });
     child.stdout?.resume();
+    child.once('error', () => { childExited = true; });
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderrChunks.length < 20) stderrChunks.push(chunk.toString('utf8'));
     });
@@ -382,11 +383,12 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     const directory = explicitDir ?? (sessionId ? sessionDirCache.get(sessionId) : undefined);
 
     if (sessionId) {
-      if (type === 'session.execution.started') activeSessions.add(sessionId);
+      if (type === 'session.execution.started' || type === 'turn.started') activeSessions.add(sessionId);
       else if (
         type === 'session.execution.succeeded' ||
         type === 'session.execution.failed' ||
         type === 'session.execution.interrupted' ||
+        type === 'turn.completed' || type === 'turn.failed' || type === 'turn.interrupted' ||
         type === 'session.idle'
       ) {
         activeSessions.delete(sessionId);

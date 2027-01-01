@@ -1564,6 +1564,7 @@ export function DesktopChat(props: DesktopChatProps) {
     keys: historyList.keys,
     indexOf: historyList.indexOf,
     initialSnapshot: restoreDetachedSnapshot,
+    canAutoPin: () => untracked(viewActive) && untracked(ui.listRevealed),
     canLoadOlderHistory: () =>
       !untracked(openingHistory) &&
       untracked(ui.listRevealed) &&
@@ -2100,10 +2101,16 @@ export function DesktopChat(props: DesktopChatProps) {
     desktopState.zoomFactor,
   );
 
+  let wasSendFlightPending = false;
   effect(() => {
-    if (!untracked(replyMotionEngaged) && (isStreaming() || sendFlight.pending())) {
+    const activeFlight = Boolean(sendFlight.pending());
+    if (!untracked(replyMotionEngaged) && (isStreaming() || activeFlight)) {
       replyMotionEngaged.set(true);
     }
+    if (wasSendFlightPending && !activeFlight && untracked(viewActive) && untracked(ui.listRevealed)) {
+      untracked(() => scroll.reconcileBottom());
+    }
+    wasSendFlightPending = activeFlight;
   });
   const submittedText = () =>
     sendFlight.composerSnapshot(chat.draft(), displayingSubmittedDraft(), submittedComposer());
@@ -4052,6 +4059,7 @@ export function DesktopChat(props: DesktopChatProps) {
             : (primarySource ?? fallbackSource)
           : undefined;
       const wasFollowing = untracked(scroll.following);
+      const wasAtBottom = wasFollowing && untracked(scroll.distanceFromBottom) <= 4;
       batch(() => {
         // Send request fires immediately; when detached in older history, snap straight to the
         // bottom (animated: false) instead of a slow 300ms+ animated crawl so takeoff happens immediately.
@@ -4061,7 +4069,7 @@ export function DesktopChat(props: DesktopChatProps) {
             reserveRow: true,
             media,
             followToEnd: true,
-            fromDetached: !wasFollowing,
+            fromDetached: !wasAtBottom,
             duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
           });
         }
@@ -4078,7 +4086,7 @@ export function DesktopChat(props: DesktopChatProps) {
           ...(quotes.length > 0 ? { quotes } : {}),
         });
       });
-      if (!wasFollowing) scroll.pinImmediately();
+      if (!wasAtBottom) scroll.pinImmediately();
     };
 
     if (isShell) scroll.pinImmediately();
@@ -4160,8 +4168,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!untracked(viewActive) || !(height > 0)) return;
     setUi('composerHeight', height);
     if (
-      prevComposerHeight > 0 &&
-      height > prevComposerHeight + 1 &&
+      (prevComposerHeight > 0 ? height > prevComposerHeight + 1 : untracked(ui.listRevealed)) &&
       untracked(scroll.following) &&
       !untracked(sendFlight.pending)
     ) {
@@ -4569,7 +4576,7 @@ export function DesktopChat(props: DesktopChatProps) {
         </If>
 
         <If when={emptyOffline()}>
-          <View testID="desktop-source-offline-empty" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 24, paddingRight: 24 + workStatusReserve() }}>
+          <View testID="desktop-source-offline-empty" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingLeft: 24, paddingRight: 24 + workStatusReserve() }}>
             <Image accessible={false} src={buildWelcomeGreetingArtworkUri('source-offline', p())} style={{ width: 144, height: 104, objectFit: 'contain', marginBottom: 6 }} />
             <Text style={{ fontSize: 17, fontWeight: '600', textAlign: 'center', color: p().foreground }}>
               {t('chat.source.offline', { device: props.target.remoteProject?.hostLabel || t('remoteProjects.unknown') })}
@@ -4661,10 +4668,14 @@ export function DesktopChat(props: DesktopChatProps) {
                     const prev = listContentHeight;
                     if (prev !== undefined && Math.abs(height - prev) < 0.5) return;
                     listContentHeight = height;
+                    if (untracked(viewActive)) scroll.onContentSizeChange(height);
                     if (prev !== undefined) replyStatusPresentation?.heightChanged();
                   }}
                   onLayout={e => {
-                    if (untracked(viewActive) && e.bounds.size.height > 0) listViewportHeight = e.bounds.size.height;
+                    if (untracked(viewActive) && e.bounds.size.height > 0) {
+                      listViewportHeight = e.bounds.size.height;
+                      scroll.onViewportLayout(e.bounds.size.height);
+                    }
                   }}
                   onScroll={e => {
                     scroll.onScroll(e);
@@ -5504,6 +5515,7 @@ export function DesktopChat(props: DesktopChatProps) {
         onLayout={e => onComposerContainerLayout(e.bounds.size.height)}
         style={{
           display: emptyOffline() ? 'none' : 'flex',
+          flexDirection: 'column',
           position: 'absolute',
           left: 0,
           right: 0,
@@ -5552,6 +5564,7 @@ export function DesktopChat(props: DesktopChatProps) {
             maxWidth: chatMaxWidth(),
             paddingHorizontal: chatPaddingInline(),
             alignSelf: 'center',
+            minWidth: 0,
             gap: 8,
             pointerEvents: 'box-none',
           }}

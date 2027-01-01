@@ -27,7 +27,7 @@ export function nativeLoginLink(url: string): TandemLogin | null {
 
 export function deepLinkSettingsPage(section?: string): SettingsPageID | undefined {
   if (!section) return undefined;
-  if (section === 'global-config' || section === 'mcp') return 'opencode';
+  if (section === 'global-config' || section === 'opencode' || section === 'mcp') return 'global-config';
   if (section === 'appearance' || section === 'chat') return 'general';
   if (section === 'sessions') return 'summary-ai';
   const page = section === 'skills' ? 'skills.installed' : section;

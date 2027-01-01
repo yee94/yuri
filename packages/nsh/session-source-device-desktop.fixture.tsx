@@ -1,10 +1,11 @@
 import { mount, signal, Text, View } from 'nsh';
 import {
+  DesktopUnifiedProjectHeaderRow,
   DesktopUnifiedSessionRow,
   DesktopUnifiedTaskCardRow,
   type DesktopSidebarRowEnv,
 } from './desktop-sidebar-rows';
-import { toLocalSessionRecord, toRemoteSessionRecord } from './desktop-sidebar-model';
+import { toLocalSessionRecord, toRemoteSessionRecord, type UnifiedProjectRecord } from './desktop-sidebar-model';
 import { PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 
 const remoteEntry = {
@@ -36,6 +37,46 @@ const remotePinned = toRemoteSessionRecord({
   online: true,
   branch: 'feat/sync',
 });
+
+const localPlainProject: UnifiedProjectRecord = {
+  id: 'proj_plain',
+  label: 'Local Solo Repo',
+  path: '/local/solo',
+  sessionCount: 1,
+  origin: { kind: 'local', project: { id: 'proj_plain', name: 'Local Solo Repo', path: '/local/solo' } },
+};
+const localSwarmProject: UnifiedProjectRecord = {
+  id: 'proj_swarm_local',
+  label: 'ai-works',
+  path: '/local/ai-works',
+  sessionCount: 3,
+  origin: { kind: 'local', project: { id: 'proj_swarm_local', name: 'ai-works', path: '/local/ai-works' } },
+};
+const remoteHeaderProject: UnifiedProjectRecord = {
+  id: 'proj_remote',
+  label: 'Agent',
+  path: '/srv/app',
+  sessionCount: 1,
+  origin: {
+    kind: 'remote',
+    entry: remoteEntry,
+    hostName: 'dev@build-box',
+    isSshHost: true,
+    online: true,
+    loading: false,
+    hasMore: false,
+    complete: true,
+    status: {
+      state: 'connected',
+      tone: 'online',
+      labelKey: 'remoteProjects.state.connected',
+      online: true,
+      unauthorized: false,
+      unavailable: false,
+      canRetry: false,
+    },
+  },
+};
 
 const plainTree = toLocalSessionRecord({ id: 'tree_plain', title: 'Tree local', directory: '/local/repo', updated: 1000 });
 const swarmTree = toLocalSessionRecord(
@@ -104,9 +145,17 @@ mount(() => {
     renderRunElapsed: () => <View />,
   };
 
+  const swarmEnv: DesktopSidebarRowEnv = {
+    ...env,
+    localProjectHostBadge: () => ({ label: '本机', tooltip: 'MacBook Pro · 本机' }),
+  };
+
   return (
     <View class="flex-1 bg-background" style={{ width: 272, padding: 8 }}>
       <Text testID="opened-session">{opened()}</Text>
+      <View testID="wrap-proj-plain"><DesktopUnifiedProjectHeaderRow project={() => localPlainProject} rowKey={() => 'proj:proj_plain'} env={env} /></View>
+      <View testID="wrap-proj-local-swarm"><DesktopUnifiedProjectHeaderRow project={() => localSwarmProject} rowKey={() => 'proj:proj_swarm_local'} env={swarmEnv} /></View>
+      <View testID="wrap-proj-remote"><DesktopUnifiedProjectHeaderRow project={() => remoteHeaderProject} rowKey={() => 'proj:proj_remote'} env={swarmEnv} /></View>
       <View testID="wrap-task-local"><DesktopUnifiedTaskCardRow item={() => plainTask} rowKey={() => 'task:local_plain'} dragScope={() => TASK_SESSION_ORDER_SCOPE} env={env} /></View>
       <View testID="wrap-task-swarm"><DesktopUnifiedTaskCardRow item={() => swarmTask} rowKey={() => 'task:swarm_task'} dragScope={() => TASK_SESSION_ORDER_SCOPE} env={env} /></View>
       <View testID="wrap-task-remote"><DesktopUnifiedTaskCardRow item={() => remoteTask} rowKey={() => 'task:rem_task'} dragScope={() => TASK_SESSION_ORDER_SCOPE} env={env} /></View>

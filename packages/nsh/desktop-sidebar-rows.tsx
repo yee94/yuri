@@ -71,6 +71,7 @@ export type DesktopSidebarRowEnv = Readonly<{
   canDragProjects: () => boolean;
   isProjectCollapsed: (projectId: string) => boolean;
   isLocalProjectLoadingMore?: (projectId: string) => boolean;
+  localProjectHostBadge?: () => Readonly<{ label: string; tooltip: string }> | null;
   isActive: (entityKey: string) => boolean;
   isBusy: (entityKey: string) => boolean;
   isUnread: (entityKey: string) => boolean;
@@ -229,6 +230,8 @@ export function DesktopUnifiedProjectHeaderRow(props: {
     const origin = props.project().origin;
     return origin.kind === 'remote' ? origin : null;
   };
+  const localHostBadge = () => (isRemote() ? null : (props.env.localProjectHostBadge?.() ?? null));
+  const hasHostBadge = () => isRemote() || localHostBadge() !== null;
   const online = () => {
     const remote = remoteOrigin();
     return remote ? remote.online : true;
@@ -327,7 +330,7 @@ export function DesktopUnifiedProjectHeaderRow(props: {
           <View style={{ flexShrink: 0 }}>{props.env.renderProjectIcon(props.project, 15)}</View>
           <Text
             style={{
-              ...(isRemote() ? { flexShrink: 1, maxWidth: '60%' } : { flex: 1 }),
+              ...(hasHostBadge() ? { flexShrink: 1, maxWidth: '60%' } : { flex: 1 }),
               minWidth: 0,
               fontSize: 13,
               fontWeight: '500',
@@ -398,6 +401,38 @@ export function DesktopUnifiedProjectHeaderRow(props: {
                 </View>
               );
             }}
+          </If>
+          <If when={localHostBadge()}>
+            {badge => (
+              <View
+                testID={`desktop-local-project-host-${projectId()}`}
+                tooltip={badge().tooltip}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 3,
+                  minWidth: 0,
+                  flexShrink: 1,
+                }}
+              >
+                <Icon
+                  name="computer"
+                  size={12}
+                  color={desktopColorWithAlpha(p().sidebarInk, 0.55)}
+                />
+                <Text
+                  style={{
+                    fontSize: 11,
+                    color: desktopColorWithAlpha(p().sidebarInk, 0.65),
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                    flexShrink: 1,
+                  }}
+                >
+                  {badge().label}
+                </Text>
+              </View>
+            )}
           </If>
         </Button>
       </View>

@@ -57,8 +57,10 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(ids.has('sessions.default-model')).toBe(true);
     expect(ids.has('summary-ai.configuration')).toBe(true);
     expect(ids.has('behavior.system-prompt')).toBe(true);
-    expect(ids.has('opencode.global-config')).toBe(true);
-    expect(ids.has('opencode.mcp')).toBe(true);
+    expect(ids.has('yuri.global-config')).toBe(true);
+    expect(ids.has('yuri.mcp')).toBe(true);
+    expect(ids.has('opencode.global-config')).toBe(false);
+    expect(ids.has('opencode.mcp')).toBe(false);
     expect(ids.has('about.clear-cache')).toBe(true);
     expect(ids.has('swarm.account')).toBe(true);
     expect(ids.has('swarm.invite')).toBe(true);
@@ -80,8 +82,12 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(ids.has('skills.basic-information')).toBe(false);
   });
 
-  it('routes General, Defaults & Summary, OpenCode, and About queries to the right pages', () => {
-    expect(searchSettingsFields('opencode.json', t).map(item => item.page)).toContain('opencode');
+  it('routes General, Defaults & Summary, Yuri Global Config, and About queries to the right pages', () => {
+    expect(searchSettingsFields('yuri.jsonc', t).map(item => item.page)).toContain('global-config');
+    expect(searchSettingsFields('Yuri Global Config', t).map(item => item.page)).toContain('global-config');
+    expect(searchSettingsFields('全局配置', t).map(item => item.page)).toContain('global-config');
+    expect(searchSettingsFields('opencode.json', t).map(item => item.page)).not.toContain('global-config');
+    expect(searchSettingsFields('mcp', t).map(item => item.page)).toContain('global-config');
     expect(searchSettingsFields('git commit', t).map(item => item.id)).toEqual(['summary-ai.commit-prompt']);
     expect(searchSettingsFields('default model', t).map(item => item.page)).toContain('summary-ai');
     expect(searchSettingsFields('AGENTS.md', t).map(item => item.page)).toContain('behavior');
@@ -118,7 +124,7 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(prepareCollectionSearchTarget('mcp', 'mcp.advanced')).toEqual({ create: true, draft: { type: 'remote' } });
     expect(prepareCollectionSearchTarget('mcp', 'mcp.command')).toEqual({ create: true, draft: { type: 'local' } });
     expect(prepareCollectionSearchTarget('agents', 'agents.name')).toEqual({ create: true, draft: {} });
-    expect(prepareCollectionSearchTarget('opencode', 'opencode.global-config')).toBeNull();
+    expect(prepareCollectionSearchTarget('global-config', 'yuri.global-config')).toBeNull();
   });
 
   it('measures target position and scrolls once inside createSettingsTargetNavigation', async () => {

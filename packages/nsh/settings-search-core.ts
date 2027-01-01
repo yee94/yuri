@@ -15,7 +15,7 @@ type SearchPage =
   | 'behavior'
   | 'agents'
   | 'assistants'
-  | 'opencode'
+  | 'global-config'
   | 'about'
   | 'mcp'
   | 'sessions';
@@ -118,9 +118,9 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['behavior', 'behavior.responseStylePreset', 'settings.behavior.page.section.responseStyle', 'response style tone concise 回复 风格 行为'],
     ['assistants', 'assistants.manage', 'settings.page.assistants.title', 'assistants bots 助理 助手 机器人'],
 
-    // OpenCode engine-specific
-    ['opencode', 'opencode.global-config', 'settings.globalConfig.title', 'opencode.json opencode.jsonc global config json 全局配置 配置文件', 'settings.globalConfig.description'],
-    ['opencode', 'opencode.mcp', 'settings.page.mcp.title', 'mcp servers tools status 服务 工具 状态'],
+    // Yuri global configuration & MCP
+    ['global-config', 'yuri.global-config', 'settings.nsh.page.globalConfig.title', 'yuri.jsonc yuri global config configuration json jsonc 全局配置 配置文件', 'settings.nsh.page.globalConfig.description'],
+    ['global-config', 'yuri.mcp', 'settings.page.mcp.title', 'mcp servers tools status 服务 工具 状态'],
 
     // About
     ['about', 'about.host-update', 'settings.yuri.about.hostUpdate.title', 'host update version 服务 更新 版本', 'settings.yuri.about.hostUpdate.description'],
