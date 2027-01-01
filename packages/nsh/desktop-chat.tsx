@@ -300,9 +300,9 @@ import { deviceChatPreferences } from './settings-preferences-device';
 import { fetchScheduledTask, findScheduledTask } from './schedules-state';
 import {
   bindGlobalSpeechSurface,
-  claimDesktopComposerAnchor,
   getGlobalSpeech,
 } from './global-speech';
+import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
 import {
   createNativeSpeechFollow,
 } from './speech';
@@ -624,6 +624,7 @@ function DesktopContactCard(props: {
 export type DesktopChatProps = {
   target: ChatTarget;
   active?: () => boolean;
+  showPlayer?: () => boolean;
   assistantSurface?: boolean;
   miniChat?: boolean;
   /** Native window hosting this surface when it has no window state of its own (MiniChat). */
@@ -1711,15 +1712,6 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     },
   });
-
-  if (!props.miniChat) {
-    const desktopAnchor = claimDesktopComposerAnchor(effectiveWindowId);
-    effect(() => {
-      const active = viewActive() && chat.active();
-      desktopAnchor.update(ui.composerHeight(), workStatusReserve(), active);
-    });
-    cleanup(() => desktopAnchor.release());
-  }
 
   const speechFollow = createNativeSpeechFollow({
     speech,
@@ -5357,10 +5349,10 @@ export function DesktopChat(props: DesktopChatProps) {
         <View
           style={{
             position: 'absolute',
-            bottom: ui.composerHeight() + (getGlobalSpeech().visible() ? 66 : 12),
+            bottom: ui.composerHeight() + 12,
             left: 0,
             right: workStatusReserve(),
-            flexDirection: 'row',
+            flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
             gap: 8,
@@ -5387,6 +5379,9 @@ export function DesktopChat(props: DesktopChatProps) {
               <Icon name="arrow-down" size={16} color={p().foreground} />
             </Button>
           </DesktopFadeSlide>
+          <If when={props.showPlayer?.() === true}>
+            <NativeDesktopTtsMediaPlayer />
+          </If>
         </View>
 
         <If when={!contextPanel()}>

@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote' | 'lagging'; remotePrompt?: boolean; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote' | 'lagging' | 'relay-window'; remotePrompt?: boolean; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -29,6 +29,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
     export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(drafts ? { draftStorage: true } : {}) };
     export function createHost(player) {
       let sent = false;
+      let finishSpeech;
       let nextPrompt = '';
       const sentSessionUsers = [];
       const goals = new Map();
@@ -51,6 +52,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
       const savedDownloads = [];
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
+      const relayWindow = ${options?.smartTitle === 'relay-window'};
       const connectionId = ${JSON.stringify(options?.localConnection ? 'local' : 'desktop-fixture')};
       const runtimeScope = { hostID: connectionId, lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
@@ -162,6 +164,11 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
             }
             if (remoteEnabled && name === 'speech.play') {
               remoteSpoken = !!remoteSpeechOwner && input.owner === remoteSpeechOwner && input.rate === 1.25 && input.nodes.join('').includes('Remote needle');
+              return new Promise(resolve => { finishSpeech = resolve; });
+            }
+            if (name === 'speech.stop' && finishSpeech) {
+              finishSpeech(true);
+              finishSpeech = undefined;
               return true;
             }
             if (name === 'voiceRecognition.capabilities') return { supported: true, providers: ['local', 'volcengine'], streaming: true };
@@ -207,7 +214,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
               selected: connectionId,
               runtimeScope,
               connections: [
-                { id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 },
+                { id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1, ...(relayWindow ? { transport: 'relay' } : {}) },
                 ...(configSyncDemo
                   ? [{ id: 'ssh:dev-box', transportID: 'ssh-dev-box', transport: 'ssh', sshHostId: 'dev-box', label: 'Dev Box', url: 'http://127.0.0.1:43456', lastUsedAt: 2 }]
                   : []),
@@ -754,7 +761,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
             body = { metadata: {} };
           } else if (p === '/api/session/ses_desk_1' || p.startsWith('/api/session/ses_desk_1?')) {
             if (input.method === 'PATCH' && input.body?.title) manualTitleWrites++;
-            body = { data: { id: 'ses_desk_1', title: sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
+            body = { data: { id: 'ses_desk_1', title: relayWindow ? 'Updated relay title' : sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
           } else if (p.startsWith('/api/config/catalog/providers')) {
             body = {
               schemaVersion: 1,
@@ -2535,7 +2542,27 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(chat);
       await app.press(chat);
       await app.waitFor('id:speech-remote-msg');
+      await app.waitFor('id:desktop-composer-dictation');
       await app.press('id:speech-remote-msg');
+      await app.waitFor('id:tts-player-close');
+      const checkPlayer = () => {
+        const pill = app.layout('id:tts-media-player-pill');
+        const editor = app.layout('id:desktop-composer-editor');
+        expect(pill.height).toBeGreaterThan(0);
+        expect(pill.y + pill.height).toBeLessThan(editor.y);
+        expect(Math.abs(pill.x + pill.width / 2 - editor.x - editor.width / 2)).toBeLessThan(8);
+      };
+      checkPlayer();
+      await app.press('Desktop smoke session');
+      await app.waitFor('id:desktop-composer-editor');
+      checkPlayer();
+      await app.press('id:desktop-global-search-button');
+      await app.waitFor(chat);
+      await app.press(chat);
+      await app.waitFor('id:speech-remote-msg');
+      checkPlayer();
+      await app.press('id:tts-player-close');
+      await app.waitFor('id:tts-media-player-pill', { state: 'gone' });
       await app.waitFor('id:desktop-composer-dictation');
       await app.press('id:desktop-composer-dictation');
       await app.waitUntil(() => app.value('id:desktop-composer-input') === 'Draft from speech');
@@ -3069,6 +3096,20 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.keyboard.press('tab');
       await app.waitUntil(() => app.value('id:desktop-composer-editor') === 'Remote suggestion');
     `, { platform: 'macos', remotePrompt: true });
+  }, 60_000);
+
+  test('updates the task title in a whole Relay window when only chat has the new name', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-sidebar-view-tasks');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      await app.waitFor('Updated relay title');
+      expect(app.texts().filter(t => t === 'Updated relay title').length).toBeGreaterThanOrEqual(2);
+      await app.hover('id:desktop-session-row-ses_desk_1');
+      await app.waitFor('id:desktop-session-hover-details-ses_desk_1');
+      expect(app.texts().filter(t => t === 'Updated relay title').length).toBeGreaterThanOrEqual(3);
+    `, { platform: 'macos', smartTitle: 'relay-window' });
   }, 60_000);
 
   test('keeps remote task and project titles aligned with chat while the index lags', () => {

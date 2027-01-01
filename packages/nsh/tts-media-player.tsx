@@ -3,7 +3,7 @@ import { Button, Menu, MenuButton, MenuItem } from 'nsh/base';
 import { colorScheme, token } from './appearance-colors';
 import { desktopGlassHoverFill, desktopGlassPillStyle, desktopGlassPopoverStyle } from './desktop-theme';
 import { androidFloatingSurface } from './glass-surface';
-import { desktopPlayerAnchor, getGlobalSpeech, mobilePlayerAnchor } from './global-speech';
+import { getGlobalSpeech, mobilePlayerAnchor } from './global-speech';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import {
@@ -536,27 +536,24 @@ export function NativeMobileTtsMediaPlayer(props: { controller?: TtsPlayerContro
 
 /**
  * Global floating Liquid Glass TTS mini player for Desktop (macOS / Windows).
- * Mounted at the window main stage so it stays visible across chats and top-level tabs.
+ * The active chat owns placement. Other tabs float the same controls over the window.
  */
-export function NativeDesktopTtsMediaPlayer(props: { windowId: string }) {
+export function NativeDesktopTtsMediaPlayer(props: { floating?: boolean }) {
   const global = getGlobalSpeech();
-  const anchor = () => desktopPlayerAnchor(props.windowId);
-  const bottomOffset = () => (anchor().inChat && anchor().composerHeight > 0 ? anchor().composerHeight + 12 : 20);
-  const rightOffset = () => (anchor().inChat ? anchor().workStatusReserve : 0);
 
   return (
     <If when={global.visible()}>
       <View
         testID="tts-media-player-host"
-        style={{
+        style={props.floating ? {
           position: 'absolute',
           left: 0,
-          right: rightOffset(),
-          bottom: bottomOffset(),
+          right: 0,
+          bottom: 20,
           alignItems: 'center',
           pointerEvents: 'box-none',
           zIndex: 20,
-        }}
+        } : { pointerEvents: 'box-none' }}
       >
         <TtsPlayerPillBody />
       </View>

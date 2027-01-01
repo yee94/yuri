@@ -1236,6 +1236,67 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     releaseSsh();
   });
 
+  it('waits for index membership when a new Relay chat title arrives first', async () => {
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    const target = { id: 'early', directory: '/repo', title: 'New session' };
+    let rows: Array<{ id: string; title: string; time: { updated: number } }> = [];
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/yuri/session-index') {
+        return { status: 200, body: { available: true, directories: [{ directory: target.directory, sessions: rows }] } };
+      }
+      return mock.handler(name, body);
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    await flushMicrotasks(40);
+    rt.adoptSessionTitle!(rt.runtimeScope()!, target, 'Generated', 2000);
+    await rt.refresh();
+    expect(rt.sessions()).toHaveLength(0);
+    rows = [{ id: target.id, title: target.title, time: { updated: 1000 } }];
+    await rt.refresh();
+    expect(rt.sessions()[0]?.title).toBe('Generated');
+    rows = [{ id: target.id, title: 'Generated', time: { updated: 2000 } }];
+    await rt.refresh();
+    rows = [{ id: target.id, title: 'Renamed', time: { updated: 3000 } }];
+    await rt.refresh();
+    expect(rt.sessions()[0]?.title).toBe('Renamed');
+    release();
+  });
+
+  it('keeps a Relay chat title across late index and work events until a newer rename arrives', async () => {
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    hoisted.setCallHandler(mock.handler);
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    await flushMicrotasks(40);
+    const original = rt.sessions()[0]!;
+    const scope = rt.runtimeScope()!;
+    const adopt = (title: string, updated: number, lease = scope) =>
+      rt.adoptSessionTitle!(lease, original, title, updated);
+    adopt('Retired', 2000, { ...scope, lease: 'retired' });
+    expect(rt.sessions()[0]).toBe(original);
+    adopt('Generated', 2000);
+    const confirmed = rt.sessions();
+    expect(confirmed[0]).toEqual({ ...original, title: 'Generated' });
+    adopt('Generated', 2000);
+    adopt('Late detail', 1500);
+    await rt.refresh();
+    expect(rt.sessions()).toBe(confirmed);
+    const emit = (title: string, updated: number) => hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local', expectedHost: scope,
+      data: JSON.stringify({ type: 'yuri:session-work', properties: {
+        type: 'session.updated', properties: { info: { id: original.id, title, time: { updated } } },
+      } }),
+    });
+    emit(original.title, original.updated);
+    expect(rt.sessions()).toBe(confirmed);
+    emit('Manual rename', 3000);
+    expect(rt.sessions()[0]?.title).toBe('Manual rename');
+    release();
+  });
+
   it('applies live yuri:session-metadata and session.renamed immediately and preserves them across in-flight session-index refreshes', async () => {
     const baseMock = createMultiHostMock();
     let releaseIndexFetch: (() => void) | null = null;

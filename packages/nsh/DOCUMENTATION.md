@@ -290,6 +290,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## Desktop 侧栏四层架构与远程新会话草稿
 
+整窗连接 Relay PC 时，窗口直接绑定目标 Host，聊天目标没有 `remote` 字段。聊天详情或聊天流确认标题后，`desktop-host-pool.ts` 在当前租约内同步同目录、同 ID 的会话行。新建会话仍由索引决定何时加入列表。标题同步不改活动时间，索引确认、更新的改名或租约切换会清理临时标题。通过 Hub 打开的远程项目仍由 `desktop-sidebar-remote.tsx` 处理。
+
 远程项目的图标使用原机器的项目 ID 和图标版本，读取时携带当前远端目标。侧栏、任务、搜索和新会话选择器复用 `NativeProjectIcon`，机器名称单独显示。Hub 收到项目目录变更后同步图标及颜色，临时失败保留最近一次确认的外观。
 
 桌面侧栏通过 `projects-remote-catalog.ts` 读取远程项目摘要。仅在同一连接代次内，完整的实时摘要才可携带 `summaryTag` 发起条件读取。Host、Hub 和标签匹配且响应明确为 `unchanged: true`、`stale: false` 时复用已解析的摘要。磁盘恢复、切换连接代次或标签不匹配后，下一次读取请求完整摘要。旧版网关和移动端仍支持完整读取。
@@ -462,6 +464,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 全局 TTS 媒体播放与后台断联恢复：`getGlobalSpeech()` 维护全局单例朗读 owner，各 Chat 与工作台 Markdown 预览通过 `bindGlobalSpeechSurface()` 绑定当前可见页面的字幕高亮与跳转锚点，离开聊天页、切换会话或锁屏/退后台不中断播放与拉流。Host `/api/voice/session` 固定下发 1.0x 原速合成参数（`speed: 1`）与用户偏好 `playbackRate`，由客户端原生音频引擎做实时不变调变速并防抖写回 `PUT /api/voice/settings { speechRate }`（仅变更 `speechRate` 时三端桥均跳过语音会话失效）。原生桥新增 `speech.play` / `speech.pause` / `speech.resume` / `speech.seek` / `speech.setRate` 能力并持续上报 `speech.state`（含 `position`/`buffered`/`duration`/`rate`/`nodeIndex`/`nodeCount`/`failedNodes`/`retrying`）。TTS 2.0 的 364 字幕通过 `speech-timeline.ts` 与原文对齐，支持前进和回退 seek 后的高亮重算与视口跟随；手动滚动暂停跟随而保留音频，跟随按钮在播放器显示时自动避让。设置页仅保留在线直连 TTS 与语音开关，语速调节移至全局悬浮播放器内，历史遗留 `voiceProvider` 静默归一化至 `volcengine`。
 - 自动朗读复用该全局 owner；设备偏好与当前运行状态分离，基于实际渲染的 body plan、`messagesResolved`、`historyGeneration` 和单消息 streaming authority 接纳未来完成的回复，不重播加载历史，不用 busy/SSE 状态猜流式。隐藏手动按钮不等于禁止显式开启的自动朗读。`speech.awake` 当前明确返回 unsupported，未更改 UIKit 全局 idle timer，不能宣称已支持常亮。
 - 朗读按钮首次点按开始播放，播放或准备音频时点按停止。同一正文存在中断进度时，iOS 和 Android 用按钮上的 `MenuButton` 提供「恢复播放」与「重新播放」。恢复从未读完的段落开头继续，重播从第一段开始。菜单快照失效或正文变更后，旧菜单动作不会启动播放。
+- 桌面朗读状态与原生事件订阅由应用根节点持有。当前主会话将播放条和回到底部按钮一起居中放在输入区上方，主会话不可见时由窗口显示播放条。`speech.stop` 的序号代表停止指令，同一 owner 的当前及更早播放均应取消，迟到的旧请求不能重新启动播放。
 - 桌面和移动端的手动与自动朗读共用恢复逻辑。发生可重试的播放异常或卡住时，当前段落最多自动重试两次。火山流式朗读使用实际播放到的最后一个匹配字幕，从该句起重新合成余文。无匹配字幕时从当前合成段落开头恢复。主动停止、离开播放范围或 Host 失效会取消待执行的重试。重试耗尽后保留同一正文的手动续读位置，完整播放后清除进度。
 - 普通 Chat 不显示 Yuri 品牌头像或署名。模型标题归属整个 turn，不因后续 assistant 的模型/Agent/variant 变化重复显示；用户 shell turn 不画普通模型标题。模型依次取完整 assistant identity、完整 user identity、仅 pending/active 可用的 composer selection、session selection，不拼接两个来源的 provider/model。目录名称（数组或字典）与未知 ID 的人类可读格式复用 Web formatter；variant、Agent 优先级及已挂载 identity 保留同样区分。pending 标题一旦显示，跨 busy/idle 间隙保留，收到 assistant 后移交，不能借当前 composer 覆盖已知历史身份。
 - 模型与 Agent 使用独立按钮及原生底部 Sheet；关闭的 picker 不构造目录行。默认 Agent 图像构建期生成，QuickJS 不加载 DiceBear 浏览器依赖树。

@@ -126,6 +126,7 @@ export type ActiveHostRuntime = Readonly<{
   projectSortOrder?: Accessor<ProjectSortOrder | undefined>;
   activeProjectId: Accessor<string | null>;
   sessions: Accessor<Session[]>;
+  adoptSessionTitle?: (scope: RuntimeScope, target: Pick<ChatTarget, 'id' | 'directory' | 'title'>, title: string, updated: number) => void;
   bots: Accessor<Row[]>;
   botsEnabled: Accessor<boolean>;
   tasks: Accessor<Row[]>;
@@ -1112,7 +1113,9 @@ export function createChat(target: ChatTarget, dependencies: {
     if (previous === value) return;
     pub.title.set(value);
     const scope = operationLane.scope;
-    if (remote && scope && target.directory) {
+    if (scope && !remote && isSession) {
+      boundRuntime?.adoptSessionTitle?.(scope, target, value, clock);
+    } else if (remote && scope && target.directory) {
       for (const listener of remoteTitleListeners) {
         try { listener(scope, remote, target.directory, target.id, value, clock); } catch { /* A sidebar cannot interrupt chat sync. */ }
       }

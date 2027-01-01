@@ -128,12 +128,6 @@ export type MobilePlayerAnchor = {
   inChat: boolean;
 };
 
-export type DesktopPlayerAnchor = {
-  composerHeight: number;
-  workStatusReserve: number;
-  inChat: boolean;
-};
-
 export function isSpeechNotConfiguredError(cause: unknown): boolean {
   const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
   const lower = raw.trim().toLowerCase();
@@ -148,7 +142,6 @@ export function isSpeechNotConfiguredError(cause: unknown): boolean {
 }
 
 const mobileAnchor = signal<MobilePlayerAnchor>({ composerHeight: 0, tabBarHeight: 0, inChat: false });
-const desktopAnchors = signal<Record<string, DesktopPlayerAnchor>>({});
 
 let mobileComposerToken = 0;
 export function claimMobileComposerAnchor() {
@@ -180,37 +173,6 @@ export function updateMobileTabBarHeight(tabBarHeight: number) {
 
 export function mobilePlayerAnchor(): MobilePlayerAnchor {
   return mobileAnchor();
-}
-
-const desktopAnchorTokens = new Map<string, number>();
-export function claimDesktopComposerAnchor(windowId: string) {
-  const next = (desktopAnchorTokens.get(windowId) ?? 0) + 1;
-  desktopAnchorTokens.set(windowId, next);
-  return {
-    update(composerHeight: number, workStatusReserve: number, active: boolean) {
-      if (desktopAnchorTokens.get(windowId) !== next && active) return;
-      const all = desktopAnchors();
-      const prev = all[windowId];
-      if (active) {
-        if (prev?.inChat && prev.composerHeight === composerHeight && prev.workStatusReserve === workStatusReserve) return;
-        desktopAnchors.set({ ...all, [windowId]: { composerHeight, workStatusReserve, inChat: true } });
-      } else if (desktopAnchorTokens.get(windowId) === next && prev?.inChat) {
-        desktopAnchors.set({ ...all, [windowId]: { composerHeight: 0, workStatusReserve: 0, inChat: false } });
-      }
-    },
-    release() {
-      if (desktopAnchorTokens.get(windowId) !== next) return;
-      const all = desktopAnchors();
-      const prev = all[windowId];
-      if (prev?.inChat) {
-        desktopAnchors.set({ ...all, [windowId]: { composerHeight: 0, workStatusReserve: 0, inChat: false } });
-      }
-    },
-  };
-}
-
-export function desktopPlayerAnchor(windowId: string): DesktopPlayerAnchor {
-  return desktopAnchors()[windowId] ?? { composerHeight: 0, workStatusReserve: 0, inChat: false };
 }
 
 type GlobalSpeechInternal = {

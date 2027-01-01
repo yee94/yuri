@@ -341,11 +341,16 @@ impl SpeechManager {
     fn stop_active_matching(
         &mut self,
         matching_owner: Option<&str>,
-        matching_revision: Option<i64>,
+        stop_revision: Option<i64>,
     ) -> Option<Arc<MediaPlayerController>> {
-        let should_stop = match (&self.active, matching_owner, matching_revision) {
+        // Stop is a new command. Fence out older plays even if their async handler hasn't run yet.
+        if let (Some(owner), Some(rev)) = (matching_owner, stop_revision) {
+            let last = self.last_revision.entry(owner.to_owned()).or_default();
+            *last = (*last).max(rev);
+        }
+        let should_stop = match (&self.active, matching_owner, stop_revision) {
             (Some(active), Some(owner), Some(rev)) => {
-                active.owner == owner && active.revision == rev
+                active.owner == owner && active.revision <= rev
             }
             (Some(active), Some(owner), None) => active.owner == owner,
             (Some(active), None, Some(rev)) => active.revision == rev,
@@ -4043,6 +4048,10 @@ pub(crate) fn register(
                         call.reject("speech_text_too_long");
                         return;
                     }
+                    if revision > 0 && let Err(err) = mgr.check_and_advance_revision(&owner, revision) {
+                        call.reject(err);
+                        return;
+                    }
                     mgr.stop_active(None);
                     let token = mgr.alloc_token();
                     let slot = ChildSlot::new();
@@ -4781,6 +4790,26 @@ pub(crate) fn pcm_rms_level(pcm: &[u8]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_player_cancels_earlier_playback_and_blocks_late_play() {
+        let mut mgr = SpeechManager::new();
+        mgr.check_and_advance_revision("player", 2).unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        mgr.active = Some(ActivePlayback {
+            owner: "player".into(), revision: 2, token: 1, slot: ChildSlot::new(),
+            media: None, temp_file: None, cancelled: Arc::clone(&cancelled), cancel_tx: None,
+        });
+        mgr.stop_active_matching(Some("other"), Some(4));
+        mgr.stop_active_matching(Some("player"), Some(1));
+        assert!(!cancelled.load(Ordering::SeqCst));
+        mgr.stop_active_matching(Some("player"), Some(3));
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert!(mgr.active.is_none());
+        mgr.stop_active_matching(Some("player"), Some(5));
+        assert!(mgr.check_and_advance_revision("player", 4).is_err());
+        assert!(mgr.check_and_advance_revision("player", 6).is_ok());
+    }
 
     #[test]
     fn speech_segments_keep_their_prepared_host_across_windows() {

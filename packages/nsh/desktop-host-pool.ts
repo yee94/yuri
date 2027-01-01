@@ -11,6 +11,7 @@ import {
   record,
   runtimeEventDataFrom,
   sessionsFrom,
+  sessionTitleUpdate,
   sessionWorkLifecycleEvent,
   text,
   unwrap,
@@ -614,6 +615,27 @@ function createDesktopHostPool() {
     let catalogRefreshGeneration = 0;
     let refreshFlight: Promise<void> | undefined;
     let liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
+    // A window bound directly to a Relay PC receives chat details independently
+    // of its global index. Keep only unconfirmed titles for this runtime lease.
+    const pendingTitles = new Map<string, { directory: string; title: string; updated: number; previous: string; indexed: boolean }>();
+    const adoptSessionTitle: NonNullable<ActiveHostRuntime['adoptSessionTitle']> = (scope, target, title, updated) => {
+      if (disposed || !sameRuntimeScope(scope, untracked(runtimeScopeSig))) return;
+      const { id, directory } = target;
+      const sessions = untracked(sessionsSig);
+      const index = sessions.findIndex(row => row.id === id);
+      const row = sessions[index];
+      if (row && (row.directory !== directory || row.title === title || (Number.isFinite(updated) && row.updated > updated))) return;
+      const prior = pendingTitles.get(id);
+      if (prior && prior.updated > updated) return;
+      pendingTitles.set(id, { directory, title, updated, previous: prior?.previous ?? row?.title ?? target.title, indexed: !!row });
+      // First send can finish title generation before the index admits the row.
+      if (!row) return;
+      const next = sessions.slice();
+      next[index] = { ...row, title };
+      indexReceipt = undefined;
+      catalogSources.sessions = next;
+      sessionsSig.set(next);
+    };
     // The displayed catalog already owns the projection. Never retain its wire copy in the desktop pool.
     let indexReceipt: { tag: string; pins: readonly string[] } | undefined;
     let activeWork: ReturnType<typeof createSessionWork> | undefined;
@@ -638,6 +660,7 @@ function createDesktopHostPool() {
     const getEpoch = () => epochSig();
     const bumpEpoch = () => {
       indexReceipt = undefined;
+      pendingTitles.clear();
       epochSig.set(untracked(epochSig) + 1);
     };
 
@@ -830,7 +853,25 @@ function createDesktopHostPool() {
           for (const liveEvent of pendingLiveEvents) {
             mergedSessions = applySessionLiveEvent(mergedSessions, liveEvent);
           }
-          const stabilized = stabilizeSessions(prevSessions, mergedSessions);
+          const missing = pendingTitles.size && value.complete ? new Set(pendingTitles.keys()) : undefined;
+          const stabilized = stabilizeSessions(prevSessions, mergedSessions, pendingTitles.size ? row => {
+            const pending = pendingTitles.get(row.id);
+            if (!pending) return row;
+            missing?.delete(row.id);
+            if (pending.directory !== row.directory || row.title === pending.title ||
+                (Number.isFinite(pending.updated) && row.updated > pending.updated) ||
+                (row.title !== pending.previous && row.updated >= pending.updated)) {
+              pendingTitles.delete(row.id);
+              return row;
+            }
+            pending.indexed = true;
+            return { ...row, title: pending.title };
+          } : undefined);
+          missing?.forEach(id => {
+            const pending = pendingTitles.get(id);
+            if (pending?.indexed) pendingTitles.delete(id);
+            else if (pending) pending.indexed = true; // Allow one in-flight snapshot before first admission.
+          });
           const finalSessions = stabilized === prevSessions ? prevSessions : [...stabilized];
           const indexRecord = record(raw);
           const nextPins = Array.isArray(indexRecord.pinnedSessionIds)
@@ -1318,6 +1359,16 @@ function createDesktopHostPool() {
         };
         const applyLiveSessionUpdate = (liveEvent: RuntimeEvent) => {
           if (!isSessionLiveUpdateEvent(liveEvent)) return;
+          if (pendingTitles.size) {
+            const update = sessionTitleUpdate(liveEvent);
+            const pending = update && pendingTitles.get(update.id);
+            if (update && pending && typeof update.title === 'string' && update.title !== pending.title) {
+              if (update.title === pending.previous && !(typeof update.timestamp === 'number' && update.timestamp > pending.updated)) {
+                if (liveEvent.type === 'session.renamed') return;
+                liveEvent = { ...liveEvent, body: { ...liveEvent.body, info: { ...record(liveEvent.body.info), title: pending.title } } };
+              } else pendingTitles.delete(update.id);
+            }
+          }
           liveEventsDuringSessionsFetch?.push(liveEvent);
           const prev = untracked(sessionsSig);
           const next = applySessionLiveEvent(prev, liveEvent);
@@ -1469,6 +1520,7 @@ function createDesktopHostPool() {
       projectSortOrder: projectSortOrderSig as Signal<ProjectSortOrder | undefined>,
       activeProjectId: activeProjectIdSig as Signal<string | null>,
       sessions: sessionsSig as Signal<Session[]>,
+      adoptSessionTitle,
       bots: botsSig as Signal<Row[]>,
       botsEnabled: botsEnabledSig as Signal<boolean>,
       tasks: tasksSig as Signal<Row[]>,
