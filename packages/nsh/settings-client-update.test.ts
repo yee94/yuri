@@ -884,6 +884,24 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
+  test('the task center retries only the current failed offer through the existing download owner', async () => {
+    let attempts = 0;
+    const env = loadReactiveClientUpdate({ desktop: true, shellVersion: '0.4.0',
+      checkForPackage: async () => ({ version: '0.4.1', build: 17, notes: 'Notes' }),
+      download: async () => { if (++attempts === 1) throw new Error('offline'); },
+    });
+    env.mod.NativeClientUpdateNotice({ active: () => true, ready: () => true });
+    await ticks();
+    expect(env.mod.clientDownloadSnapshot()).toMatchObject({ phase: 'downloadFailed', version: '0.4.1', retry: true });
+    expect(env.mod.retryClientDownload('0.4.2')).toBe(false);
+    expect(env.mod.retryClientDownload('0.4.1')).toBe(true);
+    expect(env.mod.retryClientDownload('0.4.1')).toBe(false);
+    await ticks();
+    expect(env.mod.clientDownloadSnapshot()?.phase).toBe('ready');
+    expect(attempts).toBe(2);
+    env.reactive.dispose();
+  });
+
   test('desktop silently auto-downloads OTA updates on both beta and stable channels without popping toasts, tracking progress to ready', async () => {
     for (const shellVersion of ['0.4.0-beta.16', '0.4.0']) {
       let emitProgress!: (p: { received: number; total?: number }) => void;

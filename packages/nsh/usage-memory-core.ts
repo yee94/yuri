@@ -1,3 +1,4 @@
+import type { Row } from './model';
 import type { SettingsRequest } from './settings-protocol';
 
 export type MemoryKind = 'memory' | 'matter';
@@ -46,6 +47,60 @@ export type ModelOption = ModelRef & { label: string };
 export type ModelConfigResponse = { selected: ModelRef | null; models: ModelOption[] };
 export type MemoryPolicy = { enabled: boolean; configured: boolean };
 
+export type MemoryBackfillDays = 0 | 7 | 30 | 90 | 180 | 'all';
+export const MEMORY_BACKFILL_DAY_OPTIONS: readonly MemoryBackfillDays[] = [0, 7, 30, 90, 180, 'all'];
+export const MEMORY_HISTORY_ONLY_DAY_OPTIONS: readonly Exclude<MemoryBackfillDays, 0>[] = [7, 30, 90, 180, 'all'];
+export const DEFAULT_INITIAL_MEMORY_DAYS: MemoryBackfillDays = 30;
+export const DEFAULT_REENABLE_MEMORY_DAYS: MemoryBackfillDays = 0;
+
+export type MemoryInitializeInput = {
+  days: MemoryBackfillDays;
+  selected: ModelRef | null;
+  requestId: string;
+};
+
+export type MemoryBackfillState = 'running' | 'waiting' | 'completed' | 'paused' | 'failed' | 'cancelled';
+export type MemoryBackfillAction = 'pause' | 'resume' | 'cancel';
+export type MemoryBackfillBatch = {
+  id: string;
+  revision: number;
+  days: number | 'all';
+  state: MemoryBackfillState;
+  completed: number;
+  total?: number;
+  updatedAt: number;
+  modelID?: string;
+};
+
+export type MemoryBackfillEstimateSession = {
+  writer?: { deviceId?: string; gatewayId?: string };
+  activityUpdatedAt?: number;
+  updatedAt?: number;
+  createdAt?: number;
+};
+
+export type MemoryBackfillEstimateInput = {
+  days: MemoryBackfillDays;
+  snapshot?: {
+    active: boolean;
+    complete: boolean;
+    missingScopes: readonly string[];
+    error?: string;
+    sessions: readonly MemoryBackfillEstimateSession[];
+  } | null;
+  self?: { deviceId?: string; instanceId?: string } | null;
+  now?: number;
+};
+
+const BACKFILL_STATES = new Set<MemoryBackfillState>([
+  'running',
+  'waiting',
+  'completed',
+  'paused',
+  'failed',
+  'cancelled',
+]);
+
 export function parseMemoryPolicy(raw: unknown): MemoryPolicy | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
@@ -54,6 +109,47 @@ export function parseMemoryPolicy(raw: unknown): MemoryPolicy | null {
     enabled: record.enabled,
     configured: typeof record.configured === 'boolean' ? record.configured : true,
   };
+}
+
+export function parseModelConfigResponse(raw: unknown): ModelConfigResponse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Partial<ModelConfigResponse>;
+  if (!Array.isArray(data.models)) return null;
+  if (data.selected !== null && (!data.selected?.providerID || !data.selected.modelID)) return null;
+  const models: ModelOption[] = [];
+  for (const item of data.models) {
+    if (!item || typeof item !== 'object') continue;
+    const providerID = typeof item.providerID === 'string' ? item.providerID : '';
+    const modelID = typeof item.modelID === 'string' ? item.modelID : '';
+    const label = typeof item.label === 'string' && item.label ? item.label : modelID;
+    if (providerID && modelID) models.push({ providerID, modelID, label });
+  }
+  const selected = data.selected
+    ? { providerID: data.selected.providerID, modelID: data.selected.modelID }
+    : null;
+  return { selected, models };
+}
+
+export function buildMemoryModelProviders(models: readonly ModelOption[]): Row[] {
+  const groups = new Map<string, Map<string, Row>>();
+  for (const { providerID, modelID, label } of models) {
+    let providerModels = groups.get(providerID);
+    if (!providerModels) groups.set(providerID, (providerModels = new Map()));
+    providerModels.set(modelID, { id: modelID, providerID, name: label });
+  }
+  return Array.from(groups, ([id, providerModels]) => ({
+    id,
+    name: id,
+    models: Object.fromEntries(providerModels),
+  }));
+}
+
+export function isMemoryModelAvailable(
+  selected: ModelRef | null | undefined,
+  models: readonly ModelOption[],
+): boolean {
+  if (!selected) return true;
+  return models.some(m => m.providerID === selected.providerID && m.modelID === selected.modelID);
 }
 
 export type RunConsumer = 'memory' | 'matter' | 'summary';
@@ -95,6 +191,115 @@ export async function readMemoryPanelPolicy(send: SettingsRequest) {
   return { ...policy, showIntro: page.total === 0 && !page.partial };
 }
 export const modelPath = `${base}/model`;
+export const initializePath = `${base}/initialize`;
+export const backfillsPath = `${base}/backfills`;
+export function backfillActionPath(id: string, action: MemoryBackfillAction) {
+  return `${backfillsPath}/${encodeURIComponent(id)}/${action}`;
+}
+
+let initializeRequestCounter = 0;
+export function initializeRequestId() {
+  initializeRequestCounter += 1;
+  return `memory-init-${Date.now()}-${initializeRequestCounter}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function memoryInitializePayloadKey(days: MemoryBackfillDays, selected: ModelRef | null): string {
+  return `${String(days)}\0${selected ? `${selected.providerID}\0${selected.modelID}` : ''}`;
+}
+
+export async function initializeMemory(
+  send: SettingsRequest,
+  input: MemoryInitializeInput,
+): Promise<MemoryPolicy> {
+  const result = parseMemoryPolicy(
+    await send(initializePath, 'POST', {
+      days: input.days,
+      selected: input.selected,
+      requestId: input.requestId,
+    }),
+  );
+  if (!result || !result.enabled || !result.configured) {
+    throw new Error('initialize_not_applied');
+  }
+  return result;
+}
+
+export function parseMemoryBackfills(raw: unknown): MemoryBackfillBatch[] | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const batchesRaw = (raw as { batches?: unknown }).batches;
+  if (!Array.isArray(batchesRaw)) return null;
+  const batches: MemoryBackfillBatch[] = [];
+  for (const item of batchesRaw) {
+    if (!item || typeof item !== 'object') return null;
+    const row = item as Record<string, unknown>;
+    const id = typeof row.id === 'string' && row.id ? row.id : null;
+    const revision = typeof row.revision === 'number' && Number.isFinite(row.revision) ? row.revision : null;
+    const days = row.days === 'all' || (typeof row.days === 'number' && Number.isFinite(row.days) && row.days >= 0) ? row.days : null;
+    const state = typeof row.state === 'string' && BACKFILL_STATES.has(row.state as MemoryBackfillState)
+      ? (row.state as MemoryBackfillState)
+      : null;
+    const completed = typeof row.completed === 'number' && Number.isInteger(row.completed) && row.completed >= 0 ? row.completed : null;
+    const updatedAt = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : null;
+    if (!id || revision === null || days === null || !state || completed === null || updatedAt === null) {
+      return null;
+    }
+    const batch: MemoryBackfillBatch = { id, revision, days, state, completed, updatedAt };
+    if (typeof row.total === 'number' && Number.isInteger(row.total) && row.total >= 0) {
+      batch.total = row.total;
+    }
+    if (typeof row.modelID === 'string' && row.modelID) {
+      batch.modelID = row.modelID;
+    }
+    batches.push(batch);
+  }
+  return batches;
+}
+
+export function backfillBatchActions(state: MemoryBackfillState): readonly MemoryBackfillAction[] {
+  if (state === 'running' || state === 'waiting') return ['pause', 'cancel'];
+  if (state === 'paused') return ['resume', 'cancel'];
+  return [];
+}
+
+export function hasRunningBackfills(batches: readonly MemoryBackfillBatch[]): boolean {
+  return batches.some(batch => batch.state === 'running' || batch.state === 'waiting');
+}
+
+export function hasUnfinishedBackfills(batches: readonly MemoryBackfillBatch[]): boolean {
+  return batches.some(batch => batch.state === 'running' || batch.state === 'waiting' || batch.state === 'paused');
+}
+
+export async function commandMemoryBackfill(
+  send: SettingsRequest,
+  id: string,
+  action: MemoryBackfillAction,
+): Promise<boolean> {
+  const result = (await send(backfillActionPath(id, action), 'POST')) as { accepted?: unknown } | null;
+  return result?.accepted === true;
+}
+
+export function estimateMemoryBackfillCount(input: MemoryBackfillEstimateInput): number | null {
+  if (input.days === 0) return 0;
+  const { snapshot, self } = input;
+  if (!snapshot || !snapshot.active || !snapshot.complete || snapshot.missingScopes.length > 0 || snapshot.error) {
+    return null;
+  }
+  if (!self?.deviceId || !self.instanceId) return null;
+  const ownSessions = snapshot.sessions.filter(
+    s => s.writer?.deviceId === self.deviceId && s.writer?.gatewayId === self.instanceId,
+  );
+  if (input.days === 'all') return ownSessions.length;
+  const now = input.now ?? Date.now();
+  const cutoff = now - input.days * 86_400_000;
+  let count = 0;
+  for (const session of ownSessions) {
+    const ts = Math.max(session.activityUpdatedAt || 0, session.updatedAt || 0, session.createdAt || 0);
+    if (!Number.isFinite(ts) || ts <= 0) return null;
+    if (ts >= cutoff) count += 1;
+  }
+  return count;
+}
+
 export const statuses = ['open', 'in_progress', 'blocked', 'done', 'archived'] as const;
 
 export function formatMemoryDate(time: number) {

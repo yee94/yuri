@@ -5,7 +5,7 @@ import { readCachedMobileSwarmCatalogSnapshot, lookupMobileSession, buildMobileV
 import { buildSwarmSessionChatTarget, linkedSessionTarget, projectSwarmCatalogForDesktop, type SwarmDesktopProjection } from './swarm-catalog-client';
 import { mobileMemoryRequest } from './usage-memory-runtime';
 import { UsageMemory } from './usage-memory';
-import type { Source } from './usage-memory-core';
+import { estimateMemoryBackfillCount, type MemoryBackfillDays, type Source } from './usage-memory-core';
 import type { DesktopSwarmCatalogController } from './desktop-swarm-controller';
 import type { SettingsRequest } from './settings-protocol';
 import type { ChatTarget } from './model';
@@ -132,10 +132,18 @@ export function DesktopMemory(props: {
     <UsageMemory
       active={props.active}
       send={props.send}
+      sourceKey={props.account}
       surface="desktop"
       width={props.width}
       refreshTrigger={props.refreshTrigger}
       onOpenSettings={props.onOpenSettings}
+      estimateSessions={(days: MemoryBackfillDays) =>
+        estimateMemoryBackfillCount({
+          days,
+          snapshot: props.catalog.snapshot(),
+          self: props.catalog.status().self,
+        })
+      }
       projectName={bridge.projectName}
       sourceTitle={bridge.sourceTitle}
       lookupTitles={sids => props.send('/api/yuri/swarm/catalog/lookup', 'POST', { sids })}
@@ -158,6 +166,7 @@ export function MobileMemory(props: { active: boolean; refreshTrigger?: () => nu
           <UsageMemory
             active={props.active}
             send={send}
+            sourceKey={id()}
             surface="mobile"
             refreshTrigger={props.refreshTrigger}
             onOpenSettings={props.onOpenSettings}

@@ -1,11 +1,49 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { Handler, Network } from './contracts.ts';
 import { openDevicePolicies } from './permissions.ts';
-import { startFeatures } from './features.ts';
+import { isAllowedKnowledgeRoute, startFeatures } from './features.ts';
 import type { SwarmUsageFeature } from './usage/index.ts';
+
+describe('knowledge service route whitelist', () => {
+  it('allows existing knowledge endpoints plus mobile initialize and backfill routes', () => {
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/policy')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/model')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/runs')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/timeline')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/graph')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/memory/mem-1')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/matter/mat-1')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/summary/sum-1')).toBe(true);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/backfills')).toBe(true);
+
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/policy')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/model')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/mutate')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/memory/mem-1/forget')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/memory/mem-1/restore')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/initialize')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/batch-1/pause')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/batch-1/resume')).toBe(true);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/batch-1/cancel')).toBe(true);
+  });
+
+  it('rejects disallowed methods, unknown backfill actions, traversal segments, and non-knowledge paths', () => {
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/initialize')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills')).toBe(false);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/knowledge/backfills/batch-1/pause')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/batch-1/delete')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills//pause')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/../pause')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/%2e%2e/pause')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/knowledge/backfills/a%2fb/pause')).toBe(false);
+    expect(isAllowedKnowledgeRoute('DELETE', '/api/yuri/swarm/automation/knowledge/backfills/batch-1/cancel')).toBe(false);
+    expect(isAllowedKnowledgeRoute('GET', '/api/yuri/swarm/automation/jobs')).toBe(false);
+    expect(isAllowedKnowledgeRoute('POST', '/api/yuri/swarm/automation/jobs/backfill')).toBe(false);
+  });
+});
 
 it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoint and releases published services on shutdown', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'swarm-features-'));

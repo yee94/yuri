@@ -16,6 +16,7 @@ import { createMonitor } from './monitor/index.ts';
 import type { NetworkService } from './network/index.ts';
 import { createDesktop } from './desktop/index.ts';
 import { createNodes, type NodeUpdater } from './nodes.ts';
+import { createSwarmTasks, type SwarmTasksBindings, type SwarmTasksFeature } from './tasks/index.ts';
 
 export interface FeatureBindings {
   nodeUpdater?: NodeUpdater;
@@ -25,10 +26,44 @@ export interface FeatureBindings {
   catalog?: CatalogOptions;
   pluginHost?: YuriPluginHostService;
   automation?: Omit<GatewayAutomationDeps, 'usage'>;
+  tasks?: SwarmTasksBindings;
   setProvider?: (provider: ProviderService | null) => void;
   setUsage?: (usage: SwarmUsageFeature | null) => void;
   fleet?: SwarmFleetOptions;
   setFleet?: (fleet: SwarmFleet | null) => void;
+}
+
+const KNOWLEDGE_ROUTE_PREFIX = '/api/yuri/swarm/automation/knowledge/';
+const KNOWLEDGE_GET_ROUTE = /^(model|runs|policy|timeline|graph|backfills|(matter|memory|summary)\/[^/]+)$/;
+const KNOWLEDGE_POST_ROUTE = /^(model|policy|initialize|mutate|memory\/[^/]+\/(forget|restore)|backfills\/[^/]+\/(pause|resume|cancel))$/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function isAllowedKnowledgeRoute(method: string, pathname: string): boolean {
+  if (!pathname.startsWith(KNOWLEDGE_ROUTE_PREFIX)) return false;
+  const sub = pathname.slice(KNOWLEDGE_ROUTE_PREFIX.length);
+  const upper = method.toUpperCase();
+  const pattern = upper === 'GET' ? KNOWLEDGE_GET_ROUTE : upper === 'POST' ? KNOWLEDGE_POST_ROUTE : null;
+  if (!pattern || !pattern.test(sub)) return false;
+  for (const segment of sub.split('/')) {
+    if (!segment || segment === '.' || segment === '..') return false;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\') || hasControlChar(decoded)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function startFeatures(network: Network, dataDir: string, signal: AbortSignal,
@@ -45,13 +80,19 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
   }
   try {
     const { accounts } = bindings;
-    const catalogPrefix = `catalog:${deriveSpaceId(network.self)}:`;
+    const spaceId = deriveSpaceId(network.self);
+    const catalogPrefix = `catalog:${spaceId}:`;
+    const tasksPrefix = `tasks:${spaceId}:`;
+    let tasksFeature: SwarmTasksFeature | null = null;
     const replica = await createReplica({ network, dataDir, paused: !!accounts, discoveryScope: `${catalogPrefix}projects`, authorizePeer: (peer, scope) => {
       if (signal.aborted) return false;
       const allowed = policies.read(peer.deviceId).allowedServices;
       if (!allowed.includes('folio')) return false;
       if (scope === 'usage') return allowed.includes('usage');
       if (scope.startsWith(catalogPrefix)) return allowed.includes('catalog');
+      if (scope === `${tasksPrefix}catalog`) return allowed.includes('catalog');
+      if (scope === `${tasksPrefix}knowledge`) return allowed.includes('knowledge');
+      if (scope === `${tasksPrefix}node-update`) return allowed.includes('node-update');
       if (scope === `config:${network.self.accountId}:${network.self.appId}`) return allowed.includes('config');
       if (scope.startsWith('swarm.knowledge.')) return allowed.includes('knowledge');
       if (scope === `swarm.automation.schedule.${network.self.networkId}`) return allowed.includes('worker');
@@ -64,12 +105,18 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
       resources.push(() => monitor.close());
       const policy = monitor.getPolicy();
       await accounts.setRelayTransit(policy.allowRelayTransit);
-      resources.push(replica.onSync(summary => monitor.recordSyncResult(summary)));
+      resources.push(replica.onSync(summary => {
+        monitor.recordSyncResult(summary);
+        tasksFeature?.notifySyncChanged();
+      }));
+      resources.push(monitor.onPolicyChange(() => {
+        tasksFeature?.notifySyncChanged();
+      }));
       await replica.setPaused(policy.paused);
       for (const name of ['sync', 'services', 'traffic']) routes.set(name, monitor);
     }
     resources.push(policies.onChange((deviceId, previous, next) => {
-      const scopes = ['folio', 'catalog', 'usage', 'config', 'knowledge', 'worker'];
+      const scopes = ['folio', 'catalog', 'usage', 'config', 'knowledge', 'worker', 'node-update'];
       const removed = scopes.some(s => previous.allowedServices.includes(s) && !next.allowedServices.includes(s));
       const added = scopes.some(s => !previous.allowedServices.includes(s) && next.allowedServices.includes(s));
       if (removed) replica.invalidatePeerAccess(deviceId);
@@ -77,9 +124,24 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
         // The periodic reconciliation will retry if the peer is currently offline.
         void replica.onPeerOnline({ deviceId }).catch(() => {});
       }
+      tasksFeature?.onPolicyChanged(deviceId, previous, next);
     }));
     signal.throwIfAborted();
     const context = { network, dataDir, replica };
+    const catalogNetwork: Network = {
+      ...network,
+      publish(service, metadata, handler) {
+        if (service !== 'catalog') return network.publish(service, metadata, handler);
+        return network.publish(service, metadata, async (request, caller) => {
+          const pathname = new URL(request.url).pathname;
+          if (pathname === '/tasks' || pathname === '/tasks/command') {
+            if (!tasksFeature) return Response.json({ code: 'tasks_unavailable' }, { status: 503 });
+            return tasksFeature.handlePeerRequest(request, caller);
+          }
+          return handler(request, caller);
+        });
+      },
+    };
     if (bindings.nodeUpdater) {
       const nodes = createNodes(network, bindings.nodeUpdater);
       routes.set('nodes', nodes);
@@ -102,8 +164,13 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
         desktop.setClipboardPermission(deviceId, next.allowedServices.includes('desktop') && next.allowedServices.includes('clipboard'));
       }));
     }
-    const catalog = createCatalog(context, {
+    const catalog = createCatalog({ network: catalogNetwork, dataDir, replica }, {
       ...bindings.catalog,
+      subscribeTaskChanges: listener => tasksFeature?.subscribeChanged(listener) ?? (() => {}),
+      onJoinProgress(progress) {
+        tasksFeature?.notifySyncChanged();
+        bindings.catalog?.onJoinProgress?.(progress);
+      },
       ...(accounts && { isFirstDevice: () => accounts.getNetwork()?.firstDevice === true }),
       gatewayId: bindings.catalog?.gatewayId ?? network.self.instanceId,
     });
@@ -124,16 +191,32 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     resources.push(() => automation.close());
     await automation.ready;
     routes.set('automation', automation);
+    const tasks = await createSwarmTasks({
+      context,
+      policies,
+      isMirrorReady,
+      monitor: monitor ?? null,
+      automation,
+      catalog,
+      nodeUpdater: bindings.nodeUpdater ?? null,
+      localBridge: bindings.tasks?.localBridge,
+      localSources: bindings.tasks?.localSources,
+      eventBus: bindings.tasks?.eventBus ?? bindings.automation?.eventBus,
+      deviceName: bindings.tasks?.deviceName,
+    });
+    tasksFeature = tasks;
+    resources.push(() => {
+      tasksFeature = null;
+      return tasks.close();
+    });
+    routes.set('tasks', tasks);
+    resources.push(automation.subscribeTaskChanges(() => tasks.notifyAutomationChanged()));
     resources.push(network.publish('knowledge', { version: 1 }, async (request, caller) => {
-      const path = new URL(request.url).pathname;
+      const pathname = new URL(request.url).pathname;
       if (signal.aborted || !policies.read(caller.principal.deviceId).allowedServices.includes('knowledge')) {
         return Response.json({ error: 'forbidden' }, { status: 403 });
       }
-      const prefix = '/api/yuri/swarm/automation/knowledge/';
-      const sub = path.slice(prefix.length);
-      const allowed = request.method === 'GET' ? /^(model|runs|policy|timeline|graph|(matter|memory|summary)\/[^/]+)$/
-        : request.method === 'POST' ? /^(model|policy|mutate|memory\/[^/]+\/(forget|restore))$/ : null;
-      if (!path.startsWith(prefix) || !allowed?.test(sub)) return Response.json({ error: 'not_found' }, { status: 404 });
+      if (!isAllowedKnowledgeRoute(request.method, pathname)) return Response.json({ error: 'not_found' }, { status: 404 });
       return automation.handle(request, caller);
     }));
     const db = await openSqliteDb(path.join(dataDir, 'fleet.sqlite'));

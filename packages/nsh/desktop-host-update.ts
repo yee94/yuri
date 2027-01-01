@@ -1,4 +1,5 @@
-import { host } from 'nsh';
+import { host, signal } from 'nsh';
+import type { DownloadSnapshot } from './task-center-local-core';
 import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, installOnQuit, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { compareRelease, type ReleaseChannel } from './settings-about-release';
 
@@ -8,6 +9,8 @@ type Progress = (event: { received: number; total?: number | null }) => void;
 let checkedInstaller: AppUpdate | null = null;
 let checkedPackage: PackageUpdate | null = null;
 let working = false;
+const hostDownload = signal<DownloadSnapshot | null>(null);
+export const hostDownloadSnapshot = () => hostDownload();
 let prepared: { id: string; offer: ClientUpdateOffer; expiresAt: number } | null = null;
 
 export const desktopHostUpdateBusy = () => working || (prepared !== null && prepared.expiresAt > Date.now());
@@ -148,13 +151,22 @@ export function observeDesktopHostUpdates(localBusy: () => boolean) {
         const offer = await (expected.kind === 'installer' ? checkInstaller(channel, undefined, true) : checkPackage(channel));
         if (!offer || !sameRelease(releaseOf(offer, channel), expected)) throw new Error('desktop_update_offer_changed');
         let lastProgress = -1;
-        await download(offer, ({ received, total }) => {
-          if (!total || total <= 0) return;
-          const progress = Math.min(100, Math.floor(received * 100 / total));
-          if (progress <= lastProgress) return;
-          lastProgress = progress;
-          void reply({ progress }).catch(() => {});
-        });
+        const version = offer.update.version;
+        hostDownload.set({ phase: 'downloading', version });
+        try {
+          await download(offer, ({ received, total }) => {
+            if (!total || total <= 0) return;
+            const progress = Math.min(100, Math.floor(received * 100 / total));
+            if (progress <= lastProgress) return;
+            lastProgress = progress;
+            hostDownload.set({ phase: 'downloading', version, percent: progress });
+            void reply({ progress }).catch(() => {});
+          });
+          hostDownload.set({ phase: 'ready', version });
+        } catch (error) {
+          hostDownload.set({ phase: 'downloadFailed', version });
+          throw error;
+        }
         prepared = { id: operationId, offer, expiresAt: Date.now() + 30_000 };
         try { await reply({ ok: true }); } catch (error) { prepared = null; throw error; }
       } finally {

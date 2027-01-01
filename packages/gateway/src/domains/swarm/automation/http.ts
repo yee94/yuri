@@ -8,6 +8,9 @@ import type {
   JobState,
   KnowledgeEntityType,
   KnowledgeMutateInput,
+  MemoryBackfillAction,
+  MemoryBackfillDays,
+  MemoryModel,
   NeedsReviewResolution,
   RestoreMemoryInput,
   ScheduledTriggerInput,
@@ -162,6 +165,29 @@ export function createAutomationHttpHandler(
         const offset = Math.min(2147483647, Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0)));
         return Response.json(await feature.memoryRuns(caller, limit, offset), { headers: { 'cache-control': 'private, no-store' } });
       }
+      if (method === 'POST' && sub === '/knowledge/initialize') {
+        const body = await readJsonBody(request);
+        if (!body || !('selected' in body)) {
+          return Response.json({ error: 'validation_error' }, { status: 400 });
+        }
+        const result = await feature.initializeKnowledge(caller, {
+          days: body.days as MemoryBackfillDays,
+          selected: body.selected as MemoryModel | null,
+          requestId: typeof body.requestId === 'string' ? body.requestId : '',
+        });
+        return Response.json(result, { headers: { 'cache-control': 'private, no-store' } });
+      }
+      if (method === 'GET' && sub === '/knowledge/backfills') {
+        const batches = await feature.listBackfills(caller);
+        return Response.json({ batches }, { headers: { 'cache-control': 'private, no-store' } });
+      }
+      const backfillActionMatch = /^\/knowledge\/backfills\/([^/]+)\/(pause|resume|cancel)$/.exec(sub);
+      if (method === 'POST' && backfillActionMatch) {
+        const id = decodeURIComponent(backfillActionMatch[1]!);
+        const action = backfillActionMatch[2] as MemoryBackfillAction;
+        const accepted = await feature.commandBackfill(caller, id, action);
+        return Response.json({ accepted }, { headers: { 'cache-control': 'private, no-store' } });
+      }
       if (sub === '/knowledge/policy' && (method === 'GET' || method === 'POST')) {
         if (method === 'POST') {
           const body = await readJsonBody(request);
@@ -289,7 +315,9 @@ export function createAutomationHttpHandler(
       return Response.json({ error: 'not_found' }, { status: 404 });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'internal_error';
-      if (message === 'stale_revision') return Response.json({ error: message }, { status: 409 });
+      if (message === 'stale_revision' || message === 'request_id_conflict') {
+        return Response.json({ error: message }, { status: 409 });
+      }
       if (message.startsWith('forbidden')) {
         return Response.json({ error: message }, { status: 403 });
       }

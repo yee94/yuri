@@ -18,6 +18,7 @@ export interface GatewaySessionSourceDeps {
   readonly upstream?: SessionUpstreamService;
   /** Optional multi-runtime resolver; falls back to `upstream` when omitted or returning undefined. */
   readonly resolveUpstream?: (runtimeId?: string) => SessionUpstreamService | undefined;
+  readonly beforeHistoryScan?: () => Promise<void>;
   readonly sessionIndex?: Pick<SessionIndexApi, 'snapshot' | 'archivePage' | 'runtimeKey'> & {
     readonly projectMany?: SessionIndexApi['projectMany'];
   };
@@ -116,6 +117,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
 
   const listSessionsPage: LocalSessionSource['listSessionsPage'] = hasAnyUpstream
     ? async ({ runtimeId, directory, cursor, limit, includeChildren }) => {
+        if (!cursor) await deps.beforeHistoryScan?.();
         const up = pickUpstream(runtimeId);
         if (!up) throw new Error('Upstream runtime unavailable');
         const { url, headers } = buildUpstreamUrlAndHeaders(up, '/api/session', directory, {

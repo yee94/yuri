@@ -1976,6 +1976,68 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     return row?.sid ?? null;
   };
 
+  const listLocalProjectsForInstance = (deviceId: string, gatewayId: string): CatalogProjectRow[] => {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT project_id FROM catalog_location
+         WHERE space_id = ? AND device_id = ? AND gateway_id = ? AND deleted_at IS NULL`,
+      )
+      .all<{ project_id: string }>(spaceId, deviceId, gatewayId);
+    return rows.map((r) => getProject(r.project_id)).filter((p): p is CatalogProjectRow => p !== null);
+  };
+
+  const listLocalSessionsForInstance = (deviceId: string, gatewayId: string): CatalogSessionRow[] => {
+    const rows = db
+      .prepare(
+        `SELECT * FROM catalog_session_link
+         WHERE space_id = ? AND writer_device_id = ? AND writer_gateway_id = ? AND deleted_at IS NULL AND hidden = 0`,
+      )
+      .all<Parameters<typeof projectSessionRow>[0]>(spaceId, deviceId, gatewayId);
+    return rows.map(projectSessionRow);
+  };
+
+  const PENDING_PARENT_LINKS_KEY = 'pending_parent_links_v1';
+
+  const listPendingParentLinks = (): Array<{
+    readonly sid: string;
+    readonly parentNativeId: string;
+    readonly workspaceKey: string;
+    readonly dirLabel: string;
+  }> => {
+    const raw = getMeta(PENDING_PARENT_LINKS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is { sid: string; parentNativeId: string; workspaceKey: string; dirLabel: string } =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).sid === 'string' &&
+          typeof (item as Record<string, unknown>).parentNativeId === 'string' &&
+          typeof (item as Record<string, unknown>).workspaceKey === 'string' &&
+          typeof (item as Record<string, unknown>).dirLabel === 'string',
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  const savePendingParentLinks = (
+    links: ReadonlyArray<{
+      readonly sid: string;
+      readonly parentNativeId: string;
+      readonly workspaceKey: string;
+      readonly dirLabel: string;
+    }>,
+  ): void => {
+    if (links.length === 0) {
+      db.prepare('DELETE FROM catalog_meta WHERE space_id = ? AND key = ?').run(spaceId, PENDING_PARENT_LINKS_KEY);
+      return;
+    }
+    setMeta(PENDING_PARENT_LINKS_KEY, JSON.stringify(links));
+  };
+
   return {
     db,
     spaceId,
@@ -1998,6 +2060,10 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     markPublished,
     clearPublished,
     listPublishedEntities,
+    listLocalProjectsForInstance,
+    listLocalSessionsForInstance,
+    listPendingParentLinks,
+    savePendingParentLinks,
     getProject,
     renameProject,
     inspectSessionForRename,

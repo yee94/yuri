@@ -1,6 +1,7 @@
 import { readBody } from '../auth/http.ts';
 import type { Identity, Network } from './contracts.ts';
 import { openDevicePolicies } from './permissions.ts';
+import { createLocalTasksHost, type LocalTasksBridge, type LocalTasksHostOptions } from './tasks/index.ts';
 import { createWorkspaceHost, hasLocalMirror, type WorkspaceFeature } from './workspace.ts';
 
 interface Accounts {
@@ -15,17 +16,18 @@ interface Accounts {
 }
 
 type Policies = Awaited<ReturnType<typeof openDevicePolicies>>;
-type StartFeatures = (network: Network, directory: string, signal: AbortSignal, policies: Policies) => Promise<WorkspaceFeature>;
+type StartFeatures = (network: Network, directory: string, signal: AbortSignal, policies: Policies, localBridge?: LocalTasksBridge) => Promise<WorkspaceFeature>;
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'private, no-store' } });
 
 export function createSwarmService(root: string, accounts: Accounts, start: StartFeatures,
-  hostAccess?: Parameters<typeof openDevicePolicies>[2]) {
+  hostAccess?: Parameters<typeof openDevicePolicies>[2], tasksOptions?: LocalTasksHostOptions) {
+  const localTasks = createLocalTasksHost(tasksOptions);
   let policies: Policies | undefined;
   const host = createWorkspaceHost(root, async (network, directory, signal) => {
     const grants = await openDevicePolicies(directory, network, hostAccess);
     try {
       signal.throwIfAborted();
-      const features = await start(grants.network, directory, signal, grants);
+      const features = await start(grants.network, directory, signal, grants, localTasks.bridge);
       if (!signal.aborted) policies = grants;
       return {
         handle: features.handle,
@@ -46,6 +48,7 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
     if (network === current) return;
     current = network;
     policies = undefined;
+    localTasks.onWorkspaceChanged(network?.self.instanceId ?? null);
     transition = host.activate(network).catch(() => {
       // Account recovery and sign-out must remain accessible if local storage fails.
       if (network === current) current = null;
@@ -68,8 +71,16 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
     }
     await transition;
     if (path === 'status' && request.method === 'GET') {
-      const snapshot = current;
-      const status = await accounts.status();
+      let snapshot = current;
+      let status = await accounts.status();
+      // Approval may arrive while a signed-out client is reading its pending status.
+      // Re-read once against that workspace; never follow a switch between accounts.
+      if (!snapshot && current) {
+        snapshot = current;
+        await transition;
+        if (current !== snapshot) return json({ code: 'workspace_changed' }, 409);
+        status = await accounts.status();
+      }
       if (!current && !status.connected) {
         return json({ ...status, self: undefined, workspaceReady: false, mirrorReady: false, devices: [] });
       }
@@ -103,12 +114,24 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
       }
       return json(path === 'device-profile' ? grants.updateProfile(input) : grants.update(input));
     }
+    if (path === 'tasks' || path.startsWith('tasks/')) {
+      if (!host.ready) return localTasks.handle(request);
+      const response = await host.handle(request);
+      if (response.status === 503 && !host.ready) return localTasks.handle(request);
+      return response;
+    }
     return host.handle(request);
   }
 
-  return { handle, async close() {
-    unsubscribe();
-    policies = undefined;
-    try { await host.close(); } finally { await accounts.close(); }
-  } };
+  return {
+    handle,
+    localTasksBridge: localTasks.bridge,
+    registerTaskSource: localTasks.registerSource,
+    async close() {
+      unsubscribe();
+      policies = undefined;
+      localTasks.close();
+      try { await host.close(); } finally { await accounts.close(); }
+    },
+  };
 }

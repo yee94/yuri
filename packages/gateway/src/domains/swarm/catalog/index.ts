@@ -26,6 +26,7 @@ import {
 import { createCatalogStore, type CatalogStore } from './store.ts';
 import {
   createReplicaBridge,
+  flushUnpublishedLocalEntities,
   ingestLocalSourceEvent,
   syncLocalAuthority,
   syncProjectsOnly,
@@ -294,6 +295,24 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       const s = await ensureStore();
       return runSyncWithReplica(s, undefined, false);
     },
+    flushLocalUnpublished: async () => {
+      if (closed) return;
+      const s = await ensureStore();
+      await flushUnpublishedLocalEntities({
+        isClosed: () => closed,
+        store: s,
+        selfInstance,
+        onProjectChanged: async (project) => {
+          if (closed) return;
+          await replicaBridge?.publishProject(project);
+        },
+        onSessionChanged: async (session) => {
+          if (closed) return;
+          await replicaBridge?.publishSession(session);
+        },
+      });
+    },
+    onJoinProgress: options.onJoinProgress,
   });
 
   const refreshPublishedMetadata = (_s: CatalogStore): void => {
@@ -337,6 +356,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         runtimeId: input?.runtimeId,
         includeArchived: input?.includeArchived,
         includeChildren: input?.includeChildren,
+        onStage: (stage) => {
+          if (!closed) mirrorJoin.notifyLocalScanStage(stage);
+        },
         onProjectChanged: async (project) => {
           if (closed) return;
           await replicaBridge?.publishProject(project);
@@ -348,6 +370,21 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       });
       const fullScan = !input?.directories?.length && input?.includeChildren !== false && input?.includeArchived !== false &&
         (!input?.runtimeId || input.runtimeId === selfInstance.runtimeId);
+      if (!closed && res.complete && fullScan) {
+        await flushUnpublishedLocalEntities({
+          isClosed: () => closed,
+          store: s,
+          selfInstance,
+          onProjectChanged: async (project) => {
+            if (closed) return;
+            await replicaBridge?.publishProject(project);
+          },
+          onSessionChanged: async (session) => {
+            if (closed) return;
+            await replicaBridge?.publishSession(session);
+          },
+        });
+      }
       if (!closed && notifyCoordinator && res.complete && fullScan) {
         mirrorJoin.notifyLocalInitialScanComplete();
       }
@@ -796,10 +833,14 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
             });
           };
           catalogWatchListeners.add(listener);
+          const stopTasks = scopeFilter?.has('tasks')
+            ? options.subscribeTaskChanges?.(() => sendEvent('yuri:tasks-changed', {}))
+            : undefined;
 
           cleanup = () => {
             cleanup = () => {};
             catalogWatchListeners.delete(listener);
+            stopTasks?.();
             unregisterCtrl();
             caller.signal.removeEventListener('abort', onCallerAbort);
             try {
@@ -1833,6 +1874,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     selfInstance,
     isMirrorReady() {
       return mirrorJoin.isMirrorReady();
+    },
+    getJoinProgress() {
+      return mirrorJoin.getProgress();
     },
     resolveKnowledgeSource(nativeId) {
       const sid = store?.findSidByNativeSessionId(nativeId);

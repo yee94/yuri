@@ -78,6 +78,7 @@ export type CanonicalEventType =
   | 'yuri:contact-turn-end'
   | 'yuri:scheduled-task'
   | 'yuri:scheduled-tasks-changed'
+  | 'yuri:tasks-changed'
   | 'yuri:scheduled-task-ran'
   | 'yuri:notification'
   | 'ready'

@@ -7,6 +7,8 @@ import {
   SWARM_CATALOG_PROTOCOL_VERSION,
   type CatalogReplicaSync,
   type InstanceRef,
+  type MirrorJoinPhase,
+  type MirrorJoinProgress,
   type VectorClock,
 } from './types.ts';
 
@@ -20,6 +22,7 @@ export interface PersistedMirrorJoinState {
   readonly status: 'pending' | 'ready';
   readonly legacyPreExisting: boolean;
   readonly mode?: 'first_device' | 'peer_merged' | 'legacy_upgraded';
+  readonly lastPhase?: MirrorJoinPhase;
   readonly completedAt?: number;
   readonly peerDeviceId?: string;
   readonly peerInstanceId?: string;
@@ -46,14 +49,18 @@ export interface MirrorJoinCoordinatorOptions {
   readonly retryMaxMs?: number;
   readonly catalogHandler: Handler;
   readonly runLocalInitialScan: () => Promise<{ readonly complete: boolean }>;
+  readonly flushLocalUnpublished?: () => Promise<void>;
+  readonly onJoinProgress?: (progress: MirrorJoinProgress) => void;
 }
 
 export interface MirrorJoinCoordinator {
   initialize(store: CatalogStore, replicaBridge: ReplicaBridge): void;
   onEventSubscriptionReady(): void;
+  notifyLocalScanStage(stage: 'preparing_local' | 'uploading_local'): void;
   notifyLocalInitialScanComplete(): void;
   refreshPublishedMetadata(): void;
   isMirrorReady(): boolean;
+  getProgress(): MirrorJoinProgress;
   close(): void;
 }
 
@@ -253,8 +260,13 @@ export function createMirrorJoinCoordinator(
   let persistedState: PersistedMirrorJoinState | null = null;
   let mirrorReady = false;
   let localInitialScanComplete = !hasLocalSources;
+  let currentPhase: MirrorJoinPhase = hasLocalSources ? 'preparing_local' : 'waiting_peers';
+  let hasEmittedProgress = false;
+  let phaseUpdatedAt = now();
+  let lastError: string | undefined;
   let closed = false;
   let startedEventSub = false;
+  const isPureControlClient = !publishServices && !hasLocalSources;
 
   let unpublishCatalog: Publication | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -290,6 +302,46 @@ export function createMirrorJoinCoordinator(
   const saveState = (next: PersistedMirrorJoinState): void => {
     persistedState = next;
     store?.setMeta(MIRROR_JOIN_META_KEY, JSON.stringify(next));
+  };
+
+  const buildProgress = (): MirrorJoinProgress => {
+    const cov = store?.getPartitionCoverage();
+    const totalScopes = cov?.scopes.length ?? 0;
+    const incompleteCount = cov?.incompleteScopes.length ?? 0;
+    const syncedScopes = Math.max(0, totalScopes - incompleteCount);
+    return {
+      phase: currentPhase,
+      mirrorReady,
+      localScanComplete: localInitialScanComplete,
+      partialDirectories: store ? store.listPartialDirectories() : [],
+      syncedScopes,
+      totalScopes,
+      updatedAt: phaseUpdatedAt,
+      ...(lastError ? { lastError } : {}),
+    };
+  };
+
+  const setPhase = (nextPhase: MirrorJoinPhase, error?: string, persistPhase = false): void => {
+    if (closed) return;
+    const changed = !hasEmittedProgress || nextPhase !== currentPhase || error !== lastError;
+    currentPhase = nextPhase;
+    lastError = error;
+    phaseUpdatedAt = now();
+    if (persistPhase && persistedState && persistedState.status !== 'ready') {
+      saveState({
+        ...persistedState,
+        lastPhase: nextPhase,
+        updatedAt: phaseUpdatedAt,
+      });
+    }
+    if (changed && options.onJoinProgress) {
+      hasEmittedProgress = true;
+      try {
+        options.onJoinProgress(buildProgress());
+      } catch {
+        // isolate progress observer errors
+      }
+    }
   };
 
   const syncReplicaIntoStore = (hintScopes?: readonly string[]): void => {
@@ -407,6 +459,7 @@ export function createMirrorJoinCoordinator(
       status: 'ready',
       legacyPreExisting: prev?.legacyPreExisting ?? false,
       mode,
+      lastPhase: 'ready',
       completedAt: ts,
       ...(peer ? { peerDeviceId: peer.peerDeviceId, peerInstanceId: peer.peerInstanceId } : {}),
       coverage,
@@ -417,6 +470,7 @@ export function createMirrorJoinCoordinator(
     scanRetryTimer = clearTimer(scanRetryTimer);
     mergeRetryTimer = clearTimer(mergeRetryTimer);
     publishOrRefreshCatalog();
+    setPhase('ready', undefined, false);
   };
 
   const findReadyCatalogOfferForPeer = (peerDeviceId: string, peerInstanceId: string): Offer | null => {
@@ -449,7 +503,15 @@ export function createMirrorJoinCoordinator(
       return { ok: false };
     }
 
+    setPhase('merging_changes');
     syncReplicaIntoStore(r.scopesSynced);
+
+    setPhase('verifying_integrity');
+    // Local store must have zero partial directories or incomplete scopes before admission
+    if (store.listPartialDirectories().length > 0 || store.getPartitionCoverage().incompleteScopes.length > 0) {
+      return { ok: false };
+    }
+
     const { nonEmptyReplicaCatalogScopes } = readEffectiveLocalCoverage();
 
     // Ensure every local non-empty catalog scope was actually part of this bidirectional sync (push verified).
@@ -472,8 +534,10 @@ export function createMirrorJoinCoordinator(
       const peerScopes = Object.keys(peerCoverage);
       if (peerScopes.length > 0) {
         syncReplicaIntoStore(peerScopes);
-        const latestLocal = readEffectiveLocalCoverage().coverage;
-        if (!coverageSatisfies(latestLocal, peerCoverage).ok) {
+        // Verify directly against hydrated SQLite store coverage (not just replica vectors) so
+        // every remote page, partition, and tombstone is proven applied to local query state.
+        const hydratedStoreCoverage = store.getPartitionCoverage().coverage;
+        if (!coverageSatisfies(hydratedStoreCoverage, peerCoverage).ok) {
           return { ok: false };
         }
       }
@@ -535,12 +599,39 @@ export function createMirrorJoinCoordinator(
     if (closed || mirrorReady || !localInitialScanComplete || !store) return;
 
     if (safeIsFirstDevice()) {
+      setPhase('verifying_integrity');
+      if (store.listPartialDirectories().length > 0 || store.getPartitionCoverage().incompleteScopes.length > 0) {
+        scheduleInitialScanRetry();
+        return;
+      }
       markMirrorReady('first_device');
       return;
     }
 
+    // Mobile and pure control clients wait for ready remote mirrors and never undertake uplink merge.
+    if (isPureControlClient) {
+      setPhase('waiting_peers', undefined, true);
+      return;
+    }
+
+    // Flush any locally created/edited entities that have not yet been written to Folio
+    if (options.flushLocalUnpublished) {
+      try {
+        setPhase('uploading_local');
+        await options.flushLocalUnpublished();
+      } catch {
+        if (!closed && !mirrorReady) {
+          setPhase('uploading_local', 'flush_failed', true);
+          scheduleMergeRetry();
+        }
+        return;
+      }
+      if (closed || mirrorReady) return;
+    }
+
     if (!replicaSync) {
       // Cannot perform remote bidirectional merge without replica sync capability -> stay unready
+      setPhase('waiting_peers', undefined, true);
       return;
     }
     if (mergeInFlight) return;
@@ -549,9 +640,11 @@ export function createMirrorJoinCoordinator(
 
     try {
       if (replicaSync.paused === true) {
+        setPhase('waiting_peers', 'sync_paused', true);
         scheduleMergeRetry();
         return;
       }
+      setPhase('receiving_remote', undefined, true);
       if (typeof network.syncService === 'function') {
         await Promise.allSettled([
           network.syncService('folio').catch(() => {}),
@@ -566,10 +659,12 @@ export function createMirrorJoinCoordinator(
       const admitted = await evaluateSyncSummary(summary);
 
       if (!admitted && !closed && !mirrorReady) {
+        setPhase(summary.peersSucceeded <= 0 ? 'waiting_peers' : 'verifying_integrity', undefined, true);
         scheduleMergeRetry();
       }
-    } catch {
+    } catch (error) {
       if (!closed && !mirrorReady) {
+        setPhase('waiting_peers', error instanceof Error ? error.message : 'sync_error', true);
         scheduleMergeRetry();
       }
     } finally {
@@ -596,6 +691,7 @@ export function createMirrorJoinCoordinator(
 
     scanInFlight = (async () => {
       try {
+        setPhase('preparing_local', undefined, true);
         const res = await runLocalInitialScan();
         if (closed) return;
         if (res.complete) {
@@ -604,9 +700,11 @@ export function createMirrorJoinCoordinator(
           void runMergeAttempt();
           return;
         }
+        setPhase('preparing_local', 'local_scan_partial', true);
         scheduleInitialScanRetry();
-      } catch {
+      } catch (error) {
         if (!closed) {
+          setPhase('preparing_local', error instanceof Error ? error.message : 'local_scan_failed', true);
           scheduleInitialScanRetry();
         }
       } finally {
@@ -642,10 +740,21 @@ export function createMirrorJoinCoordinator(
       // Align any pre-existing replica catalog scopes into store (e.g. if replica synced before catalog attached)
       nextReplicaBridge.reconcile();
 
-      if (persistedState?.status === 'ready' && coverageSatisfies(nextStore.getPartitionCoverage().coverage, persistedState.coverage).ok) {
+      if (
+        persistedState?.status === 'ready' &&
+        nextStore.listPartialDirectories().length === 0 &&
+        nextStore.getPartitionCoverage().incompleteScopes.length === 0 &&
+        coverageSatisfies(nextStore.getPartitionCoverage().coverage, persistedState.coverage).ok
+      ) {
         mirrorReady = true;
+        currentPhase = 'ready';
+        phaseUpdatedAt = now();
         publishOrRefreshCatalog();
         return;
+      }
+
+      if (persistedState?.lastPhase && persistedState.lastPhase !== 'ready') {
+        currentPhase = persistedState.lastPhase;
       }
 
       if (!hasLocalSources && safeIsFirstDevice()) markMirrorReady('first_device');
@@ -666,6 +775,11 @@ export function createMirrorJoinCoordinator(
       if (!mirrorReady && localInitialScanComplete) {
         void runMergeAttempt();
       }
+    },
+
+    notifyLocalScanStage(stage: 'preparing_local' | 'uploading_local'): void {
+      if (closed || mirrorReady) return;
+      setPhase(stage);
     },
 
     notifyLocalInitialScanComplete(): void {
@@ -693,12 +807,17 @@ export function createMirrorJoinCoordinator(
     },
 
     isMirrorReady(): boolean {
-      return mirrorReady;
+      return !closed && mirrorReady;
+    },
+
+    getProgress(): MirrorJoinProgress {
+      return buildProgress();
     },
 
     close(): void {
       if (closed) return;
       closed = true;
+      mirrorReady = false;
       refreshTimer = clearTimer(refreshTimer);
       scanRetryTimer = clearTimer(scanRetryTimer);
       mergeRetryTimer = clearTimer(mergeRetryTimer);

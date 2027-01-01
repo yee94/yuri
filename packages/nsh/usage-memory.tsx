@@ -8,7 +8,6 @@ import {
   Text,
   untracked,
   View,
-  type JSX,
   type TextStyle,
   type ViewStyle,
 } from 'nsh';
@@ -49,6 +48,7 @@ import { NativeSheet } from './native-sheet';
 import type { SettingsRequest } from './settings-protocol';
 import { SettingsActionButton } from './settings-controls';
 import { MemoryIntro } from './settings-memory-intro';
+import { MemorySetupDialog, type MemorySetupMode } from './settings-memory-setup';
 import {
   detailPath,
   formatMemoryDate,
@@ -62,8 +62,10 @@ import {
   type Entry,
   type GraphEdge,
   type GraphTerm,
+  type MemoryBackfillDays,
   type MemoryGraphPage,
   type MemoryPage,
+  type MemoryPolicy,
   type Source,
 } from './usage-memory-core';
 import { memoryPolicyVersion } from './usage-memory-runtime';
@@ -547,6 +549,8 @@ export function UsageMemory(props: {
   lookupTitles: (sids: string[]) => Promise<unknown>;
   openSource: (ref: Source) => Promise<boolean>;
   onOpenSettings?: () => void;
+  sourceKey?: string;
+  estimateSessions?: (days: MemoryBackfillDays) => number | null;
   surface?: 'desktop' | 'mobile';
   width?: number;
   refreshTrigger?: () => number;
@@ -554,6 +558,7 @@ export function UsageMemory(props: {
   const desktop = () => (props.surface ? props.surface === 'desktop' : platform.desktop === true);
   const [ui, set] = createStore({
     policy: null as Awaited<ReturnType<typeof readMemoryPanelPolicy>> | null,
+    setupModal: null as Exclude<MemorySetupMode, 'backfill'> | null,
     busy: false,
     detailLoading: false,
     sourceTitles: new Map<string, string>(),
@@ -756,7 +761,7 @@ export function UsageMemory(props: {
         epoch++;
         detailEpoch++;
         timer.clear();
-        set({ busy: false, detailLoading: false });
+        set({ busy: false, detailLoading: false, setupModal: null });
       }
     });
   });
@@ -1569,25 +1574,44 @@ export function UsageMemory(props: {
               <Icon name="pause" size={14} color={m().l2} />
               <Text style={txt(12.5, m().l2, { flex: 1 })}>{t('insights.memory.disabled')}</Text>
             </View>
-            <If when={Boolean(props.onOpenSettings)}>
+            <View style={{ ...ROW, gap: 6, flexShrink: 0 }}>
               <Button
-                testID="memory-disabled-open-settings"
+                testID="memory-disabled-enable"
                 style={{
                   height: 26,
                   paddingHorizontal: 10,
                   borderRadius: 999,
-                  backgroundColor: m().fill2,
+                  backgroundColor: m().accentBg,
                   flexShrink: 0,
                   ...CENTER,
                 }}
-                hoverStyle={desktop() ? { backgroundColor: m().accentBg } : undefined}
-                onPress={() => props.onOpenSettings?.()}
+                hoverStyle={desktop() ? { backgroundColor: m().fill2 } : undefined}
+                onPress={() => set('setupModal', 'reenable')}
               >
-                <Text style={txt(11.5, m().l1, { fontWeight: '600' })}>
-                  {t('settings.memory.onboarding.openSettings')}
+                <Text style={txt(11.5, m().accentText, { fontWeight: '600' })}>
+                  {t('settings.memory.onboarding.enable')}
                 </Text>
               </Button>
-            </If>
+              <If when={Boolean(props.onOpenSettings)}>
+                <Button
+                  testID="memory-disabled-open-settings"
+                  style={{
+                    height: 26,
+                    paddingHorizontal: 10,
+                    borderRadius: 999,
+                    backgroundColor: m().fill2,
+                    flexShrink: 0,
+                    ...CENTER,
+                  }}
+                  hoverStyle={desktop() ? { backgroundColor: m().accentBg } : undefined}
+                  onPress={() => props.onOpenSettings?.()}
+                >
+                  <Text style={txt(11.5, m().l1, { fontWeight: '600' })}>
+                    {t('settings.memory.onboarding.openSettings')}
+                  </Text>
+                </Button>
+              </If>
+            </View>
           </View>
         </If>
 
@@ -1921,6 +1945,29 @@ export function UsageMemory(props: {
     );
   };
 
+  const handleSetupInitialized = (policy: MemoryPolicy) => {
+    lastPolicyVersion = memoryPolicyVersion();
+    set({
+      setupModal: null,
+      policy: { ...policy, showIntro: false },
+      error: '',
+    });
+    void load(false, false);
+  };
+
+  const renderSetupDialog = () => (
+    <MemorySetupDialog
+      mode={ui.setupModal() ?? 'initial'}
+      open={() => ui.setupModal() !== null}
+      desktop={desktop()}
+      send={props.send}
+      sourceKey={() => props.sourceKey ?? ''}
+      estimateSessions={props.estimateSessions}
+      onClose={() => set('setupModal', null)}
+      onSuccess={handleSetupInitialized}
+    />
+  );
+
   const renderOnboarding = () => (
     <View
       testID="memory-onboarding"
@@ -1940,19 +1987,24 @@ export function UsageMemory(props: {
         }}
       >
         <MemoryIntro testID="memory-onboarding-art" compact={!desktop()} />
-        <If when={Boolean(props.onOpenSettings)}>
-          <View style={{ width: '100%', alignItems: 'center' }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+        <View style={{ width: '100%', alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }}>
+            <SettingsActionButton
+              testID="memory-onboarding-enable"
+              desktopPrimary
+              icon="sparkling"
+              label={t('settings.memory.onboarding.enable')}
+              onPress={() => set('setupModal', 'initial')}
+            />
+            <If when={Boolean(props.onOpenSettings)}>
               <SettingsActionButton
                 testID="memory-onboarding-settings"
-                desktopPrimary
-                icon="sparkling"
                 label={t('settings.memory.onboarding.openSettings')}
                 onPress={() => props.onOpenSettings?.()}
               />
-            </View>
+            </If>
           </View>
-        </If>
+        </View>
       </View>
     </View>
   );
@@ -2137,6 +2189,7 @@ export function UsageMemory(props: {
         )}>
           {renderOnboarding()}
         </If>
+        {renderSetupDialog()}
       </View>
     );
   }
@@ -2318,6 +2371,7 @@ export function UsageMemory(props: {
       )}>
         {renderOnboarding()}
       </If>
+      {renderSetupDialog()}
     </View>
   );
 }

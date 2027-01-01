@@ -435,7 +435,14 @@ export function createOpsService(deps: OpsServiceDeps) {
     generateSummary: smallModel.generate,
     describeSmallModel: smallModel.describe,
     /** In-process access for the embedding host, which has no HTTP identity to present. */
-    hostUpdate: { get: hostUpdate.get, start: hostUpdate.start, isBusy: hostUpdate.isBusy, progress: hostUpdate.progress },
+    hostUpdate: {
+      get: hostUpdate.get,
+      start: hostUpdate.start,
+      isBusy: hostUpdate.isBusy,
+      progress: hostUpdate.progress,
+      getCachedState: hostUpdate.getCachedState,
+      subscribe: hostUpdate.subscribe,
+    },
   };
 }
 

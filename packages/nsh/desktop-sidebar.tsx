@@ -107,6 +107,7 @@ import {
   DesktopTasksAllDoneEmpty,
 } from './desktop-illustrations';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { DesktopSidebarTaskCenterEntry } from './task-center';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { locationSessionKey } from '../ui/src/lib/remote-projects/location';
 import {
@@ -1126,7 +1127,7 @@ export function desktopUpdateProgressRingSvgDataUri(percent: number, trackColor:
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-function DesktopSidebarUpdateButton() {
+function DesktopSidebarUpdateButton(props: { suppressed?: () => boolean } = {}) {
   const p = () => desktopPalette();
   const alive = createActive(() => true, false);
   const client = createSettingsClientUpdate(alive, () => {});
@@ -1136,6 +1137,7 @@ function DesktopSidebarUpdateButton() {
   const ready = () => phase() === 'ready';
   const downloading = () => phase() === 'downloading';
   const failed = () => phase() === 'downloadFailed';
+  const hiddenByTaskCenter = () => props.suppressed?.() === true && (downloading() || failed());
   const percent = () => {
     const value = progress();
     return typeof value === 'number' && Number.isFinite(value)
@@ -1164,8 +1166,9 @@ function DesktopSidebarUpdateButton() {
 
   return (
     <>
-      <Button
-        testID="desktop-footer-update"
+      <If when={!hiddenByTaskCenter()}>
+        <Button
+          testID="desktop-footer-update"
         disabled={restarting()}
         tooltip={label()}
         accessibilityLabel={label()}
@@ -1220,14 +1223,18 @@ function DesktopSidebarUpdateButton() {
           />
         </If>
       </Button>
+      </If>
       <ClientDialog />
     </>
   );
 }
 
-function DesktopSidebarFooter() {
+function DesktopSidebarFooter(props: { swarmCatalog?: DesktopSwarmCatalogController } = {}) {
   const { desktopOpenMainTab, desktopOpenSettings, desktopOpenShortcutsHelp, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
+  const taskEntryVisible = signal(false);
+  const suppressUpdateButton = signal(false);
+  const showUpdateButton = () => hasClientUpdateOffer() && !suppressUpdateButton();
   return (
     <View
       testID="desktop-sidebar-footer"
@@ -1264,12 +1271,17 @@ function DesktopSidebarFooter() {
         active={() => desktopState.shortcutsHelpOpen()}
         onPress={() => desktopOpenShortcutsHelp()}
       />
-      <If when={hasClientUpdateOffer()}>
-        <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center' }}>
-          <DesktopSidebarUpdateButton />
-        </View>
-      </If>
-      <If when={!hasClientUpdateOffer()}>
+      <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <If when={hasClientUpdateOffer()}>
+          <DesktopSidebarUpdateButton suppressed={suppressUpdateButton} />
+        </If>
+        <DesktopSidebarTaskCenterEntry
+          swarmCatalog={props.swarmCatalog}
+          onVisibilityChange={visible => taskEntryVisible.set(visible)}
+          onSuppressUpdateButtonChange={suppressed => suppressUpdateButton.set(suppressed)}
+        />
+      </View>
+      <If when={!showUpdateButton() && !taskEntryVisible()}>
         <DesktopChromeSlot
           slot="sidebar.footer-corner"
           active={() => desktopState.sidebarOpen()}
@@ -5588,7 +5600,7 @@ export function DesktopSidebar(props: {
       </If>
 
       {/* Bottom Footer matching Electron SidebarFooter */}
-      <DesktopSidebarFooter />
+      <DesktopSidebarFooter swarmCatalog={props.swarmCatalog} />
       </View>
 
       {/* Create Session Folder Modal (Liquid Glass) */}

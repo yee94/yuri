@@ -29,6 +29,21 @@ const PHASE_STATUS: Partial<Record<Phase, Parameters<typeof t>[0]>> = { checking
 /** Lightweight gate so desktop sidebar chrome mounts zero update hooks/sheets until an offer exists. */
 export const hasClientUpdateOffer = () => shared.offer() != null;
 
+/** Task views share the updater's phase. Never mount another sheet or start a feed check. */
+export function clientDownloadSnapshot() {
+  const phase = shared.phase();
+  if (phase !== 'downloading' && phase !== 'ready' && phase !== 'downloadFailed') return null;
+  const offer = shared.offer();
+  if (!offer) return null;
+  return { phase, version: offer.update.version, percent: shared.progress(), retry: canAutoDownload(offer) };
+}
+const downloadOwners = new Set<() => boolean>();
+export function retryClientDownload(version: string) {
+  if (shared.phase() !== 'downloadFailed' || shared.offer()?.update.version !== version) return false;
+  for (const retry of downloadOwners) if (retry()) return true;
+  return false;
+}
+
 const [menuCheck, setMenuCheck] = createStore({ requested: false });
 export const requestClientUpdateCheck = () => setMenuCheck('requested', true);
 
@@ -246,6 +261,14 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
 export function NativeClientUpdateNotice(props: { active: () => boolean; ready: () => boolean }) {
   const [state, setState] = createStore({ notice: null as ToastMessage | null, kind: null as 'available' | 'ready' | null });
   const client = createSettingsClientUpdate(props.active, () => {});
+  const retry = () => {
+    const offer = client.offer();
+    if (!props.active() || !offer || client.busy() || !canAutoDownload(offer)) return false;
+    client.downloadSilently(offer);
+    return client.phase() === 'downloading';
+  };
+  downloadOwners.add(retry);
+  cleanup(() => { downloadOwners.delete(retry); });
   const clear = () => setState({ notice: null, kind: null });
 
   const runSilentCheck = async () => {

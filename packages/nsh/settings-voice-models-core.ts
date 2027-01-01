@@ -1,6 +1,7 @@
 import { errMsg, record, text } from './model';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { createSettingsLaneOwner, type SettingsRequestLane } from './settings-protocol';
+import type { RuntimeScope } from './runtime-scope';
 
 export const voiceLocalModels: readonly { id: string; kind: 'stt' | 'tts'; label?: I18nKey; badge?: I18nKey; name?: string; sizeMB: number; accuracy?: number; speed?: number }[] = [
   { id: 'parakeet-tdt-0.6b-v2-int8', kind: 'stt', label: 'settings.voice.page.stt.model.parakeetV2', badge: 'settings.voice.page.stt.badge.bestForEnglish', sizeMB: 460, accuracy: 5, speed: 5 },
@@ -10,6 +11,16 @@ export const voiceLocalModels: readonly { id: string; kind: 'stt' | 'tts'; label
   { id: 'kokoro-en-v0_19', kind: 'tts', name: 'Kokoro', sizeMB: 305 },
 ];
 export type VoiceModelStatus = { id: string; installed: boolean; downloading: boolean; downloadProgress: number | null; downloadError: string | null };
+
+type ModelUpdate = (scope: RuntimeScope, models: readonly VoiceModelStatus[]) => void;
+const observers = new Set<ModelUpdate>();
+export function observeModelDownloads(observer: ModelUpdate) {
+  observers.add(observer);
+  return () => { observers.delete(observer); };
+}
+export function publishModelDownloads(scope: RuntimeScope, models: readonly VoiceModelStatus[]) {
+  for (const observer of observers) observer(scope, models);
+}
 
 export function voiceModelSnapshot(value: unknown): VoiceModelStatus[] {
   const body = record(value);
@@ -28,6 +39,7 @@ export function voiceModelSnapshot(value: unknown): VoiceModelStatus[] {
 /** Host owns downloads, including while this page is hidden. No optimistic install. */
 export function createVoiceModelManager(options: {
   send: (path: string, method?: string) => Promise<unknown>; current: () => boolean; changed: () => void;
+  scope?: () => RuntimeScope | null;
   schedule?: (work: () => void, delay: number) => ReturnType<typeof setTimeout>;
   cancel?: (timer: ReturnType<typeof setTimeout>) => void;
 }) {
@@ -57,6 +69,8 @@ export function createVoiceModelManager(options: {
         const next = voiceModelSnapshot(await lane.request('/api/dictation/status?provider=local'));
         if (valid(ticket, lane)) {
           models = next;
+          const scope = options.scope?.();
+          if (scope) publishModelDownloads(scope, models);
           for (const [id, r] of receipts) {
             const st = next.find(m => m.id === id);
             if (st && (r.method === 'POST' ? st.installed || st.downloading || !!st.downloadError : !st.installed && !st.downloading)) receipts.delete(id);

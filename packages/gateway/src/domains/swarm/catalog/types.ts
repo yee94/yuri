@@ -390,7 +390,28 @@ export interface CatalogReplicaSync {
   onSync?(listener: (summary: SyncSummary) => void): () => void;
 }
 
+export type MirrorJoinPhase =
+  | 'preparing_local'
+  | 'uploading_local'
+  | 'receiving_remote'
+  | 'merging_changes'
+  | 'verifying_integrity'
+  | 'waiting_peers'
+  | 'ready';
+
+export interface MirrorJoinProgress {
+  readonly phase: MirrorJoinPhase;
+  readonly mirrorReady: boolean;
+  readonly localScanComplete: boolean;
+  readonly partialDirectories: readonly string[];
+  readonly syncedScopes: number;
+  readonly totalScopes: number;
+  readonly updatedAt: number;
+  readonly lastError?: string;
+}
+
 export interface CatalogOptions {
+  readonly subscribeTaskChanges?: (listener: () => void) => () => void;
   readonly gatewayId?: string;
   readonly runtimeId?: string;
   readonly deviceName?: string;
@@ -422,6 +443,8 @@ export interface CatalogOptions {
   readonly mirrorRetryBaseMs?: number;
   /** Max retry delay in ms for failed initial scan or mirror merge attempts (default 5000). */
   readonly mirrorRetryMaxMs?: number;
+  /** Optional observer notified whenever mirror join phase or progress changes. */
+  readonly onJoinProgress?: (progress: MirrorJoinProgress) => void;
 }
 
 export interface CatalogEnvelope<T = unknown> {
@@ -440,6 +463,7 @@ export interface CatalogFeature extends Feature {
   readonly spaceId: string;
   readonly selfInstance: InstanceRef;
   isMirrorReady(): boolean;
+  getJoinProgress(): MirrorJoinProgress;
   ready(): Promise<void>;
   reconcilePendingReceipts(): Promise<{
     readonly reconciled: number;

@@ -36,6 +36,7 @@ import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
 import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
+import type { IndexCounts } from './task-center-local-core';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
@@ -136,6 +137,7 @@ export type ActiveHostRuntime = Readonly<{
   sessionWork: Accessor<SessionWorkSnapshot>;
   readChatActive?: (scope: RuntimeScope) => Promise<ReadonlySet<string>> | undefined;
   sessionIndexCheckouts: Accessor<ReadonlyMap<string, SessionCheckout>>;
+  indexProgress?: Accessor<IndexCounts | null>;
   sessionIndexDirectories?: Accessor<ReadonlyMap<string, SessionIndexDirectoryPagination>>;
   sessionIndexPins: Accessor<readonly string[]>;
   sessionIndexSupportsTaskSettle: Accessor<boolean>;

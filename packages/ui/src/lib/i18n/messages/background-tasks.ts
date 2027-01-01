@@ -1,3 +1,5 @@
+import { taskCenterMessages } from './task-center';
+
 const progressCopy = (indexing: string, unavailable: string) => ({
   'backgroundTasks.indexing': indexing,
   'backgroundTasks.progressUnavailable': unavailable,
@@ -89,14 +91,14 @@ const remoteUpdateMessages = {
 };
 
 export const backgroundTaskMessages = {
-  en: { ...taskMessages.en, ...recoveryMessages.en, ...remoteUpdateMessages.en, ...dismissalMessages.en },
-  'zh-CN': { ...taskMessages['zh-CN'], ...recoveryMessages['zh-CN'], ...remoteUpdateMessages['zh-CN'], ...dismissalMessages['zh-CN'] },
-  'zh-TW': { ...taskMessages['zh-TW'], ...recoveryMessages['zh-TW'], ...remoteUpdateMessages['zh-TW'], ...dismissalMessages['zh-TW'] },
-  ja: { ...taskMessages.ja, ...recoveryMessages.ja, ...remoteUpdateMessages.ja, ...dismissalMessages.ja },
-  ko: { ...taskMessages.ko, ...recoveryMessages.ko, ...remoteUpdateMessages.ko, ...dismissalMessages.ko },
-  es: { ...taskMessages.es, ...recoveryMessages.es, ...remoteUpdateMessages.es, ...dismissalMessages.es },
-  fr: { ...taskMessages.fr, ...recoveryMessages.fr, ...remoteUpdateMessages.fr, ...dismissalMessages.fr },
-  pl: { ...taskMessages.pl, ...recoveryMessages.pl, ...remoteUpdateMessages.pl, ...dismissalMessages.pl },
-  'pt-BR': { ...taskMessages['pt-BR'], ...recoveryMessages['pt-BR'], ...remoteUpdateMessages['pt-BR'], ...dismissalMessages['pt-BR'] },
-  uk: { ...taskMessages.uk, ...recoveryMessages.uk, ...remoteUpdateMessages.uk, ...dismissalMessages.uk },
+  en: { ...taskMessages.en, ...recoveryMessages.en, ...remoteUpdateMessages.en, ...dismissalMessages.en, ...taskCenterMessages.en },
+  'zh-CN': { ...taskMessages['zh-CN'], ...recoveryMessages['zh-CN'], ...remoteUpdateMessages['zh-CN'], ...dismissalMessages['zh-CN'], ...taskCenterMessages['zh-CN'] },
+  'zh-TW': { ...taskMessages['zh-TW'], ...recoveryMessages['zh-TW'], ...remoteUpdateMessages['zh-TW'], ...dismissalMessages['zh-TW'], ...taskCenterMessages['zh-TW'] },
+  ja: { ...taskMessages.ja, ...recoveryMessages.ja, ...remoteUpdateMessages.ja, ...dismissalMessages.ja, ...taskCenterMessages.ja },
+  ko: { ...taskMessages.ko, ...recoveryMessages.ko, ...remoteUpdateMessages.ko, ...dismissalMessages.ko, ...taskCenterMessages.ko },
+  es: { ...taskMessages.es, ...recoveryMessages.es, ...remoteUpdateMessages.es, ...dismissalMessages.es, ...taskCenterMessages.es },
+  fr: { ...taskMessages.fr, ...recoveryMessages.fr, ...remoteUpdateMessages.fr, ...dismissalMessages.fr, ...taskCenterMessages.fr },
+  pl: { ...taskMessages.pl, ...recoveryMessages.pl, ...remoteUpdateMessages.pl, ...dismissalMessages.pl, ...taskCenterMessages.pl },
+  'pt-BR': { ...taskMessages['pt-BR'], ...recoveryMessages['pt-BR'], ...remoteUpdateMessages['pt-BR'], ...dismissalMessages['pt-BR'], ...taskCenterMessages['pt-BR'] },
+  uk: { ...taskMessages.uk, ...recoveryMessages.uk, ...remoteUpdateMessages.uk, ...dismissalMessages.uk, ...taskCenterMessages.uk },
 };

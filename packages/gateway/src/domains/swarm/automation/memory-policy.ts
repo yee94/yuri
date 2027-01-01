@@ -1,9 +1,21 @@
-import type { ConsumerKind, MemoryModel, SwarmContext } from './contracts.ts';
+import type { ConsumerKind, MemoryBackfillDays, MemoryModel, SwarmContext } from './contracts.ts';
 import { parseModelRef, isBlockedProviderId } from '../../llm/catalog.ts';
 
 export const memoryScope = 'swarm.knowledge.policy';
 export const memoryKey = 'automatic';
 export const modelKey = 'model';
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+const VALID_BACKFILL_DAYS = new Set<MemoryBackfillDays>([0, 7, 30, 90, 180, 'all']);
+
+export function isValidBackfillDays(value: unknown): value is MemoryBackfillDays {
+  return (typeof value === 'number' || value === 'all') && VALID_BACKFILL_DAYS.has(value as MemoryBackfillDays);
+}
+
+export function computeBackfillWindowStart(cutoffAt: number, days: Exclude<MemoryBackfillDays, 0>): number | null {
+  if (days === 'all') return null;
+  return cutoffAt - days * DAY_MS;
+}
 
 export function memoryModel(value: unknown): MemoryModel | null {
   if (!value || typeof value !== 'object' || !('providerID' in value && 'modelID' in value)) return null;

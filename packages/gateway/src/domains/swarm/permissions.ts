@@ -113,7 +113,7 @@ export async function openDevicePolicies(directory: string, transport: Network, 
       } else {
         const grant = read(peer.deviceId);
         if (!grant.allowedServices.includes(key) || (key === 'catalog' && grant.policyRevision === 0 &&
-          !['/page', '/watch', '/lookup'].includes(new URL(request.url).pathname))) {
+          !['/page', '/watch', '/lookup', '/tasks'].includes(new URL(request.url).pathname))) {
           return Response.json({ code: 'forbidden' }, { status: 403 });
         }
       }

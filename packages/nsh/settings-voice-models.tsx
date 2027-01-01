@@ -12,7 +12,7 @@ const kokoroVoices = ['Alloy (af)', 'Bella (af)', 'Nicole (af)', 'Sarah (af)', '
 /** Only manages Host files. It never synthesizes audio or changes a provider. */
 export function SettingsVoiceModels(props: { stt: boolean; tts: boolean; selectedModel: string; voice: number; disabled: boolean; active?: boolean; current: () => boolean; target?: string; onReveal?: (node: ViewRef) => void; onSelect: (id: string) => void; onVoice: (id: number) => void; send?: typeof request }) {
   const revision = signal(0), lifetime = settingsPageLifetime(() => props.active !== false && props.current()), initial = lifetime.operation();
-  const manager = createVoiceModelManager({ send: props.send ?? initial?.request ?? (async () => { throw new Error('Runtime changed'); }), current: props.send ? props.current : initial?.current ?? (() => false), changed: () => revision.set(revision() + 1) });
+  const manager = createVoiceModelManager({ send: props.send ?? initial?.request ?? (async () => { throw new Error('Runtime changed'); }), current: props.send ? props.current : initial?.current ?? (() => false), changed: () => revision.set(revision() + 1), scope: () => props.send ? null : lifetime.operation()?.scope ?? null });
   lifetime.observeOperation(op => { if (!props.send) manager.replaceLane(op); });
   const snapshot = () => { revision(); return manager.snapshot(); };
   const failureText = (msg?: string) => msg?.startsWith('voice-model-') ? t('native.feedback.operation') : msg ?? '';

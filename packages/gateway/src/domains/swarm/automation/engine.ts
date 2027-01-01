@@ -39,6 +39,7 @@ import {
   SERVICE_SOURCE,
   SERVICE_WORKER,
 } from './contracts.ts';
+import { createBackfillController } from './backfill.ts';
 import { AutomationStore, buildJobKey, stableHash } from './store.ts';
 
 const IGNORED_ORIGINS = new Set<SourceEventOrigin>([
@@ -161,12 +162,54 @@ export function createAutomationEngine(
   let unsubscribeReplica: (() => void) | undefined;
   let unpublishService: (() => void) | undefined;
   let activeWorkerSlots = 0;
+  let slotDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  let taskChangeTimer: ReturnType<typeof setTimeout> | null = null;
+  const taskChangeListeners = new Set<() => void>();
   const activeWorkerAborts = new Map<string, AbortController>();
   const memoryWorkers = new Set<AbortController>();
+  const emitTaskChange = () => {
+    if (closed || taskChangeListeners.size === 0 || taskChangeTimer !== null) return;
+    taskChangeTimer = setTimeout(() => {
+      taskChangeTimer = null;
+      if (closed || taskChangeListeners.size === 0) return;
+      for (const listener of [...taskChangeListeners]) {
+        try {
+          listener();
+        } catch {
+          // Isolate listener errors so one faulty subscriber never blocks others
+        }
+      }
+    }, 0);
+  };
+  const runTxWithTaskChange = <T>(fn: (markTaskChanged: () => void) => T): T => {
+    let changed = false;
+    const result = store.transaction(() =>
+      fn(() => {
+        changed = true;
+      }),
+    );
+    if (changed && !closed) {
+      emitTaskChange();
+    }
+    return result;
+  };
+  const scheduleSlotDrain = () => {
+    if (closed || slotDrainTimer !== null) return;
+    slotDrainTimer = setTimeout(() => {
+      slotDrainTimer = null;
+      if (closed || !store) return;
+      void dispatchPendingInternal().catch(() => undefined);
+    }, 0);
+  };
   const permitted = (consumer: ConsumerKind, time?: number) => {
     if (!recordsMemory(consumer)) return true;
     const policy = memoryPolicy(context);
     return policy.enabled && (time === undefined || time >= policy.since);
+  };
+  const permittedForJob = (job: JobRecord): boolean => {
+    if (!recordsMemory(job.consumer)) return true;
+    if (job.batchId) return backfill.isBatchAuthorizedForCommit(job.batchId);
+    return permitted(job.consumer, job.createdAt);
   };
   const workerDisconnectedSources = new Set<string>();
   let serializeChain: Promise<void> = Promise.resolve();
@@ -260,7 +303,7 @@ export function createAutomationEngine(
       toOrder: turn.turnOrder,
     };
 
-    store.transaction(() => {
+    runTxWithTaskChange((markTaskChanged) => {
       for (const consumer of targetConsumers) {
         if (!permitted(consumer, turn.observedAt ?? 0)) continue;
         if (options.authPolicy?.canExtract && !options.authPolicy.canExtract(turn.projectId, consumer)) {
@@ -330,7 +373,10 @@ export function createAutomationEngine(
             now,
           );
           const updated = store.getJobById(mergeTarget.jobId);
-          if (updated) createdOrMerged.push(updated);
+          if (updated) {
+            createdOrMerged.push(updated);
+            if (recordsMemory(consumer)) markTaskChanged();
+          }
         } else {
           const key = buildJobKey({
             spaceId,
@@ -377,6 +423,7 @@ export function createAutomationEngine(
             };
             store.insertJob(job);
             createdOrMerged.push(job);
+            if (recordsMemory(consumer)) markTaskChanged();
           }
         }
 
@@ -403,7 +450,7 @@ export function createAutomationEngine(
     const now = clock();
     const affected: Array<{ jobId: string; attempt: number; worker?: string }> = [];
 
-    store.transaction(() => {
+    runTxWithTaskChange((markTaskChanged) => {
       const jobs = store.listJobs({ sid });
       for (const job of jobs) {
         if (job.state === 'committed' || job.state === 'cancelled' || job.state === 'superseded') {
@@ -429,6 +476,7 @@ export function createAutomationEngine(
           updatedAt: now,
         });
         affected.push({ jobId: job.jobId, attempt: job.attempt, worker: job.worker });
+        if (recordsMemory(job.consumer)) markTaskChanged();
       }
     });
 
@@ -437,7 +485,40 @@ export function createAutomationEngine(
         await notifyWorkerCancel(item.worker, item.jobId, item.attempt);
       }
     }
+    if (mode === 'cancelled' || revertedAfterTurnOrder === undefined) {
+      store.deleteTurnCoverageForSession(spaceId, sid);
+    }
     return affected.map((a) => a.jobId);
+  };
+
+  const cancelJobsForBatch = async (batchId: string): Promise<void> => {
+    const now = clock();
+    const affected: Array<{ jobId: string; attempt: number; worker?: string }> = [];
+    runTxWithTaskChange((markTaskChanged) => {
+      const jobs = store.listActiveJobsByBatch(batchId);
+      for (const job of jobs) {
+        if (job.attempt > 0) {
+          store.updateAttempt(job.jobId, job.attempt, {
+            cancelled: true,
+            deliveryStage: 'cancelled',
+            updatedAt: now,
+          });
+        }
+        store.updateJobState(job.jobId, {
+          state: 'cancelled',
+          expiresAt: null,
+          nextRetry: null,
+          updatedAt: now,
+        });
+        affected.push({ jobId: job.jobId, attempt: job.attempt, worker: job.worker });
+        if (recordsMemory(job.consumer)) markTaskChanged();
+      }
+    });
+    for (const item of affected) {
+      if (item.worker && item.attempt > 0) {
+        await notifyWorkerCancel(item.worker, item.jobId, item.attempt);
+      }
+    }
   };
 
   const handleIngestEventInternal = async (event: AutomationEventInput): Promise<void> => {
@@ -577,7 +658,7 @@ export function createAutomationEngine(
       }
     }
 
-    if (!permitted(job.consumer, job.createdAt) || (options.authPolicy?.canExtract && !options.authPolicy.canExtract(job.projectId, job.consumer))) {
+    if (!permittedForJob(job) || (options.authPolicy?.canExtract && !options.authPolicy.canExtract(job.projectId, job.consumer))) {
       return { status: 403, body: { error: 'project_policy_denied' } };
     }
 
@@ -596,7 +677,7 @@ export function createAutomationEngine(
       acceptedAt: now,
     };
 
-    store.transaction(() => {
+    runTxWithTaskChange((markTaskChanged) => {
       store.insertResult(result, now);
       if (result.attempt > 0) {
         store.updateAttempt(job.jobId, result.attempt, {
@@ -606,8 +687,35 @@ export function createAutomationEngine(
           updatedAt: now,
         });
       }
-      if (hooks.applyProposedChangesInTx && permitted('memory', job.createdAt)) {
+      if (hooks.applyProposedChangesInTx && (recordsMemory(job.consumer) ? permittedForJob(job) : permitted('memory', job.createdAt))) {
         hooks.applyProposedChangesInTx(store, job, result, now);
+      }
+      if (recordsMemory(job.consumer)) {
+        store.recordTurnCoverage({
+          spaceId: job.spaceId,
+          sourceInstance: context.network.self.instanceId,
+          sid: job.sid,
+          turnId: job.settledTurnRange.from,
+          inputRevision: job.inputRevision,
+          consumer: job.consumer,
+          recipeVersion: job.recipeVersion,
+          jobId: job.jobId,
+          coveredAt: now,
+        });
+        if (job.settledTurnRange.to !== job.settledTurnRange.from) {
+          store.recordTurnCoverage({
+            spaceId: job.spaceId,
+            sourceInstance: context.network.self.instanceId,
+            sid: job.sid,
+            turnId: job.settledTurnRange.to,
+            inputRevision: job.inputRevision,
+            consumer: job.consumer,
+            recipeVersion: job.recipeVersion,
+            jobId: job.jobId,
+            coveredAt: now,
+          });
+        }
+        markTaskChanged();
       }
       store.updateJobState(job.jobId, {
         state: 'committed',
@@ -617,6 +725,10 @@ export function createAutomationEngine(
         updatedAt: now,
       });
     });
+
+    if (job.batchId) {
+      backfill.onBatchJobSettled(job);
+    }
 
     await flushOutbox();
     return { status: 200, body: { ok: true, receipt } };
@@ -649,7 +761,7 @@ export function createAutomationEngine(
       }
       const now = clock();
       const job = store.getJobById(jobId);
-      if (!job || job.state !== 'leased' || !permitted(job.consumer, job.createdAt)) {
+      if (!job || job.state !== 'leased' || !permittedForJob(job)) {
         return Response.json({ error: 'job_unavailable' }, { status: 409 });
       }
       if (job.inputRevision !== inputRevision) {
@@ -673,11 +785,12 @@ export function createAutomationEngine(
         return Response.json({ error: 'source_data_unavailable' }, { status: 503 });
       }
       const fragment = await options.sourceData.readInputFragment(job.inputRef, job.settledTurnRange, inputRevision);
-      if (!permitted(job.consumer, job.createdAt)) return Response.json({ error: 'memory_disabled' }, { status: 403 });
+      if (!permittedForJob(job)) return Response.json({ error: 'memory_disabled' }, { status: 403 });
       if (!fragment) {
         return Response.json({ error: 'input_not_found' }, { status: 404 });
       }
       store.updateAttempt(jobId, attempt, { deliveryStage: 'input_fetched', updatedAt: now });
+      if (recordsMemory(job.consumer)) emitTaskChange();
       const model = recordsMemory(job.consumer) ? selectedModel(context) : null;
       return Response.json({ fragment, ...(model ? { model } : {}) });
     }
@@ -693,7 +806,7 @@ export function createAutomationEngine(
       }
       const now = clock();
       const job = store.getJobById(jobId);
-      if (!job || job.state !== 'leased' || job.writerEpoch !== reqEpoch || job.attempt !== attempt || !permitted(job.consumer, job.createdAt)) {
+      if (!job || job.state !== 'leased' || job.writerEpoch !== reqEpoch || job.attempt !== attempt || !permittedForJob(job)) {
         return Response.json({ error: 'attempt_not_active', cancelled: true }, { status: 409 });
       }
       const attemptRec = store.getAttempt(jobId, attempt);
@@ -705,13 +818,14 @@ export function createAutomationEngine(
       }
       // Source clock strictly determines the new expiry
       const newExpiresAt = now + leaseTtlMs;
-      store.transaction(() => {
+      runTxWithTaskChange((markTaskChanged) => {
         store.updateAttempt(jobId, attempt, {
           leaseExpiresAt: newExpiresAt,
           ...(modelRequestId ? { modelRequestId, deliveryStage: 'model_dispatched' as DeliveryStage } : {}),
           updatedAt: now,
         });
         store.updateJobState(jobId, { state: 'leased', expiresAt: newExpiresAt, updatedAt: now });
+        if (modelRequestId && recordsMemory(job.consumer)) markTaskChanged();
       });
       return Response.json({ ok: true, expiresAt: newExpiresAt, cancelled: false });
     }
@@ -1013,6 +1127,9 @@ export function createAutomationEngine(
       activeWorkerSlots = Math.max(0, activeWorkerSlots - 1);
       activeWorkerAborts.delete(dedupKey);
       memoryWorkers.delete(abortController);
+      if (!closed && options.autoDispatch && activeWorkerSlots < workerMaxConcurrency) {
+        scheduleSlotDrain();
+      }
     }
   };
 
@@ -1159,6 +1276,9 @@ export function createAutomationEngine(
       }
       const slots = asNumber(meta.availableSlots);
       if (slots !== undefined && slots <= 0) return false;
+      if (offer.instanceId === context.network.self.instanceId && activeWorkerSlots >= workerMaxConcurrency) {
+        return false;
+      }
       return true;
     });
 
@@ -1186,8 +1306,24 @@ export function createAutomationEngine(
   };
 
   const dispatchSingleJob = async (job: JobRecord): Promise<boolean> => {
-    if (!permitted(job.consumer, job.createdAt)) {
-      store.updateJobState(job.jobId, { state: 'cancelled', updatedAt: clock() });
+    if (job.batchId) {
+      if (!permittedForJob(job)) {
+        runTxWithTaskChange((markTaskChanged) => {
+          store.updateJobState(job.jobId, { state: 'cancelled', updatedAt: clock() });
+          if (recordsMemory(job.consumer)) markTaskChanged();
+        });
+        backfill.onBatchJobSettled(job);
+        return false;
+      }
+      if (!backfill.isBatchRunnable(job.batchId)) {
+        // Paused or waiting batch: keep pending job intact for checkpoint resume
+        return false;
+      }
+    } else if (!permitted(job.consumer, job.createdAt)) {
+      runTxWithTaskChange((markTaskChanged) => {
+        store.updateJobState(job.jobId, { state: 'cancelled', updatedAt: clock() });
+        if (recordsMemory(job.consumer)) markTaskChanged();
+      });
       return false;
     }
     const target = selectEligibleWorker(job);
@@ -1216,7 +1352,7 @@ export function createAutomationEngine(
     const leaseExpiresAt = now + leaseTtlMs;
 
     // Atomically select unique active attempt before sending job.assign
-    const leased = store.transaction(() => {
+    const leased = runTxWithTaskChange((markTaskChanged) => {
       const fresh = store.getJobById(job.jobId);
       if (!fresh || fresh.state !== 'pending') return false;
       store.insertAttempt({
@@ -1239,6 +1375,7 @@ export function createAutomationEngine(
         nextRetry: null,
         updatedAt: now,
       });
+      if (recordsMemory(fresh.consumer)) markTaskChanged();
       return true;
     });
 
@@ -1282,6 +1419,9 @@ export function createAutomationEngine(
               ...(stage && stage !== 'accepted' ? { deliveryStage: stage } : {}),
               updatedAt: clock(),
             });
+            if (stage && stage !== 'accepted' && stage !== curAttempt.deliveryStage && recordsMemory(job.consumer)) {
+              emitTaskChange();
+            }
           }
         }
         return true;
@@ -1289,7 +1429,7 @@ export function createAutomationEngine(
       if (closed) return true;
       // Dispatch explicitly refused before execution -> safe retry_wait
       const afterNow = clock();
-      store.transaction(() => {
+      runTxWithTaskChange((markTaskChanged) => {
         const fresh = store.getJobById(job.jobId);
         if (!fresh || fresh.state !== 'leased' || fresh.attempt !== nextAttempt) return;
         store.updateAttempt(job.jobId, nextAttempt, {
@@ -1305,7 +1445,11 @@ export function createAutomationEngine(
           retryCount: nextRetryCount,
           updatedAt: afterNow,
         });
+        if (recordsMemory(fresh.consumer)) markTaskChanged();
       });
+      if (job.batchId) {
+        backfill.onBatchJobSettled(job);
+      }
       return true;
     } catch {
       // Transport failure during assign: leave leased until lease expiry & receipt probe
@@ -1315,12 +1459,28 @@ export function createAutomationEngine(
 
   const dispatchPendingInternal = async (): Promise<number> => {
     if (closed) return 0;
-    const pendingJobs = store.listJobs({ state: 'pending' });
+    const pendingJobs = store.listPendingJobsPrioritized();
+    const maxBatchPerPass = Math.max(1, workerMaxConcurrency);
     let count = 0;
+    let batchCount = 0;
     for (const job of pendingJobs) {
       if (closed) break;
+      if (job.batchId) {
+        if (batchCount >= maxBatchPerPass) continue;
+        if (!backfill.isBatchRunnable(job.batchId)) {
+          if (!permittedForJob(job)) {
+            runTxWithTaskChange((markTaskChanged) => {
+              store.updateJobState(job.jobId, { state: 'cancelled', updatedAt: clock() });
+              if (recordsMemory(job.consumer)) markTaskChanged();
+            });
+            backfill.onBatchJobSettled(job);
+          }
+          continue;
+        }
+      }
       if (await dispatchSingleJob(job)) {
         count += 1;
+        if (job.batchId) batchCount += 1;
       }
     }
     return count;
@@ -1376,16 +1536,19 @@ export function createAutomationEngine(
 
     // 3. Move due retry_wait jobs back to pending
     const retryWaitJobs = store.listJobs({ state: 'retry_wait' });
-    for (const job of retryWaitJobs) {
-      if (job.nextRetry !== undefined && job.nextRetry <= now) {
-        store.updateJobState(job.jobId, {
-          state: 'pending',
-          nextRetry: null,
-          updatedAt: now,
-        });
-        recoveredJobs += 1;
+    runTxWithTaskChange((markTaskChanged) => {
+      for (const job of retryWaitJobs) {
+        if (job.nextRetry !== undefined && job.nextRetry <= now) {
+          store.updateJobState(job.jobId, {
+            state: 'pending',
+            nextRetry: null,
+            updatedAt: now,
+          });
+          if (recordsMemory(job.consumer)) markTaskChanged();
+          recoveredJobs += 1;
+        }
       }
-    }
+    });
 
     // 4. Inspect expired leased jobs -> verify external/worker state before retry or needs_review
     const leasedJobs = store.listJobs({ state: 'leased' });
@@ -1422,7 +1585,7 @@ export function createAutomationEngine(
         attemptRec.deliveryStage !== 'model_dispatched' &&
         job.retryCount < job.maxRetries;
 
-      store.transaction(() => {
+      runTxWithTaskChange((markTaskChanged) => {
         store.updateAttempt(job.jobId, job.attempt, {
           cancelled: true,
           deliveryStage: 'cancelled',
@@ -1444,7 +1607,11 @@ export function createAutomationEngine(
             updatedAt: now,
           });
         }
+        if (recordsMemory(job.consumer)) markTaskChanged();
       });
+      if (job.batchId) {
+        backfill.onBatchJobSettled(job);
+      }
       recoveredJobs += 1;
     }
 
@@ -1507,6 +1674,9 @@ export function createAutomationEngine(
         });
       }
     }
+
+    // 7. Recover persisted local historical backfill batches from checkpoints
+    await backfill.recoverOnStart();
 
     return {
       recoveredJobs,
@@ -1765,7 +1935,10 @@ export function createAutomationEngine(
         ingestReplicatedSchedule(keys);
       }
       if (scope === memoryScope) {
-        if (!memoryPolicy(context).enabled) for (const controller of memoryWorkers) controller.abort();
+        if (!memoryPolicy(context).enabled) {
+          for (const controller of memoryWorkers) controller.abort();
+          void backfill.onMemoryPolicyDisabled();
+        }
         return;
       }
       hooks.onReplicaUpdated?.(scope, keys);
@@ -1785,6 +1958,25 @@ export function createAutomationEngine(
   const ensureReady = async () => {
     await ready;
   };
+
+  const backfill = createBackfillController({
+    context,
+    options,
+    spaceId,
+    consumers,
+    recipeVersionFor,
+    maxRetries,
+    workerMaxConcurrency,
+    clock,
+    getStore: () => store,
+    getWriterEpoch: () => writerEpoch,
+    isClosed: () => closed,
+    ensureReady,
+    runSerialized,
+    dispatchPendingInternal,
+    cancelJobsForBatch,
+    emitTaskChange,
+  });
 
   const defaultKnowledge: KnowledgeServiceApi = {
     list: async () => ({ items: [], partial: false, missingPartitions: [] }),
@@ -1829,6 +2021,16 @@ export function createAutomationEngine(
     close: async () => {
       if (closed) return;
       closed = true;
+      if (slotDrainTimer !== null) {
+        clearTimeout(slotDrainTimer);
+        slotDrainTimer = null;
+      }
+      if (taskChangeTimer !== null) {
+        clearTimeout(taskChangeTimer);
+        taskChangeTimer = null;
+      }
+      taskChangeListeners.clear();
+      backfill.close();
       for (const controller of activeWorkerAborts.values()) {
         controller.abort();
       }
@@ -1850,7 +2052,7 @@ export function createAutomationEngine(
         validateDispatchMode(mode, input.encryptedEnvelope);
         const now = clock();
         const created: JobRecord[] = [];
-        store.transaction(() => {
+        runTxWithTaskChange((markTaskChanged) => {
           for (const consumer of input.consumers) {
             if (!permitted(consumer)) continue;
             const recipeVersion = recipeVersionFor(consumer);
@@ -1899,6 +2101,7 @@ export function createAutomationEngine(
             };
             store.insertJob(job);
             created.push(job);
+            if (recordsMemory(consumer)) markTaskChanged();
           }
         });
         return created;
@@ -1906,6 +2109,9 @@ export function createAutomationEngine(
     },
     dispatchPending: async () => {
       await ensureReady();
+      if (options.autoDispatch === false) {
+        await backfill.advanceForManualDispatch();
+      }
       return runSerialized(() => dispatchPendingInternal());
     },
     cancelJob: async (jobId: string, _reason?: string): Promise<JobRecord | null> => {
@@ -1919,7 +2125,7 @@ export function createAutomationEngine(
         const targetWorker = job.worker;
         const targetAttempt = job.attempt;
         // Source invalidates attempt in SQLite BEFORE notifying worker
-        store.transaction(() => {
+        runTxWithTaskChange((markTaskChanged) => {
           if (targetAttempt > 0) {
             store.updateAttempt(jobId, targetAttempt, {
               cancelled: true,
@@ -1933,7 +2139,11 @@ export function createAutomationEngine(
             nextRetry: null,
             updatedAt: now,
           });
+          if (recordsMemory(job.consumer)) markTaskChanged();
         });
+        if (job.batchId) {
+          backfill.onBatchJobSettled(job);
+        }
 
         if (targetWorker && targetAttempt > 0) {
           await notifyWorkerCancel(targetWorker, jobId, targetAttempt);
@@ -1948,12 +2158,15 @@ export function createAutomationEngine(
         if (!job || job.state !== 'needs_review') return job;
         const now = clock();
         if (resolution.action === 'requeue') {
-          store.updateJobState(jobId, {
-            state: 'pending',
-            nextRetry: null,
-            expiresAt: null,
-            retryCount: 0,
-            updatedAt: now,
+          runTxWithTaskChange((markTaskChanged) => {
+            store.updateJobState(jobId, {
+              state: 'pending',
+              nextRetry: null,
+              expiresAt: null,
+              retryCount: 0,
+              updatedAt: now,
+            });
+            if (recordsMemory(job.consumer)) markTaskChanged();
           });
           return store.getJobById(jobId);
         }
@@ -2200,6 +2413,16 @@ export function createAutomationEngine(
         run.catalogSid = refs.get(run.sid);
       }
       return page;
+    },
+    initializeKnowledge: (caller, input) => backfill.initializeKnowledge(caller, input),
+    listBackfills: (caller) => backfill.listBackfills(caller),
+    commandBackfill: (caller, id, action) => backfill.commandBackfill(caller, id, action),
+    subscribeTaskChanges: (listener) => {
+      if (closed) return () => {};
+      taskChangeListeners.add(listener);
+      return () => {
+        taskChangeListeners.delete(listener);
+      };
     },
     listJobs: async (filter?: JobListFilter) => {
       await ensureReady();

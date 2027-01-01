@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { ScheduledTaskSwarmCoordinator } from '../../automation/scheduled-tasks.ts';
 import type { CanonicalEventBusService } from '../../../core/event-bus.ts';
 import type { LlmGatewayServiceShape, LlmModelRef } from '../../llm/index.ts';
+import { localProjects, projectRoots, type Settings } from '../../config/settings-store.ts';
 import type { RemoteDelegationRecord } from '../../remote-delegation/types.ts';
 import { isSettled, projectSessionMessages, type MessageRecord } from '../../sessions/message-projection.ts';
 import { isVisibleSession } from '../../sessions/session-index.ts';
@@ -24,6 +25,10 @@ import type {
   ProposedMatterChange,
   ProposedMemoryChange,
   SettledTurnSnapshot,
+  SourceEventOrigin,
+  SourceSessionPage,
+  SourceSessionPageItem,
+  SourceTurnPage,
   SwarmContext,
   TurnRange,
   WorkerOptions,
@@ -140,6 +145,7 @@ export interface GatewaySettingsReaderLike {
 }
 
 export interface GatewayAutomationDeps {
+  readonly beforeHistoryScan?: () => Promise<void>;
   readonly resolveKnowledgeSource?: AutomationOptions['resolveKnowledgeSource'];
   /** Existing Gateway `CanonicalEventBusService` (`services.eventBus`). */
   readonly eventBus?: CanonicalEventBusService;
@@ -183,8 +189,57 @@ export interface GatewayAutomationDeps {
 }
 
 const MAX_EXCERPT_CHARS = 16_000;
+const MAX_MESSAGE_PAGES_PER_SCAN = 50;
+const SESSION_SCAN_CURSOR_PREFIX = 'ybf1.';
 const RUNNING_TOOL_STATES = new Set(['running', 'pending', 'in_progress', 'queued']);
+
+function isAsciiHeaderValue(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+interface SessionScanCursorState {
+  readonly dirs: readonly (string | null)[];
+  readonly dirIndex: number;
+  readonly rawCursor: string | null;
+}
+
+function encodeSessionScanCursor(state: SessionScanCursorState): string {
+  return `${SESSION_SCAN_CURSOR_PREFIX}${Buffer.from(JSON.stringify(state), 'utf8').toString('base64url')}`;
+}
+
+function decodeSessionScanCursor(cursor: string): SessionScanCursorState {
+  if (!cursor.startsWith(SESSION_SCAN_CURSOR_PREFIX)) {
+    throw new Error('Invalid session scan cursor');
+  }
+  const parsed = JSON.parse(
+    Buffer.from(cursor.slice(SESSION_SCAN_CURSOR_PREFIX.length), 'base64url').toString('utf8'),
+  ) as unknown;
+  if (
+    !isPlainObject(parsed) ||
+    !Array.isArray(parsed.dirs) ||
+    typeof parsed.dirIndex !== 'number' ||
+    !Number.isInteger(parsed.dirIndex) ||
+    parsed.dirIndex < 0 ||
+    parsed.dirIndex >= parsed.dirs.length ||
+    (parsed.rawCursor !== null && typeof parsed.rawCursor !== 'string')
+  ) {
+    throw new Error('Invalid session scan cursor');
+  }
+  const dirs = parsed.dirs.map((d) => (typeof d === 'string' && d.trim() ? d.trim() : null));
+  return { dirs, dirIndex: parsed.dirIndex, rawCursor: parsed.rawCursor };
+}
 const SCHEDULED_RUNS_PAGE_SIZE = 200;
+const IGNORED_SOURCE_ORIGINS = new Set<SourceEventOrigin>([
+  'catalog_sync',
+  'history_import',
+  'system_aux',
+  'task_replay',
+  'automation_job',
+]);
 
 function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
@@ -354,6 +409,7 @@ function isAuxiliaryUpstreamSession(session: Json): boolean {
 }
 
 export function createGatewaySourceDataPort(deps: {
+  readonly beforeHistoryScan?: () => Promise<void>;
   readonly upstream: SessionUpstreamService;
   readonly settings?: MaybeLazy<GatewaySettingsReaderLike>;
   readonly scheduledTasks?: MaybeLazy<GatewayScheduledTasksLike>;
@@ -362,6 +418,46 @@ export function createGatewaySourceDataPort(deps: {
 }): NativeSourceDataPort {
   const { upstream } = deps;
   const base = () => upstream.apiBaseUrl() ?? 'http://opencode.internal';
+
+  const buildUpstreamUrlAndHeaders = (
+    pathname: string,
+    directory?: string | null,
+    extraHeaders?: Record<string, string>,
+  ): { readonly url: URL; readonly headers: Headers } => {
+    const url = new URL(pathname, base());
+    const headers = new Headers(extraHeaders);
+    if (directory && directory.trim()) {
+      const cleanDir = directory.trim();
+      url.searchParams.set('directory', cleanDir);
+      if (isAsciiHeaderValue(cleanDir)) {
+        headers.set('x-opencode-directory', cleanDir);
+      } else {
+        headers.set('x-opencode-directory', encodeURIComponent(cleanDir));
+        headers.set('x-opencode-directory-encoding', 'uri');
+      }
+    }
+    return { url, headers };
+  };
+
+  const resolveLocalScanDirectories = async (): Promise<readonly (string | null)[]> => {
+    const settings = resolveLazy(deps.settings);
+    if (!settings) return [null];
+    const data = await settings.read();
+    if (!isPlainObject(data)) {
+      throw new Error('Invalid workspace settings payload for session scan');
+    }
+    if (data.projects !== undefined && !Array.isArray(data.projects)) {
+      throw new Error('Invalid workspace settings projects payload for session scan');
+    }
+    const dirs = new Set<string>();
+    for (const proj of localProjects(data as Settings)) {
+      for (const root of projectRoots(proj)) {
+        const clean = root.trim();
+        if (clean) dirs.add(clean);
+      }
+    }
+    return dirs.size > 0 ? [...dirs] : [null];
+  };
 
   const fetchSessionMeta = async (sid: string): Promise<Json | null> => {
     const res = await upstream.fetch(new URL(`/api/session/${encodeURIComponent(sid)}`, base()), {
@@ -382,10 +478,20 @@ export function createGatewaySourceDataPort(deps: {
     return data;
   };
 
-  const fetchSessionTurns = async (sid: string): Promise<ParsedTurn[] | null> => {
+  const fetchMessagePage = async (
+    sid: string,
+    cursor: string | null,
+    limit: number,
+  ): Promise<{ records: MessageRecord[]; next: string | null; rawCount: number } | null> => {
+    const effectiveLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
     const url = new URL(`/api/session/${encodeURIComponent(sid)}/message`, base());
-    url.searchParams.set('order', 'desc');
-    url.searchParams.set('limit', '100');
+    // Upstream rejects `order` together with `cursor`.
+    if (cursor) {
+      url.searchParams.set('cursor', cursor);
+    } else {
+      url.searchParams.set('order', 'desc');
+    }
+    url.searchParams.set('limit', String(effectiveLimit));
     const res = await upstream.fetch(url, { headers: { Accept: 'application/json' } });
     if (res.status === 404) return null;
     if (!res.ok) {
@@ -396,8 +502,50 @@ export function createGatewaySourceDataPort(deps: {
     if (!rawList) {
       throw new Error(`Invalid upstream message payload for ${sid}`);
     }
-    const projected = projectSessionMessages((rawList as unknown[]).slice().reverse());
-    return groupMessagesIntoTurns(projected);
+    const hasCursorMeta = isPlainObject(body) && isPlainObject(body.cursor);
+    if (isPlainObject(body) && (body.truncated === true || body.partial === true)) {
+      throw new Error(`Upstream message list truncated for ${sid}`);
+    }
+    const rawNext =
+      hasCursorMeta && typeof body.cursor.next === 'string' && body.cursor.next ? body.cursor.next : null;
+    if (rawNext && rawNext === cursor) {
+      throw new Error(`Repeated upstream message cursor for ${sid}`);
+    }
+    if (rawList.length === 0 && rawNext) {
+      throw new Error(`Empty upstream message page with cursor for ${sid}`);
+    }
+    // A full page with no pagination cursor metadata is a suspected silent truncation.
+    if (!rawNext && !hasCursorMeta && rawList.length >= effectiveLimit) {
+      throw new Error(`Upstream message list truncated without pagination cursor for ${sid}`);
+    }
+    return {
+      records: projectSessionMessages((rawList as unknown[]).slice().reverse()),
+      next: rawNext,
+      rawCount: rawList.length,
+    };
+  };
+
+  const fetchSessionTurns = async (sid: string): Promise<ParsedTurn[] | null> => {
+    const page = await fetchMessagePage(sid, null, 100);
+    if (!page) return null;
+    return groupMessagesIntoTurns(page.records);
+  };
+
+  const readSessionTimestamp = (value: unknown): number | undefined => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+
+  const readSessionOrigin = (session: Json): SourceEventOrigin | undefined => {
+    const yuriMeta =
+      isPlainObject(session.metadata) && isPlainObject(session.metadata.yuri) ? session.metadata.yuri : null;
+    return str(session.origin) ?? str(yuriMeta?.origin);
+  };
+
+  const isSyncReplicaSession = (session: Json): boolean => {
+    const yuriMeta =
+      isPlainObject(session.metadata) && isPlainObject(session.metadata.yuri) ? session.metadata.yuri : null;
+    return yuriMeta?.syncReplica === true || yuriMeta?.isSyncReplica === true;
   };
 
   const resolveProjectId = (session: Json): string =>
@@ -506,6 +654,164 @@ export function createGatewaySourceDataPort(deps: {
       return out;
     },
 
+    listSourceSessionsPage: async (input): Promise<SourceSessionPage> => {
+      if (!input.cursor) await deps.beforeHistoryScan?.();
+      const scanState: SessionScanCursorState = input.cursor
+        ? decodeSessionScanCursor(input.cursor)
+        : { dirs: await resolveLocalScanDirectories(), dirIndex: 0, rawCursor: null };
+      const activeDir = scanState.dirs[scanState.dirIndex] ?? null;
+      const effectiveLimit = Math.max(1, Math.min(200, Math.trunc(input.limit)));
+      const { url, headers } = buildUpstreamUrlAndHeaders('/api/session', activeDir, { Accept: 'application/json' });
+      url.searchParams.set('parentID', 'null');
+      url.searchParams.set('limit', String(effectiveLimit));
+      if (scanState.rawCursor) {
+        url.searchParams.set('cursor', scanState.rawCursor);
+      } else {
+        url.searchParams.set('order', 'desc');
+      }
+      const res = await upstream.fetch(url, { headers });
+      if (!res.ok) {
+        throw new Error(`Upstream session list failed (${res.status})`);
+      }
+      const body = (await res.json()) as unknown;
+      const rows = Array.isArray(body) ? body : isPlainObject(body) && Array.isArray(body.data) ? body.data : null;
+      if (!rows) {
+        throw new Error('Invalid upstream session list payload');
+      }
+      const hasCursorMeta = isPlainObject(body) && isPlainObject(body.cursor);
+      if (isPlainObject(body) && (body.truncated === true || body.partial === true)) {
+        throw new Error('Upstream session list truncated');
+      }
+      const rawNext =
+        hasCursorMeta && typeof body.cursor.next === 'string' && body.cursor.next ? body.cursor.next : null;
+      if (rawNext && rawNext === scanState.rawCursor) {
+        throw new Error('Repeated upstream session cursor');
+      }
+      if (rows.length === 0 && rawNext) {
+        throw new Error('Empty upstream session page with cursor');
+      }
+      // A full page with no pagination cursor metadata is a suspected silent truncation.
+      if (!rawNext && !hasCursorMeta && rows.length >= effectiveLimit) {
+        throw new Error('Upstream session list truncated without pagination cursor');
+      }
+
+      const nextCursor = rawNext
+        ? encodeSessionScanCursor({ dirs: scanState.dirs, dirIndex: scanState.dirIndex, rawCursor: rawNext })
+        : scanState.dirIndex + 1 < scanState.dirs.length
+          ? encodeSessionScanCursor({ dirs: scanState.dirs, dirIndex: scanState.dirIndex + 1, rawCursor: null })
+          : null;
+
+      const sessions: SourceSessionPageItem[] = [];
+      for (const row of rows) {
+        if (!isPlainObject(row)) continue;
+        const id = str(row.id);
+        if (!id) continue;
+        if (isAuxiliaryUpstreamSession(row) || isLegacyScheduledSession(id) || isSyncReplicaSession(row)) continue;
+        const origin = readSessionOrigin(row);
+        if (origin && IGNORED_SOURCE_ORIGINS.has(origin)) continue;
+        const time = isPlainObject(row.time) ? row.time : null;
+        const createdAt = readSessionTimestamp(time?.created);
+        const updatedAt = readSessionTimestamp(time?.updated ?? time?.created);
+        if (input.until !== undefined && createdAt !== undefined && createdAt >= input.until) continue;
+        if (input.since !== undefined && updatedAt !== undefined && updatedAt < input.since) continue;
+        sessions.push({
+          sid: id,
+          projectId: resolveProjectId(row),
+          ...(updatedAt !== undefined ? { updatedAt } : {}),
+          ...(createdAt !== undefined ? { createdAt } : {}),
+          isAuxiliary: false,
+          ...(origin ? { origin } : {}),
+        });
+      }
+      return { sessions, nextCursor };
+    },
+
+    listSessionTurnsPage: async (input): Promise<SourceTurnPage> => {
+      if (isLegacyScheduledSession(input.sid)) return { turns: [], nextCursor: null };
+      const session = await fetchSessionMeta(input.sid);
+      if (!session || isAuxiliaryUpstreamSession(session) || isSyncReplicaSession(session)) {
+        return { turns: [], nextCursor: null };
+      }
+      const origin = readSessionOrigin(session);
+      if (origin && IGNORED_SOURCE_ORIGINS.has(origin)) {
+        return { turns: [], nextCursor: null };
+      }
+
+      const projectId = resolveProjectId(session);
+      const seenIds = new Set<string>();
+      const seenPageCursors = new Set<string>(input.cursor ? [input.cursor] : []);
+      let accumulated: MessageRecord[] = [];
+      let cursor: string | null = input.cursor ?? null;
+      let nextCursor: string | null = null;
+      let pagesFetched = 0;
+
+      // Fetch at least one page; if the oldest message is not a user boundary, pull prior page(s) to close the split turn.
+      while (pagesFetched < MAX_MESSAGE_PAGES_PER_SCAN) {
+        const page = await fetchMessagePage(input.sid, cursor, input.limit);
+        if (!page) return { turns: [], nextCursor: null };
+        pagesFetched += 1;
+        const fresh = page.records.filter((m) => {
+          const mid = str(m.info.id);
+          if (!mid) return true;
+          if (seenIds.has(mid)) return false;
+          seenIds.add(mid);
+          return true;
+        });
+        accumulated = [...fresh, ...accumulated];
+        nextCursor = page.next;
+        if (!nextCursor || accumulated.length === 0 || isUserAuthoredMessage(accumulated[0]!)) {
+          break;
+        }
+        if (seenPageCursors.has(nextCursor)) {
+          throw new Error(`Duplicate upstream message cursor for ${input.sid}`);
+        }
+        seenPageCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+
+      if (nextCursor && accumulated.length > 0 && !isUserAuthoredMessage(accumulated[0]!)) {
+        throw new Error(`Session turn spans more than ${MAX_MESSAGE_PAGES_PER_SCAN} pages for ${input.sid}`);
+      }
+
+      const parsedTurns = groupMessagesIntoTurns(accumulated);
+      const isMultiPage = Boolean(input.cursor || nextCursor);
+
+      let oldestObservedAt: number | undefined;
+      const out: SettledTurnSnapshot[] = [];
+      for (let i = 0; i < parsedTurns.length; i += 1) {
+        const t = parsedTurns[i]!;
+        if (t.observedAt !== undefined) {
+          oldestObservedAt = oldestObservedAt === undefined ? t.observedAt : Math.min(oldestObservedAt, t.observedAt);
+        }
+        if (!t.persisted) continue;
+        if (input.until !== undefined && t.observedAt !== undefined && t.observedAt >= input.until) continue;
+        if (input.since !== undefined && (t.observedAt === undefined || t.observedAt < input.since)) continue;
+
+        const userCreated = readSessionTimestamp(t.messages[0]?.info.time?.created) ?? t.observedAt;
+        const turnOrder = isMultiPage && userCreated !== undefined ? Math.trunc(userCreated) * 1000 + i : t.turnOrder;
+        out.push({
+          sid: input.sid,
+          projectId,
+          turnId: t.turnId,
+          turnOrder,
+          observedAt: t.observedAt,
+          inputRevision: t.inputRevision,
+          persisted: true,
+          messageIds: t.messageIds,
+          isAuxiliary: false,
+          ...(origin ? { origin } : {}),
+        });
+      }
+
+      // Stop scanning older pages once the oldest complete turn on this page predates `since`.
+      const effectiveNext =
+        input.since !== undefined && oldestObservedAt !== undefined && oldestObservedAt < input.since
+          ? null
+          : nextCursor;
+
+      return { turns: out, nextCursor: effectiveNext };
+    },
+
     readInputFragment: async (
       inputRef: InputRef,
       range: TurnRange,
@@ -513,11 +819,51 @@ export function createGatewaySourceDataPort(deps: {
     ): Promise<InputFragment | null> => {
       const session = await fetchSessionMeta(inputRef.sid);
       if (!session || isAuxiliaryUpstreamSession(session)) return null;
-      const turns = await fetchSessionTurns(inputRef.sid);
-      if (!turns) return null;
-      const selected = turns.filter(
-        (t) => t.persisted && t.turnOrder >= range.fromOrder && t.turnOrder <= range.toOrder,
-      );
+
+      const seenIds = new Set<string>();
+      const seenPageCursors = new Set<string>();
+      let accumulated: MessageRecord[] = [];
+      let cursor: string | null = null;
+      let selected: ParsedTurn[] = [];
+      let matchedOrExhausted = false;
+
+      for (let pageIndex = 0; pageIndex < MAX_MESSAGE_PAGES_PER_SCAN; pageIndex += 1) {
+        const page = await fetchMessagePage(inputRef.sid, cursor, 100);
+        if (!page) return null;
+        const fresh = page.records.filter((m) => {
+          const mid = str(m.info.id);
+          if (!mid) return true;
+          if (seenIds.has(mid)) return false;
+          seenIds.add(mid);
+          return true;
+        });
+        accumulated = [...fresh, ...accumulated];
+
+        const turns = groupMessagesIntoTurns(accumulated);
+        const fromIdx = turns.findIndex((t) => t.turnId === range.from);
+        const toIdx = turns.findIndex((t) => t.turnId === range.to);
+        if (fromIdx >= 0 && toIdx >= fromIdx) {
+          selected = turns.slice(fromIdx, toIdx + 1).filter((t) => t.persisted);
+          matchedOrExhausted = true;
+          break;
+        }
+        if (!page.next) {
+          // Single-page / order-based fallback for legacy turnRange callers
+          selected = turns.filter(
+            (t) => t.persisted && t.turnOrder >= range.fromOrder && t.turnOrder <= range.toOrder,
+          );
+          matchedOrExhausted = true;
+          break;
+        }
+        if (seenPageCursors.has(page.next)) {
+          throw new Error(`Duplicate upstream message cursor for ${inputRef.sid}`);
+        }
+        seenPageCursors.add(page.next);
+        cursor = page.next;
+      }
+      if (!matchedOrExhausted) {
+        throw new Error(`Input turn range not found within ${MAX_MESSAGE_PAGES_PER_SCAN} message pages for ${inputRef.sid}`);
+      }
       if (selected.length === 0) return null;
 
       // Verify the latest turn revision matches requested inputRevision
@@ -958,6 +1304,7 @@ export function createGatewayAutomation(
     deps.sourceData ??
     (deps.upstream
       ? createGatewaySourceDataPort({
+          beforeHistoryScan: deps.beforeHistoryScan,
           upstream: deps.upstream,
           settings: deps.settings,
           scheduledTasks: deps.scheduledTasks,

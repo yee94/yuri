@@ -17,6 +17,13 @@ import {
   type GatewayConfigData,
 } from './core/config.ts';
 import { CanonicalEventBus, CanonicalEventBusLive, type CanonicalEventBusService } from './core/event-bus.ts';
+import {
+  getLocalUpgradeStatus,
+  prepareLocalUpgrade,
+  runLocalUpgradeBackfill,
+  type LocalUpgradeSources,
+  type LocalUpgradeStatus,
+} from './core/legacy-migration-upgrade.ts';
 import { NativeEngine, NativeEngineLive, type NativeEngineService } from './core/native-engine.ts';
 import {
   GatewayRouter,
@@ -57,7 +64,7 @@ import type { ScriptHandlerMap, ScriptRunner } from './domains/scripts/contract.
 import { makeProjectRegistry } from './domains/scripts/project-registry.ts';
 import { makeScriptRunner } from './domains/scripts/runner.ts';
 import { registerScriptRoutes } from './domains/scripts/routes.ts';
-import { registerSwarmRoutes } from './domains/swarm/index.ts';
+import { createHostUpdateTaskSource, createSessionIndexTaskSource, registerSwarmRoutes } from './domains/swarm/index.ts';
 import { createGatewaySessionSource } from './domains/swarm/catalog/index.ts';
 import { createProviderSlot } from './domains/swarm/provider/index.ts';
 import { createScriptGenerator } from './domains/scripts/generate.ts';
@@ -175,6 +182,8 @@ export interface StartGatewayServerOptions extends Partial<GatewayConfigData> {
   readonly workspaceOptions?: WorkspaceConfigOpsOptions;
   /** Interval in ms for background MessageQueue dispatch loop; defaults to 1500ms (0 disables). */
   readonly messageQueueDispatchIntervalMs?: number;
+  /** Optional explicit legacy source directories for isolated standalone upgrade testing. */
+  readonly localUpgradeSources?: LocalUpgradeSources;
 }
 
 export interface GatewayServerController {
@@ -212,6 +221,10 @@ export interface GatewayServerController {
     }) => Promise<unknown>;
     readonly isBusy: () => boolean;
     readonly progress: (percent: number) => void;
+  };
+  readonly localUpgrade: {
+    readonly getStatus: () => Promise<LocalUpgradeStatus>;
+    readonly whenBackfillIdle: () => Promise<void>;
   };
   readonly stop: (options?: { exitProcess?: boolean; forceCloseConnections?: boolean }) => Promise<void>;
 }
@@ -1106,6 +1119,13 @@ export async function startGatewayServer(
     host: config.host,
     uiPassword: config.uiPassword,
     allowUnauthenticatedLan: config.allowUnauthenticatedLan,
+  });
+
+  // Fast, non-blocking standalone local upgrade recovery (zero side effects on fresh installs;
+  // strictly isolates legacy identity/Relay credentials and defers full history backfill).
+  const localUpgradePrep = await prepareLocalUpgrade(config, options.localUpgradeSources).catch(() => {
+    console.warn('[gateway] local upgrade preparation failed');
+    return { active: false, needsBackfill: false, failedSources: ['upgrade_preparation'], headSessionsRestored: 0 };
   });
 
   const openCodeEndpoint = options.runtimeOptions?.sharedService?.endpointUrl ?? config.opencodeUrl;
@@ -2254,6 +2274,20 @@ export async function startGatewayServer(
     },
   });
   workspaceRegRef = workspaceReg;
+  let stopped = false;
+  const localUpgradeBackfillAbort = new AbortController();
+  const localUpgradeBackfillPromise = localUpgradePrep.needsBackfill
+    ? runLocalUpgradeBackfill(config, options.localUpgradeSources, { signal: localUpgradeBackfillAbort.signal })
+        .then(result => result.completed)
+        .catch(() => {
+          if (!stopped) console.warn('[gateway] local upgrade background backfill failed');
+          return false;
+        })
+    : Promise.resolve(!localUpgradePrep.failedSources.some(key => key === 'upgrade_preparation' || key.startsWith('engine:opencode:')));
+  // Only complete-history consumers wait. Interactive reads and new turns stay available.
+  const beforeHistoryScan = async () => {
+    if (!await localUpgradeBackfillPromise) throw new Error('local_history_incomplete');
+  };
   const registerSwarm = () => registerSwarmRoutes(router, services.auth, {
     dataDir: config.dataDir,
     pluginHost: services.pluginHost,
@@ -2275,6 +2309,7 @@ export async function startGatewayServer(
       onWaitingInput: wakeParent,
     },
     automation: {
+      beforeHistoryScan,
       eventBus: services.eventBus,
       upstream: services.sessions.upstream,
       defaultInstanceId: () => services.supervisor.defaultInstanceId(),
@@ -2293,11 +2328,26 @@ export async function startGatewayServer(
       listLocalProjects: async () => localProjects(await workspaceReg.settings.read()),
       getFleetAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
       sessionSource: createGatewaySessionSource({
+        beforeHistoryScan,
         upstream: services.sessions.upstream,
         sessionIndex: services.sessions.index,
         turnPages: services.sessions.transcript.turnPages,
         eventBus: services.eventBus,
       }),
+    },
+    tasks: {
+      eventBus: services.eventBus,
+      localSources: [
+        createSessionIndexTaskSource({
+          readSyncState: () => services.sessions.index.syncState(),
+          eventBus: services.eventBus,
+        }),
+        createHostUpdateTaskSource({
+          readCachedState: () => workspaceReg.ops.hostUpdate.getCachedState(),
+          subscribe: workspaceReg.ops.hostUpdate.subscribe,
+          hostUpdate: workspaceReg.ops.hostUpdate,
+        }),
+      ],
     },
   });
 
@@ -2897,8 +2947,6 @@ export async function startGatewayServer(
     }
   }
 
-  let stopped = false;
-
   // Prime the session index from local project roots + bounded history backfill.
   if (config.runtime !== 'test') {
     const primeTimer = setTimeout(() => {
@@ -2931,6 +2979,8 @@ export async function startGatewayServer(
   const stop = async (stopOpts?: { exitProcess?: boolean; forceCloseConnections?: boolean }) => {
     if (stopped) return;
     stopped = true;
+    localUpgradeBackfillAbort.abort();
+    await localUpgradeBackfillPromise.catch(() => {});
     defaultOpenCodeReady = false;
     services.sessions.metadata.titles.stop();
     await swarm.close().catch(() => console.warn('Swarm shutdown failed'));
@@ -3010,6 +3060,10 @@ export async function startGatewayServer(
       defaultOpenCodeReady = probe.available && probe.ready;
     },
     hostUpdates: workspaceReg.ops.hostUpdate,
+    localUpgrade: {
+      getStatus: () => getLocalUpgradeStatus(config.dataDir),
+      whenBackfillIdle: async () => { await localUpgradeBackfillPromise; },
+    },
     stop,
   };
 }

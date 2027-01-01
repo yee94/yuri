@@ -1027,6 +1027,7 @@ export const createSessionIndex = ({
   return {
     runtimeKey,
     currentRevision: () => revision,
+    syncState,
     archivePage,
     snapshot,
     upsert,

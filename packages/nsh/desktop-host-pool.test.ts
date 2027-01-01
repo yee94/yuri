@@ -1535,6 +1535,28 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     releaseSsh();
   });
 
+  it('shares the existing session-index response with the task center without another read', async () => {
+    const base = createMultiHostMock();
+    let reads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name !== 'runtime.request' || body.path !== '/api/yuri/session-index') return base.handler(name, body);
+      reads++;
+      const sync = { active: reads === 1, completed: reads === 1 ? 0 : 1, total: 1,
+        pendingDirectories: reads === 1 ? ['/repo'] : [], completedDirectories: reads === 1 ? [] : ['/repo'], failedDirectories: [] };
+      return { status: 200, body: { available: true, sync, directories: [{ directory: '/repo', sessions: [] }] } };
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    try {
+      await flushMicrotasks(24);
+      expect(rt.indexProgress?.()).toEqual({ active: true, completed: 0, total: 1, pending: 1, failed: 0 });
+      expect(reads).toBe(1);
+      await rt.refresh();
+      expect(rt.indexProgress?.()).toMatchObject({ active: false, completed: 1, total: 1 });
+      expect(reads).toBe(2);
+    } finally { release(); }
+  });
+
   it('revalidates a complete desktop catalog without revisiting its rows and reloads after local changes', async () => {
     const base = createMultiHostMock();
     const path = '/api/yuri/session-index';

@@ -165,6 +165,7 @@ export interface JobRecord {
   readonly maxRetries: number;
   readonly dispatchMode: DispatchMode;
   readonly purpose?: string;
+  readonly batchId?: string;
   readonly receipt?: JobReceipt;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -591,9 +592,43 @@ export interface ExternalCallProbeResult {
   readonly reason?: string;
 }
 
+export interface SourceSessionPageItem {
+  readonly sid: string;
+  readonly projectId: string;
+  readonly updatedAt?: number;
+  readonly createdAt?: number;
+  readonly isAuxiliary?: boolean;
+  readonly origin?: SourceEventOrigin;
+}
+
+export interface SourceSessionPage {
+  readonly sessions: readonly SourceSessionPageItem[];
+  readonly nextCursor: string | null;
+  readonly truncated?: boolean;
+}
+
+export interface SourceTurnPage {
+  readonly turns: readonly SettledTurnSnapshot[];
+  readonly nextCursor: string | null;
+  readonly truncated?: boolean;
+}
+
 export interface NativeSourceDataPort {
   getSettledTurnState(sid: string, turnId: string): Promise<SettledTurnSnapshot | null>;
   listSettledTurns(sid?: string): Promise<readonly SettledTurnSnapshot[]>;
+  listSourceSessionsPage?(input: {
+    readonly cursor?: string | null;
+    readonly limit: number;
+    readonly since?: number;
+    readonly until?: number;
+  }): Promise<SourceSessionPage>;
+  listSessionTurnsPage?(input: {
+    readonly sid: string;
+    readonly cursor?: string | null;
+    readonly limit: number;
+    readonly since?: number;
+    readonly until?: number;
+  }): Promise<SourceTurnPage>;
   readInputFragment(
     inputRef: InputRef,
     range: TurnRange,
@@ -604,6 +639,27 @@ export interface NativeSourceDataPort {
 }
 
 export type MemoryModel = { providerID: string; modelID: string };
+export type MemoryBackfillDays = 0 | 7 | 30 | 90 | 180 | 'all';
+export type MemoryBackfillAction = 'pause' | 'resume' | 'cancel';
+export type MemoryBackfillState = 'running' | 'waiting' | 'completed' | 'paused' | 'failed' | 'cancelled';
+
+export interface InitializeKnowledgeInput {
+  readonly days: MemoryBackfillDays;
+  readonly selected: MemoryModel | null;
+  readonly requestId: string;
+}
+
+export interface MemoryBackfillBatch {
+  readonly id: string;
+  readonly revision: number;
+  readonly days: number | 'all';
+  readonly state: MemoryBackfillState;
+  readonly completed: number;
+  readonly total?: number;
+  readonly updatedAt: number;
+  readonly modelID?: string;
+}
+
 export type MemoryRun = Pick<JobRecord, 'jobId' | 'consumer' | 'state' | 'createdAt' | 'updatedAt' | 'attempt' | 'retryCount' | 'projectId' | 'sid'> & {
   stage?: DeliveryStage; catalogSid?: string; providerID?: string; modelID?: string;
 };
@@ -638,6 +694,7 @@ export interface AutomationAuthPolicy {
   isLockedFieldAuthorized?(principal: Identity, matterId: string, field: string): boolean;
   canRestoreForgotten?(principal: Identity, memoryId: string): boolean;
   canAcceptScheduledTrigger?(principal: Identity, taskId: string): boolean;
+  canManageBackfill?(principal: Identity, op: 'initialize' | 'list' | 'command'): boolean;
 }
 
 export interface ExclusiveClaimPort {
@@ -711,6 +768,7 @@ export interface JobListFilter {
   readonly state?: JobState;
   readonly sid?: string;
   readonly consumer?: ConsumerKind;
+  readonly batchId?: string;
 }
 
 export interface NeedsReviewResolution {
@@ -742,6 +800,10 @@ export interface KnowledgeServiceApi {
 
 export interface AutomationFeature extends Feature {
   memoryRuns(caller: Caller, limit: number, offset: number): Promise<{ items: MemoryRun[]; total: number }>;
+  initializeKnowledge(caller: Caller, input: InitializeKnowledgeInput): Promise<{ enabled: true; configured: true }>;
+  listBackfills(caller: Caller): Promise<readonly MemoryBackfillBatch[]>;
+  commandBackfill(caller: Caller, id: string, action: MemoryBackfillAction): Promise<boolean>;
+  subscribeTaskChanges(listener: () => void): () => void;
   readonly ready: Promise<void>;
   readonly spaceId: string;
   readonly writerEpoch: number;

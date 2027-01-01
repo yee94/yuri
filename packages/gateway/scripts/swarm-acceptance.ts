@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -46,9 +46,20 @@ try {
   const { startGatewayServer }: typeof import('../src/server.ts') = dist
     ? await import(pathToFileURL(join(isolated, 'index.mjs')).href)
     : await import('../src/server.ts');
+  let updateExecutions = 0;
   async function open(name: string) {
+    if (name === 'B') {
+      await mkdir(join(root, name), { recursive: true });
+      await writeFile(join(root, name, 'host-update-state.json'), JSON.stringify({ channel: 'stable', operation: {
+        id: 'interrupted', version: '1.1.0', channel: 'stable', status: 'failed', updatedAt: Date.now(),
+      } }));
+    }
     const gateway = await startGatewayServer({ host: '127.0.0.1', port: 0, runtime: 'test', dataDir: join(root, name),
-      ...(name === 'B' ? { remoteHostsAdapter: { listHosts: () => [
+      ...(name === 'B' ? { hostUpdateAdapter: {
+        host: 'cli' as const, supported: true, currentVersion: () => '1.0.0',
+        inspect: async () => ({ version: '1.1.0', kind: 'cli' }),
+        execute: async () => { updateExecutions++; },
+      }, remoteHostsAdapter: { listHosts: () => [
         { id: 'old-pair', name: 'Paired', source: 'relay' }, { id: 'dev-ssh', name: 'Dev', source: 'ssh' },
       ] } } : {}),
       attachSignals: false, opencodeMode: 'builtin', opencodeWorkspaceDir: root, messageQueueDispatchIntervalMs: 0 });
@@ -60,6 +71,15 @@ try {
     };
     teardown.push(stop);
     const token = await gateway.ensureDesktopLocalClientToken();
+    if (name === 'B') {
+      for (const endpoint of ['tasks/local', 'tasks/command']) {
+        const denied = await fetch(`http://127.0.0.1:${gateway.getPort()}/api/yuri/swarm/${endpoint}`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"tasks":[]}',
+        });
+        assert.ok([401, 403].includes(denied.status), `Unauthenticated ${endpoint} returned ${denied.status}`);
+        await denied.body?.cancel();
+      }
+    }
     async function call(path: string, input?: unknown, expected = 200) {
       const endpoint = path.startsWith('/api/') ? path : `/api/yuri/swarm/${path}`;
       const response = await fetch(`http://127.0.0.1:${gateway.getPort()}${endpoint}`, {
@@ -300,6 +320,57 @@ try {
   });
   await allowCatalog(b, members[2].self.deviceId, 2);
   await allowCatalog(c, members[1].self.deviceId, 3);
+  const taskId = `client-update:${randomUUID()}`;
+  const localDownload = { id: taskId, kind: 'client-update', state: 'running', sourceInstance: 'local',
+    revision: Date.now(), updatedAt: Date.now(), actions: [], progress: { completed: 42, total: 100, unit: 'percent' } };
+  await b.call('tasks/local', { tasks: [{ ...localDownload, sourceInstance: members[2].self.instanceId }] }, 403);
+  const pushed = await b.call('tasks/local', { tasks: [{ ...localDownload, detail: { sessionTitle: 'private-test-title' } }] });
+  assert.equal(pushed.accepted, true);
+  const readDownload = async (node: typeof b) => {
+    const snapshot = await node.call('tasks');
+    assert.ok(Array.isArray(snapshot.tasks));
+    return snapshot.tasks.find((task: { id: string }) => task.id === taskId);
+  };
+  assert.equal((await readDownload(b))?.sourceInstance, members[1].self.instanceId);
+  assert.equal(await readDownload(x), undefined);
+  const downloadDeadline = Date.now() + 12000;
+  for (;;) {
+    const observed = await readDownload(c);
+    if (observed?.state === 'running') {
+      assert.equal(observed.sourceInstance, members[1].self.instanceId);
+      assert.deepEqual(observed.progress, localDownload.progress);
+      assert.equal(JSON.stringify(observed).includes('private-test-title'), false);
+      break;
+    }
+    assert.ok(Date.now() < downloadDeadline, 'Authorized peer did not receive the live download');
+    await delay(200);
+  }
+  await b.call('tasks/local', { tasks: [] });
+  assert.equal(await readDownload(b), undefined);
+  console.log('Task source binding, live progress, redaction and account isolation verified');
+  const retryId = 'host-update:1.1.0';
+  const retryCommand = { id: retryId, action: 'retry', sourceInstance: members[1].self.instanceId,
+    commandId: randomUUID(), revision: 1 };
+  await c.call('tasks/command', retryCommand, 403);
+  await b.call('permissions', { deviceId: members[2].self.deviceId, expectedRevision: 3, access: 'off',
+    allowedServices: ['usage', 'folio', 'catalog', 'knowledge', 'worker', 'node-update'] });
+  const updateDeadline = Date.now() + 12000;
+  for (;;) {
+    const observed = (await c.call('tasks')).tasks.find((task: {id: string}) => task.id === retryId);
+    if (observed?.actions.includes('retry')) {
+      retryCommand.revision = observed.revision;
+      break;
+    }
+    assert.ok(Date.now() < updateDeadline, 'Authorized retry missing');
+    await delay(200);
+  }
+  assert.equal((await c.call('tasks/command', retryCommand)).accepted, true);
+  assert.equal((await c.call('tasks/command', retryCommand)).accepted, true);
+  await delay(700);
+  assert.equal(updateExecutions, 1);
+  await allowCatalog(b, members[2].self.deviceId, 4);
+  await c.call('tasks/command', retryCommand, 403);
+  console.log('Remote Host retry authorized at the source, duplicate receipt replayed once, revocation enforced');
   const waitForMemory = async (node: typeof b, count: number) => {
     const deadline = Date.now() + 12000;
     while (await search(node) !== count) {
@@ -322,7 +393,11 @@ try {
     }
   };
   assert.deepEqual(await b.call(policy), { enabled: false, configured: false });
-  await b.call(policy, { enabled: true });
+  const setup = { requestId: randomUUID(), days: 0, selected: null };
+  const initialize = 'automation/knowledge/initialize';
+  assert.equal((await b.call(initialize, setup)).enabled, true);
+  assert.equal((await b.call(initialize, setup)).configured, true);
+  assert.deepEqual((await b.call('automation/knowledge/backfills')).batches, []);
   await checkPolicy(c, true);
   await b.call(policy, { enabled: false });
   await checkPolicy(c, false);

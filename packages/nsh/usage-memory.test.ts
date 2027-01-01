@@ -1,13 +1,32 @@
 import { expect, it } from 'vitest';
 import {
+  backfillActionPath,
+  backfillBatchActions,
+  backfillsPath,
+  buildMemoryModelProviders,
+  commandMemoryBackfill,
+  DEFAULT_INITIAL_MEMORY_DAYS,
+  DEFAULT_REENABLE_MEMORY_DAYS,
+  estimateMemoryBackfillCount,
   filterRuns,
   formatRunDuration,
   formatRunTime,
   graphPath,
-  readMemoryPanelPolicy,
+  hasRunningBackfills,
+  hasUnfinishedBackfills,
+  initializeMemory,
+  initializePath,
+  initializeRequestId,
+  isMemoryModelAvailable,
+  MEMORY_BACKFILL_DAY_OPTIONS,
+  MEMORY_HISTORY_ONLY_DAY_OPTIONS,
+  memoryInitializePayloadKey,
   memoryPath,
   modelPath,
+  parseMemoryBackfills,
   parseMemoryPolicy,
+  parseModelConfigResponse,
+  readMemoryPanelPolicy,
   runsPath,
   runStateGroup,
   sameModelRef,
@@ -163,4 +182,145 @@ it('parses memory policy configured and enabled flags distinctly', () => {
   expect(parseMemoryPolicy({ enabled: true })).toEqual({ enabled: true, configured: true });
   expect(parseMemoryPolicy(null)).toBeNull();
   expect(parseMemoryPolicy({})).toBeNull();
+});
+
+it('initializes memory with selected model, days, and requestId and rejects partial responses', async () => {
+  expect(initializePath).toBe('/api/yuri/swarm/automation/knowledge/initialize');
+  expect(MEMORY_BACKFILL_DAY_OPTIONS).toEqual([0, 7, 30, 90, 180, 'all']);
+  expect(MEMORY_HISTORY_ONLY_DAY_OPTIONS).toEqual([7, 30, 90, 180, 'all']);
+  expect(DEFAULT_INITIAL_MEMORY_DAYS).toBe(30);
+  expect(DEFAULT_REENABLE_MEMORY_DAYS).toBe(0);
+  expect(initializeRequestId()).not.toBe(initializeRequestId());
+  expect(memoryInitializePayloadKey(30, null)).toBe(memoryInitializePayloadKey(30, null));
+  expect(memoryInitializePayloadKey(30, null)).not.toBe(memoryInitializePayloadKey(7, null));
+  expect(memoryInitializePayloadKey(30, { providerID: 'openai', modelID: 'gpt-5-mini' })).not.toBe(
+    memoryInitializePayloadKey(30, { providerID: 'openai', modelID: 'gpt-5' }),
+  );
+
+  const calls: Array<{ path: string; method?: string; body?: unknown }> = [];
+  const policy = await initializeMemory(
+    async (path, method, body) => {
+      calls.push({ path, method, body });
+      return { enabled: true, configured: true };
+    },
+    { days: 30, selected: { providerID: 'openai', modelID: 'gpt-5-mini' }, requestId: 'req-1' },
+  );
+  expect(policy).toEqual({ enabled: true, configured: true });
+  expect(calls).toEqual([
+    {
+      path: '/api/yuri/swarm/automation/knowledge/initialize',
+      method: 'POST',
+      body: { days: 30, selected: { providerID: 'openai', modelID: 'gpt-5-mini' }, requestId: 'req-1' },
+    },
+  ]);
+
+  await expect(
+    initializeMemory(async () => ({ enabled: false, configured: true }), { days: 0, selected: null, requestId: 'req-2' }),
+  ).rejects.toThrow();
+  await expect(
+    initializeMemory(async () => ({ enabled: true, configured: false }), { days: 'all', selected: null, requestId: 'req-3' }),
+  ).rejects.toThrow();
+});
+
+it('parses backfill batches without fabricating unknown totals and sends backfill commands', async () => {
+  expect(backfillsPath).toBe('/api/yuri/swarm/automation/knowledge/backfills');
+  expect(backfillActionPath('batch/1', 'pause')).toBe('/api/yuri/swarm/automation/knowledge/backfills/batch%2F1/pause');
+
+  const parsed = parseMemoryBackfills({
+    batches: [
+      { id: 'b1', revision: 2, days: 30, state: 'running', completed: 12, total: 40, updatedAt: 1000, modelID: 'gpt-5-mini' },
+      { id: 'b2', revision: 1, days: 'all', state: 'waiting', completed: 0, updatedAt: 2000 },
+      { id: 'b3', revision: 3, days: 7, state: 'paused', completed: 5, total: -1, updatedAt: 3000 },
+    ],
+  });
+  expect(parsed).toEqual([
+    { id: 'b1', revision: 2, days: 30, state: 'running', completed: 12, total: 40, updatedAt: 1000, modelID: 'gpt-5-mini' },
+    { id: 'b2', revision: 1, days: 'all', state: 'waiting', completed: 0, updatedAt: 2000 },
+    { id: 'b3', revision: 3, days: 7, state: 'paused', completed: 5, updatedAt: 3000 },
+  ]);
+  expect('total' in parsed![1]!).toBe(false);
+  expect('total' in parsed![2]!).toBe(false);
+  expect(parseMemoryBackfills({})).toBeNull();
+  expect(parseMemoryBackfills({ batches: [{ id: 'bad', state: 'bogus' }] })).toBeNull();
+
+  expect(backfillBatchActions('running')).toEqual(['pause', 'cancel']);
+  expect(backfillBatchActions('waiting')).toEqual(['pause', 'cancel']);
+  expect(backfillBatchActions('paused')).toEqual(['resume', 'cancel']);
+  expect(backfillBatchActions('completed')).toEqual([]);
+  expect(backfillBatchActions('failed')).toEqual([]);
+  expect(backfillBatchActions('cancelled')).toEqual([]);
+
+  expect(hasRunningBackfills(parsed!)).toBe(true);
+  expect(hasRunningBackfills([parsed![2]!])).toBe(false);
+  expect(hasUnfinishedBackfills([parsed![2]!])).toBe(true);
+  expect(
+    hasUnfinishedBackfills([
+      { id: 'b4', revision: 4, days: 30, state: 'completed', completed: 10, total: 10, updatedAt: 4000 },
+      { id: 'b5', revision: 5, days: 7, state: 'cancelled', completed: 2, updatedAt: 5000 },
+    ]),
+  ).toBe(false);
+
+  const cmdCalls: Array<{ path: string; method?: string }> = [];
+  expect(
+    await commandMemoryBackfill(
+      async (path, method) => {
+        cmdCalls.push({ path, method });
+        return { accepted: true };
+      },
+      'b1',
+      'resume',
+    ),
+  ).toBe(true);
+  expect(cmdCalls).toEqual([{ path: '/api/yuri/swarm/automation/knowledge/backfills/b1/resume', method: 'POST' }]);
+  expect(await commandMemoryBackfill(async () => ({ accepted: false }), 'b1', 'cancel')).toBe(false);
+});
+
+it('detects unavailable selected models while preserving the selection and builds provider groups', () => {
+  const cfg = parseModelConfigResponse({
+    selected: { providerID: 'openai', modelID: 'removed-model' },
+    models: [
+      { providerID: 'openai', modelID: 'gpt-5-mini', label: 'GPT-5 mini' },
+      { providerID: 'anthropic', modelID: 'claude-haiku', label: 'Claude Haiku' },
+    ],
+  });
+  expect(cfg).not.toBeNull();
+  expect(cfg!.selected).toEqual({ providerID: 'openai', modelID: 'removed-model' });
+  expect(isMemoryModelAvailable(cfg!.selected, cfg!.models)).toBe(false);
+  expect(isMemoryModelAvailable(null, cfg!.models)).toBe(true);
+  expect(isMemoryModelAvailable({ providerID: 'openai', modelID: 'gpt-5-mini' }, cfg!.models)).toBe(true);
+
+  const providers = buildMemoryModelProviders(cfg!.models);
+  expect(providers).toHaveLength(2);
+  expect(providers[0]?.id).toBe('openai');
+});
+
+it('estimates local backfill session counts conservatively and returns null when index is incomplete', () => {
+  const now = 1_700_000_000_000;
+  const day = 86_400_000;
+  const self = { deviceId: 'dev-1', instanceId: 'gw-1' };
+  const sessions = [
+    { writer: { deviceId: 'dev-1', gatewayId: 'gw-1' }, updatedAt: now - 2 * day },
+    { writer: { deviceId: 'dev-1', gatewayId: 'gw-1' }, updatedAt: now - 20 * day },
+    { writer: { deviceId: 'dev-1', gatewayId: 'gw-1' }, updatedAt: now - 100 * day },
+    { writer: { deviceId: 'dev-2', gatewayId: 'gw-2' }, updatedAt: now - 1 * day },
+  ];
+  const fullSnapshot = { active: true, complete: true, missingScopes: [], sessions };
+
+  expect(estimateMemoryBackfillCount({ days: 0, snapshot: null, self: null, now })).toBe(0);
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: null, self, now })).toBeNull();
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: fullSnapshot, self: null, now })).toBeNull();
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: { ...fullSnapshot, active: false }, self, now })).toBeNull();
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: { ...fullSnapshot, complete: false }, self, now })).toBeNull();
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: { ...fullSnapshot, missingScopes: ['s1'] }, self, now })).toBeNull();
+  expect(estimateMemoryBackfillCount({ days: 7, snapshot: fullSnapshot, self, now })).toBe(1);
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: fullSnapshot, self, now })).toBe(2);
+  expect(estimateMemoryBackfillCount({ days: 'all', snapshot: fullSnapshot, self, now })).toBe(3);
+
+  // Missing timestamps must not guess whether a session falls in the window
+  const missingTsSnapshot = {
+    ...fullSnapshot,
+    sessions: [...sessions, { writer: { deviceId: 'dev-1', gatewayId: 'gw-1' } }],
+  };
+  expect(estimateMemoryBackfillCount({ days: 30, snapshot: missingTsSnapshot, self, now })).toBeNull();
+  expect(estimateMemoryBackfillCount({ days: 'all', snapshot: missingTsSnapshot, self, now })).toBe(4);
 });

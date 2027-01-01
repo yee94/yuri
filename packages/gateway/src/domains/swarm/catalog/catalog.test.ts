@@ -147,6 +147,32 @@ function jsonPost(pathname: string, body: unknown): Request {
 }
 
 describe('Y1 identity, space isolation, authorization and revocation', () => {
+  it('delivers payload-free task hints only to explicit task watches and releases the listener on abort', async () => {
+    const self = makeIdentity({ deviceId: 'dev-b', instanceId: 'inst-b' });
+    const listeners = new Set<() => void>();
+    const catalog = createCatalog({ network: new InMemoryBusNetwork(self, []), replica: new InMemoryReplica('b'), dataDir: makeTempDir() }, {
+      subscribeTaskChanges(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    cleanups.push(() => catalog.close());
+    await catalog.ready();
+    const abort = new AbortController();
+    const watch = (suffix: string) => catalog.handle(new Request(`http://yuri.internal/api/yuri/swarm/catalog/watch${suffix}`),
+      { principal: self, signal: abort.signal });
+    await watch('');
+    expect(listeners.size).toBe(0);
+    const reader = (await watch('?scope=tasks')).body!.getReader();
+    expect(listeners.size).toBe(1);
+    await reader.read();
+    for (const notify of listeners) notify();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('event: yuri:tasks-changed\ndata: {}\n\n');
+    abort.abort();
+    expect(listeners.size).toBe(0);
+    expect((await reader.read()).done).toBe(true);
+  });
+
   it('rejects cross-account or cross-app principal X and never trusts request body tenant claims (S01)', async () => {
     const self = makeIdentity({ deviceId: 'dev-b', instanceId: 'inst-b' });
     const peers: InMemoryBusNetwork[] = [];

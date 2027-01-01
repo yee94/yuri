@@ -7,6 +7,7 @@ import type {
   ConsumerKind,
   DeliveryStage,
   DispatchMode,
+  Identity,
   InputRef,
   JobKeyParts,
   JobReceipt,
@@ -18,6 +19,9 @@ import type {
   MatterLinkRef,
   MatterRecord,
   MatterStatus,
+  MemoryBackfillBatch,
+  MemoryBackfillDays,
+  MemoryBackfillState,
   MemoryRecord,
   MemoryRun,
   MemorySourceRef,
@@ -83,6 +87,60 @@ export interface AutomationMeta {
   readonly writerEpoch: number;
 }
 
+export interface MemoryInitRequestRow {
+  readonly requestId: string;
+  readonly daysJson: string;
+  readonly selectedJson: string;
+  readonly batchId: string | null;
+  readonly createdAt: number;
+}
+
+export interface PersistedBackfillBatch {
+  readonly id: string;
+  readonly requestId: string;
+  readonly spaceId: string;
+  readonly sourceInstance: string;
+  readonly revision: number;
+  readonly days: Exclude<MemoryBackfillDays, 0>;
+  readonly state: MemoryBackfillState;
+  readonly cutoffAt: number;
+  readonly windowStart: number | null;
+  readonly policySince: number;
+  readonly policyEpoch: number;
+  readonly modelID?: string;
+  readonly callerPrincipal: Identity;
+  readonly scanCursor: string | null;
+  readonly manifestFinalized: boolean;
+  readonly completed: number;
+  readonly total: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface BackfillSessionRow {
+  readonly batchId: string;
+  readonly sid: string;
+  readonly projectId: string;
+  readonly sortOrder: number;
+  readonly turnCursor: string | null;
+  readonly turnsScanned: number;
+  readonly status: 'queued' | 'scanning' | 'processing' | 'completed' | 'failed' | 'cancelled';
+  readonly updatedAt: number;
+}
+
+export function toPublicBackfillBatch(batch: PersistedBackfillBatch): MemoryBackfillBatch {
+  return {
+    id: batch.id,
+    revision: batch.revision,
+    days: batch.days,
+    state: batch.state,
+    completed: batch.completed,
+    ...(batch.manifestFinalized && batch.total !== null ? { total: batch.total } : {}),
+    updatedAt: batch.updatedAt,
+    ...(batch.modelID ? { modelID: batch.modelID } : {}),
+  };
+}
+
 interface JobDbRow {
   job_id: string;
   job_key: string;
@@ -108,6 +166,7 @@ interface JobDbRow {
   max_retries: number;
   dispatch_mode: string;
   purpose: string | null;
+  batch_id: string | null;
   receipt_json: string | null;
   created_at: number;
   updated_at: number;
@@ -204,6 +263,7 @@ export class AutomationStore {
     const store = new AutomationStore(db);
     store.migrate();
     store.ensureScheduledTriggerColumns();
+    store.ensureAutomationJobColumns();
     return store;
   }
 
@@ -250,6 +310,7 @@ export class AutomationStore {
         max_retries INTEGER NOT NULL DEFAULT 3,
         dispatch_mode TEXT NOT NULL DEFAULT 'source',
         purpose TEXT,
+        batch_id TEXT,
         receipt_json TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -414,6 +475,70 @@ export class AutomationStore {
         synced INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS memory_init_request (
+        request_id TEXT PRIMARY KEY,
+        days_json TEXT NOT NULL,
+        selected_json TEXT NOT NULL,
+        batch_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS memory_backfill_batch (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        space_id TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        days_raw TEXT NOT NULL,
+        state TEXT NOT NULL,
+        cutoff_at INTEGER NOT NULL,
+        window_start INTEGER,
+        policy_since INTEGER NOT NULL,
+        policy_epoch INTEGER NOT NULL,
+        model_id TEXT,
+        caller_principal_json TEXT NOT NULL,
+        scan_cursor TEXT,
+        manifest_finalized INTEGER NOT NULL DEFAULT 0,
+        completed INTEGER NOT NULL DEFAULT 0,
+        total INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_backfill_batch_scope
+        ON memory_backfill_batch(space_id, source_instance, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_backfill_batch_state
+        ON memory_backfill_batch(state, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS memory_backfill_session (
+        batch_id TEXT NOT NULL,
+        sid TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        sort_order INTEGER NOT NULL,
+        turn_cursor TEXT,
+        turns_scanned INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'queued',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (batch_id, sid),
+        FOREIGN KEY (batch_id) REFERENCES memory_backfill_batch(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_backfill_session_status
+        ON memory_backfill_session(batch_id, status, sort_order ASC);
+
+      CREATE TABLE IF NOT EXISTS memory_turn_coverage (
+        space_id TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        sid TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        input_revision TEXT NOT NULL,
+        consumer TEXT NOT NULL,
+        recipe_version TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        covered_at INTEGER NOT NULL,
+        PRIMARY KEY (space_id, source_instance, sid, turn_id, input_revision, consumer, recipe_version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_turn_coverage_sid
+        ON memory_turn_coverage(space_id, sid, consumer, recipe_version);
     `);
   }
 
@@ -439,6 +564,41 @@ export class AutomationStore {
       .prepare('INSERT OR REPLACE INTO automation_meta (key, value) VALUES (?, ?)')
       .run('writer_epoch', String(effective));
     return effective;
+  }
+
+  getPolicyEpoch(): number {
+    const row = this.db
+      .prepare('SELECT value FROM automation_meta WHERE key = ?')
+      .get<{ value: string }>('policy_epoch');
+    const parsed = row ? Number(row.value) : 1;
+    if (!row || !Number.isFinite(parsed) || parsed < 1) {
+      this.db
+        .prepare('INSERT OR REPLACE INTO automation_meta (key, value) VALUES (?, ?)')
+        .run('policy_epoch', '1');
+      return 1;
+    }
+    return Math.floor(parsed);
+  }
+
+  bumpPolicyEpoch(): number {
+    const next = this.getPolicyEpoch() + 1;
+    this.db
+      .prepare('INSERT OR REPLACE INTO automation_meta (key, value) VALUES (?, ?)')
+      .run('policy_epoch', String(next));
+    return next;
+  }
+
+  private ensureAutomationJobColumns(): void {
+    const cols = this.db
+      .prepare('PRAGMA table_info(automation_job)')
+      .all<{ name: string }>()
+      .map((c) => c.name);
+    if (!cols.includes('batch_id')) {
+      this.db.exec('ALTER TABLE automation_job ADD COLUMN batch_id TEXT');
+    }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_auto_job_batch ON automation_job(batch_id, state) WHERE batch_id IS NOT NULL',
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -546,6 +706,7 @@ export class AutomationStore {
       maxRetries: row.max_retries,
       dispatchMode: row.dispatch_mode as DispatchMode,
       ...(row.purpose ? { purpose: row.purpose } : {}),
+      ...(row.batch_id ? { batchId: row.batch_id } : {}),
       ...(row.receipt_json ? { receipt: safeJsonParse<JobReceipt | undefined>(row.receipt_json, undefined) } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -583,7 +744,7 @@ export class AutomationStore {
     return { items, total: count };
   }
 
-  listJobs(filter?: { state?: JobState; sid?: string; consumer?: ConsumerKind }): JobRecord[] {
+  listJobs(filter?: { state?: JobState; sid?: string; consumer?: ConsumerKind; batchId?: string }): JobRecord[] {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (filter?.state) {
@@ -598,11 +759,62 @@ export class AutomationStore {
       clauses.push('consumer = ?');
       params.push(filter.consumer);
     }
+    if (filter?.batchId) {
+      clauses.push('batch_id = ?');
+      params.push(filter.batchId);
+    }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db
       .prepare(`SELECT * FROM automation_job ${where} ORDER BY created_at ASC, job_id ASC`)
       .all<JobDbRow>(...params);
     return rows.map((r) => this.mapJob(r));
+  }
+
+  listPendingJobsPrioritized(): JobRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM automation_job
+         WHERE state = 'pending'
+         ORDER BY CASE WHEN batch_id IS NULL THEN 0 ELSE 1 END ASC, created_at ASC, job_id ASC`,
+      )
+      .all<JobDbRow>();
+    return rows.map((r) => this.mapJob(r));
+  }
+
+  listActiveJobsByBatch(batchId: string): JobRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM automation_job
+         WHERE batch_id = ? AND state NOT IN ('committed', 'cancelled', 'superseded')
+         ORDER BY created_at ASC, job_id ASC`,
+      )
+      .all<JobDbRow>(batchId);
+    return rows.map((r) => this.mapJob(r));
+  }
+
+  summarizeActiveBatchJobs(batchId: string): {
+    pending: number;
+    leased: number;
+    retryWait: number;
+    minNextRetry: number | null;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+           COALESCE(SUM(CASE WHEN state = 'leased' THEN 1 ELSE 0 END), 0) AS leased,
+           COALESCE(SUM(CASE WHEN state = 'retry_wait' THEN 1 ELSE 0 END), 0) AS retryWait,
+           MIN(CASE WHEN state = 'retry_wait' THEN next_retry_at ELSE NULL END) AS minNextRetry
+         FROM automation_job
+         WHERE batch_id = ? AND state IN ('pending', 'leased', 'retry_wait')`,
+      )
+      .get<{ pending: number; leased: number; retryWait: number; minNextRetry: number | null }>(batchId);
+    return {
+      pending: row?.pending ?? 0,
+      leased: row?.leased ?? 0,
+      retryWait: row?.retryWait ?? 0,
+      minNextRetry: row?.minNextRetry ?? null,
+    };
   }
 
   findCoveringJob(
@@ -670,9 +882,9 @@ export class AutomationStore {
           settled_turn_from, settled_turn_to, settled_turn_from_order, settled_turn_to_order,
           input_revision, consumer, recipe_version, state, writer_epoch, attempt,
           worker_instance_id, expires_at, input_ref_json, expected_entity_versions_json,
-          next_retry_at, retry_count, max_retries, dispatch_mode, purpose, receipt_json,
+          next_retry_at, retry_count, max_retries, dispatch_mode, purpose, batch_id, receipt_json,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.jobId,
@@ -699,6 +911,7 @@ export class AutomationStore {
         job.maxRetries,
         job.dispatchMode,
         job.purpose ?? null,
+        job.batchId ?? null,
         job.receipt ? JSON.stringify(job.receipt) : null,
         job.createdAt,
         job.updatedAt,
@@ -1488,5 +1701,428 @@ export class AutomationStore {
           .prepare('SELECT partition_key FROM knowledge_partition_state WHERE synced = 0')
           .all<{ partition_key: string }>();
     return rows.map((r) => r.partition_key);
+  }
+
+  // -------------------------------------------------------------------------
+  // Knowledge initialization idempotency, backfill batches & turn coverage
+  // -------------------------------------------------------------------------
+
+  getMemoryInitRequest(requestId: string): MemoryInitRequestRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM memory_init_request WHERE request_id = ?')
+      .get<{
+        request_id: string;
+        days_json: string;
+        selected_json: string;
+        batch_id: string | null;
+        created_at: number;
+      }>(requestId);
+    if (!row) return null;
+    return {
+      requestId: row.request_id,
+      daysJson: row.days_json,
+      selectedJson: row.selected_json,
+      batchId: row.batch_id,
+      createdAt: row.created_at,
+    };
+  }
+
+  insertMemoryInitRequest(row: MemoryInitRequestRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO memory_init_request (request_id, days_json, selected_json, batch_id, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(row.requestId, row.daysJson, row.selectedJson, row.batchId, row.createdAt);
+  }
+
+  private mapBackfillBatch(row: {
+    id: string;
+    request_id: string;
+    space_id: string;
+    source_instance: string;
+    revision: number;
+    days_raw: string;
+    state: string;
+    cutoff_at: number;
+    window_start: number | null;
+    policy_since: number;
+    policy_epoch: number;
+    model_id: string | null;
+    caller_principal_json: string;
+    scan_cursor: string | null;
+    manifest_finalized: number;
+    completed: number;
+    total: number | null;
+    created_at: number;
+    updated_at: number;
+  }): PersistedBackfillBatch {
+    const days = row.days_raw === 'all' ? 'all' : (Number(row.days_raw) as Exclude<MemoryBackfillDays, 0>);
+    return {
+      id: row.id,
+      requestId: row.request_id,
+      spaceId: row.space_id,
+      sourceInstance: row.source_instance,
+      revision: row.revision,
+      days,
+      state: row.state as MemoryBackfillState,
+      cutoffAt: row.cutoff_at,
+      windowStart: row.window_start,
+      policySince: row.policy_since,
+      policyEpoch: row.policy_epoch,
+      ...(row.model_id ? { modelID: row.model_id } : {}),
+      callerPrincipal: safeJsonParse<Identity>(row.caller_principal_json, {
+        issuerId: '',
+        accountId: '',
+        networkId: '',
+        appId: '',
+        deviceId: '',
+        instanceId: row.source_instance,
+      }),
+      scanCursor: row.scan_cursor,
+      manifestFinalized: row.manifest_finalized === 1,
+      completed: row.completed,
+      total: row.total,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  insertBackfillBatch(batch: PersistedBackfillBatch): void {
+    this.db
+      .prepare(
+        `INSERT INTO memory_backfill_batch (
+          id, request_id, space_id, source_instance, revision, days_raw, state,
+          cutoff_at, window_start, policy_since, policy_epoch, model_id,
+          caller_principal_json, scan_cursor, manifest_finalized, completed, total,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        batch.id,
+        batch.requestId,
+        batch.spaceId,
+        batch.sourceInstance,
+        batch.revision,
+        String(batch.days),
+        batch.state,
+        batch.cutoffAt,
+        batch.windowStart,
+        batch.policySince,
+        batch.policyEpoch,
+        batch.modelID ?? null,
+        JSON.stringify(batch.callerPrincipal),
+        batch.scanCursor,
+        batch.manifestFinalized ? 1 : 0,
+        batch.completed,
+        batch.total,
+        batch.createdAt,
+        batch.updatedAt,
+      );
+  }
+
+  getBackfillBatch(id: string): PersistedBackfillBatch | null {
+    const row = this.db
+      .prepare('SELECT * FROM memory_backfill_batch WHERE id = ?')
+      .get<Parameters<AutomationStore['mapBackfillBatch']>[0]>(id);
+    return row ? this.mapBackfillBatch(row) : null;
+  }
+
+  listBackfillBatches(spaceId: string, sourceInstance: string): PersistedBackfillBatch[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_backfill_batch
+         WHERE space_id = ? AND source_instance = ?
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all<Parameters<AutomationStore['mapBackfillBatch']>[0]>(spaceId, sourceInstance);
+    return rows.map((r) => this.mapBackfillBatch(r));
+  }
+
+  listActiveBackfillBatches(spaceId: string, sourceInstance: string): PersistedBackfillBatch[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_backfill_batch
+         WHERE space_id = ? AND source_instance = ? AND state IN ('running', 'waiting')
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all<Parameters<AutomationStore['mapBackfillBatch']>[0]>(spaceId, sourceInstance);
+    return rows.map((r) => this.mapBackfillBatch(r));
+  }
+
+  listNonTerminalBackfillBatches(spaceId: string, sourceInstance: string): PersistedBackfillBatch[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_backfill_batch
+         WHERE space_id = ? AND source_instance = ? AND state IN ('running', 'waiting', 'paused')
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all<Parameters<AutomationStore['mapBackfillBatch']>[0]>(spaceId, sourceInstance);
+    return rows.map((r) => this.mapBackfillBatch(r));
+  }
+
+  updateBackfillBatch(
+    id: string,
+    patch: {
+      state?: MemoryBackfillState;
+      scanCursor?: string | null;
+      manifestFinalized?: boolean;
+      completed?: number;
+      total?: number | null;
+      updatedAt: number;
+    },
+  ): PersistedBackfillBatch | null {
+    const cur = this.getBackfillBatch(id);
+    if (!cur) return null;
+    const nextState = patch.state ?? cur.state;
+    const nextCursor = patch.scanCursor === undefined ? cur.scanCursor : patch.scanCursor;
+    const nextFinalized = patch.manifestFinalized ?? cur.manifestFinalized;
+    const nextCompleted = patch.completed ?? cur.completed;
+    const nextTotal = patch.total === undefined ? cur.total : patch.total;
+    const changed =
+      nextState !== cur.state ||
+      nextCursor !== cur.scanCursor ||
+      nextFinalized !== cur.manifestFinalized ||
+      nextCompleted !== cur.completed ||
+      nextTotal !== cur.total;
+    if (!changed) return cur;
+    this.db
+      .prepare(
+        `UPDATE memory_backfill_batch
+         SET state = ?, scan_cursor = ?, manifest_finalized = ?, completed = ?, total = ?,
+             revision = revision + 1, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        nextState,
+        nextCursor,
+        nextFinalized ? 1 : 0,
+        nextCompleted,
+        nextTotal,
+        patch.updatedAt,
+        id,
+      );
+    return this.getBackfillBatch(id);
+  }
+
+  private mapBackfillSession(row: {
+    batch_id: string;
+    sid: string;
+    project_id: string;
+    sort_order: number;
+    turn_cursor: string | null;
+    turns_scanned: number;
+    status: string;
+    updated_at: number;
+  }): BackfillSessionRow {
+    return {
+      batchId: row.batch_id,
+      sid: row.sid,
+      projectId: row.project_id,
+      sortOrder: row.sort_order,
+      turnCursor: row.turn_cursor,
+      turnsScanned: row.turns_scanned,
+      status: row.status as BackfillSessionRow['status'],
+      updatedAt: row.updated_at,
+    };
+  }
+
+  insertBackfillSessionIgnore(row: BackfillSessionRow): boolean {
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO memory_backfill_session (
+          batch_id, sid, project_id, sort_order, turn_cursor, turns_scanned, status, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.batchId,
+        row.sid,
+        row.projectId,
+        row.sortOrder,
+        row.turnCursor,
+        row.turnsScanned,
+        row.status,
+        row.updatedAt,
+      );
+    return res.changes > 0;
+  }
+
+  getBackfillSession(batchId: string, sid: string): BackfillSessionRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM memory_backfill_session WHERE batch_id = ? AND sid = ?')
+      .get<Parameters<AutomationStore['mapBackfillSession']>[0]>(batchId, sid);
+    return row ? this.mapBackfillSession(row) : null;
+  }
+
+  listBackfillSessionsByStatus(
+    batchId: string,
+    statuses: readonly BackfillSessionRow['status'][],
+    limit: number,
+  ): BackfillSessionRow[] {
+    if (statuses.length === 0 || limit <= 0) return [];
+    const placeholders = statuses.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_backfill_session
+         WHERE batch_id = ? AND status IN (${placeholders})
+         ORDER BY sort_order ASC, sid ASC
+         LIMIT ?`,
+      )
+      .all<Parameters<AutomationStore['mapBackfillSession']>[0]>(batchId, ...statuses, limit);
+    return rows.map((r) => this.mapBackfillSession(r));
+  }
+
+  maxBackfillSessionSortOrder(batchId: string): number {
+    const row = this.db
+      .prepare('SELECT MAX(sort_order) AS m FROM memory_backfill_session WHERE batch_id = ?')
+      .get<{ m: number | null }>(batchId);
+    return row?.m ?? -1;
+  }
+
+  countBackfillSessions(batchId: string): {
+    total: number;
+    queued: number;
+    scanning: number;
+    processing: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+  } {
+    const rows = this.db
+      .prepare('SELECT status, COUNT(*) AS n FROM memory_backfill_session WHERE batch_id = ? GROUP BY status')
+      .all<{ status: string; n: number }>(batchId);
+    const counts = { total: 0, queued: 0, scanning: 0, processing: 0, completed: 0, failed: 0, cancelled: 0 };
+    for (const r of rows) {
+      counts.total += r.n;
+      if (r.status in counts && r.status !== 'total') {
+        counts[r.status as keyof Omit<typeof counts, 'total'>] = r.n;
+      }
+    }
+    return counts;
+  }
+
+  updateBackfillSession(
+    batchId: string,
+    sid: string,
+    patch: {
+      turnCursor?: string | null;
+      turnsScanned?: number;
+      status?: BackfillSessionRow['status'];
+      updatedAt: number;
+    },
+  ): void {
+    const cur = this.getBackfillSession(batchId, sid);
+    if (!cur) return;
+    this.db
+      .prepare(
+        `UPDATE memory_backfill_session
+         SET turn_cursor = ?, turns_scanned = ?, status = ?, updated_at = ?
+         WHERE batch_id = ? AND sid = ?`,
+      )
+      .run(
+        patch.turnCursor === undefined ? cur.turnCursor : patch.turnCursor,
+        patch.turnsScanned ?? cur.turnsScanned,
+        patch.status ?? cur.status,
+        patch.updatedAt,
+        batchId,
+        sid,
+      );
+  }
+
+  cancelUnfinishedBackfillSessions(batchId: string, updatedAt: number): void {
+    this.db
+      .prepare(
+        `UPDATE memory_backfill_session
+         SET status = 'cancelled', updated_at = ?
+         WHERE batch_id = ? AND status IN ('queued', 'scanning', 'processing')`,
+      )
+      .run(updatedAt, batchId);
+  }
+
+  recordTurnCoverage(input: {
+    spaceId: string;
+    sourceInstance: string;
+    sid: string;
+    turnId: string;
+    inputRevision: string;
+    consumer: ConsumerKind;
+    recipeVersion: string;
+    jobId: string;
+    coveredAt: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO memory_turn_coverage (
+          space_id, source_instance, sid, turn_id, input_revision,
+          consumer, recipe_version, job_id, covered_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.spaceId,
+        input.sourceInstance,
+        input.sid,
+        input.turnId,
+        input.inputRevision,
+        input.consumer,
+        input.recipeVersion,
+        input.jobId,
+        input.coveredAt,
+      );
+  }
+
+  isTurnCovered(input: {
+    spaceId: string;
+    sourceInstance: string;
+    sid: string;
+    turnId: string;
+    turnOrder: number;
+    inputRevision: string;
+    consumer: ConsumerKind;
+    recipeVersion: string;
+  }): boolean {
+    const cov = this.db
+      .prepare(
+        `SELECT 1 AS hit FROM memory_turn_coverage
+         WHERE space_id = ? AND source_instance = ? AND sid = ? AND turn_id = ?
+           AND input_revision = ? AND consumer = ? AND recipe_version = ?
+         LIMIT 1`,
+      )
+      .get<{ hit: number }>(
+        input.spaceId,
+        input.sourceInstance,
+        input.sid,
+        input.turnId,
+        input.inputRevision,
+        input.consumer,
+        input.recipeVersion,
+      );
+    if (cov) return true;
+
+    const job = this.db
+      .prepare(
+        `SELECT 1 AS hit FROM automation_job
+         WHERE space_id = ? AND sid = ? AND consumer = ? AND recipe_version = ?
+           AND state NOT IN ('cancelled', 'superseded')
+           AND (
+             settled_turn_from = ? OR settled_turn_to = ?
+             OR (settled_turn_from_order <= ? AND settled_turn_to_order >= ? AND settled_turn_from_order < settled_turn_to_order)
+           )
+         LIMIT 1`,
+      )
+      .get<{ hit: number }>(
+        input.spaceId,
+        input.sid,
+        input.consumer,
+        input.recipeVersion,
+        input.turnId,
+        input.turnId,
+        input.turnOrder,
+        input.turnOrder,
+      );
+    return Boolean(job);
+  }
+
+  deleteTurnCoverageForSession(spaceId: string, sid: string): void {
+    this.db.prepare('DELETE FROM memory_turn_coverage WHERE space_id = ? AND sid = ?').run(spaceId, sid);
   }
 }

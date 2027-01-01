@@ -45,6 +45,7 @@ import { projectsAttention } from './projects-attention';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
 import { ProjectsSearchPage } from './projects-search';
+import { MobileProjectsTaskCenterBar } from './task-center';
 import { onPermissionAutoAcceptEvent } from './permission-auto-accept';
 import { onQuestionDelegateEvent } from './question-delegate';
 import { NativeRemoteDesktopPage } from './remote-desktop';
@@ -98,7 +99,7 @@ function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInse
   const sheet = signal<ProjectHomeSheetIntent | null>(null);
   const open = (intent: ProjectHomeSheetIntent) => { if (props.active && !sheet()) sheet.set(intent); };
   return <>
-    <ProjectsHome {...projectsNavigation} {...(props.guiApps && !props.sidebar ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {})} verifiedDeviceNames={props.verifiedDeviceNames} sourceDeviceContext={props.sourceDeviceContext} active={props.active} visible={props.visible} topInset={props.topInset} bottomInset={props.bottomInset} sidebar={props.sidebar} sidebarChrome={props.sidebarChrome}
+    <ProjectsHome {...projectsNavigation} {...(props.guiApps && !props.sidebar ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {})} {...(!props.sidebar ? { footerSlot: () => <MobileProjectsTaskCenterBar /> } : {})} verifiedDeviceNames={props.verifiedDeviceNames} sourceDeviceContext={props.sourceDeviceContext} active={props.active} visible={props.visible} topInset={props.topInset} bottomInset={props.bottomInset} sidebar={props.sidebar} sidebarChrome={props.sidebarChrome}
       onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }, remoteProject) => openChat({ kind: 'session', id: sessionId, title, directory, remoteProject, remote: { hubId, hostId, instanceId, ...(scopeGeneration ? { scopeGeneration } : {}) } })}
       onNewRemoteSession={remote => pushNewSession({ kind: 'new-session', remote })}
       onRemoteFiles={({ directory, project, remote }) => nav.push({ kind: 'files', directory, path: directory, remote, workspaceDirectories: project.paths })}

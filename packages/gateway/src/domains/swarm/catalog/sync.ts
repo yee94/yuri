@@ -473,6 +473,66 @@ function normalizeDir(value: string | undefined): string {
   return trimTrailingSlashes(cleaned) || '/';
 }
 
+function isNonLocalDirectory(dir: string | undefined): boolean {
+  if (!dir) return true;
+  const trimmed = dir.trim();
+  return !trimmed || trimmed.startsWith('yuri-remote-location:');
+}
+
+function isNonLocalProject(proj: LocalProjectInput): boolean {
+  const rec = proj as unknown as Record<string, unknown>;
+  if (typeof rec.hostId === 'string' && rec.hostId.trim().length > 0) return true;
+  if (isNonLocalDirectory(proj.path)) return true;
+  return false;
+}
+
+function isNonLocalSession(raw: RawUpstreamSession, dir: string): boolean {
+  if (isNonLocalDirectory(dir)) return true;
+  const meta = raw.metadata;
+  if (meta && typeof meta === 'object') {
+    const yuri = (meta as Record<string, unknown>).yuri;
+    if (yuri && typeof yuri === 'object') {
+      const yuriRec = yuri as Record<string, unknown>;
+      if (yuriRec.syncReplica === true || yuriRec.remoteHostId) return true;
+    }
+  }
+  return false;
+}
+
+export async function flushUnpublishedLocalEntities(input: {
+  readonly isClosed?: () => boolean;
+  readonly store: CatalogStore;
+  readonly selfInstance: InstanceRef;
+  readonly onProjectChanged?: (project: CatalogProjectRow) => Promise<void> | void;
+  readonly onSessionChanged?: (session: CatalogSessionRow) => Promise<void> | void;
+}): Promise<{ readonly flushedProjects: number; readonly flushedSessions: number }> {
+  const { store, selfInstance, onProjectChanged, onSessionChanged } = input;
+  let flushedProjects = 0;
+  let flushedSessions = 0;
+
+  if (onProjectChanged) {
+    for (const proj of store.listLocalProjectsForInstance(selfInstance.deviceId, selfInstance.gatewayId)) {
+      if (input.isClosed?.()) break;
+      if (store.getPublishedFingerprint('project', proj.projectId) !== projectPublishFingerprint(proj)) {
+        await onProjectChanged(proj);
+        flushedProjects += 1;
+      }
+    }
+  }
+
+  if (onSessionChanged) {
+    for (const sess of store.listLocalSessionsForInstance(selfInstance.deviceId, selfInstance.gatewayId)) {
+      if (input.isClosed?.()) break;
+      if (store.getPublishedFingerprint('session', sess.sid) !== sessionPublishFingerprint(sess)) {
+        await onSessionChanged(sess);
+        flushedSessions += 1;
+      }
+    }
+  }
+
+  return { flushedProjects, flushedSessions };
+}
+
 export async function syncProjectsOnly(input: {
   readonly store: CatalogStore;
   readonly selfInstance: InstanceRef;
@@ -514,15 +574,16 @@ export async function syncProjectsOnly(input: {
   }
 
   for (const proj of localProjects) {
+    if (isNonLocalProject(proj)) continue;
     const primaryDir = normalizeDir(proj.path);
     const rawPaths = proj.paths;
     const extraDirs = Array.isArray(rawPaths)
       ? rawPaths
-          .filter((entry): entry is string => typeof entry === 'string')
+          .filter((entry): entry is string => typeof entry === 'string' && !isNonLocalDirectory(entry))
           .map(normalizeDir)
           .filter(Boolean)
       : [];
-    const dirs = [...new Set([primaryDir, ...extraDirs].filter(Boolean))];
+    const dirs = [...new Set([primaryDir, ...extraDirs].filter((d) => Boolean(d) && !isNonLocalDirectory(d)))];
     if (dirs.length === 0) continue;
 
     let projectId: string | undefined;
@@ -580,6 +641,7 @@ export async function syncLocalAuthority(input: {
   readonly runtimeId?: string;
   readonly includeArchived?: boolean;
   readonly includeChildren?: boolean;
+  readonly onStage?: (stage: 'preparing_local' | 'uploading_local') => void;
   readonly onProjectChanged?: (project: CatalogProjectRow) => Promise<void> | void;
   readonly onSessionChanged?: (session: CatalogSessionRow) => Promise<void> | void;
 }): Promise<{
@@ -588,7 +650,8 @@ export async function syncLocalAuthority(input: {
   readonly partialDirectories: readonly string[];
   readonly complete: boolean;
 }> {
-  const { store, selfInstance, deviceName, listLocalProjects, sessionSource, now, onProjectChanged, onSessionChanged } = input;
+  const { store, selfInstance, deviceName, listLocalProjects, sessionSource, now, onStage, onProjectChanged, onSessionChanged } = input;
+  onStage?.('preparing_local');
   const runtimeId = input.runtimeId ?? selfInstance.runtimeId;
   const instance: InstanceRef = {
     deviceId: selfInstance.deviceId,
@@ -596,13 +659,33 @@ export async function syncLocalAuthority(input: {
     runtimeId,
   };
 
+  let uploadSignalled = false;
+  const notifyUpload = () => {
+    if (!uploadSignalled) {
+      uploadSignalled = true;
+      onStage?.('uploading_local');
+    }
+  };
+  const wrappedProjectChanged = onProjectChanged
+    ? async (project: CatalogProjectRow) => {
+        notifyUpload();
+        await onProjectChanged(project);
+      }
+    : undefined;
+  const wrappedSessionChanged = onSessionChanged
+    ? async (session: CatalogSessionRow) => {
+        notifyUpload();
+        await onSessionChanged(session);
+      }
+    : undefined;
+
   const projSync = await syncProjectsOnly({
     store,
     selfInstance,
     deviceName,
     listLocalProjects,
     runtimeId,
-    onProjectChanged,
+    onProjectChanged: wrappedProjectChanged,
   });
   let syncedProjects = projSync.syncedProjects;
   const dirToProject = projSync.dirToProject;
@@ -630,7 +713,10 @@ export async function syncLocalAuthority(input: {
         : [undefined];
 
   const nativeToSid = new Map<string, string>();
-  const pendingParentLinks: Array<{ sid: string; parentNativeId: string; workspaceKey: string; dirLabel: string }> = [];
+  const pendingParentMap = new Map<string, { sid: string; parentNativeId: string; workspaceKey: string; dirLabel: string }>();
+  for (const saved of store.listPendingParentLinks()) {
+    pendingParentMap.set(saved.sid, { ...saved });
+  }
 
   for (const dir of targetDirs) {
     const dirLabel = dir ?? '__all__';
@@ -658,7 +744,7 @@ export async function syncLocalAuthority(input: {
           if (!isVisibleSession(raw as unknown as Record<string, unknown>)) continue;
 
           const rawDir = normalizeDir(raw.location?.directory ?? raw.directory ?? raw.project?.worktree ?? dir);
-          if (!rawDir) continue;
+          if (!rawDir || isNonLocalSession(raw, rawDir)) continue;
           let binding = dirToProject.get(rawDir);
           if (!binding) {
             const reg = store.registerProjectAndLocation({
@@ -672,8 +758,8 @@ export async function syncLocalAuthority(input: {
             dirToProject.set(rawDir, binding);
             syncedProjects += 1;
             const projNeedsPublish = reg.changed || store.getPublishedFingerprint('project', reg.project.projectId) !== projectPublishFingerprint(reg.project);
-            if (projNeedsPublish && onProjectChanged) {
-              await onProjectChanged(reg.project);
+            if (projNeedsPublish && wrappedProjectChanged) {
+              await wrappedProjectChanged(reg.project);
             }
           }
 
@@ -703,19 +789,32 @@ export async function syncLocalAuthority(input: {
           const ts = now();
           const existing = store.getSession(map.sid, true);
           const createdAt = raw.time?.created ?? existing?.createdAt ?? ts;
-          const updatedAt = raw.time?.updated ?? existing?.updatedAt ?? createdAt;
-          const activityUpdatedAt = Math.max(updatedAt, createdAt);
-          const archivedAt =
-            raw.time !== undefined
+          const rawUpdated = raw.time?.updated;
+          const isStaleFromScan =
+            Boolean(existing) &&
+            typeof rawUpdated === 'number' &&
+            rawUpdated < existing!.updatedAt &&
+            !(typeof raw.contentRevision === 'number' && raw.contentRevision > existing!.contentRevision);
+          const updatedAt = isStaleFromScan
+            ? existing!.updatedAt
+            : (rawUpdated ?? existing?.updatedAt ?? createdAt);
+          const activityUpdatedAt = Math.max(updatedAt, createdAt, existing?.activityUpdatedAt ?? 0);
+          const archivedAt = isStaleFromScan
+            ? existing!.archivedAt
+            : raw.time !== undefined
               ? (typeof raw.time.archived === 'number' ? raw.time.archived : 0)
               : (existing?.archivedAt ?? 0);
+          const nextTitle =
+            !isStaleFromScan && typeof raw.title === 'string'
+              ? raw.title
+              : (existing?.title ?? '');
           const upserted = store.upsertSessionLink({
             sid: map.sid,
             projectId: binding.projectId,
             locationId: binding.locationId,
             parentSid,
             forkSourceSid,
-            title: typeof raw.title === 'string' ? raw.title : existing?.title ?? '',
+            title: nextTitle,
             sourceDeviceName: deviceName,
             writer: {
               ...instance,
@@ -734,14 +833,21 @@ export async function syncLocalAuthority(input: {
           if (upserted.accepted) {
             syncedSessions += 1;
             if (parentNativeId && !parentSid) {
-              pendingParentLinks.push({ sid: map.sid, parentNativeId, workspaceKey: nativeWorkspaceId, dirLabel });
+              pendingParentMap.set(map.sid, { sid: map.sid, parentNativeId, workspaceKey: nativeWorkspaceId, dirLabel });
+            } else if (parentSid) {
+              pendingParentMap.delete(map.sid);
             }
             const sessNeedsPublish =
               upserted.changed || store.getPublishedFingerprint('session', upserted.session.sid) !== sessionPublishFingerprint(upserted.session);
-            if (sessNeedsPublish && onSessionChanged) {
-              await onSessionChanged(upserted.session);
+            if (sessNeedsPublish && wrappedSessionChanged) {
+              await wrappedSessionChanged(upserted.session);
             }
           }
+        }
+
+        // Persist unresolved cross-page parent links after each page so restart never loses them
+        if (pendingParentMap.size > 0) {
+          store.savePendingParentLinks([...pendingParentMap.values()]);
         }
 
         if (!page.nextCursor) break;
@@ -752,6 +858,7 @@ export async function syncLocalAuthority(input: {
         }
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
     } catch (error) {
       if (input.isClosed?.()) throw error;
@@ -766,13 +873,17 @@ export async function syncLocalAuthority(input: {
     }
   }
 
-  // Resolve any child links whose parent arrived on a later page
-  for (const link of pendingParentLinks) {
+  // Resolve any child links whose parent arrived on a later page or after restart
+  const remainingPendingLinks: Array<{ sid: string; parentNativeId: string; workspaceKey: string; dirLabel: string }> = [];
+  for (const link of pendingParentMap.values()) {
     const parentSid =
       nativeToSid.get(`${link.workspaceKey}\0${link.parentNativeId}`) ??
       store.findSidByNativeSessionId(link.parentNativeId) ??
       undefined;
-    if (!parentSid) continue;
+    if (!parentSid) {
+      remainingPendingLinks.push(link);
+      continue;
+    }
     const child = store.getSession(link.sid, true);
     if (!child) continue;
     const updated = store.upsertSessionLink({
@@ -794,16 +905,18 @@ export async function syncLocalAuthority(input: {
     if (updated.accepted) {
       const sessNeedsPublish =
         updated.changed || store.getPublishedFingerprint('session', updated.session.sid) !== sessionPublishFingerprint(updated.session);
-      if (sessNeedsPublish && onSessionChanged) {
+      if (sessNeedsPublish && wrappedSessionChanged) {
         try {
-          await onSessionChanged(updated.session);
+          await wrappedSessionChanged(updated.session);
         } catch {
+          remainingPendingLinks.push(link);
           partialDirectories.add(link.dirLabel);
           store.setDirectoryPartial(link.dirLabel, true);
         }
       }
     }
   }
+  store.savePendingParentLinks(remainingPendingLinks);
 
   const allPartial = store.listPartialDirectories();
   for (const p of partialDirectories) {

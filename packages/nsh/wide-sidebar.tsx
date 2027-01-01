@@ -12,6 +12,7 @@ import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-mo
 import { record, text } from './model';
 import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { app } from './state';
+import { WideSidebarTaskCenterEntry } from './task-center';
 import { wideSidebarLeadingInsets } from './wide-layout';
 import { WIDE_DIVIDER_WIDTH, wideDividerColor } from './wide-shell';
 
@@ -335,6 +336,7 @@ export function WideSidebarFooter(props: WideSidebarFooterProps) {
           <Icon name="computer" size={17} color={muted()} />
         </Button>
       </If>
+      <WideSidebarTaskCenterEntry />
     </View>
   );
 }

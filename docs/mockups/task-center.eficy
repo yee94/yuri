@@ -1,0 +1,301 @@
+import { signal, computed, component } from 'eficy'
+import { LoaderCircle, WifiOff } from 'https://esm.sh/lucide-react@0.468.0?external=react'
+import { Maximize2, Minimize2, ArrowUpRight, Layers, Expand, Shrink, SlidersHorizontal } from 'https://esm.sh/lucide-react@0.468.0?external=react'
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css'
+import { ArrowDownToLine, Brain, RefreshCw, Pause, Play, X, Check, CircleAlert, ChevronDown, ChevronRight, Folder, Settings, ChartColumn, MonitorSmartphone, CircleHelp, Plus, Search, SquarePen, PanelLeft, ArrowUp, RotateCcw, Laptop, Pin, AudioLines, CircleStop, Network, CheckCircle2, ArrowLeft, Database } from 'https://esm.sh/lucide-react@0.468.0?external=react'
+
+const ranges=['从现在开始','最近 7 天','最近 30 天','最近 90 天','最近 180 天','全部历史']
+const models=['跟随摘要模型','GPT-5 mini','Claude Haiku 4.5']
+const scenes=['侧栏快览','首次开启记忆','新设备入网','下载失败','任务中心','蜂群同步','记忆任务']
+const titles=['下载 Yuri 更新','整理记忆','同步蜂群空间','索引历史会话','下载语音模型','升级开发机','同步蜂群空间','更新记忆','索引历史会话','下载语音模型','更新记忆','同步蜂群空间']
+const icons=[ArrowDownToLine,Brain,RefreshCw,Database,AudioLines,Laptop,RefreshCw,Brain,Database,AudioLines,Brain,RefreshCw]
+const devices=['本机','','MacBook','本机','本机','Linux 开发机','Mac mini','MacBook','Linux 开发机','MacBook','本机','MacBook']
+const previous=['镜像已就绪','已提交','目录刷新完成','已安装','已提交','镜像已就绪']
+const times=['14:12','13:46','11:25','昨天 19:04','昨天 18:50','昨天 16:23']
+const query=signal(''), kind=signal(0), host=signal('全部设备')
+const unfolded=signal<number[]>([]), full=signal(false)
+const categories=['全部任务','下载','记忆','蜂群同步','会话索引','设备管理']
+const symbols=[Layers,ArrowDownToLine,Brain,RefreshCw,Database,MonitorSmartphone]
+const types=[1,2,3,4,1,5,3,2,4,1,2,3]
+const voiceFailed=signal(false), disconnected=signal(false)
+
+function flip(xs:number[],i:number){return xs.includes(i)?xs.filter(x=>x!==i):[...xs,i]}
+let scrollTop=0
+function restoreList(el:HTMLDivElement|null){if(el)el.scrollTop=scrollTop}
+const device=(i:number)=>i===4?'MacBook':i===1?node():devices[i]==='本机'?'Mac mini':devices[i]
+// 示例输入按 SwarmSyncStatus.scopes 的分区操作计数，镜像资格由 mirrorReady 单独决定。
+const waiting=signal(false)
+const syncSamples=[
+  {mirrorReady:false,scopes:[]},
+  {mirrorReady:false,scopes:[{state:'syncing',appliedEntries:264,totalEntries:810}]},
+  {mirrorReady:false,scopes:[{state:'syncing',appliedEntries:570,totalEntries:810},{state:'pending'}]},
+  {mirrorReady:false,scopes:[{state:'synced',appliedEntries:810,totalEntries:810},{state:'syncing',appliedEntries:438,totalEntries:620}]},
+  {mirrorReady:false,scopes:[{state:'synced',appliedEntries:810,totalEntries:810},{state:'synced',appliedEntries:620,totalEntries:620}]},
+  {mirrorReady:true,scopes:[{state:'synced',appliedEntries:810,totalEntries:810},{state:'synced',appliedEntries:620,totalEntries:620}]}
+]
+function connection(){waiting.value=!waiting.value}
+
+const scene=signal(0), open=signal(true), modal=signal(''), detail=signal(-1)
+const values=signal([64,32,3]), paused=signal([false,false,false]), issue=signal(false)
+const range=signal(2), model=signal(0), enabled=signal(true), remote=signal(false), playing=signal(false)
+const count=computed(()=> (remote.value?[0,42,176,540,851,2380]:[0,94,386,1270,2080,8240])[range.value])
+const active=computed(()=>values.value.map((n,i)=>n>=0&&n<(i===2?5:100)?i:-1).filter(i=>i>=0))
+const ids=computed(()=>values.value.map((n,i)=>n>=0?i:-1).filter(i=>i>=0))
+const syncProgress=computed(()=>{
+  const snapshot=syncSamples[values.value[2]]??syncSamples[0]
+  const scopes=snapshot.scopes, done=snapshot.mirrorReady
+  const synced=scopes.filter(s=>s.state==='synced').length
+  const gap=scopes.reduce((sum,s)=>sum+Math.max(0,(s.totalEntries??0)-(s.appliedEntries??0)),0)
+  const text=waiting.value?'Mac mini 离线':done?'镜像已就绪':gap?`已知缺口 ${gap} 条操作`:scopes.length?'等待镜像就绪':'正在同步目录'
+  return {text,done,scopes,synced,gap}
+})
+const stages=['正在同步','正在同步','正在同步','正在同步','等待就绪','镜像已就绪']
+const planned=()=>scene.value===1||scene.value===2
+const measured=(i:number)=>[0,3,4].includes(i)||(i===1&&planned())
+const pct=(i:number)=>i===3?Math.round(Math.floor(values.value[i]*12/100)*100/12):values.value[i]
+
+const node=()=>remote.value?'MacBook':'Mac mini'
+function put(i:number,n:number){values.value=values.value.map((v,k)=>i===k?n:v)}
+function toggle(i:number){paused.value=paused.value.map((v,k)=>i===k?!v:v)}
+function show(on:boolean){open.value=on;detail.value=-1}
+let clock=0
+function halt(){playing.value=false;clock++}
+function reset(s:number){
+  scrollTop=0
+  halt();scene.value=s;show(s!==1);modal.value=s===1?'setup':'';issue.value=s===3||s===4
+  range.value=2;model.value=0;enabled.value=s!==1;remote.value=s===2;paused.value=[false,false,false,false,false,false]
+  clearFilters();unfolded.value=[];full.value=false;
+  waiting.value=false;voiceFailed.value=s===4;disconnected.value=false
+  values.value=[[64,32,3],[-1,-1,-1],[-1,-1,0],[64,32,-1],[64,32,3,71,15,48],[64,32,3],[64,32,3]][s]
+  if(s===4){unfolded.value=[1];expand()}
+  if(s===5||s===6){kind.value=s===5?3:2;unfolded.value=[s===5?2:1];expand()}
+}
+function advance(){
+  values.value=values.value.map((v,i)=>v<0||paused.value[i]||broken(i)||stale(i)||(i===2&&waiting.value)?v:Math.min(i===2?5:100,v+[12,9,1,8,10,11][i]))
+  if(!active.value.some(i=>!paused.value[i]&&!broken(i)&&!stale(i)&&!(i===2&&waiting.value)))halt()
+}
+function play(){
+  if(playing.value){halt();return}
+  playing.value=true;const id=++clock
+  function tick(){if(id!==clock)return;advance();if(playing.value)setTimeout(tick,1350)}
+  tick()
+}
+function retry(i:number){if(!retryable(i))return;if(i===4)voiceFailed.value=false;else issue.value=false;put(i,0)}
+function start(){enabled.value=true;modal.value='';if(count.value)put(1,0);clearFilters();show(count.value>0);if(count.value&&!playing.value)play()}
+function close(){if(modal.value)modal.value='';else if(detail.value>=0)collapse();else show(false)}
+function status(i:number){
+  const n=values.value[i]
+  if(stale(i))return 'MacBook 离线 · 上次更新 14:18'
+  if(broken(i))return i===4?'模型下载失败':'更新包下载失败'
+  if(runExamples[i]&&!(i===1&&planned())){
+    const run=readRun(i)
+    return run.state==='committed'?'已提交':run.stage==='model_dispatched'?'已调用模型':'已分派'
+  }
+  if(i>=6)return previous[i-6]
+  if(i===3)return `${Math.floor(n*12/100)} / 12 个目录`
+  if(i===4)return n===100?'已安装':'下载语音模型'
+  if(i===5)return n===100?'升级完成':'正在更新'
+  if(i===2)return syncProgress.value.text
+  if(i===0)return issue.value?'下载失败':n===100?'等待重启':'正在下载'
+  return `${Math.floor(count.value*n/100)} / ${count.value} 个会话`
+}
+const style=`
+.bt{--edge:#ffffff16;--quiet:#a0a0a6;--muted:#85858a;--paper:#1c1c1e;color-scheme:dark;background:#101011;color:#e9e9eb;font:14px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;min-height:100vh;padding:clamp(10px,2.5vw,34px);font-variant-numeric:tabular-nums}.bt *{box-sizing:border-box}.bt button,.bt select{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0}.bt button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:8px;padding:6px 9px;white-space:nowrap}.bt button:hover,.bt .on{background:#ffffff10;color:white}.bt button:focus-visible,.bt select:focus-visible{outline:2px solid #b1c9ef}.bt button:disabled{opacity:.4;cursor:default}.bt svg{flex:none;stroke-width:1.7}.bt .line,.bt .spread{display:flex;align-items:center;gap:8px}.bt .spread{justify-content:space-between}.bt small,.bt .muted{color:var(--quiet);font-size:12px}.bt .wrap{max-width:1140px;margin:auto}.bt .tools{flex-wrap:wrap;gap:10px;margin-bottom:15px}.bt .tabs{flex-wrap:wrap;gap:3px;font-size:13px;color:var(--quiet)}.bt .app{height:clamp(548px,77vh,840px);position:relative;background:var(--paper);isolation:isolate;display:flex;overflow:hidden;border-radius:19px;border:1px solid #ffffff21;box-shadow:0 18px 48px #0004}.bt aside{display:flex;flex-direction:column;width:288px;max-width:100%;flex:none;background:#161617;border-right:1px solid var(--edge);padding:14px 11px 8px}.bt .lights{width:11px;height:11px;background:#fc625d;border-radius:100%;box-shadow:18px 0 #fdbc40,36px 0 #35c849;margin-left:9px}.bt .projects{flex:1;overflow:hidden;padding-top:19px}.bt .project{padding:10px 7px;font-weight:550;gap:9px}.bt .item{padding:7px 8px 7px 30px;border-radius:9px;font-size:13px;color:#ccc}.bt .item span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bt .item small{white-space:nowrap;color:var(--muted)}.bt .foot{color:#929296;gap:17px;padding:0 7px;min-height:36px}.bt .taskbtn{margin-left:auto;gap:5px;padding:6px 8px;font-size:12px;color:#ececef}.bt .ring{width:18px;height:18px;border-radius:100%;mask:radial-gradient(farthest-side,transparent 69%,black 72%)}.bt .body{flex:1;min-width:0;display:flex;flex-direction:column;padding:15px 22px 22px}.bt .page{max-width:630px;margin:auto;width:100%;padding:18px 5px;overflow:auto}.bt .bubble{background:#2d2d30;padding:10px 15px;max-width:88%;border-radius:18px 18px 5px 18px;width:fit-content;margin:0 0 32px auto}.bt .compose{padding:14px 15px 10px;background:#272729;border-radius:20px;border:1px solid var(--edge);box-shadow:0 3px 12px #0002;color:var(--muted);margin:0 auto;width:100%;max-width:680px}.bt .compose .spread{margin-top:27px}.bt .pop{position:absolute;z-index:4;left:13px;bottom:54px;width:min(344px,calc(100% - 26px));max-height:calc(100% - 76px);overflow:auto;border-radius:18px;border:1px solid #ffffff24;background:linear-gradient(125deg,#303033f7,#242426fa);backdrop-filter:blur(26px);box-shadow:0 14px 48px #0008,0 2px 7px #0004;padding:5px 15px 8px}.bt .head{height:43px;font-weight:600}.bt .icon{padding:6px;color:#bfbfc4}.bt .job{padding:11px 0 13px}.bt .jobname{padding:3px 0;gap:9px;font-weight:500;font-size:13px}.bt .jobname:hover{background:none;color:#fff;text-decoration:underline;text-underline-offset:4px}.bt .track{height:4px;background:#ffffff18;border-radius:8px;margin:8px 0 7px;overflow:hidden}.bt .track div{height:100%;border-radius:8px;background:#e3e3e7;transition:width .25s}.bt .warn{color:#f2b77c}.bt .shade{position:absolute;inset:0;z-index:6;background:#06060890;display:grid;place-items:center;padding:14px}.bt .dialog{background:#252527;border:1px solid #ffffff24;border-radius:21px;padding:21px;width:min(398px,100%);max-height:100%;overflow:auto;box-shadow:0 24px 80px #0007}.bt h2{font-size:19px;font-weight:600;margin:0}.bt p{margin:8px 0 16px;color:#b2b2b9;font-size:13px;line-height:1.7}.bt label{font-size:13px;display:block;margin:15px 0 7px}.bt select{appearance:none;width:100%;border-radius:10px;background:#ffffff09;border:1px solid var(--edge);padding:10px 29px 10px 12px}.bt option{background:#29292b}.bt .field{position:relative}.bt .field svg{position:absolute;right:10px;top:12px;pointer-events:none;color:var(--quiet)}.bt .primary,.bt .primary:hover{background:#f1f1f2;color:#19191b;font-weight:550;padding:8px 16px;border-radius:20px}.bt .actions{justify-content:flex-end;margin-top:19px}.bt .block{border-top:1px solid var(--edge);padding:14px 0}.bt .sub{font-size:13px;color:#c4c4c9}.bt .card{padding:16px;background:#ffffff07;border:1px solid var(--edge);border-radius:15px;margin:14px 0}.bt .hint{margin-top:15px;flex-wrap:wrap;color:var(--quiet);font-size:12px}.bt .hint button{border:1px solid var(--edge)}.bt .tiny{display:none}.bt .ok{color:#a5d6ba}.bt .center{display:flex;flex-direction:column;align-items:center;text-align:center;padding:24px 4px;gap:10px}
+@media(max-width:760px){.bt .body{display:none}.bt aside{width:100%;border:0}.bt .app{max-width:440px;margin:auto;height:clamp(510px,73vh,680px)}.bt .pop{left:8px;bottom:52px;width:calc(100% - 16px)}.bt .tiny{display:flex}.bt .dialog{padding:17px}.bt .tabs button{padding:6px}.bt .hint{justify-content:center}.bt .jobname{font-size:14px}.bt .foot{gap:20px}.bt .desktop{display:none}}
+`
+const TaskEnd=component(({i,compact=false}:{i:number,compact?:boolean})=>{
+  if(retryable(i))return <button className="retryText" aria-label={`重试${titles[i]}`} onClick={()=>retry(i)}>重试</button>
+  const offline=stale(i)||(i===2&&waiting.value),stop=paused.value[i],done=finished(i)
+  const Glyph=done?CheckCircle2:offline?WifiOff:stop?Pause:i===2?RefreshCw:LoaderCircle
+  const tone=done?'complete':offline?'lost':stop?'held':i===2?'syncing':'working'
+  return <span className={'taskState '+tone} title={state(i)}>
+    <Glyph size={15} aria-hidden="true"/>
+    {compact&&measured(i)&&!done&&!offline&&!stop?`${pct(i)}%`:state(i)}
+    {canPause(i)&&<button className="icon" aria-label={stop?'继续':'暂停'} onClick={()=>toggle(i)}>{stop?<Play size={14}/>:<Pause size={14}/>}</button>}
+  </span>
+})
+const Job=component(({i}:{i:number})=>{
+  const Icon=icons[i],done=finished(i),error=broken(i)
+  return <div className="job">
+    <div className="spread"><button className="jobname" onClick={()=>expand(i)}><Icon size={17}/>{titles[i]}<ChevronRight size={13}/></button>
+      <TaskEnd i={i} compact/>
+    </div>
+    {!done&&!error&&!stale(i)&&measured(i)&&<div className="track"><div style={{width:pct(i)+'%'}}/></div>}
+    <small>{device(i)} · <span className={retryable(i)?'failedCopy':''}>{status(i)}</span></small>
+    {i===2&&done&&remote.value&&values.value[1]<0&&<button className="sub" onClick={()=>modal.value='setup'}>整理这台设备的历史</button>}
+  </div>
+})
+const all=computed(()=>[...ids.value,...([0,4,5,6].includes(scene.value)?[6,7,8,9,10,11]:[])])
+const finished=(i:number)=>i>=6||(i===2?syncProgress.value.done:pct(i)===100)
+const broken=(i:number)=>i===0?issue.value:i===4&&voiceFailed.value
+const stale=(i:number)=>disconnected.value&&device(i)==='MacBook'&&!finished(i)
+const retryable=(i:number)=>broken(i)&&!stale(i)
+const state=(i:number)=>finished(i)?'已完成':stale(i)?'状态未知':broken(i)?'失败':paused.value[i]?'已暂停':i===2?(waiting.value?'离线':'同步中'):'进行中'
+const hosts=computed(()=>['全部设备',...new Set(all.value.map(device))])
+const visible=computed(()=>all.value.filter(i=>(!kind.value||types[i]===kind.value)&&(host.value==='全部设备'||host.value===device(i))&&`${titles[i]} ${device(i)} ${categories[types[i]]}`.toLowerCase().includes(query.value.trim().toLowerCase())))
+
+const canPause=(i:number)=>i===1&&planned()&&!finished(i)&&!broken(i)
+function toggleDevice(){disconnected.value=!disconnected.value}
+let viewport:HTMLDivElement|null=null
+function top(){scrollTop=0;if(viewport)viewport.scrollTop=0}
+function clearFilters(){kind.value=0;host.value='全部设备';query.value='';top()}
+function expand(i?:number){
+  if(i!==undefined){if(!visible.value.includes(i))clearFilters();if(fields(i).length&&!unfolded.value.includes(i))unfolded.value=[...unfolded.value,i];scrollTop=0}
+  detail.value=i??99;open.value=true
+  if(i!==undefined)setTimeout(()=>{const el=viewport?.querySelector(`[data-task="${i}"]`);if(el&&viewport)viewport.scrollTop+=el.getBoundingClientRect().top-viewport.getBoundingClientRect().top},0)
+}
+function collapse(){detail.value=-1}
+function mountList(el:HTMLDivElement|null){viewport=el;restoreList(el)}
+const largeStyle=`
+.bt .pop{background:#202022f7;border-color:#ffffff1c;padding:4px 16px 7px}.bt .pop .head{height:44px}.bt .more{width:100%;border-top:1px solid var(--edge);border-radius:0;color:#bdbdc3;font-size:12px;padding:10px 0 6px}.bt .curtain{position:absolute;inset:0;background:#07070872;display:grid;place-items:center;z-index:5;backdrop-filter:blur(3px)}
+.bt .large{--in:clamp(18px,3vw,34px);display:flex;flex-direction:column;width:min(936px,96%);height:min(680px,94%);background:#202022;border:1px solid #ffffff20;border-radius:19px;overflow:hidden;box-shadow:0 30px 90px #0009;animation:btin .17s ease-out;transform-origin:15% 95%}
+@keyframes btin{from{opacity:.4;transform:translateY(10px) scale(.975)}}@media(prefers-reduced-motion:reduce){.bt .large{animation:none}.bt .track div{transition:none}}
+`
+// KnowledgeRun 的可选字段仅在运行记录提供时显示。会话名称由 sid 关联目录取得。
+const runExamples={
+  1:{sid:'s1',consumer:'memory',state:'leased',stage:'assigned',attempt:1,retryCount:0,updatedAt:'14:18'},
+  7:{sid:'s2',consumer:'memory',state:'committed',attempt:2,retryCount:1,updatedAt:'13:46',providerID:'openai',modelID:'gpt-5-mini'},
+  10:{sid:'s3',consumer:'memory',state:'committed',attempt:1,retryCount:0,updatedAt:'昨天 18:50'}
+}
+function readRun(i:number){
+  const run=runExamples[i]
+  if(i!==1||values.value[1]<50)return run
+  return values.value[1]===100?{...run,state:'committed',stage:'accepted',updatedAt:'14:20',modelID:'gpt-5-mini'}:{...run,stage:'model_dispatched',updatedAt:'14:19'}
+}
+const sourceTitles={s1:'侧栏任务交互',s2:'同步进度恢复',s3:'旧会话数据继承'}
+function fields(i:number):string[][]{
+  if(stale(i))return []
+  if(i===1&&planned())return [['模型设置',models[model.value]],['范围',ranges[range.value]]]
+  const run=readRun(i)
+  if(run)return [['来源会话',sourceTitles[run.sid]],...(run.modelID?[['模型',run.modelID]]:[]),['重试次数',String(run.retryCount)],['最近更新',run.updatedAt]]
+  if(i===2){const a=syncProgress.value;return [['已同步分区',a.scopes.length?`${a.synced} / ${a.scopes.length} 个已知分区`:'暂无分区数据'],['镜像',a.done?'已就绪':'未就绪'],...(waiting.value?[['不可用来源','Mac mini']]:[])]}
+  if(i===3)return [['待处理目录',String(12-Math.floor(values.value[3]*12/100))],['失败目录','0']]
+  return []
+}
+const Inspector=component(({i}:{i:number})=><div className="flatInfo">
+  {fields(i).map(([key,v])=><span key={key}><small>{key}</small>{v}</span>)}
+  {i===1&&planned()&&!finished(i)&&<button onClick={()=>modal.value='stop'}><CircleStop size={14}/>停止整理历史</button>}
+  {i===2&&finished(i)&&remote.value&&values.value[1]<0&&<button onClick={()=>modal.value='setup'}>整理这台设备的历史</button>}
+</div>)
+const centerStyle=`
+.bt .flatInfo{display:flex;gap:10px 26px;align-items:center;flex-wrap:wrap;margin:0 16px 0 60px;padding:10px 0 13px;font-size:12px}.bt .flatInfo span{display:flex;gap:8px;align-items:baseline;overflow-wrap:anywhere}.bt .flatInfo button{padding:2px 0;color:#cacace}.bt .taskline div.rowmain{padding-left:0;cursor:default}.bt .taskline .rowmain{justify-content:normal}@media(max-width:630px){.bt .flatInfo{margin-left:20px;gap:8px 16px}}
+.bt .meter{font-size:12px;color:#ceced3;min-width:0}.bt .job .meter{margin:6px 0}.bt .meter .track{margin:7px 0 0;height:3px}.bt .inspect .syncinfo .audit{color:#b5b5bb;padding:7px 0}.bt .syncinfo h3{margin:0}.bt .inspect .syncinfo .now,.bt .syncinfo .now small{color:#f3f3f5;font-weight:550}.bt .pending{display:block;width:9px;height:9px;border-radius:100%;border:1px solid #92929a;margin:0 3px}.bt .syncnote{font-size:12px;color:#aaaab1;padding:8px 0}.bt .syncnote.warn{color:#efbc85}.bt .syncnote.ok{color:#99cbb4}.bt .syncinfo>.spread{flex-wrap:wrap;margin-bottom:5px}.bt .tag .eta{white-space:nowrap}.bt .hint .line{flex-wrap:wrap}@media(max-width:630px){.bt .inspect .facts{grid-template-columns:repeat(2,1fr)}.bt .inspect .syncinfo .audit{gap:6px;font-size:12px}.bt .syncinfo .audit small,.bt .meter{font-size:11px}.bt .syncinfo .audit span{white-space:nowrap}.bt .syncinfo .audit small{text-align:right}}
+@media(max-width:930px){.bt .caption .desktop{display:none}}.bt .curtain{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}.bt .large .board{overflow:hidden}.bt .large .footerline{min-height:42px}.bt .large .footerline button{padding:2px 0}.bt .rowmain:focus-visible{outline-offset:-2px}
+.bt .wrap{max-width:1260px}.bt .app{height:clamp(590px,80vh,920px)}.bt .curtain{background:#09090a99}.bt .large{width:min(1100px,97%);height:95%;max-height:none;display:flex;flex-direction:column;background:#19191b;min-width:0}.bt .large.fill{width:100%;height:100%;border-radius:0;border:0}.bt .caption{position:relative;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:48px;padding:0 14px;flex:none}.bt .caption .line{justify-self:end;gap:2px}.bt .caption b{font-size:14px}.bt .work{display:grid;grid-template-columns:clamp(148px,17vw,193px) minmax(0,1fr);min-height:0;flex:1}.bt .nav{padding:16px 10px}.bt .nav button{width:100%;justify-content:flex-start;gap:11px;color:#c0c0c7;padding:10px 12px;margin-bottom:4px;font-size:13px}.bt .nav button.on{color:#fafafa;background:#ffffff10}.bt .nav small{margin-left:auto}.bt .nav button:first-child{margin-bottom:18px}.bt .board{display:flex;flex-direction:column;background:#212123;min-height:0;min-width:0;border-radius:16px 0 0;--pad:clamp(18px,2vw,26px);--glyph:20px;--space:12px}
+.bt .tools2{display:flex;align-items:center;gap:10px;padding:0 var(--pad);min-height:51px;border-bottom:1px solid var(--edge);flex:none}.bt .tabrow{display:flex;align-items:center;gap:17px;flex:1;min-width:0;overflow:auto;scrollbar-width:none}.bt .tabrow button{height:49px;color:#a4a4ac;padding:0;font-size:13px;position:relative}.bt .tabrow button.sel{color:#fff;font-weight:550}.bt .tabrow .sel:after{content:'';height:2px;position:absolute;bottom:0;left:0;right:0;background:#ebebec;border-radius:3px}.bt .tabrow button:hover{background:none;color:white}.bt .finder{display:flex;align-items:center;gap:6px;background:#ffffff09;border:1px solid #ffffff09;border-radius:9px;height:30px;padding:0 9px;color:#9999a1;width:clamp(120px,15vw,180px)}.bt .finder input{color:#eee;outline:0;background:none;width:0;flex:1;font-size:12px}.bt .finder:focus-within{border-color:#aaa}.bt .finder button{padding:2px}
+.bt .jobs{flex:1;min-height:0;overflow:auto;padding:0 var(--pad) 16px;scrollbar-width:thin;scrollbar-color:#ffffff21 transparent}.bt .day{font-size:12px;color:var(--quiet);padding:18px 0 3px;font-weight:500}.bt .taskline{display:flex;align-items:center;gap:8px;height:72px}.bt .taskline:hover,.bt .record.showing{background:#ffffff04}.bt .rowmain{flex:1;min-width:0;display:grid;position:relative;grid-template-columns:var(--glyph) minmax(120px,1.25fr) minmax(145px,1fr) 70px;align-items:center;gap:var(--space);text-align:left;height:100%;padding:0;white-space:nowrap}.bt .rowmain:hover{background:transparent}.bt .rowmain b{font-size:13.5px;font-weight:550}.bt .rowmain small{display:block;margin-top:4px;line-height:1.45}.bt .measure{padding:0 6px;font-size:12px;color:#c8c8ce;min-width:0}.bt .measure .track{height:3px;margin:7px 0 0}.bt .measure .spread{flex-wrap:nowrap;gap:3px}.bt .tag{text-align:right;font-size:12px;color:#b9b9c0}.bt .tag.warn{color:#f0b887}.bt .tag.ok{color:#94c2ae}.bt .taskline .op{width:32px;height:32px;color:#c9c9cf;flex:none}.bt .inspect{padding:0 22px 12px 60px;font-size:12.5px;color:#dcdce1}.bt .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(114px,1fr));gap:14px;padding:14px 0;border-top:1px solid var(--edge)}.bt .facts small{display:block;margin-bottom:3px}.bt .inspect h3{font-size:13px;font-weight:550}.bt .inspect .block{padding:10px 0}.bt .inspect .audit,.bt .inspect summary{padding:6px 0}.bt .inspect summary{cursor:pointer;color:#c8c8ce}.bt .inspect summary:hover{color:#fff}.bt .audit span{flex:1}.bt .inspect p{margin:4px 0 9px}.bt .inspect .soft{background:#ffffff0d}.bt .footerline{padding:8px var(--pad);border-top:1px solid var(--edge);font-size:11.5px;color:#97979e;flex:none}.bt .compactpick{display:none}.bt .empty{text-align:center;color:var(--quiet);padding:48px 0}.bt .empty button{color:#eee;background:#ffffff0d;margin-top:12px}
+@media(max-width:930px){.bt .nav{display:none}.bt .work{grid-template-columns:100%}.bt .compactpick{display:flex;gap:4px;align-items:center;position:relative;font-size:12px}.bt .compactpick select{max-width:130px;position:absolute;inset:0;width:100%;opacity:0}.bt .caption b{font-size:13px}.bt .large{width:100%;height:100%;border-radius:0;border:0}.bt .board{border-radius:0}.bt .app{max-width:none}.bt aside{max-width:440px;margin:auto}.bt .tabrow{gap:12px}}
+@media(max-width:630px){.bt .app{height:clamp(540px,78vh,790px)}.bt .caption{padding:0 9px;height:43px}.bt .caption .icon{padding:5px}.bt .rowmain{grid-template-columns:var(--glyph) minmax(0,1fr) auto;grid-template-rows:40px 27px;align-content:center;gap:4px var(--space);padding:0}.bt .rowmain .measure{grid-column:2/-1;grid-row:2;align-self:start;padding:0}.bt .rowmain .tag{grid-column:3;grid-row:1}.bt .taskline{height:92px;align-items:flex-start;gap:3px}.bt .taskline .op{margin-top:15px;width:27px}.bt .rowmain b{font-size:13px}.bt .rowmain small,.bt .measure{font-size:11px}.bt .inspect{padding:0 10px 8px 16px}.bt .board{--pad:14px;--glyph:17px;--space:9px}.bt .tools2{flex-wrap:wrap;gap:6px;min-height:0}.bt .finder{width:100%;margin:0 0 8px}.bt .tabrow{flex-basis:100%}.bt .tabrow button{height:38px;font-size:12px}.bt .footerline{font-size:11px}.bt .day{padding-top:14px}}
+
+.bt .jobs .record{padding-inline:10px;margin-inline:-10px}
+
+.bt .jobs .record.showing,.bt .jobs .showing .taskline:hover{background:transparent}
+.bt .rowmain>div,.bt .rowmain b,.bt .rowmain small,.bt .measure .spread>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt .rowmain b{display:block}.bt .measure .spread>span+span{flex:none}
+.bt .jobs .flatInfo{margin:0 0 0 calc(var(--glyph) + var(--space));padding:0 0 14px;gap:6px 24px;color:#e0e0e5}
+.bt .jobs .flatInfo small{color:#a9a9b0}
+.bt .jobs .rowmain>svg{width:var(--glyph);height:var(--glyph);color:#b8b8bf}
+.bt .jobs .rowmain>.identity{overflow:visible}
+.bt .tasktitle{display:flex;align-items:center;gap:5px;min-width:0}
+.bt .disclosure{display:flex;align-items:center;color:#a3a3aa}
+@media(min-width:631px) and (hover:hover) and (pointer:fine){
+  .bt .disclosure{position:absolute;inset:0 auto 0 -17px;width:17px;opacity:0}
+  .bt .rowmain:hover .disclosure,.bt .rowmain:focus-visible .disclosure{opacity:1}
+}
+@media(max-width:630px){.bt .jobs .flatInfo{gap:5px 13px}}
+.bt .taskEnd,.bt .taskState{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;white-space:nowrap;font-size:12px}
+.bt .taskEnd{flex:0 0 94px;height:32px}.bt .taskState .icon{padding:5px 2px;color:inherit}
+.bt .working{color:#9ec5ff}.bt .syncing{color:#bfb2fc}.bt .complete{color:#90cdb1}.bt .held{color:#e3c188}.bt .lost{color:#aaaab3}
+.bt .working>svg,.bt .syncing>svg{animation:taskSpin 1.65s linear infinite;transform-origin:center}.bt .syncing>svg{animation-duration:3s}
+@keyframes taskSpin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.bt .working>svg,.bt .syncing>svg{animation:none}}
+.bt .failedCopy{color:#eeb288}.bt button.retryText{color:#ffc398;background:#ffae7015;border-radius:7px;padding:0 12px;height:27px;font-size:12px;font-weight:550;line-height:1;flex:none}
+.bt button.retryText:hover{background:#ffae7029;color:#ffd8ba}.bt .job>.spread{min-height:28px}
+.bt .jobs .rowmain{grid-template-columns:var(--glyph) minmax(120px,1.25fr) minmax(145px,1fr)}
+@media(max-width:630px){.bt .jobs .rowmain{grid-template-columns:var(--glyph) minmax(0,1fr)}.bt .taskEnd{flex-basis:84px;margin-top:15px}.bt .taskState{font-size:11px;gap:4px}.bt .taskEnd .taskState>svg{width:13px}.bt .taskEnd .held>svg{display:none}}
+`
+const Row=component(({i}:{i:number})=>{
+  const Icon=icons[i], opened=unfolded.value.includes(i),done=finished(i),error=retryable(i)
+  const secondary=i===1&&planned()?'历史整理预览':i>=6&&!runExamples[i]?times[i-6].replace('昨天 ',''):''
+  const text=status(i), showBar=!done&&!stale(i)&&measured(i)&&!error, more=fields(i).length>0
+  const Tag=more?'button':'div'
+  return <div data-task={i} className={'record '+(opened&&more?'showing':'')}>
+    <div className="taskline">
+      <Tag className="rowmain" aria-expanded={more?opened:undefined} onClick={()=>{if(more)unfolded.value=flip(unfolded.value,i)}}>
+        <Icon size={20}/>
+        <div className="identity"><div className="tasktitle"><b>{titles[i]}</b>{more&&<span className="disclosure" aria-hidden="true">{opened?<ChevronDown size={13}/>:<ChevronRight size={13}/>}</span>}</div><small>{device(i)}{secondary?' · '+secondary:''}</small></div>
+        <div className="measure"><div className="spread"><span className={error?'failedCopy':''}>{text}</span>{showBar&&<span>{pct(i)}%</span>}</div>{showBar&&<div className="track"><div style={{width:pct(i)+'%'}}/></div>}</div>
+      </Tag>
+      <div className="taskEnd"><TaskEnd i={i}/></div>
+    </div>
+    {opened&&more&&<Inspector i={i}/>}
+  </div>
+})
+const Expanded=component(()=>{
+  return <div className="curtain" onClick={e=>{e.stopPropagation();collapse()}}><section className={'large '+(full.value?'fill':'')} role="dialog" aria-label="任务中心" onClick={e=>e.stopPropagation()}>
+    <div className="caption"><div className="compactpick"><SlidersHorizontal size={14}/>{categories[kind.value]}<ChevronDown size={12}/><select aria-label="任务分类" value={kind.value} onChange={e=>{kind.value=Number(e.target.value);top()}}>{categories.map((c,k)=><option value={k} key={c}>{c}</option>)}</select></div><span className="desktop muted" style={{paddingLeft:5}}>Yuri</span><b>任务中心</b><div className="line">
+      <button className="icon desktop" title="切换窗口大小" aria-label="切换窗口大小" onClick={()=>full.value=!full.value}>{full.value?<Shrink size={15}/>:<Expand size={15}/>}</button>
+      <button className="icon" title="缩回快览" aria-label="缩回快览" onClick={collapse}><Minimize2 size={16}/></button><button className="icon" title="关闭" aria-label="关闭" onClick={()=>show(false)}><X size={18}/></button></div></div>
+    <div className="work"><nav className="nav">{categories.map((t,k)=>{const Icon=symbols[k];return <button key={t} className={kind.value===k?'on':''} onClick={()=>{kind.value=k;top()}}><Icon size={16}/>{t}<small>{all.value.filter(i=>!k||types[i]===k).length}</small></button>})}</nav>
+      <div className="board"><div className="tools2">
+        {hosts.value.length>2?<div className="tabrow">{hosts.value.map(h=><button className={host.value===h?'sel':''} key={h} onClick={()=>{host.value=h;top()}}>{h}</button>)}</div>:<b style={{flex:1,fontSize:13}}>{categories[kind.value]}</b>}
+        <div className="finder"><Search size={14}/><input placeholder="搜索任务或设备" aria-label="搜索任务或设备" value={query.value} onChange={e=>{query.value=e.target.value;top()}}/>{query.value&&<button aria-label="清空搜索" onClick={()=>{query.value='';top()}}><X size={14}/></button>}</div>
+      </div>
+      <div className="jobs" ref={mountList} onScroll={e=>scrollTop=e.currentTarget.scrollTop}>
+        {!visible.value.length&&<div className="empty">没有匹配的任务<br/><button onClick={clearFilters}>清除筛选</button></div>}
+        {['今天','昨天'].map((t,k)=>{const rows=visible.value.filter(i=>k?i>=9:i<9);return rows.length?<div key={t}><div className="day">{t}</div>{rows.map(i=><Row key={i} i={i}/>)}</div>:null})}
+      </div>
+      <div className="spread footerline"><span>{visible.value.length} 项任务　{visible.value.filter(i=>!finished(i)).length} 项未完成</span>{unfolded.value.some(i=>visible.value.includes(i)&&fields(i).length)?<button onClick={()=>unfolded.value=[]}>收起所有详情</button>:<span>点任务行查看详情</span>}</div>
+      </div>
+    </div>
+  </section></div>
+})
+reset(4)
+const Panel=component(()=>{
+  const quick=[...active.value.filter(retryable),...active.value.filter(i=>!retryable(i)),...ids.value.filter(finished)].slice(0,3)
+  return <>{detail.value>=0?<Expanded/>:<section className="pop" aria-label="后台任务" onClick={e=>e.stopPropagation()}>
+    <div className="spread head"><div className="line">后台任务 <small>{active.value.length||'已完成'}</small></div><div className="line"><button className="icon" title="放大" aria-label="放大后台任务" onClick={()=>expand()}><Maximize2 size={15}/></button><button className="icon" aria-label="收起任务" onClick={()=>show(false)}><X size={17}/></button></div></div>
+    {quick.map(i=><Job key={i} i={i}/>)}
+    <button className="more" onClick={()=>{clearFilters();expand()}}>{active.value.length>3?`还有 ${active.value.length-3} 项 · `:''}查看全部任务<ArrowUpRight size={14}/></button>
+  </section>}</>
+})
+const Dialog=component(()=>{
+  const stop=modal.value==='stop'
+  return <div className="shade" onClick={e=>e.stopPropagation()}><div className="dialog" role="dialog" aria-modal="true" aria-label={stop?'停止整理历史':'记忆设置'}>
+    <div className="spread"><div className="line"><Brain size={21}/><h2>{stop?'停止整理历史？':remote.value?'整理 MacBook 的历史':'开启记忆'}</h2></div><button className="icon" aria-label="关闭" onClick={close}><X size={18}/></button></div>
+    {stop?<p>已整理的记忆和事项会保留。新对话仍会继续更新记忆。</p>:<>
+      <p>{remote.value?'这台设备刚加入蜂群。选择需要补充的历史范围。':'从对话中整理记忆和事项，并随新对话持续更新。'}</p>
+      <label htmlFor="mdl">提炼模型</label><div className="field"><select id="mdl" value={model.value} onChange={e=>model.value=Number(e.target.value)}>{models.map((s,i)=><option value={i} key={s}>{s}</option>)}</select><ChevronDown size={16}/></div>
+      <label htmlFor="days">整理历史对话</label><div className="field"><select id="days" value={range.value} onChange={e=>range.value=Number(e.target.value)}>{ranges.map((s,i)=>remote.value&&!i?null:<option value={i} key={s}>{s}</option>)}</select><ChevronDown size={16}/></div>
+      <p>{count.value?`${remote.value?'MacBook':'当前已授权设备'} · 预计 ${count.value.toLocaleString()} 个会话`:'仅处理开启后的新对话'}<br/>{count.value>0&&(range.value===5?<span className="warn">全部历史可能产生较高的模型费用。</span>:'后台整理会消耗模型用量，可随时暂停。')}</p>
+    </>}
+    <div className="line actions"><button onClick={close}>取消</button><button className="primary" disabled={remote.value&&!count.value&&!stop} onClick={()=>{if(stop){put(1,-1);modal.value='';show(active.value.length>0)}else start()}}>{stop?'停止整理':remote.value?'开始整理':'开启记忆'}</button></div>
+  </div></div>
+})
+const App=component(()=>{
+  const s=scene.value,n=active.value.length,only=active.value[0],sync=values.value[2],mem=values.value[1]
+  const label=s===1?'记忆':s===2?'蜂群空间':'整理发布说明'
+  const tip=s===5||s===2?'只显示已知分区的缺口。镜像就绪后，手机才能使用目录。':s===1?'待实现的历史整理流程 · 天数与批次进度仅作演示。':s===3?'点「重试」继续下载，记忆任务不受影响。':detail.value>=0?'点任务行展开详情。右上角可缩回侧栏快览。':'点任务名称直达详情，或放大查看全部任务。'
+  return <main className="bt" onKeyDown={e=>{if(e.key==='Escape')close()}}><style>{style+largeStyle+centerStyle}</style><div className="wrap">
+    <div className="spread tools"><div className="line"><b>Yuri</b><small>交互原型 · 示例数据</small></div><div className="line tabs">{[6,4,5,0,1,2,3].map(i=><button key={i} className={i===s?'on':''} onClick={()=>reset(i)}>{scenes[i]}</button>)}</div></div>
+    <div className="app" onClick={()=>{if(!modal.value)show(false)}}>
+      <aside><div className="spread"><div className="lights"/><div className="line muted"><PanelLeft size={17}/><Search size={17}/><SquarePen size={17}/></div></div>
+        <div className="projects"><div className="project line"><ChevronDown size={15}/><Folder size={18}/>Yuri</div>
+        {['整理发布说明','检查历史会话索引','桌面端更新流程','调整侧栏布局'].map((v,i)=><div className={'spread item '+(!i&&(s===0||s===3)?'on':'')} key={v}><span>{v}</span><small>{['刚刚','28 分钟前','2 小时前','昨天'][i]}</small></div>)}
+        <div className="project line"><ChevronDown size={15}/><Folder size={18}/>工作笔记</div>
+        {['用户资料推送','消息推送记录','整理本周计划','设备同步问题'].map((v,i)=><div className="spread item" key={v}><span className="line">{!i&&<Pin size={13}/>}{v}</span><small>{i+1} 天前</small></div>)}
+        <div className="project line"><ChevronRight size={15}/><Folder size={18}/>Tandem</div></div>
+        <div className="tiny block spread">{s===1?<button onClick={()=>enabled.value?show(mem>=0):modal.value='setup'}><Brain size={16}/>{!enabled.value?'开启记忆':mem>=0?status(1):'记忆已开启'}</button>:s===2?<button onClick={()=>show(true)}><Laptop size={16}/>{status(2)}</button>:<small>本机工作区</small>}</div>
+        <div className="line foot"><Settings size={18}/><ChartColumn size={18}/><MonitorSmartphone size={18}/><CircleHelp size={18}/>
+          {(n>0||open.value)&&<button aria-label="后台任务" aria-expanded={open.value} title="后台任务" className={'taskbtn '+(open.value?'on':'')} onClick={e=>{e.stopPropagation();show(!open.value)}}>{issue.value?<CircleAlert className="warn" size={18}/>:!n?<Check size={18}/>:n===1&&measured(only)?<span className="ring" style={{background:`conic-gradient(#eee ${pct(only)}%,#ffffff30 0)`}}/>:<RefreshCw size={17}/>}{n>1&&n}</button>}
+        </div>
+      </aside>
+      <div className="body"><div className="spread"><b>{label}</b><small>Yuri　/　{remote.value?'MacBook':'本机'}</small></div>
+        {s===1?<div className="page"><h2>记忆</h2>{!enabled.value?<div className="center"><Brain size={40}/><p>让 Yuri 记住偏好、项目决策和待办事项。</p><button className="primary" onClick={()=>modal.value='setup'}>开启记忆</button></div>:<><p>已开启 · {models[model.value]}</p>{mem>=0&&<button onClick={e=>{e.stopPropagation();expand(1)}}><Brain size={16}/>{status(1)}<ChevronRight size={15}/></button>}{mem>0?<div className="card"><b>Yuri</b><p>升级后保留本机历史会话。新增设备要等目录校验完成后，才能向手机提供服务。</p><small>来源 · 设备同步问题</small></div>:<p>新记忆会显示在这里。</p>}</>}</div>:s===2?<div className="page"><h2>设备</h2><div className="card"><div className="spread"><span className="line"><Laptop size={18}/>Mac mini</span><small>已连接</small></div><div className="block spread" style={{marginTop:15,paddingBottom:0}}><span className="line"><Laptop size={18}/>MacBook <small>本机</small></span><button onClick={e=>{e.stopPropagation();expand(2)}}>{stages[sync]}<ChevronRight size={14}/></button></div></div><p>{sync===5?'目录已经合并，手机可以使用这台设备。':'同步期间可以继续在本机工作。'}</p>{sync===5&&mem<0&&<button className="primary" onClick={()=>modal.value='setup'}>整理这台设备的历史</button>}</div>:<><div className="page"><div className="bubble">帮我把这次更新整理成简短的发布说明。</div><div className="line"><Network size={17}/><b>Yuri</b></div><p style={{fontSize:14,color:'#dedee1'}}>现在可以在侧栏查看下载、记忆整理和设备同步进度。<br/><br/>首次开启记忆时，可以选择提炼模型和历史范围。新设备加入后，目录会在后台合并，期间可以继续聊天。</p></div><div className="compose">发送消息…<div className="spread"><span className="line"><Plus size={17}/>默认模型 <ChevronDown size={14}/></span><span className="line"><AudioLines size={17}/><ArrowUp size={17}/></span></div></div></>}
+      </div>
+      {open.value&&<Panel/>}{modal.value&&<Dialog/>}
+    </div>
+    <div className="spread hint"><span>{s===4?'跨端预览 · 切换 MacBook 的在线状态，查看任务状态变化。':tip}</span><div className="line">{s===4?<button onClick={toggleDevice}>{disconnected.value?'MacBook 上线':'MacBook 离线'}</button>:sync>=0&&sync<5&&<button onClick={connection} disabled={!!modal.value}>{waiting.value?'恢复连接':'模拟断网'}</button>}<button disabled={!n||!!modal.value} onClick={play}>{playing.value?<Pause size={13}/>:<Play size={13}/>}{playing.value?'暂停演示':'播放'}</button><button disabled={!n||!!modal.value} onClick={()=>{halt();advance()}}>下一步</button><button onClick={()=>reset(s)}><RotateCcw size={13}/>重置</button></div></div>
+  </div></main>
+})
+export default App

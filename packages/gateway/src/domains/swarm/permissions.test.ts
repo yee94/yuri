@@ -105,6 +105,8 @@ it('enforces receiver-owned grants on published services and persists only expli
     policy.network.publish('folio', {}, serve);
     policy.network.publish('session', {}, serve);
     expect((await call('catalog', 'phone', 'A', '/page')).status).toBe(200);
+    expect((await call('catalog', 'phone', 'A', '/tasks')).status).toBe(200);
+    expect((await call('catalog', 'phone', 'A', '/tasks/command')).status).toBe(403);
     expect((await call('catalog', 'phone', 'A', '/mutate')).status).toBe(403);
     expect((await call('folio', 'phone')).status).toBe(200);
     expect((await call('session', 'phone')).status).toBe(403);

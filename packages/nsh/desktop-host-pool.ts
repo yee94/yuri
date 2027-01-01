@@ -29,6 +29,7 @@ import { bindRemoteRequest, bindRequest, invalidateActiveSessionRead, native, ty
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, mergeDirectoryPagedSessions, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
 import { sessionIndexPath } from './session-index-read';
+import { indexCounts, type IndexCounts } from './task-center-local-core';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -516,6 +517,7 @@ function createDesktopHostPool() {
     const sessionIndexDirectoriesSig = signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>(new Map());
     const sessionIndexPinsSig = signal<readonly string[]>([]);
     const sessionIndexSupportsTaskSettleSig = signal(false);
+    const indexProgress = signal<IndexCounts | null>(null);
     const notificationCatalogAuthority = signal<NotificationCatalogState>({
       scope: null,
       refreshGeneration: 0,
@@ -794,6 +796,11 @@ function createDesktopHostPool() {
           const stabilized = stabilizeSessions(prevSessions, mergedSessions);
           const finalSessions = stabilized === prevSessions ? prevSessions : [...stabilized];
           const indexRecord = record(raw);
+          const counts = indexCounts(indexRecord.sync);
+          const prior = untracked(indexProgress);
+          if (counts && (counts.active || counts.failed || prior) &&
+            (!prior || counts.active !== prior.active || counts.total !== prior.total || counts.completed !== prior.completed ||
+              counts.failed !== prior.failed || counts.pending !== prior.pending)) indexProgress.set(counts);
           const nextPins = Array.isArray(indexRecord.pinnedSessionIds)
             ? indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
             : null;
@@ -1158,6 +1165,7 @@ function createDesktopHostPool() {
           retireCatalog();
         }
         if (identityChanged || scopeChanged) {
+          indexProgress.set(null);
           bumpEpoch();
         }
         connectionSig.set({ ...resolvedConn });
@@ -1216,6 +1224,7 @@ function createDesktopHostPool() {
           retireCatalog();
         }
         if (identityChanged || scopeChanged) {
+          indexProgress.set(null);
           bumpEpoch();
         }
         connectionSig.set({ ...nextConn });
@@ -1439,6 +1448,7 @@ function createDesktopHostPool() {
       sessionIndexDirectories: sessionIndexDirectoriesSig as Signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>,
       sessionIndexPins: sessionIndexPinsSig as Signal<readonly string[]>,
       sessionIndexSupportsTaskSettle: sessionIndexSupportsTaskSettleSig as Signal<boolean>,
+      indexProgress,
       notificationCatalog,
       epoch: getEpoch,
       ready: () => !disposed && readySig(),

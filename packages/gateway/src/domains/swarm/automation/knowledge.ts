@@ -680,6 +680,7 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
     const changes = result.proposedChanges;
     const source = options.resolveKnowledgeSource?.(job.sid);
     const link = <T extends { sid: string }>(ref: T) => source && ref.sid === job.sid ? { ...ref, ...source } : ref;
+    const isHistoricalBackfill = Boolean(job.batchId || job.purpose?.startsWith('memory_backfill:'));
 
     if (changes.memories) {
       for (const mem of changes.memories) {
@@ -687,10 +688,15 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
         if (mem.shared === false || (mem.kind === 'contact_private' && mem.shared !== true)) {
           continue;
         }
+        const existingMem = store.getMemory(mem.id);
+        // Historical backfill must never overwrite human edits or newer active decisions
+        if (isHistoricalBackfill && existingMem && (existingMem.lastOrigin === 'human' || existingMem.status === 'active')) {
+          continue;
+        }
         const expectedRev =
           mem.expectedRevision ??
           result.expectedEntityVersions[`memory:${mem.id}`] ??
-          store.getMemory(mem.id)?.revision ??
+          existingMem?.revision ??
           0;
         mutateMemoryInTx(
           store,
@@ -715,10 +721,19 @@ export function createKnowledgeModule(deps: KnowledgeModuleDeps): KnowledgeModul
 
     if (changes.matters) {
       for (const mat of changes.matters) {
+        const existingMat = store.getMatter(mat.id);
+        // Historical backfill must never overwrite human edits or revive completed/archived matters
+        if (
+          isHistoricalBackfill &&
+          existingMat &&
+          (existingMat.lastOrigin === 'human' || existingMat.status === 'done' || existingMat.status === 'archived')
+        ) {
+          continue;
+        }
         const expectedRev =
           mat.expectedRevision ??
           result.expectedEntityVersions[`matter:${mat.id}`] ??
-          store.getMatter(mat.id)?.revision ??
+          existingMat?.revision ??
           0;
         mutateMatterInTx(
           store,

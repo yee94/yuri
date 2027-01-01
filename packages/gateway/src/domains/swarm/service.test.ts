@@ -5,6 +5,37 @@ import { expect, it } from 'vitest';
 import type { Network } from './contracts.ts';
 import { createSwarmService } from './service.ts';
 
+it('re-reads status when background approval activates the first workspace during an anonymous read', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'swarm-approval-'));
+  const network: Network = {
+    self: { issuerId: 'issuer', networkId: 'n', accountId: 'a', appId: 'yuri', deviceId: 'local', instanceId: 'server' },
+    list: () => [], publish: () => () => {}, request: async () => new Response(),
+  };
+  let notify!: (event: { network: Network | null }) => void;
+  let reads = 0;
+  const service = createSwarmService(root, {
+    ready: async () => {}, getNetwork: () => null,
+    async status() {
+      if (++reads === 1) {
+        notify({ network });
+        return { connected: false, available: true, devices: [] };
+      }
+      return { connected: true, available: true, self: network.self, devices: [] };
+    },
+    onIdentityChange(listener) { notify = listener; return () => {}; },
+    handleHttp: async () => new Response(), close: async () => {},
+  }, async () => ({ handle: async () => new Response(), close() {} }));
+  try {
+    const response = await service.handle(new Request('http://local/api/yuri/swarm/status'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ connected: true, workspaceReady: true, mirrorReady: false, self: network.self });
+    expect(reads).toBe(2);
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('restores the verified device, restricts grants to members and closes the workspace on logout', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'swarm-restore-'));
   const self = { issuerId: 'issuer', networkId: 'n', accountId: 'a', appId: 'yuri', deviceId: 'local', instanceId: 'server' };

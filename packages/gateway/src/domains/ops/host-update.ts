@@ -52,6 +52,24 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
   let recovering = false;
   let queue: Promise<unknown> = Promise.resolve();
   const plans = new Map<Channel, { id: string; key: string; release: Release; expiresAt: number }>();
+  const listeners = new Set<() => void>();
+
+  const notify = () => {
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        // isolate individual listener failure
+      }
+    }
+  };
+
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
 
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
     const pending = queue.then(work, work);
@@ -83,6 +101,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
     try {
       await persist();
       recovering = false;
+      notify();
     } catch (error) {
       state.operation = operation;
       throw error;
@@ -91,6 +110,18 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
 
   const effectiveChannel = (): Channel =>
     adapter?.channel?.() ?? state.channel ?? (versionFor().includes('-') ? 'beta' : 'stable');
+
+  /** Zero-network cached operation read; never invokes adapter.inspect(). */
+  const getCachedState = async () => {
+    await initialize();
+    if (recovering) {
+      await serial(reconcileRestart);
+    }
+    return {
+      channel: effectiveChannel(),
+      operation: state.operation ? { ...state.operation } : null,
+    };
+  };
 
   const fingerprint = (release: Release, channel: Channel, serverId: string) =>
     createHash('sha256')
@@ -178,9 +209,11 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
         throw error;
       }
       const operation = { ...state.operation };
+      notify();
       const report = async (patch: Body) => {
         Object.assign(state.operation!, patch, { updatedAt: now() });
         await persist();
+        notify();
       };
       // The accepted response flushes before the host starts shutting down.
       setTimeout(() => {
@@ -194,7 +227,12 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
 
   const progress = (percent: number) => {
     if (!busy() || !Number.isFinite(percent)) return;
-    Object.assign(state.operation!, { progress: clamp(percent, 0, 100), updatedAt: now() });
+    const clamped = clamp(percent, 0, 100);
+    const prevRounded = typeof state.operation?.progress === 'number' ? Math.round(state.operation.progress) : null;
+    Object.assign(state.operation!, { progress: clamped, updatedAt: now() });
+    if (Math.round(clamped) !== prevRounded) {
+      notify();
+    }
     // Progress is advisory; the next status report persists it.
   };
 
@@ -223,5 +261,5 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
     }));
   }
 
-  return { register, get, start, isBusy: busy, progress };
+  return { register, get, start, isBusy: busy, progress, getCachedState, subscribe };
 }

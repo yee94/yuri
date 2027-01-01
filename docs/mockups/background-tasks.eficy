@@ -1,0 +1,196 @@
+import { signal, computed, component } from 'eficy'
+import { Maximize2, Minimize2, ArrowUpRight, History } from 'https://esm.sh/lucide-react@0.468.0?external=react'
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css'
+import { ArrowDownToLine, Brain, RefreshCw, Pause, Play, X, Check, CircleAlert, ChevronDown, ChevronRight, Folder, Settings, ChartColumn, MonitorSmartphone, CircleHelp, Plus, Search, SquarePen, PanelLeft, ArrowUp, RotateCcw, Laptop, Pin, AudioLines, CircleStop, Network, CheckCircle2, ArrowLeft, Database } from 'https://esm.sh/lucide-react@0.468.0?external=react'
+
+const ranges=['从现在开始','最近 7 天','最近 30 天','最近 90 天','最近 180 天','全部历史']
+const models=['跟随摘要模型','GPT-5 mini','Claude Haiku 4.5']
+const scenes=['后台任务','首次开启记忆','新设备入网','下载中断','多任务']
+const titles=['下载 Yuri 更新','整理记忆','同步蜂群空间','索引历史会话','下载语音模型','升级开发机','同步蜂群空间','更新记忆','索引历史会话','下载语音模型','更新记忆','同步蜂群空间']
+const icons=[ArrowDownToLine,Brain,RefreshCw,Database,AudioLines,Laptop,RefreshCw,Brain,Database,AudioLines,Brain,RefreshCw]
+const devices=['本机','','MacBook','本机','本机','Linux 开发机','Mac mini','MacBook','Linux 开发机','MacBook','本机','MacBook']
+const previous=['已合并 8,134 条会话','已更新 6 条记忆','已索引 2,016 个会话','已下载 482 MB','已更新 3 条记忆','已合并 1,216 条会话']
+const times=['14:12','13:46','11:25','昨天 19:04','昨天 18:50','昨天 16:23']
+const last=signal(1), query=signal(''), filter=signal(0), listOnly=signal(false), logs=signal(false)
+let scrollTop=0
+function restoreList(el:HTMLDivElement|null){if(el)el.scrollTop=scrollTop}
+const device=(i:number)=>i===1?node():devices[i]
+const stages=['准备本机目录','上传本机索引','接收其他设备的目录','合并会话','校验完整性','镜像已就绪']
+const scene=signal(0), open=signal(true), modal=signal(''), detail=signal(-1)
+const values=signal([64,32,3]), paused=signal([false,false,false]), issue=signal(false)
+const range=signal(2), model=signal(0), enabled=signal(true), remote=signal(false), playing=signal(false)
+const count=computed(()=> (remote.value?[0,42,176,540,851,2380]:[0,94,386,1270,2080,8240])[range.value])
+const active=computed(()=>values.value.map((n,i)=>n>=0&&n<(i===2?5:100)?i:-1).filter(i=>i>=0))
+const ids=computed(()=>values.value.map((n,i)=>n>=0?i:-1).filter(i=>i>=0))
+const pct=(i:number)=>i===2?values.value[2]*20:values.value[i]
+const node=()=>remote.value?'MacBook':'本机'
+function put(i:number,n:number){values.value=values.value.map((v,k)=>i===k?n:v)}
+function toggle(i:number){paused.value=paused.value.map((v,k)=>i===k?!v:v)}
+function show(on:boolean){open.value=on;detail.value=-1}
+let clock=0
+function halt(){playing.value=false;clock++}
+function reset(s:number){
+  scrollTop=0
+  halt();scene.value=s;show(s!==1);modal.value=s===1?'setup':'';issue.value=s===3||s===4
+  range.value=2;model.value=0;enabled.value=s!==1;remote.value=s===2;paused.value=[false,false,false,false,false,false]
+  last.value=s===2?2:s===3?0:1;query.value='';filter.value=0;listOnly.value=false;logs.value=false
+  values.value=[[64,32,3],[-1,-1,-1],[-1,-1,0],[64,32,-1],[64,32,3,71,15,48]][s]
+}
+function advance(){
+  const d=detail.value
+  if(filter.value===1&&d>=0&&!paused.value[d]&&!broken(d)&&values.value[d]+[12,9,1,8,10,11][d]>=(d===2?5:100))filter.value=0
+  values.value=values.value.map((v,i)=>v<0||paused.value[i]||(i===0&&issue.value)?v:Math.min(i===2?5:100,v+[12,9,1,8,10,11][i]))
+  if(!active.value.some(i=>!paused.value[i]&&!(i===0&&issue.value)))halt()
+}
+function play(){
+  if(playing.value){halt();return}
+  playing.value=true;const id=++clock
+  function tick(){if(id!==clock)return;advance();if(playing.value)setTimeout(tick,1350)}
+  tick()
+}
+function retry(){issue.value=false;put(0,68)}
+function start(){enabled.value=true;modal.value='';if(count.value)put(1,0);show(count.value>0);if(count.value&&!playing.value)play()}
+function close(){if(modal.value)modal.value='';else if(detail.value>=0)collapse();else show(false)}
+function status(i:number){
+  const n=values.value[i]
+  if(i>=6)return previous[i-6]
+  if(i===3)return `已索引 ${Math.round(n*82.4).toLocaleString()} / 8,240 个会话`
+  if(i===4)return `${paused.value[i]?'已暂停 · ':''}${Math.round(n*6.2)} / 620 MB`
+  if(i===5)return n===100?'升级完成':n<70?'正在传输安装包':'正在安装更新'
+  if(i===2)return `MacBook · ${stages[n]}`
+  if(i===0&&issue.value)return '网络中断，已保留下载进度'
+  if(n===100)return i===0?'下载完成，等待重启':`已整理 ${count.value.toLocaleString()} 个会话`
+  const info=i===0?`${(128*n/100).toFixed(1)} / 128 MB`:`${ranges[range.value]} · ${Math.floor(count.value*n/100)} / ${count.value} 个会话`
+  return paused.value[i]?'已暂停 · '+info:info
+}
+const style=`
+.bt{--edge:#ffffff16;--quiet:#a0a0a6;--muted:#85858a;--paper:#1c1c1e;color-scheme:dark;background:#101011;color:#e9e9eb;font:14px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;min-height:100vh;padding:clamp(10px,2.5vw,34px);font-variant-numeric:tabular-nums}.bt *{box-sizing:border-box}.bt button,.bt select{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0}.bt button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:8px;padding:6px 9px;white-space:nowrap}.bt button:hover,.bt .on{background:#ffffff10;color:white}.bt button:focus-visible,.bt select:focus-visible{outline:2px solid #b1c9ef}.bt button:disabled{opacity:.4;cursor:default}.bt svg{flex:none;stroke-width:1.7}.bt .line,.bt .spread{display:flex;align-items:center;gap:8px}.bt .spread{justify-content:space-between}.bt small,.bt .muted{color:var(--quiet);font-size:12px}.bt .wrap{max-width:1140px;margin:auto}.bt .tools{flex-wrap:wrap;gap:10px;margin-bottom:15px}.bt .tabs{flex-wrap:wrap;gap:3px;font-size:13px;color:var(--quiet)}.bt .app{height:clamp(548px,77vh,840px);position:relative;background:var(--paper);isolation:isolate;display:flex;overflow:hidden;border-radius:19px;border:1px solid #ffffff21;box-shadow:0 18px 48px #0004}.bt aside{display:flex;flex-direction:column;width:288px;max-width:100%;flex:none;background:#161617;border-right:1px solid var(--edge);padding:14px 11px 8px}.bt .lights{width:11px;height:11px;background:#fc625d;border-radius:100%;box-shadow:18px 0 #fdbc40,36px 0 #35c849;margin-left:9px}.bt .projects{flex:1;overflow:hidden;padding-top:19px}.bt .project{padding:10px 7px;font-weight:550;gap:9px}.bt .item{padding:7px 8px 7px 30px;border-radius:9px;font-size:13px;color:#ccc}.bt .item span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bt .item small{white-space:nowrap;color:var(--muted)}.bt .foot{color:#929296;gap:17px;padding:0 7px;min-height:36px}.bt .taskbtn{margin-left:auto;gap:5px;padding:6px 8px;font-size:12px;color:#ececef}.bt .ring{width:18px;height:18px;border-radius:100%;mask:radial-gradient(farthest-side,transparent 69%,black 72%)}.bt .body{flex:1;min-width:0;display:flex;flex-direction:column;padding:15px 22px 22px}.bt .page{max-width:630px;margin:auto;width:100%;padding:18px 5px;overflow:auto}.bt .bubble{background:#2d2d30;padding:10px 15px;max-width:88%;border-radius:18px 18px 5px 18px;width:fit-content;margin:0 0 32px auto}.bt .compose{padding:14px 15px 10px;background:#272729;border-radius:20px;border:1px solid var(--edge);box-shadow:0 3px 12px #0002;color:var(--muted);margin:0 auto;width:100%;max-width:680px}.bt .compose .spread{margin-top:27px}.bt .pop{position:absolute;z-index:4;left:13px;bottom:54px;width:min(344px,calc(100% - 26px));max-height:calc(100% - 76px);overflow:auto;border-radius:18px;border:1px solid #ffffff24;background:linear-gradient(125deg,#303033f7,#242426fa);backdrop-filter:blur(26px);box-shadow:0 14px 48px #0008,0 2px 7px #0004;padding:5px 15px 8px}.bt .head{height:43px;font-weight:600}.bt .icon{padding:6px;color:#bfbfc4}.bt .job{border-top:1px solid var(--edge);padding:11px 0 13px}.bt .jobname{padding:3px 0;gap:9px;font-weight:500;font-size:13px}.bt .jobname:hover{background:none;color:#fff;text-decoration:underline;text-underline-offset:4px}.bt .track{height:4px;background:#ffffff18;border-radius:8px;margin:8px 0 7px;overflow:hidden}.bt .track div{height:100%;border-radius:8px;background:#e3e3e7;transition:width .25s}.bt .warn{color:#f2b77c}.bt .shade{position:absolute;inset:0;z-index:6;background:#06060890;display:grid;place-items:center;padding:14px}.bt .dialog{background:#252527;border:1px solid #ffffff24;border-radius:21px;padding:21px;width:min(398px,100%);max-height:100%;overflow:auto;box-shadow:0 24px 80px #0007}.bt h2{font-size:19px;font-weight:600;margin:0}.bt p{margin:8px 0 16px;color:#b2b2b9;font-size:13px;line-height:1.7}.bt label{font-size:13px;display:block;margin:15px 0 7px}.bt select{appearance:none;width:100%;border-radius:10px;background:#ffffff09;border:1px solid var(--edge);padding:10px 29px 10px 12px}.bt option{background:#29292b}.bt .field{position:relative}.bt .field svg{position:absolute;right:10px;top:12px;pointer-events:none;color:var(--quiet)}.bt .primary,.bt .primary:hover{background:#f1f1f2;color:#19191b;font-weight:550;padding:8px 16px;border-radius:20px}.bt .actions{justify-content:flex-end;margin-top:19px}.bt .block{border-top:1px solid var(--edge);padding:14px 0}.bt .sub{font-size:13px;color:#c4c4c9}.bt .card{padding:16px;background:#ffffff07;border:1px solid var(--edge);border-radius:15px;margin:14px 0}.bt .hint{margin-top:15px;flex-wrap:wrap;color:var(--quiet);font-size:12px}.bt .hint button{border:1px solid var(--edge)}.bt .tiny{display:none}.bt .ok{color:#a5d6ba}.bt .center{display:flex;flex-direction:column;align-items:center;text-align:center;padding:24px 4px;gap:10px}
+@media(max-width:760px){.bt .body{display:none}.bt aside{width:100%;border:0}.bt .app{max-width:440px;margin:auto;height:clamp(510px,73vh,680px)}.bt .pop{left:8px;bottom:52px;width:calc(100% - 16px)}.bt .tiny{display:flex}.bt .dialog{padding:17px}.bt .tabs button{padding:6px}.bt .hint{justify-content:center}.bt .jobname{font-size:14px}.bt .foot{gap:20px}.bt .desktop{display:none}}
+`
+const Job=component(({i}:{i:number})=>{
+  const Icon=icons[i],done=pct(i)===100,error=i===0&&issue.value,stop=paused.value[i]
+  return <div className="job">
+    <div className="spread"><button className="jobname" onClick={()=>expand(i)}><Icon size={17}/>{titles[i]}{i===1&&remote.value?' · MacBook':''}<ChevronRight size={13} color="#96969a"/></button>
+      <div className="line">{done?<CheckCircle2 size={16} className="ok"/>:error?<button className="warn" onClick={retry}><RotateCcw size={13}/>重试</button>:i<2?<><small>{pct(i)}%</small><button className="icon" aria-label={(stop?'继续':'暂停')+titles[i]} title={stop?'继续':'暂停'} onClick={()=>toggle(i)}>{stop?<Play size={15}/>:<Pause size={15}/>}</button></>:<small>同步中</small>}</div>
+    </div>
+    {!done&&i!==2&&<div className="track"><div style={{width:pct(i)+'%',background:error?'#efb780':stop?'#959597':'#ededf0'}}/></div>}
+    <div className="spread" style={{marginTop:i===2||done?6:0}}><small className={error?'warn':''}>{status(i)}</small>{i===0&&!stop&&!done&&!error&&<small>4.2 MB/s</small>}</div>
+    {i===2&&done&&remote.value&&values.value[1]<0&&<button className="sub" style={{marginTop:7,background:'#ffffff0d'}} onClick={()=>modal.value='setup'}><Brain size={15}/>整理这台设备的历史</button>}
+  </div>
+})
+const all=computed(()=>[...ids.value,...(scene.value===0||scene.value===4?[6,7,8,9,10,11]:[])])
+const finished=(i:number)=>i>=6||pct(i)===100
+const broken=(i:number)=>i===0&&issue.value
+const state=(i:number)=>finished(i)?'已完成':broken(i)?'下载中断':paused.value[i]?'已暂停':i===2?'同步中':'进行中'
+const visible=computed(()=>all.value.filter(i=>(filter.value===0||(filter.value===1?!finished(i):finished(i)))&&`${titles[i]} ${device(i)}`.toLowerCase().includes(query.value.trim().toLowerCase())))
+function expand(i?:number){
+  if(i!==undefined&&!visible.value.includes(i)){filter.value=0;query.value='';scrollTop=0}
+  if(i===undefined&&!visible.value.length){filter.value=0;query.value='';scrollTop=0}
+  const selected=i??(visible.value.includes(last.value)?last.value:visible.value[0]??ids.value[0])
+  if(selected!==last.value)logs.value=false
+  last.value=selected;detail.value=selected;listOnly.value=i===undefined
+}
+function collapse(){last.value=detail.value;detail.value=-1;listOnly.value=false}
+function refine(){if(!visible.value.includes(detail.value)&&visible.value.length){detail.value=visible.value[0];last.value=detail.value;logs.value=false}}
+const largeStyle=`
+.bt .pop{background:#202022f7;border-color:#ffffff1c;padding:4px 16px 7px}.bt .pop .head{height:44px}.bt .more{width:100%;border-top:1px solid var(--edge);border-radius:0;color:#bdbdc3;font-size:12px;padding:10px 0 6px}.bt .curtain{position:absolute;inset:0;background:#07070872;display:grid;place-items:center;z-index:5;backdrop-filter:blur(3px)}
+.bt .large{--in:clamp(18px,3vw,34px);display:flex;flex-direction:column;width:min(936px,96%);height:min(680px,94%);background:#202022;border:1px solid #ffffff20;border-radius:19px;overflow:hidden;box-shadow:0 30px 90px #0009;animation:btin .17s ease-out;transform-origin:15% 95%}
+@keyframes btin{from{opacity:.4;transform:translateY(10px) scale(.975)}}@media(prefers-reduced-motion:reduce){.bt .large{animation:none}.bt .track div{transition:none}}
+.bt .topline{height:51px;flex:none;border-bottom:1px solid var(--edge);padding:0 14px 0 20px}.bt .split{display:grid;grid-template-columns:clamp(238px,31%,300px) minmax(0,1fr);flex:1;min-height:0}.bt .rail{background:#19191b;border-right:1px solid var(--edge);display:flex;flex-direction:column;min-height:0;padding:13px 9px 0}.bt .find{background:#ffffff0b;color:#99999f;border-radius:9px;min-height:33px;padding:0 9px;margin:0 4px}.bt .find input{flex:1;width:0;background:none;border:0;outline:none;color:#eee;font-size:13px}.bt .find:focus-within{box-shadow:0 0 0 1px #ffffff65}.bt .filters{display:flex;margin:9px 3px 8px;gap:3px}.bt .filters button{flex:1;font-size:12px;color:var(--quiet);padding:5px}.bt .filters .on{color:white}.bt .rows,.bt .inspect{overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent}.bt .rows{padding-bottom:10px}.bt .rowbtn{display:flex;text-align:left;justify-content:start;width:100%;padding:11px 10px;gap:10px;border-radius:10px}.bt .rowbtn.on{background:#ffffff15}.bt .rowbtn>svg{color:#c9c9ce}.bt .rowbtn>div{flex:1;min-width:0}.bt .rowbtn span{font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis}.bt .rowbtn small{display:block;margin-top:2px;font-size:11.5px}.bt .rowbtn .track{margin:8px 0 0;height:2px}.bt .rows h4{padding:11px 10px 3px;margin:0;color:var(--quiet);font-size:11px;font-weight:500}.bt .inspect{padding:var(--in);font-size:13px}.bt .inspect h2{font-size:21px;letter-spacing:-.4px}.bt .inspect .track{margin:12px 0 8px;height:5px}.bt .inspect .soft{background:#ffffff0e;padding:7px 12px;border-radius:18px}.bt .inspect .soft:hover{background:#ffffff1c}.bt .inspect h3{font-size:13px;font-weight:550;margin:0}.bt .inspect .big{font-size:28px;letter-spacing:-1px;font-weight:500;line-height:1.2}.bt .facts{display:grid;grid-template-columns:1fr 1fr;gap:14px 20px;margin:23px 0}.bt .facts small{display:block;margin-bottom:3px}.bt .inspect .block{padding:16px 0 4px}.bt .audit{padding:10px 0;gap:12px}.bt .audit span{flex:1;min-width:0}.bt .audit small{white-space:nowrap}.bt .backlist{display:none}.bt .large .icon{padding:6px}.bt .inspect .warn{color:#f0bc86}.bt .inspect details{margin-top:14px}.bt .inspect summary{cursor:pointer;color:#babac0}.bt .empty{padding:30px 6px;text-align:center;color:var(--quiet)}
+@media(max-width:760px){.bt .large{width:100%;height:100%;border:0;border-radius:0}.bt .split{display:flex;flex-direction:column}.bt .backlist{display:inline-flex}.bt .large .rail,.bt .large .inspect{flex:1}.bt .large .rail{border:0}.bt .large.inspecting .rail,.bt .large.listing .inspect{display:none}.bt .topline{padding:0 10px}.bt .inspect h2{font-size:18px}.bt .inspect .big{font-size:24px}.bt .inspect .soft{padding:6px 9px}.bt .large .rowbtn{padding:12px}.bt .filters button{padding:9px}.bt .pop .job{padding:10px 0}.bt .pop .icon{padding:8px}}
+`
+const Inspector=component(({i}:{i:number})=>{
+  const done=finished(i), error=broken(i), stop=paused.value[i], n=values.value[i], Icon=icons[i]
+  const total=count.value, processed=Math.floor(total*memPercent()/100)
+  const facts=i===1?[['整理范围',ranges[range.value]],['提炼模型',models[model.value]],['新增记忆',`${Math.floor(processed/9)} 条`],['更新事项',`${Math.floor(processed/25)} 项`]]:
+    i===2?[['本机索引',n<2?'上传中':'已发布'],['目录服务',done?'可供手机使用':'等待校验']]:
+    i>=6?[['完成时间',times[i-6]],['结果',status(i)]]:
+    i===0||i===4?[['下载内容',i===0?'Yuri · Apple Silicon':'本地听写模型'],['当前速度',done||error||stop?'—':i===0?'4.2 MB/s':'2.8 MB/s']]:
+    i===3?[['目录','本机全部项目'],['剩余会话',String(8240-Math.round(n*82.4))]]:[['目标平台','Linux x64'],['安装方式','SSH']]
+  const results=['侧栏的任务入口放在右下角','任务进度在多个窗口间共享','历史会话按原设备归档','已关闭的事项保留原状态','新设备入网后校验目录完整性']
+  return <article className="inspect" key={i}>
+    <div className="spread"><div className="line"><Icon size={22}/><h2>{titles[i]}</h2></div>
+      {error?<button className="soft" onClick={retry}><RotateCcw size={14}/>重试</button>:!done&&[0,1,4].includes(i)&&<button className="soft" onClick={()=>toggle(i)}>{stop?<Play size={14}/>:<Pause size={14}/>}{stop?'继续':'暂停'}</button>}
+    </div>
+    <div className="line muted" style={{marginTop:7}}><Laptop size={14}/>{device(i)} · <span className={error?'warn':done?'ok':''}>{state(i)}</span></div>
+    <div style={{marginTop:26}}>{i<6&&i!==2?<><div className="spread"><span className="big">{n}%</span><small>{error?'已保留 81.9 MB':status(i)}</small></div><div className="track"><div style={{width:n+'%',background:error?'#efb780':stop?'#959597':'#ededf0'}}/></div></>:i===2?<b>{stages[n]}</b>:<CheckCircle2 className="ok" size={26}/>}</div>
+    {error&&<p className="warn">网络连接中断。重试将从上次下载的位置继续。</p>}
+    <div className="facts">{facts.map(([k,v])=><div key={k}><small>{k}</small>{v}</div>)}</div>
+    {i===2&&<div className="block"><h3>同步步骤</h3>{stages.slice(0,5).map((s,k)=><div key={s} className="line audit" style={{opacity:k>n?0.55:1}}>{k<n?<Check size={15} className="ok"/>:k===n?<RefreshCw size={15}/>:<span style={{maxWidth:15}}>·</span>}<span>{s}</span><small>{k<n?'完成':k===n?'进行中':'等待'}</small></div>)}{done&&remote.value&&values.value[1]<0&&<button className="soft" onClick={()=>modal.value='setup'}>整理这台设备的历史</button>}</div>}
+    {i===1&&<div className="block"><div className="spread"><h3>最近整理的会话</h3><small>{processed} 个已处理</small></div>
+      {!processed&&<p>正在准备会话清单</p>}
+      {['侧栏任务交互','同步进度恢复','旧会话数据继承','事项归档规则','设备入网校验'].slice(0,Math.min(processed,5)).map((name,k)=><details key={name}><summary>{name}</summary><p>{results[k]}</p></details>)}
+    </div>}
+    <div className="block" style={{marginTop:18}}><button style={{paddingLeft:0}} aria-expanded={logs.value} onClick={()=>logs.value=!logs.value}><History size={15}/>运行记录{logs.value?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>
+      {logs.value&&<><div className="line audit"><small>{i>=6?times[i-6]:'当前'}</small><span>{status(i)}</span></div><div className="line audit"><small>开始</small><span>{device(i)} · {titles[i]}</span></div></>}
+    </div>
+    {i===1&&!done&&<button className="sub" style={{paddingLeft:0}} onClick={()=>modal.value='stop'}><CircleStop size={14}/>停止整理历史</button>}
+  </article>
+})
+function memPercent(){return Math.max(0,values.value[1])}
+const Expanded=component(()=>{
+  const d=detail.value
+  return <div className="curtain" onClick={e=>{e.stopPropagation();collapse()}}><section className={'large '+(listOnly.value?'listing':'inspecting')} role="dialog" aria-label="全部后台任务" onClick={e=>e.stopPropagation()}>
+    <div className="spread topline"><div className="line">{!listOnly.value&&<button className="icon backlist" aria-label="返回列表" onClick={()=>listOnly.value=true}><ArrowLeft size={17}/></button>}<b>后台任务</b><small>{active.value.length} 项未完成</small></div>
+      <div className="line"><button className="icon" title="缩回侧栏" aria-label="缩回侧栏" onClick={collapse}><Minimize2 size={16}/></button><button className="icon" aria-label="关闭" onClick={()=>show(false)}><X size={18}/></button></div></div>
+    <div className="split"><div className="rail">
+      <div className="line find"><Search size={15}/><input value={query.value} aria-label="搜索任务或设备" placeholder="搜索任务或设备" onChange={e=>{query.value=e.target.value;refine()}}/>{query.value&&<button className="icon" aria-label="清空" onClick={()=>{query.value='';refine()}}><X size={13}/></button>}</div>
+      <div className="filters">{['全部','未完成','已完成'].map((t,k)=><button key={t} className={filter.value===k?'on':''} onClick={()=>{filter.value=k;refine()}}>{t}</button>)}</div>
+      <div className="rows" ref={restoreList} onScroll={e=>scrollTop=e.currentTarget.scrollTop}>{!visible.value.length&&<div className="empty">没有匹配的任务</div>}{['需要处理','进行中','已暂停','最近完成'].map((title,k)=>{
+        const group=visible.value.filter(i=>(finished(i)?3:broken(i)?0:paused.value[i]?2:1)===k)
+        return group.length?<div key={title}><h4>{title}　{group.length}</h4>{group.map(i=>{
+          const Icon=icons[i]
+          return <button className={'rowbtn '+(i===d?'on':'')} key={i} onClick={()=>expand(i)}><Icon size={17}/><div><div className="spread"><span>{titles[i]}</span><small className={broken(i)?'warn':''}>{i>=6?times[i-6]:finished(i)?'完成':broken(i)||paused.value[i]||i===2?state(i):pct(i)+'%'}</small></div><small>{device(i)}{i===2?' · '+stages[values.value[2]]:''}</small>{!finished(i)&&i!==2&&<div className="track"><div style={{width:pct(i)+'%',background:broken(i)?'#e8b285':'#c5c5cc'}}/></div>}</div></button>
+        })}</div>:null
+      })}</div>
+    </div>{visible.value.length?<Inspector key={visible.value.includes(d)?d:visible.value[0]} i={visible.value.includes(d)?d:visible.value[0]}/>:<div className="empty">试试其他名称或状态</div>}</div>
+  </section></div>
+})
+const Panel=component(()=>{
+  const quick=[...active.value,...ids.value.filter(finished)].slice(0,3)
+  return <><style>{largeStyle}</style>{detail.value>=0?<Expanded/>:<section className="pop" aria-label="后台任务" onClick={e=>e.stopPropagation()}>
+    <div className="spread head"><div className="line">后台任务 <small>{active.value.length||'已完成'}</small></div><div className="line"><button className="icon" title="放大" aria-label="放大后台任务" onClick={()=>expand()}><Maximize2 size={15}/></button><button className="icon" aria-label="收起任务" onClick={()=>show(false)}><X size={17}/></button></div></div>
+    {quick.map(i=>i<3?<Job key={i} i={i}/>:<button key={i} className="more" onClick={()=>expand(i)}>{titles[i]} · {pct(i)}%<ChevronRight size={14}/></button>)}
+    <button className="more" onClick={()=>{filter.value=0;query.value='';scrollTop=0;expand()}}>{active.value.length>3?`还有 ${active.value.length-3} 项 · `:''}查看全部任务<ArrowUpRight size={14}/></button>
+  </section>}</>
+})
+const Dialog=component(()=>{
+  const stop=modal.value==='stop'
+  return <div className="shade" onClick={e=>e.stopPropagation()}><div className="dialog" role="dialog" aria-modal="true" aria-label={stop?'停止整理历史':'记忆设置'}>
+    <div className="spread"><div className="line"><Brain size={21}/><h2>{stop?'停止整理历史？':remote.value?'整理 MacBook 的历史':'开启记忆'}</h2></div><button className="icon" aria-label="关闭" onClick={close}><X size={18}/></button></div>
+    {stop?<p>已整理的记忆和事项会保留。新对话仍会继续更新记忆。</p>:<>
+      <p>{remote.value?'这台设备刚加入蜂群。选择需要补充的历史范围。':'从对话中整理记忆和事项，并随新对话持续更新。'}</p>
+      <label htmlFor="mdl">提炼模型</label><div className="field"><select id="mdl" value={model.value} onChange={e=>model.value=Number(e.target.value)}>{models.map((s,i)=><option value={i} key={s}>{s}</option>)}</select><ChevronDown size={16}/></div>
+      <label htmlFor="days">整理历史对话</label><div className="field"><select id="days" value={range.value} onChange={e=>range.value=Number(e.target.value)}>{ranges.map((s,i)=>remote.value&&!i?null:<option value={i} key={s}>{s}</option>)}</select><ChevronDown size={16}/></div>
+      <p>{count.value?`${remote.value?'MacBook':'当前已授权设备'} · 预计 ${count.value.toLocaleString()} 个会话`:'仅处理开启后的新对话'}<br/>{count.value>0&&(range.value===5?<span className="warn">全部历史可能产生较高的模型费用。</span>:'后台整理会消耗模型用量，可随时暂停。')}</p>
+    </>}
+    <div className="line actions"><button onClick={close}>取消</button><button className="primary" disabled={remote.value&&!count.value&&!stop} onClick={()=>{if(stop){put(1,-1);modal.value='';show(active.value.length>0)}else start()}}>{stop?'停止整理':remote.value?'开始整理':'开启记忆'}</button></div>
+  </div></div>
+})
+const App=component(()=>{
+  const s=scene.value,n=active.value.length,only=active.value[0],sync=values.value[2],mem=values.value[1]
+  const label=s===1?'记忆':s===2?'蜂群空间':'整理发布说明'
+  const tip=s===1?'选择天数可查看预计会话数。开启后，点任务名称可停止历史整理。':s===2?'点「播放」看入网过程。镜像就绪后，可以单独整理这台设备的历史。':s===3?'点「重试」继续下载，记忆任务不受影响。':'点「整理记忆」直接查看详情，或放大面板搜索任务和设备。'
+  return <main className="bt" onKeyDown={e=>{if(e.key==='Escape')close()}}><style>{style}</style><div className="wrap">
+    <div className="spread tools"><div className="line"><b>Yuri</b><small>交互原型 · 模拟数据</small></div><div className="line tabs">{scenes.map((t,i)=><button key={t} className={i===s?'on':''} onClick={()=>reset(i)}>{t}</button>)}</div></div>
+    <div className="app" onClick={()=>{if(!modal.value)show(false)}}>
+      <aside><div className="spread"><div className="lights"/><div className="line muted"><PanelLeft size={17}/><Search size={17}/><SquarePen size={17}/></div></div>
+        <div className="projects"><div className="project line"><ChevronDown size={15}/><Folder size={18}/>Yuri</div>
+        {['整理发布说明','检查历史会话索引','桌面端更新流程','调整侧栏布局'].map((v,i)=><div className={'spread item '+(!i&&(s===0||s===3)?'on':'')} key={v}><span>{v}</span><small>{['刚刚','28 分钟前','2 小时前','昨天'][i]}</small></div>)}
+        <div className="project line"><ChevronDown size={15}/><Folder size={18}/>工作笔记</div>
+        {['用户资料推送','消息推送记录','整理本周计划','设备同步问题'].map((v,i)=><div className="spread item" key={v}><span className="line">{!i&&<Pin size={13}/>}{v}</span><small>{i+1} 天前</small></div>)}
+        <div className="project line"><ChevronRight size={15}/><Folder size={18}/>Tandem</div></div>
+        <div className="tiny block spread">{s===1?<button onClick={()=>enabled.value?show(mem>=0):modal.value='setup'}><Brain size={16}/>{!enabled.value?'开启记忆':mem>=0?status(1):'记忆已开启'}</button>:s===2?<button onClick={()=>show(true)}><Laptop size={16}/>{status(2)}</button>:<small>本机工作区</small>}</div>
+        <div className="line foot"><Settings size={18}/><ChartColumn size={18}/><MonitorSmartphone size={18}/><CircleHelp size={18}/>
+          {(n>0||open.value)&&<button aria-label="后台任务" aria-expanded={open.value} title="后台任务" className={'taskbtn '+(open.value?'on':'')} onClick={e=>{e.stopPropagation();show(!open.value)}}>{issue.value?<CircleAlert className="warn" size={18}/>:!n?<Check size={18}/>:n===1&&only!==2?<span className="ring" style={{background:`conic-gradient(#eee ${pct(only)}%,#ffffff30 0)`}}/>:<RefreshCw size={17}/>}{n>1&&n}</button>}
+        </div>
+      </aside>
+      <div className="body"><div className="spread"><b>{label}</b><small>Yuri　/　{remote.value?'MacBook':'本机'}</small></div>
+        {s===1?<div className="page"><h2>记忆</h2>{!enabled.value?<div className="center"><Brain size={40}/><p>让 Yuri 记住偏好、项目决策和待办事项。</p><button className="primary" onClick={()=>modal.value='setup'}>开启记忆</button></div>:<><p>已开启 · {models[model.value]}</p>{mem>=0&&<button onClick={e=>{e.stopPropagation();show(true);detail.value=1}}><Brain size={16}/>{status(1)}<ChevronRight size={15}/></button>}{mem>0?<div className="card"><b>Yuri</b><p>升级后保留本机历史会话。新增设备要等目录校验完成后，才能向手机提供服务。</p><small>来源 · 设备同步问题</small></div>:<p>新记忆会显示在这里。</p>}</>}</div>:s===2?<div className="page"><h2>设备</h2><div className="card"><div className="spread"><span className="line"><Laptop size={18}/>Mac mini</span><small>已连接</small></div><div className="block spread" style={{marginTop:15,paddingBottom:0}}><span className="line"><Laptop size={18}/>MacBook <small>本机</small></span><button onClick={e=>{e.stopPropagation();show(true);detail.value=2}}>{stages[sync]}<ChevronRight size={14}/></button></div></div><p>{sync===5?'目录已经合并，手机可以使用这台设备。':'同步期间可以继续在本机工作。'}</p>{sync===5&&mem<0&&<button className="primary" onClick={()=>modal.value='setup'}>整理这台设备的历史</button>}</div>:<><div className="page"><div className="bubble">帮我把这次更新整理成简短的发布说明。</div><div className="line"><Network size={17}/><b>Yuri</b></div><p style={{fontSize:14,color:'#dedee1'}}>现在可以在侧栏查看下载、记忆整理和设备同步进度。<br/><br/>首次开启记忆时，可以选择提炼模型和历史范围。新设备加入后，目录会在后台合并，期间可以继续聊天。</p></div><div className="compose">发送消息…<div className="spread"><span className="line"><Plus size={17}/>默认模型 <ChevronDown size={14}/></span><span className="line"><AudioLines size={17}/><ArrowUp size={17}/></span></div></div></>}
+      </div>
+      {open.value&&<Panel/>}{modal.value&&<Dialog/>}
+    </div>
+    <div className="spread hint"><span>{tip}</span><div className="line"><button disabled={!n||!!modal.value} onClick={play}>{playing.value?<Pause size={13}/>:<Play size={13}/>}{playing.value?'暂停演示':'播放'}</button><button disabled={!n||!!modal.value} onClick={()=>{halt();advance()}}>下一步</button><button onClick={()=>reset(s)}><RotateCcw size={13}/>重置</button></div></div>
+  </div></main>
+})
+export default App

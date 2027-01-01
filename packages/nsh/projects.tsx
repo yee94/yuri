@@ -88,6 +88,7 @@ export type ProjectsHomeProps = ProjectsNavigation & Partial<RemoteProjectNaviga
   /** Compact PC-sidebar tree presentation used inside the wide left sidebar. */
   sidebar?: boolean;
   sidebarChrome?: { header: (controls: ProjectsSidebarControls) => JSX.Element; footer: () => JSX.Element };
+  footerSlot?: () => JSX.Element;
   sourceDeviceContext?: () => SessionSourceDisplayContext | undefined;
   verifiedDeviceNames?: () => ReadonlyMap<string, string> | null | undefined;
   resolveSourceDeviceName?: (session: Session) => string | undefined;
@@ -1883,6 +1884,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
               </View>
             </If>
           </View></If>
+          <If when={!sb()}>{props.footerSlot?.()}</If>
         </View>
       </View>
     </Scroll>
