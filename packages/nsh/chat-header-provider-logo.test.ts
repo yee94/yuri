@@ -129,6 +129,10 @@ test('Gemini model and provider logos use monochrome foreground tint like peer b
   expect((googleProviderProps.style as Record<string, unknown>).tintColor).toBe('token:foreground');
   expect(renderImageStyle(NativeProviderLogo({ providerID: 'gemini', size: 16, color: '#222222' })).tintColor).toBe('#222222');
   expect(renderImageStyle(NativeProviderLogo({ providerID: 'openai', size: 16 })).tintColor).toBe('token:foreground');
-  expect(renderImageStyle(NativeProviderLogo({ providerID: 'wafer.ai', size: 16 })).tintColor).toBeUndefined();
-  expect(renderImageStyle(NativeProviderLogo({ providerID: 'antigravity', size: 16 })).tintColor).toBeUndefined();
+  expect(renderImageStyle(NativeProviderLogo({ providerID: 'wafer.ai', size: 16 })).tintColor).toBe('token:foreground');
+  for (const providerID of ['antigravity', 'agy', 'magpie-us/agy-tui', 'magpie-us%2Fagy-tui']) {
+    const logo = NativeProviderLogo({ providerID, size: 16 });
+    expect(renderImageProps(logo).src).toBe('./assets/provider-logos/antigravity.svg');
+    expect(renderImageStyle(logo).tintColor).toBe('token:foreground');
+  }
 });

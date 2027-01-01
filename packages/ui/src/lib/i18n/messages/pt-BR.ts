@@ -574,6 +574,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.scheduledTasks.history.openSession": "Abrir sessão",
   "sessions.scheduledTasks.history.filter.aria": "Histórico de {name}",
   "sessions.scheduledTasks.history.filter.clearAria": "Mostrar todo o histórico",
+  "sessions.toast.linkUnavailable": "Não foi possível abrir a conversa. Verifique a conexão com o host e o caminho do projeto.",
   "sessions.toast.openFailed": "Não foi possível carregar a conversa {sessionId}",
   "sessions.toast.openFailedMissingDirectory": "Não foi possível carregar a conversa {sessionId}. O caminho do workspace está ausente.",
   "sessions.toast.openFailedMissingSessionId": "Não foi possível abrir a conversa. O id da sessão está ausente.",

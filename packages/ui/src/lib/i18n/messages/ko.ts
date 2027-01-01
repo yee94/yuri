@@ -573,6 +573,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.history.openSession': '세션 열기',
   'sessions.scheduledTasks.history.filter.aria': '{name} 기록',
   'sessions.scheduledTasks.history.filter.clearAria': '전체 기록 보기',
+  'sessions.toast.linkUnavailable': '대화를 열 수 없습니다. 호스트 연결과 프로젝트 경로를 확인하세요.',
   'sessions.toast.openFailed': '대화 {sessionId}을(를) 불러올 수 없습니다',
   'sessions.toast.openFailedMissingDirectory': '대화 {sessionId}을(를) 불러올 수 없습니다. 작업 영역 경로가 없습니다.',
   'sessions.toast.openFailedMissingSessionId': '대화를 열 수 없습니다. 세션 ID가 없습니다.',

@@ -5,6 +5,13 @@ import { notificationSessionLookup } from './notification-session-live';
 import { normalizeSettingsPage, SETTINGS_ENTRIES, type SettingsPageID } from './settings-entries';
 
 export type NavigationLink = Exclude<DeepLinkIntent, { type: 'login' }>;
+export type SessionLink = Extract<NavigationLink, { type: 'session' }>;
+
+export function markdownSessionLink(href: string) {
+  if (!/^yuri:\/\/session\//i.test(href)) return null;
+  const link = parseNativeDeepLink(href);
+  return link?.type === 'session' ? link : null;
+}
 
 export function parseNativeDeepLink(url: string) {
   if (url.length > 16384) return null;
@@ -34,11 +41,18 @@ type LinkScope = {
 };
 
 export async function findDeepLinkSession(
-  link: Extract<NavigationLink, { type: 'session' }>, scope: LinkScope, sessions: readonly Session[],
+  link: SessionLink, scope: LinkScope, sessions: readonly Session[] = [],
 ) {
   if (!scope.current()) return undefined;
   const cached = sessions.find(session => session.id === link.sessionId && (!link.directory || session.directory === link.directory));
   return cached ?? (await notificationSessionLookup(scope.request)(link.sessionId, link.directory ?? null, scope.current))[0];
+}
+
+export async function openScopedSessionLink(link: SessionLink, scope: LinkScope, open: (session: Session) => void, unavailable: () => void) {
+  const session = await findDeepLinkSession(link, scope).catch(() => undefined);
+  if (!scope.current()) return;
+  if (session) open(session);
+  else unavailable();
 }
 
 export async function resolveDeepLinkTarget(

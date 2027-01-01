@@ -36,7 +36,8 @@ import { createDesktopAppearance } from './desktop-appearance';
 import { setWindowColorReader } from './appearance-colors';
 import { assistantChatTarget } from './assistants';
 import { orderedAssistants } from './assistants-core';
-import { deepLinkSettingsPage, findDeepLinkSession, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
+import { openDesktopSessionLink } from './desktop-session-link';
+import { deepLinkSettingsPage, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
 import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
 import { language, setWindowLanguageReader, t } from './i18n';
@@ -2736,33 +2737,7 @@ export function YuriDesktopApp() {
             desktopOpenLoginRedeem(link.login);
             break;
           case 'session': {
-            const selectedID = desktopHostPool.selectedConnectionId();
-            const candidates = [window.windowId, ...listDesktopWindowIds().filter(id => id !== window.windowId)];
-            const hosts = new Set<string>();
-            const probes = candidates.flatMap(windowId => {
-              const targetWindow = getDesktopWindowState(windowId);
-              if (!targetWindow) return [];
-              const hostID = targetWindow.boundConnectionId() ?? selectedID;
-              if (!hostID || hosts.has(hostID)) return [];
-              const targetRuntime = desktopHostPool.get(hostID);
-              const scope = targetRuntime?.captureHostOperation();
-              if (!targetRuntime || !scope?.current()) return [];
-              hosts.add(hostID);
-              const stillOwns = () => revision === linkRevision && scope.current()
-                && getDesktopWindowState(windowId) === targetWindow
-                && (targetWindow.boundConnectionId() ?? desktopHostPool.selectedConnectionId()) === hostID;
-              return [findDeepLinkSession(link, { current: stillOwns, request: scope.request }, targetRuntime.sessions()).then(session =>
-                session ? { session, targetWindow, targetRuntime, stillOwns } : null)];
-            });
-            void Promise.allSettled(probes).then(results => {
-              const hits = results.flatMap(result => result.status === 'fulfilled' && result.value?.stillOwns() ? [result.value] : []);
-              if (hits.length !== 1) return;
-              const { session, targetWindow, targetRuntime } = hits[0];
-              const ref = getDesktopWindowRef(targetWindow.windowId);
-              ref?.show();
-              ref?.focus();
-              runWithDesktopWindowState(targetWindow, () => runWithHostRuntime(targetRuntime, () => desktopOpenSession(session)));
-            });
+            void openDesktopSessionLink(link, window, current, 'external');
             break;
           }
           case 'assistant': {

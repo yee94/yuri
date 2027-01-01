@@ -252,6 +252,8 @@ import { createNativeHistoryFocus } from './history-focus';
 import { createNativeHistoryList } from './history-list';
 import { createNativeHistoryRows } from './history-rows';
 import { Icon } from './Icon';
+import { markdownSessionLink, openScopedSessionLink } from './deep-links';
+import { openDesktopSessionLink } from './desktop-session-link';
 import { t } from './i18n';
 import {
   createActive,
@@ -3621,6 +3623,18 @@ export function DesktopChat(props: DesktopChatProps) {
   function openDesktopMarkdownLink(href: string) {
     const activeLane = lane.lane();
     if (!activeLane?.scope || !statusCurrent()) return;
+    const sessionLink = markdownSessionLink(href);
+    if (sessionLink) {
+      const linkCurrent = () => statusCurrent() && activeLane.current() && lane.lane() === activeLane;
+      if (remote) {
+        void openScopedSessionLink(sessionLink, { current: linkCurrent, request: activeLane.request },
+          session => desktopOpenSession(scopedChatTarget({ ...session, kind: 'session' })),
+          () => showActionToast(t('sessions.toast.linkUnavailable'), 'error'));
+      } else {
+        void openDesktopSessionLink(sessionLink, desktopWindow, linkCurrent, 'markdown');
+      }
+      return;
+    }
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
       if (isSwarm) return;

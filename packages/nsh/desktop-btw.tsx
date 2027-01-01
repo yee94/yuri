@@ -31,7 +31,9 @@ import type { ChatTarget } from './model';
 import { sameRuntimeScope } from './runtime-scope';
 import { parseLoopbackHttpUrl } from './desktop-browser-url';
 import { useDesktopWindowActions } from './desktop-state';
-import { app } from './state';
+import { app, captureHostOperation } from './state';
+import { markdownSessionLink, openScopedSessionLink } from './deep-links';
+import { openDesktopSessionLink } from './desktop-session-link';
 import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { formatAbsoluteMessageTimestamp } from './transcript-time-core';
 import { NativeTurnMetrics } from './transcript-tools-turn';
@@ -214,7 +216,7 @@ export function DesktopBtwTabContent(props: {
   tab: Extract<DesktopContextTab, { kind: 'btw' }>;
   active: () => boolean;
 }) {
-  const { desktopOpenBrowserTab, desktopOpenFileAtLocation } = useDesktopWindowActions();
+  const { desktopOpenBrowserTab, desktopOpenFileAtLocation, desktopOpenSession } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const win = useDesktopWindowState();
   let scrollRef: ScrollRef | undefined;
@@ -306,8 +308,22 @@ export function DesktopBtwTabContent(props: {
 
   const handleOpenLink = (href: string) => {
     const scope = untracked(app.runtimeScope);
-    if (!scope || !props.active() || !untracked(entry)?.owner.isCurrent()) return;
+    const source = untracked(entry);
+    if (!scope || !props.active() || !source?.owner.isCurrent()) return;
     const { remote } = props.tab;
+    const sessionLink = markdownSessionLink(href);
+    if (sessionLink) {
+      const current = () => props.active() && source === untracked(entry) && source.owner.isCurrent();
+      if (remote) {
+        const operation = captureHostOperation(remote);
+        void openScopedSessionLink(sessionLink, { current: () => current() && operation.current(), request: operation.request },
+          session => desktopOpenSession({ ...session, kind: 'session', remote }),
+          () => win.showToast(t('sessions.toast.linkUnavailable'), 'error'));
+      } else {
+        void openDesktopSessionLink(sessionLink, win, current, 'markdown');
+      }
+      return;
+    }
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
       desktopOpenBrowserTab(

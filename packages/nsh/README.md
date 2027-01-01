@@ -123,6 +123,8 @@ YURI_TEST_DESKTOP_RESOURCES="$PWD/packages/nsh/.nsh/out/desktop/YuriNative.app/C
 
 ## 深链
 
+聊天正文和旁支对话中的 `yuri://session/<id>?directory=...` 只打开已有会话。桌面端在已打开的工作区中按主机去重，只有一台主机返回匹配的会话 ID 和目录时才跳转。远端项目和移动端只查询聊天所属的连接。查询失败或命中不唯一时保留原对话并提示检查连接和路径。聊天链接不能触发配对、创建会话或打开项目等操作。
+
 NSH 的 iOS、Android、macOS 和 Windows 复用 Yuri 的 `yuri://` 路由。可打开会话、助理、新会话草稿、项目目录、会话列表、状态、设置、文件和变更。`view/instances`、`view/mcp` 和 `view/update` 打开对应的原生设置入口。链接可在冷启动与运行中接收，导航在 Host 就绪后执行。桌面端会话链接查询已打开工作区的 Host，并在唯一命中的 Host 窗口打开。带 `prompt` 的新会话链接只预填草稿，发送仍由用户操作。
 
 历史 scheme 仅用于接收。配对链接沿用一次性 v2 授权，移动端通过系统确认，桌面端由用户在连接表单里提交。系统注册需要安装新版原生壳。Windows 首次启动新版后完成注册。

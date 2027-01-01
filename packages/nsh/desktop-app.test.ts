@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -539,6 +539,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               { id: 'run_ast_1', type: 'assistant', parentID: 'run_usr_1', finish: 'stop', content: [{ type: 'text', text: 'First reply' }] },
               { id: 'run_usr_1', type: 'user', text: 'First prompt' },
             ] };
+          } else if (p.startsWith('/api/session/ses_link/message')) {
+            body = { data: [{ id: 'linked_reply', role: 'assistant', time: { created: Date.now() }, content: [{ type: 'text', text: 'Linked conversation opened' }] }] };
+          } else if (p === '/api/session/ses_link?directory=%2Fworkspace%2Ftools' || p === '/api/session/ses_link?directory=%2Fworkspace%2Fyuri') {
+            body = { id: 'ses_link', title: 'Linked task', directory: decodeURIComponent(p.split('directory=')[1]) };
           } else if (p.startsWith('/api/session/ses_desk_1/message')) {
             const olderTurns = [];
             for (let i = longHistoryCount; i >= 1; i--) {
@@ -589,7 +593,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                         metadata: { truncated: false },
                       },
                     }] : []),
-                    { type: 'text', text: sent ? 'Desktop reply received' : 'Welcome to Yuri Desktop NSH' },
+                    { type: 'text', text: sent ? 'Desktop reply received' : ${JSON.stringify(options?.replyMarkdown ?? 'Welcome to Yuri Desktop NSH')} },
                   ],
                 },
                 {
@@ -1512,6 +1516,29 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(first + hint, { state: 'gone' });
       await app.window('main-2').pressClose();
     `, { platform, localConnection: true, leaderKey: 'mod+x' });
+  }, 65_000);
+
+  test.each(['/workspace/yuri', '/workspace/tools'])('opens a session in %s from an assistant Markdown link', directory => {
+    runDesktopSmoke(`
+      await app.waitFor('Follow linked conversation');
+      await app.press('Follow linked conversation');
+      await app.waitFor('Linked conversation opened');
+    `, {
+      platform: 'macos', localConnection: true, pinnedSessions: true, urlScheme: 'yuri://session/ses_desk_1',
+      replyMarkdown: `[Follow linked conversation](${buildDeepLink({ type: 'session', sessionId: 'ses_link', directory })})`,
+    });
+  }, 65_000);
+
+  test('keeps the source chat visible when the linked session directory does not match', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Stale conversation link');
+      await app.press('Stale conversation link');
+      await app.waitFor('Unable to open this conversation. Check the host connection and project path.');
+      expect(app.shows('Stale conversation link')).toBe(true);
+    `, {
+      platform: 'macos', localConnection: true, urlScheme: 'yuri://session/ses_desk_1',
+      replyMarkdown: '[Stale conversation link](yuri://session/ses_desk_1?directory=%2Fworkspace%2Ftools)',
+    });
   }, 65_000);
 
   test('opens an external deep link at startup and another in the running workspace', () => {
