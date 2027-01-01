@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote' | 'lagging'; remotePrompt?: boolean; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -78,12 +78,17 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
       let remoteTitleReads = 0;
       let serverPinnedSessionIds = pinnedSessions ? ['ses_pin_yuri', 'ses_pin_tools'] : [];
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
+      const emitRemote = payload => player.hostEvent('runtime.events', { ...remoteStream, items: [JSON.stringify({ payload: {
+        type: 'yuri:host-event', properties: { ...remoteTarget, generation: 'wire', directory: remoteSession.directory, payload },
+      } })] });
       const remoteChildren = ${options?.remoteWork === true} ? Array.from({ length: 7 }, (_, i) => ({
         id: 'worker_' + i, parentID: remoteSession.id, title: 'Remote task ' + i, directory: '/remote/checkout',
       })) : [];
       let remoteBtwCalls = 0;
       const remoteRecovery = ${options?.remoteRecovery === true};
-      const mixedTaskOrder = remoteRecovery || ${options?.mixedTaskOrder === true};
+      const laggingTitle = ${options?.smartTitle === 'lagging'};
+      const remotePrompt = ${options?.remotePrompt === true};
+      const mixedTaskOrder = remotePrompt || laggingTitle || remoteRecovery || ${options?.mixedTaskOrder === true};
       const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
       let remoteFinished = false, failNextSummary = false;
       let remoteSpeechOwner, remoteSpoken = false;
@@ -174,7 +179,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
           if (name === 'runtime.stagePastedAttachments') return { staged: [{ uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' }], fallbackPaths: [] };
           if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png', name: input.name, mime: 'image/png' };
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
-          if (remoteRecovery && name === 'runtime.stream' && input.key.startsWith('remote-global:')) {
+          if ((remoteRecovery || laggingTitle || remotePrompt) && name === 'runtime.stream' && input.key.startsWith('remote-global:')) {
             remoteStream = input;
             player.hostEvent('runtime.event', { ...input, type: 'reconnected' });
           }
@@ -268,6 +273,12 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
               return { status: 403, body: {} };
             }
             const path = input.path;
+            if (remotePrompt && path === '/api/yuri/session/ses_remote/next-prompt') return { status: 200, body: { text: 'Remote suggestion' } };
+            if ((laggingTitle || remotePrompt) && path === '/subscriptions') {
+              const lease = { id: 'title-sub', channelId: 'title-channel', readyGeneration: 'ready' };
+              if (!remotePrompt) emitRemote({ type: 'yuri:content-ready', properties: { ...lease, sessionId: remoteSession.id } });
+              return { status: 200, body: lease };
+            }
             if (remoteChildren.length) {
               if (path === '/api/session/active') return { status: 200, body: { data: Object.fromEntries([remoteSession, ...remoteChildren].map(s => [s.id, { type: 'running' }])) } };
               if (path.startsWith('/api/session?') && path.includes('parentID=')) return { status: 200, body: { data: path.includes('parentID=ses_remote') ? remoteChildren : [] } };
@@ -338,6 +349,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
               remoteSession.title = 'Generated remote title';
               return { status: 200, body: { data: remoteSession } };
             }
+            if (laggingTitle && path.startsWith('/api/session/ses_remote?')) return { status: 200, body: { data: { ...remoteRows[0], title: 'Generated remote title' } } };
             if (mixedTaskOrder && path.startsWith('/api/session/ses_remote?')) return { status: 200, body: { data: remoteRows[0] } };
             return { status: 404, body: {} };
           }
@@ -446,12 +458,13 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
           } else if (p.startsWith('/api/yuri/session-index/session/') && p.endsWith('/pin')) {
             const sid = decodeURIComponent(p.slice('/api/yuri/session-index/session/'.length, -'/pin'.length));
             if (input.method === 'POST') {
+              if (laggingTitle) {
+                emitRemote({ type: 'session.updated', properties: { info: { ...remoteRows[0], title: 'Live remote title', time: { updated: fixtureNow } } } });
+                emitRemote({ type: 'session.updated', properties: { info: remoteRows[0] } });
+              }
               if (remoteRecovery) {
                 remoteFinished = failNextSummary = true;
-                const payload = { type: 'session.execution.succeeded', properties: { sessionID: remoteSession.id } };
-                player.hostEvent('runtime.events', { ...remoteStream, items: [JSON.stringify({ payload: {
-                  type: 'yuri:host-event', properties: { ...remoteTarget, generation: 'wire', directory: remoteSession.directory, payload },
-                } })] });
+                emitRemote({ type: 'session.execution.succeeded', properties: { sessionID: remoteSession.id } });
               }
               serverPinnedSessionIds = [sid, ...serverPinnedSessionIds.filter(id => id !== sid)];
               body = {};
@@ -3017,6 +3030,42 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(indicator, { state: 'gone' });
       await app.waitFor(unread);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('accepts a remote next prompt when only the subscription response confirms readiness', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-remote-session-remote-project-ses_remote');
+      await app.press('id:desktop-remote-session-remote-project-ses_remote');
+      await app.waitFor('Remote needle');
+      await app.waitFor('Remote suggestion');
+      await app.keyboard.press('tab');
+      await app.waitUntil(() => app.value('id:desktop-composer-editor') === 'Remote suggestion');
+    `, { platform: 'macos', remotePrompt: true });
+  }, 60_000);
+
+  test('keeps remote task and project titles aligned with chat while the index lags', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-sidebar-view-tasks');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Remote original title');
+      await app.press('Remote original title');
+      await app.waitFor('Generated remote title');
+      expect(app.texts().filter(text => text === 'Generated remote title').length).toBeGreaterThanOrEqual(2);
+      expect(app.shows('Remote original title')).toBe(false);
+      await app.hover('id:desktop-remote-task-remote-project-ses_remote');
+      await app.waitFor('id:desktop-session-hover-details-ses_remote');
+      expect(app.texts().filter(text => text === 'Generated remote title').length).toBeGreaterThanOrEqual(3);
+      await app.hover('id:desktop-sidebar-view-projects');
+      await app.waitFor('id:desktop-session-hover-details-ses_remote', { state: 'gone' });
+      await app.rightClick('id:desktop-session-row-ses_desk_1');
+      await app.chooseMenuItem('Pin');
+      await app.waitUntil(() => app.texts().filter(text => text === 'Live remote title').length >= 2);
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor('id:desktop-remote-session-remote-project-ses_remote');
+      expect(app.texts().filter(text => text === 'Live remote title').length).toBeGreaterThanOrEqual(2);
+      // The settled sibling still has the original name.
+      expect(app.texts().filter(text => text === 'Remote original title').length).toBe(1);
+    `, { platform: 'macos', smartTitle: 'lagging' });
   }, 60_000);
 
   test('clears the remote task timer and recovers its summary after a failed completion refresh', () => {

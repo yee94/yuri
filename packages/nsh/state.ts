@@ -995,6 +995,12 @@ export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Pr
 
 const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required', 'remote_hub_mismatch']);
 const remoteSessionActivityListeners = new Set<(target: RemoteRuntimeTarget) => void>();
+type RemoteTitleListener = (scope: RuntimeScope, remote: RemoteRuntimeTarget, directory: string, id: string, title: string, updated: number) => void;
+const remoteTitleListeners = new Set<RemoteTitleListener>();
+export function subscribeRemoteSessionTitle(listener: RemoteTitleListener): () => void {
+  remoteTitleListeners.add(listener);
+  return () => { remoteTitleListeners.delete(listener); };
+}
 export function subscribeRemoteSessionActivity(listener: (target: RemoteRuntimeTarget) => void): () => void {
   remoteSessionActivityListeners.add(listener);
   return () => { remoteSessionActivityListeners.delete(listener); };
@@ -1101,7 +1107,16 @@ export function createChat(target: ChatTarget, dependencies: {
     if (typeof value !== 'string' || !value.trim()) return;
     const clock = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : titleClock, previous = pub.title();
     if (clock < titleClock || clock === titleClock && value === previous) return;
-    titleClock = clock; if (live) titleEventRevision++; if (previous !== value) pub.title.set(value);
+    titleClock = clock;
+    if (live) titleEventRevision++;
+    if (previous === value) return;
+    pub.title.set(value);
+    const scope = operationLane.scope;
+    if (remote && scope && target.directory) {
+      for (const listener of remoteTitleListeners) {
+        try { listener(scope, remote, target.directory, target.id, value, clock); } catch { /* A sidebar cannot interrupt chat sync. */ }
+      }
+    }
   }
 
   const cacheKey = nativeHistoryCacheKey(chatConnection(), target);

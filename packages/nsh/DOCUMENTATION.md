@@ -1,5 +1,7 @@
 # NSH native client
 
+远程会话的内容订阅可通过 `yuri:content-ready` 或订阅响应中的 `readyGeneration` 确认就绪。响应只在发起订阅时已知且仍有效的 Host 连接代际内生效。同一代际的重复确认不会重复触发建议读取，旧版 Host 缺少回执时仍等待事件。
+
 普通会话的下一句建议由会话所在 Host 在每轮成功后生成，推理计入会话用量。桌面和移动端共用 `chat-next-prompt.ts`，打开、恢复聊天或收到聊天流的 `yuri:session-next-prompt-changed` 时读取 `/api/yuri/session/:id/next-prompt`，无需客户端发起推理。新一轮开始后丢弃过期读取。空草稿且无排队、审批或表单时显示占位文字，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。
 
 ## Ownership
@@ -306,6 +308,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
    - 远程任务成员来自目标 Host 的会话索引和置顶集合。Hub 只提供整理信息时，桌面端按 Host 读取索引；已结束并标为 settled 的任务从活跃区移出，项目历史分页仍可在文件树中浏览。部分列表重排只交换可见位置，并保留暂时缺席的会话及其活动基线。
    - `buildMixedProjectOrderSettingsPatch` 优先使用实时 `hubId`，仅在没有实时值时才回落到持久化的 `hubProjectLayout.hubId`，避免陈旧 Hub id 让布局被拒收。
 2. `desktop-sidebar-remote.tsx`：`createDesktopRemoteSidebarController` 持有远程目录快照、可见条数、右键菜单、归档/删除/置顶/未读与布局持久化，并导出纯 helper（`groupRemoteProjectsByHost`、`buildRemoteSessionChatTarget` 等）。
+   - 远程聊天从详情或实时事件采纳新标题后，侧栏按当前 Hub 租约、远端实例、授权代际、目录和会话 ID 同步任务行与项目行，悬浮卡片沿用行标题。索引和分页确认标题或返回更新版本后清除临时标题。改名不修改活动时间，也不额外请求目录。
 3. `desktop-sidebar-rows.tsx`：`DesktopUnifiedProjectHeaderRow` / `DesktopUnifiedSessionRow` / `DesktopUnifiedTaskCardRow` / `DesktopUnifiedProjectFooterRow`，本地与远程共用同一套行组件；通过 `entityKey` 在行内按 O(1) 叶子 signal 读取易变字段（运行/未读/标题生成中等），父列表不因单行状态变化重算。
 4. `desktop-sidebar.tsx`：只做装配，组合上面三层、`createDesktopSidebarDrag`、聚焦滚动与 `<List>` 渲染。
 
