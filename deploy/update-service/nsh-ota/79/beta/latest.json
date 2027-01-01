@@ -1,25 +1,25 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.9-beta.17",
+  "version": "0.4.9-beta.18",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.9-beta.17"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.9-beta.18"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     },
     "android-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.17/YuriNative-0.4.9-beta.17-android-arm64.apk",
-      "sha256": "fe1f8c0431ff259797d9e0bdeafcc1090794a413f806d02024a42af06cc0f002",
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.9-beta.18/YuriNative-0.4.9-beta.18-android-arm64.apk",
+      "sha256": "923532e041cc37bfef9ae9c9d087eda6102c249047bdc579ef79d3a3fa38ca36",
       "size": 59344515
     }
   },
   "package": {
-    "version": "0.4.9-beta.17",
-    "build": 1350,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1350.nshpkg",
-    "sha256": "9d6d7d934b119d2145b26b38a947a878d5c829d641e3ac7908d3d6ea26ca9d0a",
-    "size": 5826429,
+    "version": "0.4.9-beta.18",
+    "build": 1351,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1351.nshpkg",
+    "sha256": "4207802af3ca24ea8451494fff230b4690d4c7bc671dca67d8e07eeb6ca9cbd9",
+    "size": 5838011,
     "minRuntime": "0.12.0",
     "parts": [
       "diff",
@@ -27,28 +27,28 @@
     ],
     "deltas": [
       {
+        "from": "0.4.9-beta.17",
+        "base": "1c64f21a0b91d718e031273bd245c992dbc89d1e9aa1acba63860e090f3b37ca",
+        "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1351.nshpkg.from-1350-1c64f21a0b91.nshpatch",
+        "sha256": "95e121975d4f336960132baa576c94a12992925280a1faeb78ae9b6c3a00dd71",
+        "size": 389768,
+        "result": "7b50657d50a368e31e59cf7f23251f020e0a7d1b479da9964f61be0010c04b72"
+      },
+      {
         "from": "0.4.9-beta.16",
         "base": "6133004333827dc9cdecf976bfca6dfed2fdfe5fc6027e236892e275a08a0938",
-        "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1350.nshpkg.from-1349-613300433382.nshpatch",
-        "sha256": "09e6eba60539b8f981a437a1561fc697e6825f985d0991f58d7d98d8aac3b9e9",
-        "size": 636246,
-        "result": "1c64f21a0b91d718e031273bd245c992dbc89d1e9aa1acba63860e090f3b37ca"
+        "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1351.nshpkg.from-1349-613300433382.nshpatch",
+        "sha256": "fd56d522dff633dd1b749652b3e3e78e4dd74b24cde1e4be474a480f6aac534c",
+        "size": 700642,
+        "result": "7b50657d50a368e31e59cf7f23251f020e0a7d1b479da9964f61be0010c04b72"
       },
       {
         "from": "0.4.9-beta.15",
         "base": "4436a7d92d9703edfbd660155fdd3f78b56af1977293e111981b2e58cdf398ef",
-        "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1350.nshpkg.from-1348-4436a7d92d97.nshpatch",
-        "sha256": "09e6eba60539b8f981a437a1561fc697e6825f985d0991f58d7d98d8aac3b9e9",
-        "size": 636246,
-        "result": "1c64f21a0b91d718e031273bd245c992dbc89d1e9aa1acba63860e090f3b37ca"
-      },
-      {
-        "from": "0.4.9-beta.14",
-        "base": "e9b2b215fed90d6e2fc80dfdabc6e41b0d525d24e518dde671c7a9ec6a2bd8ec",
-        "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1350.nshpkg.from-1347-e9b2b215fed9.nshpatch",
-        "sha256": "4b4eb29de0ebb99f731aeed454bd631df454485370faf6046c0ffbc7bbdc7d59",
-        "size": 631605,
-        "result": "1c64f21a0b91d718e031273bd245c992dbc89d1e9aa1acba63860e090f3b37ca"
+        "url": "https://yuri-updates.xiaobe.top/nsh-ota/79/bundles/yuri-nsh-beta-1351.nshpkg.from-1348-4436a7d92d97.nshpatch",
+        "sha256": "fd56d522dff633dd1b749652b3e3e78e4dd74b24cde1e4be474a480f6aac534c",
+        "size": 700642,
+        "result": "7b50657d50a368e31e59cf7f23251f020e0a7d1b479da9964f61be0010c04b72"
       }
     ]
   }
