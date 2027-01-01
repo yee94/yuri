@@ -350,6 +350,15 @@ describe('known phase translation & single-layer detail fields', () => {
 });
 
 describe('view model interactions (zoom memory, view-all reset, escape hierarchy, identity reset)', () => {
+  it('explains sync recovery and identifies the device where retry is available', () => {
+    const line = (phase: string, actions: ('retry')[] = []) => resolveTaskStatusLine(makeTask({
+      kind: 'swarm-sync', phase, state: phase === 'retry_wait' ? 'running' : 'failed', deviceName: 'Mini', actions,
+    }), { t: zhT, localLabel: '本机', nowMs: NOW });
+    expect(line('retry_wait')).toEqual({ text: '连接中断，恢复后自动同步', isError: false });
+    expect(line('failed', ['retry']).text).toBe('部分数据未同步，请重试');
+    expect(line('failed').text).toBe('部分数据未同步，请在 Mini 上检查同步状态');
+  });
+
   it('preserves filters on expand(), clears filters on expandAll(), unfolds target on expandTask(), and shrinks on Escape', () => {
     const vm = createTaskCenterViewModel();
     const taskA = makeTask({ id: 'a', kind: 'memory', detail: { sessionTitle: 'A' } });

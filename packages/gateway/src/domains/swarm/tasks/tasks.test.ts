@@ -423,20 +423,6 @@ describe('Swarm tasks service', () => {
       deviceName: 'Mac Studio',
       eventBus: bus,
       automation,
-      monitor: {
-        handle: async () =>
-          Response.json({
-            state: 'syncing',
-            mirrorReady,
-            paused: false,
-            hosted: { enabled: false, confirmed: false, hostedScopes: [] },
-            allowRelayTransit: true,
-            lastSyncedAt: 1700000008000,
-            missingSources: [],
-            scopes: [{ scope: 'catalog:s:projects', state: 'syncing', appliedEntries: 10, totalEntries: 25 }],
-          }),
-        close() {},
-      },
       catalog: {
         handle: async () => Response.json({ data: { items: [{ sid: 'cat-sid-1', title: 'Private Design Chat' }] } }),
         close() {},
@@ -476,15 +462,11 @@ describe('Swarm tasks service', () => {
 
       mirrorReady = true;
 
-      // 2. Default member (policyRevision === 0, allowedServices: ['catalog', 'folio']):
-      //    - Can read non-sensitive catalog tasks ONLY (swarm-sync), NO memory, NO memory-backfill, NO host-update, NO actions
+      // Ready nodes keep replicating without a task for routine sync.
       const defaultRes = await callAs('phone-default', '/tasks');
       expect(defaultRes.status).toBe(200);
       const defaultBody = (await defaultRes.json()) as { tasks: Task[]; partial: boolean };
-      expect(defaultBody.tasks.map((t) => t.kind)).toEqual(['swarm-sync']);
-      expect(defaultBody.tasks[0]!.actions).toEqual([]);
-      expect(defaultBody.tasks[0]!.progress).toBeUndefined();
-      expect(defaultBody.tasks[0]!.detail).toMatchObject({ syncedScopes: 0, totalScopes: 1, gaps: 15, mirrorReady: true });
+      expect(defaultBody.tasks).toEqual([]);
 
       //    - Default member CANNOT call /tasks/command at all (403 at permissions.ts!)
       const defaultCmd = await callAs('phone-default', '/tasks/command', 'POST', {
@@ -501,7 +483,7 @@ describe('Swarm tasks service', () => {
       const catOnlyRes = await callAs('phone-cat', '/tasks');
       expect(catOnlyRes.status).toBe(200);
       const catOnlyBody = (await catOnlyRes.json()) as { tasks: Task[] };
-      expect(catOnlyBody.tasks.map((t) => t.kind)).toEqual(['swarm-sync']);
+      expect(catOnlyBody.tasks.map((t) => t.kind)).toEqual([]);
       expect(
         (
           await callAs('phone-cat', '/tasks/command', 'POST', {
@@ -524,7 +506,7 @@ describe('Swarm tasks service', () => {
       const knowRes = await callAs('phone-know', '/tasks');
       expect(knowRes.status).toBe(200);
       const knowBody = (await knowRes.json()) as { tasks: Task[] };
-      expect(knowBody.tasks.map((t) => t.kind).sort()).toEqual(['memory', 'memory-backfill', 'swarm-sync']);
+      expect(knowBody.tasks.map((t) => t.kind).sort()).toEqual(['memory', 'memory-backfill']);
       const memTask = knowBody.tasks.find((t) => t.kind === 'memory')!;
       expect(memTask.phase).toBe('model_dispatched');
       expect(memTask.detail).toMatchObject({
@@ -579,7 +561,7 @@ describe('Swarm tasks service', () => {
         expectedRevision: 0,
       });
       const updBody = (await (await callAs('phone-upd', '/tasks')).json()) as { tasks: Task[] };
-      expect(updBody.tasks.map((t) => t.kind).sort()).toEqual(['host-update', 'swarm-sync']);
+      expect(updBody.tasks.map((t) => t.kind).sort()).toEqual(['host-update']);
       const huTask = updBody.tasks.find((t) => t.kind === 'host-update')!;
       expect(huTask.actions).toEqual(['retry']);
       const updCmd = await callAs('phone-upd', '/tasks/command', 'POST', {
@@ -601,7 +583,7 @@ describe('Swarm tasks service', () => {
         expectedRevision: 1,
       });
       const afterRevoke = (await (await callAs('phone-know', '/tasks')).json()) as { tasks: Task[] };
-      expect(afterRevoke.tasks.map((t) => t.kind)).toEqual(['swarm-sync']);
+      expect(afterRevoke.tasks.map((t) => t.kind)).toEqual([]);
 
       // 7. Verify Folio never contains swarm-sync or sessionTitle!
       const allFolioValues = replica.writes.flatMap((w) => w.changes.map((c) => `${w.scope}:${c.key}:${c.value}`));
@@ -1628,6 +1610,40 @@ describe('Swarm tasks service', () => {
     }
   });
 
+  it('retries a failed local sync through its owner once and refreshes the task without publishing it', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'swarm-retry-'));
+    const self = makeIdentity('local', 'inst-local');
+    const policies = await openDevicePolicies(root, { self, list: () => [], publish: () => () => {}, request: async () => Response.error() });
+    const replica = makeFakeReplica();
+    let calls = 0;
+    let ready = false;
+    const tasks = await createSwarmTasks({ context: { network: policies.network, replica, dataDir: root }, policies,
+      isMirrorReady: () => ready,
+      catalog: { close() {}, handle: async () => Response.error(),
+        getInitialJoinProgress: () => ready ? null : { phase: 'preparing_local', lastError: calls ? undefined : 'local_scan_partial',
+          mirrorReady: false, localScanComplete: false, partialDirectories: [], syncedScopes: 1, totalScopes: 2, updatedAt: 123 },
+        retryInitialJoin: () => { calls++; return true; },
+      },
+    });
+    const caller = { principal: self, signal: new AbortController().signal };
+    const url = 'http://local/api/yuri/swarm/tasks';
+    const read = async () => (await (await tasks.handle(new Request(url), caller)).json()).tasks[0];
+    try {
+      const task = await read();
+      expect(task).toMatchObject({ state: 'failed', actions: ['retry'] });
+      const command = { id: task.id, sourceInstance: self.instanceId, revision: task.revision, action: 'retry', commandId: 'retry-1' };
+      for (let i = 0; i < 2; i++) {
+        const res = await tasks.handle(new Request(`${url}/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(command) }), caller);
+        expect(await res.json()).toMatchObject({ accepted: true });
+      }
+      expect(calls).toBe(1);
+      expect(await read()).toMatchObject({ state: 'running', actions: [] });
+      ready = true;
+      expect(await read()).toBeUndefined();
+      expect(replica.writes).toHaveLength(0);
+    } finally { await tasks.close(); policies.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it('coalesces concurrent and burst GET /tasks calls to prevent network amplification and Folio write loops', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'swarm-tasks-burst-'));
     const self = makeIdentity('dev-self', 'inst-self');
@@ -1642,7 +1658,6 @@ describe('Swarm tasks service', () => {
     };
 
     let peerRequests = 0;
-    let monitorCalls = 0;
     const rawNet: Network = {
       self,
       list: (svc) => (svc === 'catalog' ? [peerOffer] : []),
@@ -1665,6 +1680,8 @@ describe('Swarm tasks service', () => {
               actions: [],
               progress: { completed: 50, total: 100, unit: 'percent' },
             },
+            { id: 'swarm-sync', kind: 'swarm-sync', sourceInstance: 'inst-peer', state: 'failed',
+              updatedAt: 1700000001000, revision: 1, actions: [], detail: { mirrorReady: true } },
           ],
         });
       },
@@ -1677,41 +1694,22 @@ describe('Swarm tasks service', () => {
       isMirrorReady: () => true,
       deviceName: 'Self Mac',
       peerCacheTtlMs: 2_000,
-      monitorCacheTtlMs: 2_000,
-      monitor: {
-        handle: async () => {
-          monitorCalls += 1;
-          await new Promise((r) => setTimeout(r, 10));
-          return Response.json({
-            state: 'idle',
-            mirrorReady: true,
-            paused: false,
-            hosted: { enabled: false, confirmed: false, hostedScopes: [] },
-            allowRelayTransit: true,
-            lastSyncedAt: 1700000001000,
-            missingSources: [],
-            scopes: [{ scope: 'catalog:s:projects', state: 'synced', appliedEntries: 5, totalEntries: 5 }],
-          });
-        },
-        close() {},
-      },
     });
     const caller: Caller = { principal: self, signal: new AbortController().signal };
 
     try {
-      // 5 concurrent GET /tasks -> singleflight coalesces to 1 peer call & 1 monitor call
+      // 5 concurrent GET /tasks -> singleflight coalesces to 1 peer call
       await Promise.all(
         Array.from({ length: 5 }, () => tasks.handle(new Request('http://local/api/yuri/swarm/tasks'), caller)),
       );
       expect(peerRequests).toBe(1);
-      expect(monitorCalls).toBe(1);
 
-      // 5 sequential burst GET /tasks within TTL -> still 1 peer call, 1 monitor call, 0 Folio writes!
+      // 5 sequential burst GET /tasks within TTL -> still 1 peer call, 0 Folio writes!
       for (let i = 0; i < 5; i += 1) {
-        await tasks.handle(new Request('http://local/api/yuri/swarm/tasks'), caller);
+        const response = await tasks.handle(new Request('http://local/api/yuri/swarm/tasks'), caller);
+        expect((await response.json()).tasks).toMatchObject([{ kind: 'client-update' }]);
       }
       expect(peerRequests).toBe(1);
-      expect(monitorCalls).toBe(1);
       expect(replica.writes).toHaveLength(0);
     } finally {
       await tasks.close();

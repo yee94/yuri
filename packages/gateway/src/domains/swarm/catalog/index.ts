@@ -1878,6 +1878,8 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     getJoinProgress() {
       return mirrorJoin.getProgress();
     },
+    getInitialJoinProgress: mirrorJoin.getInitialJoinProgress,
+    retryInitialJoin: mirrorJoin.retryInitialJoin,
     resolveKnowledgeSource(nativeId) {
       const sid = store?.findSidByNativeSessionId(nativeId);
       const session = sid && store?.getSession(sid);

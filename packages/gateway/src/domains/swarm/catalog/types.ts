@@ -464,6 +464,8 @@ export interface CatalogFeature extends Feature {
   readonly selfInstance: InstanceRef;
   isMirrorReady(): boolean;
   getJoinProgress(): MirrorJoinProgress;
+  getInitialJoinProgress(): MirrorJoinProgress | null;
+  retryInitialJoin(): boolean;
   ready(): Promise<void>;
   reconcilePendingReceipts(): Promise<{
     readonly reconciled: number;

@@ -1,6 +1,5 @@
 import type { JobState, MemoryRun } from '../automation/contracts.ts';
 import type { MirrorJoinProgress } from '../catalog/types.ts';
-import type { SwarmSyncStatusResponse } from '../monitor/types.ts';
 import {
   sanitizePhase,
   type AutomationBackfillBatch,
@@ -110,90 +109,31 @@ export function projectMemoryBackfills(
 }
 
 export function projectSwarmSync(
-  sync: SwarmSyncStatusResponse,
-  options: {
-    readonly join?: MirrorJoinProgress;
-    readonly sourceInstance: string;
-    readonly deviceName?: string;
-    readonly now: () => number;
-  },
+  join: MirrorJoinProgress,
+  options: { readonly sourceInstance: string; readonly deviceName?: string; readonly canRetry: boolean },
 ): Task {
-  const scopes = sync.scopes ?? [];
-  const totalScopes = scopes.length;
-  const syncedScopes = scopes.filter((s) => s.state === 'synced').length;
-  const gaps = scopes.reduce((sum, s) => {
-    if (typeof s.totalEntries === 'number' && typeof s.appliedEntries === 'number') {
-      return sum + Math.max(0, s.totalEntries - s.appliedEntries);
-    }
-    return sum;
-  }, 0);
-  const mirrorReady = Boolean(sync.mirrorReady);
-  const hasSyncingScope = scopes.some((s) => s.state === 'syncing' || s.state === 'pending');
-  const hasErrorScope = scopes.some((s) => s.state === 'error');
-  const missingSources = sync.missingSources ?? [];
-
-  let state: TaskState;
-  let phase: string;
-  if (sync.state === 'unavailable') {
-    state = 'failed';
-    phase = 'unavailable';
-  } else if (sync.paused || sync.state === 'paused') {
+  const phases = {
+    preparing_local: 'preparing', uploading_local: 'uploading', receiving_remote: 'receiving',
+    merging_changes: 'merging', verifying_integrity: 'verifying_integrity', waiting_peers: 'waiting_mirror', ready: 'mirror_ready',
+  };
+  let phase = phases[join.phase];
+  let state: TaskState = join.phase === 'waiting_peers' ? 'waiting' : 'running';
+  if (join.lastError === 'sync_paused') {
     state = 'paused';
     phase = 'paused';
-  } else if (!mirrorReady && options.join && options.join.phase !== 'ready') {
-    const phases = {
-      preparing_local: 'preparing', uploading_local: 'uploading', receiving_remote: 'receiving',
-      merging_changes: 'merging', verifying_integrity: 'verifying_integrity', waiting_peers: 'waiting_mirror',
-    };
-    phase = phases[options.join.phase];
-    state = phase === 'waiting_mirror' ? 'waiting' : 'running';
-  } else if (sync.state === 'offline') {
-    state = 'waiting';
-    phase = 'offline';
-  } else if (sync.state === 'syncing' || hasSyncingScope || gaps > 0 || !mirrorReady) {
-    if (!hasSyncingScope && gaps === 0 && !mirrorReady && totalScopes > 0 && syncedScopes === totalScopes) {
-      state = 'waiting';
-      phase = 'waiting_mirror';
-    } else if (!hasSyncingScope && missingSources.length > 0 && gaps === 0 && !mirrorReady) {
-      state = 'waiting';
-      phase = 'offline';
-    } else {
-      state = 'running';
-      phase = 'syncing';
-    }
-  } else if (hasErrorScope) {
+  } else if (join.lastError === 'sync_failed' || join.lastError === 'discovery_failed') {
+    state = 'running';
+    phase = 'retry_wait';
+  } else if (join.lastError && !['no_peers', 'no_ready_mirror', 'coverage_pending'].includes(join.lastError)) {
     state = 'failed';
     phase = 'failed';
-  } else {
-    state = 'completed';
-    phase = 'mirror_ready';
   }
-
-  let updatedAt = typeof sync.lastSyncedAt === 'number' && sync.lastSyncedAt > 0 ? sync.lastSyncedAt : 0;
-  for (const s of scopes) {
-    if (typeof s.lastSyncedAt === 'number' && s.lastSyncedAt > updatedAt) updatedAt = s.lastSyncedAt;
-  }
-  if (options.join) updatedAt = Math.max(updatedAt, options.join.updatedAt);
-  if (updatedAt <= 0) updatedAt = options.now();
-
   return {
-    id: 'swarm-sync',
-    sourceInstance: options.sourceInstance,
+    id: 'swarm-sync', sourceInstance: options.sourceInstance,
     ...(options.deviceName ? { deviceName: options.deviceName } : {}),
-    kind: 'swarm-sync',
-    state,
-    phase,
-    updatedAt,
-    revision: updatedAt,
-    actions: [],
-    // Spec §4: never fabricate total percentage, session counts, speed or ETA for swarm-sync.
-    detail: {
-      syncedScopes,
-      totalScopes,
-      gaps,
-      mirrorReady,
-      ...(missingSources.length > 0 ? { missingSources: [...missingSources] } : {}),
-    },
+    kind: 'swarm-sync', state, phase, updatedAt: join.updatedAt, revision: join.updatedAt,
+    actions: state === 'failed' && options.canRetry ? ['retry'] : [],
+    detail: { syncedScopes: join.syncedScopes, totalScopes: join.totalScopes, mirrorReady: join.mirrorReady },
   };
 }
 

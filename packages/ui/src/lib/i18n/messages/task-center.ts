@@ -1,4 +1,7 @@
 const keys = [
+  'taskCenter.status.syncReconnect',
+  'taskCenter.status.syncRetry',
+  'taskCenter.status.syncCheckDevice',
   'taskCenter.title',
   'taskCenter.quickTitle',
   'taskCenter.quickDone',
@@ -147,6 +150,9 @@ const build = (values: readonly string[]): TaskCenterDict => {
 
 export const taskCenterMessages = {
   en: build([
+    'Connection lost. Sync will resume automatically.',
+    'Some data could not sync. Try again.',
+    'Some data could not sync. Check sync on {device}.',
     'Task Center',
     'Background tasks',
     'Completed',
@@ -283,6 +289,9 @@ export const taskCenterMessages = {
     '{count} failed tasks',
   ]),
   'zh-CN': build([
+    '连接中断，恢复后自动同步',
+    '部分数据未同步，请重试',
+    '部分数据未同步，请在 {device} 上检查同步状态',
     '任务中心',
     '后台任务',
     '已完成',
@@ -419,6 +428,9 @@ export const taskCenterMessages = {
     '{count} 项任务失败',
   ]),
   'zh-TW': build([
+    '連線中斷，恢復後會自動同步',
+    '部分資料未同步，請重試',
+    '部分資料未同步，請在 {device} 上檢查同步狀態',
     '工作中心',
     '背景工作',
     '已完成',
@@ -555,6 +567,9 @@ export const taskCenterMessages = {
     '{count} 項工作失敗',
   ]),
   ja: build([
+    '接続が切れました。再接続後に同期を自動再開します',
+    '一部のデータが未同期です。再試行してください',
+    '一部のデータが未同期です。{device} で同期状態を確認してください',
     'タスクセンター',
     'バックグラウンドタスク',
     '完了',
@@ -691,6 +706,9 @@ export const taskCenterMessages = {
     '{count} 件の失敗タスク',
   ]),
   ko: build([
+    '연결이 복구되면 자동으로 동기화됩니다',
+    '일부 데이터가 동기화되지 않았습니다. 다시 시도하세요',
+    '일부 데이터가 동기화되지 않았습니다. {device}에서 동기화 상태를 확인하세요',
     '작업 센터',
     '백그라운드 작업',
     '완료됨',
@@ -827,6 +845,9 @@ export const taskCenterMessages = {
     '실패한 작업 {count}개',
   ]),
   es: build([
+    'Se reanudará la sincronización al recuperar la conexión.',
+    'Quedan datos sin sincronizar. Vuelve a intentarlo.',
+    'Quedan datos sin sincronizar. Revisa la sincronización en {device}.',
     'Centro de tareas',
     'Tareas en segundo plano',
     'Completado',
@@ -963,6 +984,9 @@ export const taskCenterMessages = {
     '{count} tareas fallidas',
   ]),
   fr: build([
+    'La synchronisation reprendra automatiquement à la reconnexion.',
+    'Certaines données ne sont pas synchronisées. Réessayez.',
+    'Certaines données ne sont pas synchronisées. Vérifiez la synchronisation sur {device}.',
     'Centre des tâches',
     'Tâches en arrière-plan',
     'Terminé',
@@ -1099,6 +1123,9 @@ export const taskCenterMessages = {
     '{count} tâches en échec',
   ]),
   pl: build([
+    'Synchronizacja zostanie wznowiona po przywróceniu połączenia.',
+    'Nie zsynchronizowano części danych. Spróbuj ponownie.',
+    'Nie zsynchronizowano części danych. Sprawdź synchronizację na urządzeniu {device}.',
     'Centrum zadań',
     'Zadania w tle',
     'Ukończono',
@@ -1235,6 +1262,9 @@ export const taskCenterMessages = {
     '{count} nieudanych zadań',
   ]),
   'pt-BR': build([
+    'A sincronização será retomada quando a conexão voltar.',
+    'Alguns dados não foram sincronizados. Tente novamente.',
+    'Alguns dados não foram sincronizados. Verifique a sincronização em {device}.',
     'Central de tarefas',
     'Tarefas em segundo plano',
     'Concluído',
@@ -1371,6 +1401,9 @@ export const taskCenterMessages = {
     '{count} tarefas com falha',
   ]),
   uk: build([
+    'Синхронізація відновиться автоматично після підключення.',
+    'Частину даних не синхронізовано. Повторіть спробу.',
+    'Частину даних не синхронізовано. Перевірте синхронізацію на пристрої {device}.',
     'Центр завдань',
     'Фонові завдання',
     'Завершено',

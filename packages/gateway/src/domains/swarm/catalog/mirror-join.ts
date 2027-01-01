@@ -61,6 +61,8 @@ export interface MirrorJoinCoordinator {
   refreshPublishedMetadata(): void;
   isMirrorReady(): boolean;
   getProgress(): MirrorJoinProgress;
+  getInitialJoinProgress(): MirrorJoinProgress | null;
+  retryInitialJoin(): boolean;
   close(): void;
 }
 
@@ -288,6 +290,9 @@ export function createMirrorJoinCoordinator(
       return false;
     }
   };
+
+  const isInitialJoin = () => !closed && !isPureControlClient && persistedState?.status === 'pending' &&
+    !persistedState.legacyPreExisting && !safeIsFirstDevice();
 
   const clearTimer = (timer: ReturnType<typeof setTimeout> | null): null => {
     if (timer !== null) clearTimeout(timer);
@@ -812,6 +817,20 @@ export function createMirrorJoinCoordinator(
 
     getProgress(): MirrorJoinProgress {
       return buildProgress();
+    },
+
+    getInitialJoinProgress() {
+      return isInitialJoin() ? buildProgress() : null;
+    },
+
+    retryInitialJoin() {
+      if (!isInitialJoin() || replicaSync?.paused || !lastError) return false;
+      if (scanRetryTimer !== null) void runInitialScanAttempt();
+      else if (mergeRetryTimer !== null && !mergeInFlight) {
+        mergeRetryTimer = clearTimer(mergeRetryTimer);
+        void runMergeAttempt();
+      } else return false;
+      return true;
     },
 
     close(): void {

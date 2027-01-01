@@ -372,6 +372,7 @@ describe('Catalog mirror initial join & admission coordinator', () => {
 
     // ready() must not block on the gated initial scan
     await catA.ready();
+    expect(catA.getInitialJoinProgress()).toBeNull();
     await waitUntil(() => scanAttempt >= 2);
 
     // Before initial scan succeeds: catalog is NOT published, session & workspace ARE published
@@ -491,6 +492,7 @@ describe('Catalog mirror initial join & admission coordinator', () => {
 
     // 1. Empty peers must NEVER allow B to become ready
     await waitUntil(() => repB.syncCalls >= 2);
+    expect(catB.getInitialJoinProgress()?.mirrorReady).toBe(false);
     expect(catB.isMirrorReady()).toBe(false);
     expect(netPhone.list('catalog')).toHaveLength(0);
 
@@ -565,6 +567,8 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     // 4. Now allow catalog scopes -> B and C complete bidirectional merge with A and become ready!
     repA.allowedScopePredicate = () => true;
     await waitUntil(() => catB.isMirrorReady() && catC.isMirrorReady(), 5000);
+    expect(catB.getInitialJoinProgress()).toBeNull();
+    expect(catC.getInitialJoinProgress()).toBeNull();
 
     const bOffer = netPhone.list('catalog').find((o) => o.instanceId === 'inst-b');
     expect(bOffer).toBeDefined();
@@ -634,6 +638,7 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     await catB2.ready();
 
     expect(catB2.isMirrorReady()).toBe(true);
+    expect(catB2.getInitialJoinProgress()).toBeNull();
     expect(repB2.scans).toBe(0);
     const bOffer = netPhone.list('catalog').find((o) => o.instanceId === 'inst-b');
     expect(bOffer?.metadata.mirrorReady).toBe(true);
@@ -782,6 +787,7 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     );
     cleanups.push(() => catA.close(), () => catClient.close());
     await Promise.all([catA.ready(), catClient.ready()]);
+    expect(catClient.getInitialJoinProgress()).toBeNull();
 
     const scope = `catalog:${catA.spaceId}:sessions:0`;
 

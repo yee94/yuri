@@ -165,9 +165,8 @@ export interface SwarmTasksOptions {
     deviceProfile(deviceId: string): { name: string; description: string; revision: number } | undefined;
   };
   readonly isMirrorReady: () => boolean;
-  readonly monitor?: Feature | null;
   readonly automation?: AutomationTaskSource | null;
-  readonly catalog?: (Feature & Partial<Pick<CatalogFeature, 'getJoinProgress'>>) | null;
+  readonly catalog?: (Feature & Partial<Pick<CatalogFeature, 'getInitialJoinProgress' | 'retryInitialJoin'>>) | null;
   readonly nodeUpdater?: NodeUpdater | null;
   readonly localBridge?: LocalTasksBridge;
   readonly localSources?: readonly LocalTaskSource[];
@@ -176,7 +175,6 @@ export interface SwarmTasksOptions {
   readonly now?: () => number;
   readonly peerTimeoutMs?: number;
   readonly peerCacheTtlMs?: number;
-  readonly monitorCacheTtlMs?: number;
 }
 
 export const TASK_KINDS: ReadonlySet<TaskKind> = new Set<TaskKind>([

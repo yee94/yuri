@@ -83,6 +83,7 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     const spaceId = deriveSpaceId(network.self);
     const catalogPrefix = `catalog:${spaceId}:`;
     const tasksPrefix = `tasks:${spaceId}:`;
+    let joining = false;
     let tasksFeature: SwarmTasksFeature | null = null;
     const replica = await createReplica({ network, dataDir, paused: !!accounts, discoveryScope: `${catalogPrefix}projects`, authorizePeer: (peer, scope) => {
       if (signal.aborted) return false;
@@ -105,13 +106,7 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
       resources.push(() => monitor.close());
       const policy = monitor.getPolicy();
       await accounts.setRelayTransit(policy.allowRelayTransit);
-      resources.push(replica.onSync(summary => {
-        monitor.recordSyncResult(summary);
-        tasksFeature?.notifySyncChanged();
-      }));
-      resources.push(monitor.onPolicyChange(() => {
-        tasksFeature?.notifySyncChanged();
-      }));
+      resources.push(replica.onSync(summary => monitor.recordSyncResult(summary)));
       await replica.setPaused(policy.paused);
       for (const name of ['sync', 'services', 'traffic']) routes.set(name, monitor);
     }
@@ -168,7 +163,10 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
       ...bindings.catalog,
       subscribeTaskChanges: listener => tasksFeature?.subscribeChanged(listener) ?? (() => {}),
       onJoinProgress(progress) {
-        tasksFeature?.notifySyncChanged();
+        if (joining) {
+          joining = !progress.mirrorReady;
+          tasksFeature?.notifySyncChanged();
+        }
         bindings.catalog?.onJoinProgress?.(progress);
       },
       ...(accounts && { isFirstDevice: () => accounts.getNetwork()?.firstDevice === true }),
@@ -195,7 +193,6 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
       context,
       policies,
       isMirrorReady,
-      monitor: monitor ?? null,
       automation,
       catalog,
       nodeUpdater: bindings.nodeUpdater ?? null,
@@ -205,6 +202,7 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
       deviceName: bindings.tasks?.deviceName,
     });
     tasksFeature = tasks;
+    joining = catalog.getInitialJoinProgress() !== null;
     resources.push(() => {
       tasksFeature = null;
       return tasks.close();

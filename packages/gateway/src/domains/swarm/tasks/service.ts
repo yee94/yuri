@@ -6,7 +6,6 @@ import { openSqliteDb } from '../../../core/sqlite.ts';
 import { readBody } from '../../auth/http.ts';
 import { deriveSpaceId } from '../catalog/index.ts';
 import type { Caller, Identity, Offer } from '../contracts.ts';
-import type { SwarmSyncStatusResponse } from '../monitor/types.ts';
 import { projectMemoryBackfills, projectMemoryRuns, projectSwarmSync } from './sources.ts';
 import { createTasksStore } from './store.ts';
 import {
@@ -36,7 +35,6 @@ const TASK_KEY_PREFIX = 'task/';
 const MEMORY_RUNS_LIMIT = 50;
 const DEFAULT_PEER_TIMEOUT_MS = 5_000;
 const DEFAULT_PEER_CACHE_TTL_MS = 1_500;
-const DEFAULT_MONITOR_CACHE_TTL_MS = 1_500;
 const MAX_PEER_CONCURRENCY = 4;
 
 const json = (value: unknown, status = 200) =>
@@ -120,13 +118,12 @@ function inferKindFromTaskId(id: string): TaskKind | null {
 }
 
 export async function createSwarmTasks(options: SwarmTasksOptions): Promise<SwarmTasksFeature> {
-  const { context, policies, isMirrorReady, monitor, automation, catalog, localBridge } = options;
+  const { context, policies, isMirrorReady, automation, catalog, localBridge } = options;
   const { network, replica, dataDir } = context;
   const self = network.self;
   const now = options.now ?? Date.now;
   const peerTimeoutMs = options.peerTimeoutMs ?? DEFAULT_PEER_TIMEOUT_MS;
   const peerCacheTtlMs = Math.max(0, options.peerCacheTtlMs ?? DEFAULT_PEER_CACHE_TTL_MS);
-  const monitorCacheTtlMs = Math.max(0, options.monitorCacheTtlMs ?? DEFAULT_MONITOR_CACHE_TTL_MS);
   const spaceId = deriveSpaceId(self);
   const scopePrefix = `tasks:${spaceId}:`;
   const scopeFor = (partition: TaskFolioPartition) => `${scopePrefix}${partition}`;
@@ -156,15 +153,13 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
   // Zero-write fast path for steady-state GET /tasks: skip SQLite + Folio when milestone fingerprint is unchanged
   const lastSyncedLocal = new Map<string, { readonly fingerprint: string; readonly summary: FolioTaskSummary }>();
 
-  // Singleflight + short TTL caches to prevent GET /tasks from triggering burst network fanouts or monitor probes
+  // Singleflight + short TTL caches to prevent GET /tasks from triggering burst network fanouts
   type PeerFetchResult =
     | { readonly status: 'ok'; readonly tasks: readonly Task[]; readonly partial: boolean }
     | { readonly status: 'revoked' }
     | { readonly status: 'failed' };
   const peerLiveCache = new Map<string, { readonly at: number; readonly result: PeerFetchResult }>();
   const peerLiveInFlight = new Map<string, Promise<PeerFetchResult>>();
-  let monitorCache: { readonly at: number; readonly status: SwarmSyncStatusResponse } | null = null;
-  let monitorInFlight: Promise<SwarmSyncStatusResponse | null> | null = null;
 
   const fireChangeListeners = () => {
     if (closed) return;
@@ -471,49 +466,11 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
       }
     };
 
-    // 1. Swarm sync status (live from monitor with singleflight + short TTL; NEVER persisted to Folio!)
-    if (monitor && perms.canReadCatalog) {
-      const readMonitorStatus = async (): Promise<SwarmSyncStatusResponse | null> => {
-        const ts = now();
-        if (monitorCache && monitorCacheTtlMs > 0 && ts - monitorCache.at < monitorCacheTtlMs) {
-          return monitorCache.status;
-        }
-        if (monitorInFlight) return monitorInFlight;
-        const flight = (async (): Promise<SwarmSyncStatusResponse | null> => {
-          try {
-            const res = await monitor.handle(
-              new Request('http://local/api/yuri/swarm/sync/status', { signal: caller.signal }),
-              { principal: self, signal: caller.signal },
-            );
-            if (!res.ok) return null;
-            const status = (await res.json()) as SwarmSyncStatusResponse;
-            if (monitorCacheTtlMs > 0) {
-              monitorCache = { at: now(), status };
-            }
-            return status;
-          } catch {
-            return null;
-          }
-        })();
-        monitorInFlight = flight;
-        void flight.finally(() => {
-          if (monitorInFlight === flight) monitorInFlight = null;
-        });
-        return flight;
-      };
-
-      const syncStatus = await readMonitorStatus();
-      if (syncStatus) {
-        const syncTask = projectSwarmSync(syncStatus, {
-          join: catalog?.getJoinProgress?.(),
-          sourceInstance: self.instanceId,
-          deviceName,
-          now,
-        });
-        addTask(syncTask, { publishToFolio: false });
-      } else {
-        partial = true;
-      }
+    // Only the joining node owns this ephemeral task. Routine replication never creates a task.
+    const join = isSelfCaller ? catalog?.getInitialJoinProgress?.() : null;
+    if (join) {
+      addTask(projectSwarmSync(join, { sourceInstance: self.instanceId, deviceName, canRetry: !!catalog?.retryInitialJoin }),
+        { publishToFolio: false });
     }
 
     // 2. Automation memory runs & historical backfill batches (strictly gated by `knowledge`)
@@ -713,7 +670,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
         const tasks: Task[] = [];
         for (const raw of parsed.tasks) {
           const clean = sanitizePeerLiveTask(raw, offer.instanceId, fallbackName);
-          if (clean) tasks.push(clean);
+          if (clean && clean.kind !== 'swarm-sync') tasks.push(clean);
         }
         const result: PeerFetchResult = { status: 'ok', tasks, partial: parsed.partial === true };
         if (peerCacheTtlMs > 0) {
@@ -899,7 +856,9 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     let reason: string | undefined;
 
     try {
-      if (target.kind === 'memory-backfill') {
+      if (target.kind === 'swarm-sync' && isSelfCaller && action === 'retry') {
+        accepted = catalog?.retryInitialJoin?.() === true;
+      } else if (target.kind === 'memory-backfill') {
         if (
           typeof automation?.commandBackfill === 'function' &&
           (action === 'pause' || action === 'resume' || action === 'cancel')
@@ -1182,7 +1141,6 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
       emitChanged('policy');
     },
     notifySyncChanged() {
-      monitorCache = null;
       emitChanged('sync');
     },
     notifyAutomationChanged() {
@@ -1196,8 +1154,6 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
       peerLiveCache.clear();
       peerLiveInFlight.clear();
       lastSyncedLocal.clear();
-      monitorCache = null;
-      monitorInFlight = null;
       for (const fn of cleanups.splice(0)) {
         try {
           fn();

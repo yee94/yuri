@@ -630,13 +630,14 @@ export function resolveTaskStatusLine(
       case 'memory-backfill':
         return { text: t('taskCenter.status.memoryFailed'), isError: true };
       case 'swarm-sync': {
-        const phaseKey = resolveTaskPhaseKey(task.phase);
-        return { text: t(phaseKey ?? 'taskCenter.state.failed'), isError: true };
+        return { text: task.actions.includes('retry') ? t('taskCenter.status.syncRetry')
+          : t('taskCenter.status.syncCheckDevice', { device }), isError: true };
       }
     }
   }
 
   if (task.kind === 'swarm-sync') {
+    if (task.phase === 'retry_wait') return { text: t('taskCenter.status.syncReconnect'), isError: false };
     if (task.phase === 'waiting_mirror') return { text: t('taskCenter.status.syncWaitingMirror'), isError: false };
     if (task.state === 'waiting' || task.phase === 'offline') {
       return { text: `${device} ${t('taskCenter.state.offline')}`, isError: false };

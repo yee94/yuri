@@ -77,7 +77,7 @@ sequenceDiagram
 | [客户端更新](../../../packages/nsh/desktop-sidebar.tsx#L1133)、[语音模型](../../../packages/nsh/settings-voice-models-core.ts) | 阶段及可选百分比，未知时不填充字节或速度 | 仅在当前目标允许时重试，版本失效重新检查 |
 | [本地索引](../../../packages/gateway/src/domains/sessions/session-index.ts#L480) | `completed / total` 的单位为目录，展开给出待处理、失败目录数 | 查看 |
 | [记忆运行记录](../../../packages/nsh/usage-memory-core.ts#L69) | 每个 `jobId` 一行。主行用 `consumer/state/stage`，展开按 `sid` 关联标题，显示 `retryCount`、`updatedAt`、回执可选 `modelID` | 查看。运行记录总数不等于会话总数，不从处理量推算记忆或事项产量 |
-| [蜂群同步](../../../packages/gateway/src/domains/swarm/monitor/service.ts#L794) | 汇总有计数分区的已知操作缺口。展开显示已同步与已知分区数、`mirrorReady`、可选 `missingSources` | 查看。分区无缺口不代表镜像就绪。无可靠总量和计时数据时不显示总百分比、会话数、速度和 ETA |
+| [同步蜂群空间](../../../packages/gateway/src/domains/swarm/catalog/mirror-join.ts) | 仅新增节点在本机首次建立镜像期间显示一条任务，展示扫描、合并、校验等阶段及目录分区进度 | 入网中断后继续原任务，必要时可重试。镜像就绪即移除，不保留完成记录。首台设备、日常复制、重连和已有镜像的启动检查不生成任务 |
 | 历史整理批次（拟新增） | 独立于单条运行记录，按第五节确定范围。批次清单固定后才可显示已完成和总会话数 | 批次执行端提供后才开放暂停、继续和停止 |
 
 ### 行高与单项操作
