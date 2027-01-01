@@ -135,6 +135,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.response.continuingAfterRestart': '重启后继续',
   'chat.queuedMessage.inheritsSessionSelection': '执行时继承会话模型、Agent 与 variant',
   'chat.sessionRecovery.awaitingConfirmation': '服务重启，等待确认任务状态',
+  'chat.btw.resume': '继续聊',
   'chat.btw.title': '问一嘴',
   'chat.btw.failed': '生成回答失败，请重试。',
   'chat.btw.description': '基于当前对话回答，主会话历史保持原样。',

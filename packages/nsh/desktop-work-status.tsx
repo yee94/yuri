@@ -10,6 +10,7 @@ import { NativeAgentAvatar, NativeAgentAvatarStack } from './chat-identity';
 import { NativeTaskCompleteMark, NativeTaskGlyph, NativeTaskProgress } from './chat-tasks';
 import { createTasksProjection, summarizeWorkStatusTasks } from './chat-tasks-model';
 import type { DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
+import { desktopOpenBtw, getDesktopBtwEntry } from './desktop-btw-core';
 import { DesktopGuiWorkStatus } from './desktop-gui-plugins';
 import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
@@ -168,6 +169,8 @@ export function DesktopWorkStatusPanel(props: {
   sharedGitStatus?: () => DesktopWorkspaceGitStatus | null;
 }) {
   const {
+    owner,
+    runInWindow,
     desktopOpenRightSidebar,
     desktopOpenShellLogTab,
     desktopState,
@@ -180,13 +183,19 @@ export function DesktopWorkStatusPanel(props: {
   const visible = computed(() =>
     active() && (fits() ? desktopState.workStatusPanelEnabled() : desktopState.workStatusOverlayOpen()),
   );
+  const canResumeBtw = computed(() => {
+    if (!visible()) return false;
+    const { id, remote, directory } = props.target;
+    const entry = getDesktopBtwEntry(id, owner.windowId, remote);
+    return !!entry && entry.directory === directory && entry.hasTurns() && entry.owner.isCurrent();
+  });
 
   const alive = createActive(undefined, false);
   const copyTimer = createTimeout();
   const lane = createScopeLane({ active: () => visible(), remote: props.target.remote });
   const [ui, setUi] = createStore({
     copiedKey: null as string | null,
-    hoveredCopyKey: null as string | null,
+    hoveredRowKey: null as string | null,
     todosExpanded: true,
     subagentsExpanded: false,
     shellCommands: {} as Record<string, string>,
@@ -228,8 +237,8 @@ export function DesktopWorkStatusPanel(props: {
   });
 
   effect(() => {
-    if (!visible() && untracked(ui.hoveredCopyKey) !== null) {
-      untracked(() => setUi('hoveredCopyKey', null));
+    if (!visible() && untracked(ui.hoveredRowKey) !== null) {
+      untracked(() => setUi('hoveredRowKey', null));
     }
   });
 
@@ -569,7 +578,7 @@ export function DesktopWorkStatusPanel(props: {
   });
 
   function CopyIconButton(cProps: { copyKey: string; value: () => string; label: string }) {
-    const revealed = () => ui.hoveredCopyKey() === cProps.copyKey || ui.copiedKey() === cProps.copyKey;
+    const revealed = () => ui.hoveredRowKey() === cProps.copyKey || ui.copiedKey() === cProps.copyKey;
     return (
       <Button
         accessibilityLabel={cProps.label}
@@ -656,9 +665,9 @@ export function DesktopWorkStatusPanel(props: {
                 <View
                   style={rowStyle()}
                   tooltip={`${t('gitView.branch.currentBranchTooltip')}: ${gitInfo().branch ?? ''}`}
-                  onMouseEnter={() => setUi('hoveredCopyKey', 'branch')}
+                  onMouseEnter={() => setUi('hoveredRowKey', 'branch')}
                   onMouseLeave={() => {
-                    if (untracked(ui.hoveredCopyKey) === 'branch') setUi('hoveredCopyKey', null);
+                    if (untracked(ui.hoveredRowKey) === 'branch') setUi('hoveredRowKey', null);
                   }}
                 >
                   <Icon name="git-branch" size={14} color={p().mutedForeground} />
@@ -675,9 +684,9 @@ export function DesktopWorkStatusPanel(props: {
                 <View
                   style={rowStyle()}
                   tooltip={`${t('sessions.sidebar.sessionDialogs.worktree.label')}: ${secondaryWorktree()?.path ?? ''}`}
-                  onMouseEnter={() => setUi('hoveredCopyKey', 'worktree')}
+                  onMouseEnter={() => setUi('hoveredRowKey', 'worktree')}
                   onMouseLeave={() => {
-                    if (untracked(ui.hoveredCopyKey) === 'worktree') setUi('hoveredCopyKey', null);
+                    if (untracked(ui.hoveredRowKey) === 'worktree') setUi('hoveredRowKey', null);
                   }}
                 >
                   <Icon name="node-tree" size={14} color={p().mutedForeground} />
@@ -740,6 +749,31 @@ export function DesktopWorkStatusPanel(props: {
                       >
                         {`−${gitInfo().deletions}`}
                       </Text>
+                    </View>
+                  </If>
+                </Button>
+              </If>
+
+              <If when={canResumeBtw()}>
+                <Button
+                  testID="desktop-work-status-resume-btw"
+                  accessibilityLabel={`${t('chat.btw.title')} · ${t('chat.btw.resume')}`}
+                  style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
+                  hoverStyle={{ backgroundColor: hoverBg() }}
+                  onMouseEnter={() => setUi('hoveredRowKey', 'btw')}
+                  onMouseLeave={() => {
+                    if (untracked(ui.hoveredRowKey) === 'btw') setUi('hoveredRowKey', null);
+                  }}
+                  onPress={() => {
+                    closeOverlay();
+                    runInWindow(() => desktopOpenBtw({ target: props.target }));
+                  }}
+                >
+                  <Icon name="chat-thread" size={14} color={p().mutedForeground} />
+                  <Text style={labelStyle()}>{t('chat.btw.title')}</Text>
+                  <If when={ui.hoveredRowKey() === 'btw'}>
+                    <View testID="desktop-work-status-btw-arrow" style={{ pointerEvents: 'none' }}>
+                      <Icon name="arrow-right-s" size={14} color={p().mutedForeground} />
                     </View>
                   </If>
                 </Button>

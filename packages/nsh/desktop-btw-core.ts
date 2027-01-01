@@ -28,6 +28,7 @@ export type DesktopBtwEntry = {
   request: ReturnType<typeof bindRequest>;
   owner: BtwOwner;
   revision: Signal<number>;
+  hasTurns: Signal<boolean>;
   model: Signal<DesktopBtwModelBadge | undefined>;
   focusNonce: Signal<number>;
   alive: boolean;
@@ -87,6 +88,7 @@ export function getOrCreateDesktopBtwEntry(options: {
 
   let serial = 0;
   const revision = signal(0);
+  const hasTurns = signal(false);
   const model = signal<DesktopBtwModelBadge | undefined>(options.model);
   const focusNonce = signal(0);
   const scope = { runtime: options.runtime, sessionID: sessionId, directory: options.directory };
@@ -96,7 +98,10 @@ export function getOrCreateDesktopBtwEntry(options: {
     scope,
     createBtwGenerate(scope, (path, method, body) => created.request(path, method, body)),
     current,
-    () => revision.set(++serial),
+    () => {
+      if (created.alive && !untracked(hasTurns) && created.owner.snapshot().turns.length) hasTurns.set(true);
+      revision.set(++serial);
+    },
   );
   const created: DesktopBtwEntry = {
     windowId: options.windowId,
@@ -107,6 +112,7 @@ export function getOrCreateDesktopBtwEntry(options: {
     request: options.remote ? bindRemoteRequest(options.runtime, options.remote) : bindRequest(options.runtime),
     owner,
     revision,
+    hasTurns,
     model,
     focusNonce,
     alive: true,
@@ -184,12 +190,16 @@ export function desktopOpenBtw(options: {
   return true;
 }
 
-/** Closes and clears the BTW side conversation when its context tab is closed. */
+/** Keep submitted conversations available for the sidebar until host reset or window disposal. */
 function desktopCloseBtwForTab(tabId: string, windowId?: string): void {
   const id = resolveWindowId(windowId);
   const map = entriesByWindow.get(id);
   const entry = map?.get(tabId);
   if (!entry) return;
+  if (untracked(entry.hasTurns)) {
+    if (entry.owner.snapshot().turns.at(-1)?.status === 'pending') entry.owner.cancel();
+    return;
+  }
   map!.delete(tabId);
   retireEntry(entry);
   registryRevision.set(untracked(registryRevision) + 1);

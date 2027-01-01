@@ -135,6 +135,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.response.continuingAfterRestart': '再起動後に続行',
   'chat.queuedMessage.inheritsSessionSelection': '実行時にセッションのモデル、エージェント、バリアントを引き継ぎます。',
   'chat.sessionRecovery.awaitingConfirmation': 'サービスが再起動しました。タスク状態の確認を待っています。',
+  'chat.btw.resume': '再開',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': '回答の生成に失敗しました。再試行してください。',
   'chat.btw.description': '会話の履歴をそのまま保ち、現在の会話について質問します。',

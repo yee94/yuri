@@ -135,6 +135,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.response.continuingAfterRestart': '재시작 후 계속',
   'chat.queuedMessage.inheritsSessionSelection': '실행 시 세션의 모델, 에이전트 및 변형 설정을 상속합니다.',
   'chat.sessionRecovery.awaitingConfirmation': '서비스가 재시작되었습니다. 작업 상태 확인을 기다리고 있습니다.',
+  'chat.btw.resume': '계속',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': '답변 생성에 실패했습니다. 다시 시도하세요.',
   'chat.btw.description': '대화 기록을 그대로 유지하며 현재 대화에 관해 질문합니다.',

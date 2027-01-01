@@ -151,6 +151,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.response.continuingAfterRestart': 'Continuando após reiniciar',
   'chat.queuedMessage.inheritsSessionSelection': 'Herda o modelo, o agente e a variante da sessão ao executar.',
   'chat.sessionRecovery.awaitingConfirmation': 'Serviço reiniciado. Aguardando confirmação do estado da tarefa.',
+  'chat.btw.resume': 'Retomar',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'Falha ao gerar a resposta. Tente novamente.',
   'chat.btw.description': 'Pergunte sobre a conversa mantendo o histórico intacto.',

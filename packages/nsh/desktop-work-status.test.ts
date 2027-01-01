@@ -232,7 +232,9 @@ function renderWorkStatus(options: {
     },
     './desktop-gui-plugins': { DesktopGuiWorkStatus: 'DesktopGuiWorkStatus' },
     './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
+    './desktop-btw-core': { getDesktopBtwEntry: () => null },
     './desktop-state': {
+      owner: { windowId: 'main' },
       useDesktopWindowActions: () => imports['./desktop-state'],
       desktopOpenRightSidebar: () => {},
       desktopOpenSession: () => {},
