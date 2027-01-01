@@ -30,7 +30,7 @@ import {
 import { memoryT } from './settings-memory-i18n';
 import { MemoryIntro } from './settings-memory-intro';
 import { SettingsMemoryModel } from './settings-memory-model';
-import { MemorySetupDialog, MemorySetupFields, memoryDaysLabel, type MemorySetupMode } from './settings-memory-setup';
+import { MemoryOnboarding, MemorySetupDialog, memoryDaysLabel, type MemorySetupMode } from './settings-memory-setup';
 import type { SettingsRequest } from './settings-protocol';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { SettingsTarget } from './settings-target';
@@ -530,24 +530,17 @@ export function SettingsMemory(
 
         {/* Unconfigured onboarding: pick extraction model & history range (default 30 days) before confirming. */}
         <If when={!needsSignIn() && s.policy() !== null && !s.policy()!.configured && sendReady()}>
-          <View
+          <MemoryOnboarding
             testID="settings-memory-onboarding"
-            style={{ alignSelf: 'center', width: '100%', maxWidth: 540, gap: 20, paddingTop: 12 }}
-          >
-            <MemoryIntro compact={compactIntro()} testID="settings-memory-art" />
-            <MemorySetupFields
-              inline
-              mode="initial"
-              desktop={isDesktop()}
-              send={boundRequest}
-              active={() => pageActive() && sendReady() && s.policy()?.configured === false}
-              sourceKey={setupSourceKey}
-              estimateSessions={estimateSessions}
-              onOpenProviders={openProviders}
-              onSuccess={handleInitialized}
-              submitTestID="settings-memory-enable"
-            />
-          </View>
+            compact={compactIntro()}
+            desktop={isDesktop()}
+            send={boundRequest}
+            active={() => pageActive() && sendReady() && s.policy()?.configured === false}
+            sourceKey={setupSourceKey}
+            onOpenProviders={openProviders}
+            onSuccess={handleInitialized}
+            submitTestID="settings-memory-enable"
+          />
         </If>
 
         {/* Configured settings: global switch + extraction model + history backfill batches + embedded run console */}

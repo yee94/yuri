@@ -431,7 +431,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
           <If when={segThumbWidth() > 0}><View testID={visible() ? 'usage-insights-tab-thumb' : undefined} accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>
           <Each of={activeSegments()} key={seg => seg}>{(seg) => {
             const active = computed(() => s.segment() === seg()), highlighted = computed(() => ui.visualSegment() === seg()), fallback = computed(() => segThumbWidth() <= 0 && active());
-            const iconName = () => (seg() === 'overview' ? 'bar-chart-2' : seg() === 'limits' ? 'dashboard-3' : 'brain');
+            const iconName = () => (seg() === 'overview' ? 'bar-chart-2' : seg() === 'limits' ? 'dashboard-3' : 'memory');
             const labelText = () => (seg() === 'overview' ? t('usageInsights.tabs.overview') : seg() === 'limits' ? t('usageInsights.tabs.limits') : t('insights.memory.title'));
             return <Button testID={visible() ? `usage-insights-tab-${seg()}` : undefined} class="flex-1 flex-row items-center justify-center" style={{ height: 32, borderRadius: 16, gap: 5, backgroundColor: fallback() ? u().segThumb : 'transparent', borderWidth: fallback() ? 0.5 : 0, borderColor: fallback() ? u().segThumbBd : 'transparent', ...iosShadow(fallback() ? u().segThumbShadow : undefined) }} accessibilityState={{ selected: active() }} onPress={() => selectSegment(seg())}>
               <Icon name={iconName()} size={16} color={highlighted() ? u().l1 : u().l2} />
@@ -588,7 +588,9 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
         <If when={hasMemory()}>
           {tabPane('memory', 'usage-insights-memory-scroll', () => (wide() ? 14 : 12), (y) => { memoryScrollY = y; },
-            <MobileMemory active={pageActive() && s.segment() === 'memory'} refreshTrigger={memoryRefreshTick} onOpenSettings={() => props.onOpen({ page: 'memory', directory: props.directory })} />,
+            <MobileMemory active={pageActive() && s.segment() === 'memory'} refreshTrigger={memoryRefreshTick}
+              onOpenSettings={() => props.onOpen({ page: 'memory', directory: props.directory })}
+              onOpenProviders={() => props.onOpen({ page: 'providers', directory: props.directory })} />,
           )}
         </If>
       </View>

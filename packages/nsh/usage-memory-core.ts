@@ -144,14 +144,6 @@ export function buildMemoryModelProviders(models: readonly ModelOption[]): Row[]
   }));
 }
 
-export function isMemoryModelAvailable(
-  selected: ModelRef | null | undefined,
-  models: readonly ModelOption[],
-): boolean {
-  if (!selected) return true;
-  return models.some(m => m.providerID === selected.providerID && m.modelID === selected.modelID);
-}
-
 export type RunConsumer = 'memory' | 'matter' | 'summary';
 export type RunState =
   | 'pending'

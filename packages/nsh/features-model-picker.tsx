@@ -15,7 +15,7 @@ type Props = {
   request: (path: string, method?: string, body?: unknown) => Promise<unknown>;
   reload: () => void;
   onChange: (value: ModelRef) => void;
-  botSettings?: boolean;
+  required?: boolean;
 };
 
 /** Thin adapter preserving the existing editor/collection prop contract over the shared `ModelPicker`. */
@@ -40,6 +40,7 @@ export function FeaturesModelPicker(props: Props) {
       request={props.request}
       reload={props.reload}
       disabled={props.disabled}
+      required={props.required}
       allowClear
       showVariants
       emptyLabel={t('settings.agents.modelSelector.notSelected')}

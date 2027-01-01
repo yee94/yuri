@@ -2706,6 +2706,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.modelControls.webFetch": "WebFetch",
   "chat.modelControls.customPrompt": "Prompt personalizado",
   "chat.modelControls.selectModel": "Seleccionar modelo",
+  "chat.modelControls.selectionRequired": "Selecciona un modelo para continuar.",
+  "chat.modelControls.selectionUnavailable": "El modelo seleccionado ya no está en la lista. Selecciona otro.",
   "chat.modelControls.searchProvidersOrModels": "Buscar proveedores o modelos",
   "chat.modelControls.clearSearch": "Limpiar búsqueda",
   "chat.modelControls.current": "Actual",

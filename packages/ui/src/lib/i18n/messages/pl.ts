@@ -1892,6 +1892,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.modelControls.searchProvidersOrModels': 'Szukaj dostawców lub modeli',
   'chat.modelControls.selectAgent': 'Wybierz agenta',
   'chat.modelControls.selectModel': 'Wybierz model',
+  'chat.modelControls.selectionRequired': 'Najpierw wybierz model.',
+  'chat.modelControls.selectionUnavailable': 'Wybranego modelu nie ma już na liście. Wybierz inny.',
   'chat.modelControls.showThinkingModes': 'Pokaż tryby myślenia',
   'chat.modelControls.temperature': 'Temperatura',
   'chat.modelControls.thinking': 'Myślenie',

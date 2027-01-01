@@ -2746,6 +2746,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.modelControls.webFetch': 'WebFetch',
   'chat.modelControls.customPrompt': '사용자 지정 프롬프트',
   'chat.modelControls.selectModel': '모델 선택',
+  'chat.modelControls.selectionRequired': '먼저 모델을 선택하세요.',
+  'chat.modelControls.selectionUnavailable': '기존 모델이 목록에 없습니다. 다시 선택하세요.',
   'chat.modelControls.searchProvidersOrModels': '검색 프로바이더 또는 모델',
   'chat.modelControls.clearSearch': '검색 지우기',
   'chat.modelControls.current': '현재',

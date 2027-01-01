@@ -1,3 +1,4 @@
+import { modelSelectionIssue } from './chat-models-helpers';
 import { expect, it } from 'vitest';
 import {
   backfillActionPath,
@@ -17,7 +18,6 @@ import {
   initializeMemory,
   initializePath,
   initializeRequestId,
-  isMemoryModelAvailable,
   MEMORY_BACKFILL_DAY_OPTIONS,
   MEMORY_HISTORY_ONLY_DAY_OPTIONS,
   memoryInitializePayloadKey,
@@ -285,11 +285,10 @@ it('detects unavailable selected models while preserving the selection and build
   });
   expect(cfg).not.toBeNull();
   expect(cfg!.selected).toEqual({ providerID: 'openai', modelID: 'removed-model' });
-  expect(isMemoryModelAvailable(cfg!.selected, cfg!.models)).toBe(false);
-  expect(isMemoryModelAvailable(null, cfg!.models)).toBe(true);
-  expect(isMemoryModelAvailable({ providerID: 'openai', modelID: 'gpt-5-mini' }, cfg!.models)).toBe(true);
-
   const providers = buildMemoryModelProviders(cfg!.models);
+  expect(modelSelectionIssue(cfg!.selected, { providers })).toBe('unavailable');
+  expect(modelSelectionIssue(null, { providers })).toBeNull();
+  expect(modelSelectionIssue({ providerID: 'openai', modelID: 'gpt-5-mini' }, { providers })).toBeNull();
   expect(providers).toHaveLength(2);
   expect(providers[0]?.id).toBe('openai');
 });

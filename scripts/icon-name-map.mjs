@@ -121,6 +121,7 @@ export const ICON_NAME_MAP = {
   'connection-lan': { custom: '<g transform="scale(.75)" stroke-width="1.65"><rect x="5" y="18" width="22" height="9" rx="4"/><path d="M10 18v-4m12 4v-4M10 8a9 9 0 0 1 12 0m-9 3a4.7 4.7 0 0 1 6 0M10 22.5h3m8 0h1"/><circle cx="16" cy="14" r="1" fill="currentColor" stroke="none"/></g>' },
   'connection-ssh': { custom: '<g transform="scale(.75)" stroke-width="1.65"><path d="M18 27H9a5 5 0 0 1-5-5V11a5 5 0 0 1 5-5h14a5 5 0 0 1 5 5v8M4 12h24m-19-3h.1m3 0h.1m-3 7 3.5 3L9 22m7 0h2M23 24v-2a2 2 0 0 1 4 0v2"/><rect x="21.5" y="24" width="7" height="5" rx="1.6"/></g>' },
   'connection-local': { custom: '<g transform="scale(.75)" stroke-width="1.65"><rect x="6" y="5" width="20" height="17" rx="4"/><path d="M12 26h8m-4-4v4M3 27h26M10 18h12"/></g>' },
+  'memory': { lucide: 'brain', fill: false },
   'usage-cny': { custom: '<circle cx="12" cy="12" r="10"/><path d="M8.5 7.5 12 12l3.5-4.5M9 12h6m-6 3h6m-3-3v5.5"/>' },
   'usage-usd': { custom: '<circle cx="12" cy="12" r="10"/><path d="M12 5.5v13M15.2 8.5C13 7 8.8 7.5 8.8 9.8c0 3 6.4 1.4 6.4 4.5 0 2.3-4.2 2.8-6.6 1.2"/>' },
   'usage-token': { custom: '<path d="M11 2.3a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7v8a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4A2 2 0 0 1 3 16V8a2 2 0 0 1 1-1.7zM8.5 8.5h7M12 9v7"/>' },

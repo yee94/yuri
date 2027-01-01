@@ -107,11 +107,12 @@ export function SettingsSpinner(props: { active?: boolean; size?: number; color?
   </View>;
 }
 
-export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; desktopPrimary?: boolean | 'contrast'; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
+export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; desktopLarge?: boolean; desktopPrimary?: boolean | 'contrast'; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
   if (isDesktop()) {
     const p = () => desktopPalette();
     const variant = (): DesktopButtonVariant => props.destructive ? 'destructive' : props.desktopPrimary ? 'solid' : 'secondary';
     const size = (): DesktopButtonSize => (props.compact ? 'sm' : 'md');
+    const iconSize = () => props.desktopLarge ? 18 : 13;
     const contrast = () => !props.destructive && props.desktopPrimary === 'contrast';
     const fg = () => (props.destructive ? p().error : contrast() ? p().background : p().foreground);
     return (
@@ -122,6 +123,7 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
         onPress={props.onPress}
         style={{
           ...desktopButtonStyle(variant(), size()),
+          ...(props.desktopLarge ? { height: 38, paddingHorizontal: 18, borderRadius: 10, gap: 8 } : {}),
           ...(contrast() ? { backgroundColor: p().foreground, borderRadius: 15, paddingHorizontal: 16 } : {}),
           flexShrink: 0,
           opacity: props.disabled ? (contrast() ? 0.55 : 0.4) : 1,
@@ -129,9 +131,9 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
         hoverStyle={props.disabled ? undefined : contrast() ? { opacity: 0.88 } : desktopButtonHoverStyle(variant())}
         activeStyle={props.disabled ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
       >
-        <If when={props.spinning}><SettingsSpinner active={props.active} size={13} color={fg()} /></If>
-        <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={13} color={fg()} /></If>
-        <Text style={{ fontSize: 12, fontWeight: '500', color: fg(), numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.label}</Text>
+        <If when={props.spinning}><SettingsSpinner active={props.active} size={iconSize()} color={fg()} /></If>
+        <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={iconSize()} color={fg()} /></If>
+        <Text style={{ fontSize: props.desktopLarge ? 14 : 12, fontWeight: '500', color: fg(), numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.label}</Text>
       </Button>
     );
   }
@@ -314,6 +316,7 @@ export type SettingsHeaderRegistration = (render: () => JSX.Element) => () => vo
 export type SettingsPalette = {
   canvas: string; card: string; cardBorder: string; androidCardBorder: string; divider: string;
   groupLabel: string; label: string; secondaryLabel: string; value: string; chevron: string; rowHover: string;
+  attentionIcon: string; attentionText: string;
   onlineBg: string; onlineText: string; onlineDot: string; offlineBg: string; offlineText: string; offlineDot: string;
   accent: string; badgeDot: string; switchTrack: string; switchThumb: string;
   searchFill: string; androidSearchFill: string; searchBorder: string; inset: string; insetLine: string; accentLine: string;
@@ -362,13 +365,16 @@ export function resolveSettingsPalette(input: { dark: boolean; theme?: Theme | n
   const label = compositeOver(rawFg, card, p('#f1ece8', '#212121'));
   let muted = compositeOver(s?.mutedForeground ?? tokens.mutedForeground, card, p('#98989d', '#6e6e73'));
   if (Math.abs(luma(muted) - luma(card)) < 52) muted = mixOpaque(muted, label, 0.35);
+  const offlineText = p('#FF9F0A', '#B25E00');
+  const attentionIcon = mixOpaque(offlineText, label, dark ? 0.32 : 0.16);
   return {
     canvas, card, label, groupLabel: muted, secondaryLabel: muted, value: muted,
+    attentionIcon, attentionText: mixOpaque(attentionIcon, label, dark ? 0.55 : 0.45),
     cardBorder: withAlpha(label, dark ? 0.09 : 0.07), androidCardBorder: withAlpha(label, dark ? 0.1 : 0.09),
     divider: withAlpha(label, 0.1), chevron: withAlpha(muted, dark ? 0.58 : 0.52),
     rowHover: p('rgba(255, 255, 255, 0.04)', 'rgba(0, 0, 0, 0.025)'),
     onlineBg: p('rgba(48, 209, 88, 0.16)', 'rgba(52, 199, 89, 0.13)'), onlineText: p('#30D158', '#1E8E3E'), onlineDot: '#30D158',
-    offlineBg: p('rgba(255, 159, 10, 0.18)', 'rgba(255, 149, 0, 0.14)'), offlineText: p('#FF9F0A', '#B25E00'), offlineDot: p('#FF9F0A', '#FF9500'),
+    offlineBg: p('rgba(255, 159, 10, 0.18)', 'rgba(255, 149, 0, 0.14)'), offlineText, offlineDot: p('#FF9F0A', '#FF9500'),
     accent: p('#0A84FF', '#007AFF'), badgeDot: p('#FF453A', '#FF3B30'),
     switchTrack: p('rgba(0, 0, 0, 0.34)', 'rgba(120, 120, 128, 0.14)'), switchThumb: p('rgba(255, 255, 255, 0.18)', '#FFFFFF'),
     searchFill: p('rgba(44, 44, 46, 0.80)', 'rgba(255, 255, 255, 0.78)'), androidSearchFill: p('#1C1C1E', '#FFFFFF'),

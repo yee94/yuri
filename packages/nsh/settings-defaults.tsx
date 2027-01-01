@@ -43,8 +43,8 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       showGlobalDefaults ? op.request(`/api/agent${directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ''}`).then(settingsVisibleAgents) : Promise.resolve([]),
     ]);
     if (!op.current()) return;
-    // A failed catalog keeps its picker disabled; the page does not print a bare "unavailable" line.
-    setS({ ...(mRes.status === 'fulfilled' ? { providers: mRes.value.providers, models: mRes.value.models, catalogReady: true } : {}), ...(aRes.status === 'fulfilled' ? { agents: aRes.value, agentsReady: true } : {}), catalogBusy: false });
+    // Keep a failed catalog retryable inside the picker without clearing the previous snapshot.
+    setS({ ...(mRes.status === 'fulfilled' ? { providers: mRes.value.providers, models: mRes.value.models } : {}), catalogReady: mRes.status === 'fulfilled', ...(aRes.status === 'fulfilled' ? { agents: aRes.value, agentsReady: true } : {}), catalogBusy: false });
   }
   async function load(op: SettingsOperation | null = state.operation()) {
     if (!op?.current()) return;
@@ -77,7 +77,8 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       reload={() => loadCatalog()}
       current={state.current}
       request={(...args) => { const lane = state.operation(); return lane?.current() ? lane.request(...args) : Promise.reject(new Error('Runtime changed')); }}
-      disabled={busy() || !s.catalogReady() || s.catalogBusy()}
+      error={!s.catalogReady() && !s.catalogBusy() ? t('chat.modelControls.loadFailed') : ''}
+      disabled={busy()}
       showVariants={!isSummary}
       allowClear
       emptyLabel={t(isSummary ? 'settings.yuri.defaults.summary.providerModelDefault' : 'settings.agents.modelSelector.notSelected')}

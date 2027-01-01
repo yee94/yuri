@@ -118,6 +118,7 @@ export function DesktopMemory(props: {
   send: SettingsRequest;
   onOpen: (target: ChatTarget) => void;
   onOpenSettings?: () => void;
+  onOpenProviders?: () => void;
   width?: number;
   refreshTrigger?: () => number;
 }) {
@@ -137,6 +138,7 @@ export function DesktopMemory(props: {
       width={props.width}
       refreshTrigger={props.refreshTrigger}
       onOpenSettings={props.onOpenSettings}
+      onOpenProviders={props.onOpenProviders}
       estimateSessions={(days: MemoryBackfillDays) =>
         estimateMemoryBackfillCount({
           days,
@@ -152,7 +154,7 @@ export function DesktopMemory(props: {
   );
 }
 
-export function MobileMemory(props: { active: boolean; refreshTrigger?: () => number; onOpenSettings?: () => void }) {
+export function MobileMemory(props: { active: boolean; refreshTrigger?: () => number; onOpenSettings?: () => void; onOpenProviders?: () => void }) {
   const account = computed(() => mobileMemoryAccountKey());
   return (
     <Each of={account() ? [account()!] : []} key={id => id}>
@@ -170,6 +172,7 @@ export function MobileMemory(props: { active: boolean; refreshTrigger?: () => nu
             surface="mobile"
             refreshTrigger={props.refreshTrigger}
             onOpenSettings={props.onOpenSettings}
+            onOpenProviders={props.onOpenProviders}
             projectName={bridge.projectName}
             sourceTitle={bridge.sourceTitle}
             lookupTitles={bridge.lookupTitles}

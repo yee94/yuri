@@ -37,6 +37,25 @@ function resolveDisplayNameFn() {
 }
 
 describe('shared ModelPicker & ChatModels controlled mode', () => {
+  it('distinguishes an explicit inherited model, an optional blank and a missing required value', () => {
+    const empty = { providerID: '', modelID: '' };
+    expect(helpers.modelSelectionIssue(empty, {})).toBeNull();
+    expect(helpers.modelSelectionIssue(empty, { required: true })).toBe('required');
+    expect(helpers.modelSelectionIssue(null, { required: true, inherited: true })).toBeNull();
+    expect(helpers.modelSelectionIssue({ providerID: '', modelID: 'm' }, { required: true })).toBe('required');
+  });
+
+  it('only rejects removed selections against a complete provider catalog', () => {
+    const selected = { providerID: 'p', modelID: 'm' };
+    const providers = [{ id: 'p', models: { m: { id: 'm', hidden: true } } }];
+    expect(helpers.modelSelectionIssue(selected, { providers })).toBeNull();
+    expect(helpers.modelSelectionIssue({ ...selected, providerID: 'other' }, { providers })).toBe('unavailable');
+    expect(helpers.modelSelectionIssue(selected, { providers: [] })).toBe('unavailable');
+    for (const pending of [{ partial: true }, { providersReady: false }, { error: 'offline' }, { loading: true }]) {
+      expect(helpers.modelSelectionIssue(selected, { providers: [], ...pending })).toBeNull();
+    }
+  });
+
   it('resolves human-readable display names from provider catalog with clean fallbacks', () => {
     const resolve = resolveDisplayNameFn();
     const providers: model.Row[] = [

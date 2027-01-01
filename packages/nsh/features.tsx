@@ -21,7 +21,8 @@ import { foundationCronPreview } from "./features-schedule-date";
 import { readBotCreationDefaults, type BotDefaultSelection } from './features-bot-defaults';
 import { taskEditorProject, type TaskEditorCreationContext } from './task-editor-defaults';
 import { FeaturesModelPicker } from './features-model-picker';
-import { rawModelVariants } from './chat-models-helpers';
+import { ModelPickerValidation } from './model-picker';
+import { modelSelectionIssue, rawModelVariants } from './chat-models-helpers';
 import { openFeatureReceipt, type FeatureOperation } from './features-receipt';
 import { nativeAppearance, nativeDensity } from './appearance';
 import { editorCalendarPreferences, editorDateLabel, editorWeekPreference, localEditorDate, type EditorWeekPreference } from './features-calendar';
@@ -180,7 +181,7 @@ const textRow = (label: string, value: () => string, disabled: () => boolean, on
   </SettingsRow>;
 
 function modelCatalog(state: EditorState, initial: Row, includeAgent = true) {
-  const [st, setSt] = createStore({ providers: [] as Row[], agents: [] as Row[], partial: false, loading: false, error: '', providerID: text(initial.providerID), modelID: text(initial.modelID), agent: text(initial.agent), variant: text(initial.variant) });
+  const [st, setSt] = createStore({ providers: [] as Row[], agents: [] as Row[], partial: false, loading: false, error: '', attempted: false, providerID: text(initial.providerID), modelID: text(initial.modelID), agent: text(initial.agent), variant: text(initial.variant) });
   let seq = 0;
   let inflightDir: string | null | undefined;
   let inflight: Promise<void> | null = null;
@@ -237,12 +238,16 @@ function modelCatalog(state: EditorState, initial: Row, includeAgent = true) {
     inflight = work;
     return work;
   }
-  return { current: state.interactive, request: state.request, ...st, set: setSt, load };
+  const selected = () => ({ providerID: st.providerID(), modelID: st.modelID(), variant: st.variant() });
+  return { current: state.interactive, request: state.request, ...st, selected, set: setSt, load };
 }
 
 function CatalogFields(props: { catalog: ReturnType<typeof modelCatalog>; directory?: string; disabled: boolean; reload: () => void; includeAgent?: boolean }) {
   const c = props.catalog;
-  const picker = <FeaturesModelPicker providers={c.providers()} directory={props.directory} selected={{ providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() }} disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current} request={c.request} reload={props.reload} botSettings={props.includeAgent === false} onChange={v => c.set({ providerID: v.providerID, modelID: v.modelID, variant: v.variant ?? '' })} />;
+  const picker = <FeaturesModelPicker providers={c.providers()} directory={props.directory} selected={c.selected()}
+    disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current}
+    request={c.request} reload={props.reload} required={props.includeAgent === false}
+    onChange={v => c.set({ providerID: v.providerID, modelID: v.modelID, variant: v.variant ?? '', attempted: false })} />;
   if (props.includeAgent === false) return picker;
   return <>
     <SettingsGroup>
@@ -260,6 +265,7 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
   const [meta, setMeta] = createStore({ botID: text(original.id), revision: original.revision, defaultsLoading: false, defaultsError: '' });
   const form = createForm({ name: text(original.name), prompt: text(original.defaultPrompt), workspace: text(original.workspacePath), avatarSeed: text(original.avatarSeed) || text(original.id) });
   const f = form.values, c = modelCatalog(state, original, false), baseline = { name: f.name(), providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() };
+  const modelIssue = computed(() => modelSelectionIssue(c.selected(), { required: true, providers: c.providers(), loading: c.loading(), error: c.error(), partial: c.partial() }));
   const initialVal = (k: keyof typeof baseline, v: string) => v === baseline[k] ? null : v, directory = () => f.workspace() || text(original.managedWorkspacePath) || null;
   const draft = () => ({ ...form.peek(), providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() });
   const navigation = editorNavigation(state, props.onDone, () => ({ name: initialVal('name', f.name()), prompt: f.prompt(), workspace: f.workspace(), avatarSeed: f.avatarSeed(), providerID: initialVal('providerID', c.providerID()), modelID: initialVal('modelID', c.modelID()), variant: initialVal('variant', c.variant()) }));
@@ -311,6 +317,10 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
     if (state.restoring()) { if (state.error()) await state.retryRestore(); return; }
     if (state.uncertain()) { await state.perform(state.recover); return; }
     if (meta.defaultsError() && (!f.name().trim() || !c.providerID() || !c.modelID())) { await loadCreationDefaults(); return; }
+    if (modelIssue()) {
+      c.set('attempted', true);
+      return;
+    }
     await state.perform(async () => {
       requireTrue(f.name().trim() && c.providerID() && c.modelID(), "assistants.settings.validation.required");
       await admitAssistantMutation({ current: state.current, request: state.request }); state.assertCurrent();
@@ -355,7 +365,10 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       <AssistantAvatarPicker seed={f.avatarSeed()} disabled={disabled()} onChange={v => form.setField('avatarSeed', v)} />
       <SettingsGroup>
         {textRow(t("assistants.settings.name"), f.name, disabled, v => form.setField('name', v), { testID: 'features-bot-name' })}
-        <SettingsRow label={t('assistants.settings.model')} separated><CatalogFields catalog={c} directory={directory() ?? undefined} includeAgent={false} disabled={disabled()} reload={() => { void c.load(directory()); }} /></SettingsRow>
+        <SettingsRow label={t('assistants.settings.model')} separated
+          footer={<ModelPickerValidation testID="features-model-picker-required" visible={c.attempted() && !c.loading() && !!modelIssue()} />}>
+          <CatalogFields catalog={c} directory={directory() ?? undefined} includeAgent={false} disabled={disabled()} reload={() => { void c.load(directory()); }} />
+        </SettingsRow>
         {textRow(t("assistants.settings.defaultPrompt"), f.prompt, disabled, v => form.setField('prompt', v), { separated: true, multiline: true, placeholder: t("assistants.settings.defaultPromptPlaceholder") })}
       </SettingsGroup>
       <SettingsField label={t("assistants.settings.workspace")} description={t("assistants.settings.workspaceChangeHint")} descriptionPlacement="outside"><SettingsSelect label={t("assistants.settings.workspace")} value={f.workspace()} items={projectItems()} searchable disabled={disabled()} onChange={v => { form.setField('workspace', v); void c.load(directory()); }} /></SettingsField>

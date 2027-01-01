@@ -17,7 +17,7 @@ import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-id
 import { NativeProviderLogo } from './provider-logo';
 import { NativeModelPickerEmpty, NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader, type ModelPickerSheet } from './model-picker-presentation';
 import { openModelVariantMemory, rememberedModelVariant } from './model-variant-memory';
-import { contextLabel, createPickerPreferenceIndex, formatModelCost, hasModelDetailMetadata, isFavoriteModel, modelCapabilities, modelCost, modelKey, modelLabel, modelPickerVariantOptions, modelRefs, modelTooltipCapabilities, modelVariants, pickerBrowseRows, pickerLists, pickerModelRows, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, variantHostID, variantLabel as formatPickerVariantLabel, wireModelOf, type ModelRef, type PickerModel, type PickerRow } from './chat-models-helpers';
+import { contextLabel, createPickerPreferenceIndex, formatModelCost, hasModelDetailMetadata, isFavoriteModel, modelCapabilities, modelCost, modelKey, modelLabel, modelPickerVariantOptions, modelRefs, modelSelectionIssue, modelTooltipCapabilities, modelVariants, pickerBrowseRows, pickerLists, pickerModelRows, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, variantHostID, variantLabel as formatPickerVariantLabel, wireModelOf, type ModelRef, type PickerModel, type PickerRow } from './chat-models-helpers';
 import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
@@ -447,6 +447,7 @@ export type ControlledModelPickerSource = {
   onSelect: (ref: ModelRef) => void | Promise<void>;
   allowClear?: boolean;
   clearLabel?: string;
+  unselected?: boolean;
   onClear?: () => void | Promise<void>;
   showVariants?: boolean;
   rememberRecent?: boolean;
@@ -493,6 +494,9 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const loadError = () => error() || controlled?.error?.() || catalogError() || (!loading() && !selectionReady() ? t(tab === 'model' ? 'chat.modelControls.loadFailed' : 'chat.modelControls.agentLoadFailed') : '');
   const hostID = app.connection?.()?.id ?? app.runtimeScope()?.hostID, variantMemory = openModelVariantMemory(target?.kind === 'session' && hostID ? { hostID: variantHostID(hostID, remote), directory, sessionID: target.id } : null);
   const selectedModel = (): ModelRef => { if (controlled) return controlled.selected(); const v = record(selection()), m = target?.kind === 'assistant' ? { providerID: v.providerID, id: v.modelID, variant: v.variant } : record(v.model); return { providerID: text(m.providerID), modelID: text(m.id), ...(text(m.variant) ? { variant: text(m.variant) } : {}) }; };
+  const defaultSelected = () => !controlled?.unselected && !selectedModel().modelID;
+  const missingSelection = computed(() => tab === 'model' && selectionReady() && providersReady() && !loading() && !loadError() && !partial() &&
+    modelSelectionIssue(selectedModel(), { providers: providers() }) === 'unavailable');
 
   async function load(preserveError = false, includeExternalReload = false) {
     const serial = ++attempt; if (!current()) return;
@@ -1053,12 +1057,15 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       <Scroll testID="model-results" ref={n => { modelScroll = n; }} class={autoHeight ? 'w-full' : 'flex-1'} style={autoHeight ? { maxHeight: 220 } : undefined} contentClass={blockingEmpty() || searchEmpty() || initialLoading() ? 'grow justify-center' : desktop ? 'p-1 gap-0.5' : 'gap-2'} contentStyle={{ paddingBottom: autoHeight ? 4 : bottomPad() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined} onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
         <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={busyOrLocked()} id="model-variant-option" full onSelect={v => selectModel(variantTarget()!, v)} /></If>
         <If when={!!emptySpec()}><NativeModelPickerEmpty {...emptySpec()!} /></If>
-        <If when={!!controlled?.allowClear && showingModels() && !hasQuery() && (!blockingEmpty() || (blockingCatalogEmpty() && !!selectedModel().modelID))}>
+        <If when={showingModels() && !hasQuery() && !blockingEmpty() && missingSelection()}>
+          <Text role="alert" class="px-3 py-2 text-xs text-muted-foreground">{t('chat.modelControls.selectionUnavailable')}</Text>
+        </If>
+        <If when={!!controlled?.allowClear && showingModels() && !hasQuery() && (!blockingEmpty() || (blockingCatalogEmpty() && (!!selectedModel().modelID || controlled.unselected)))}>
           <View class={desktop ? '' : 'bg-card rounded-2xl overflow-hidden'}>
             <Button
               testID="model-picker-clear"
               class={desktop ? 'flex-row items-center gap-1.5 disabled:opacity-40' : 'min-h-11 px-3 flex-row items-center justify-between gap-2 active:bg-accent disabled:opacity-40'}
-              style={desktop ? { marginHorizontal: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 0, backgroundColor: !selectedModel().modelID ? desktopGlassHoverFill() : 'transparent', ...desktopRowInstantStyle } : undefined}
+              style={desktop ? { marginHorizontal: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 0, backgroundColor: defaultSelected() ? desktopGlassHoverFill() : 'transparent', ...desktopRowInstantStyle } : undefined}
               hoverStyle={desktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
               disabled={busyOrLocked()}
               onPress={clearControlledModel}
@@ -1066,7 +1073,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
               <Text class="flex-1 min-w-0 text-muted-foreground" style={desktop ? { color: token('muted-foreground'), fontSize: 12.5, lineHeight: 17, fontWeight: '500', numberOfLines: 1, textOverflow: 'ellipsis' } : { ...rowLayout.title, fontWeight: '500', numberOfLines: 1 }}>
                 {controlled?.clearLabel || t('settings.agents.modelSelector.notSelected')}
               </Text>
-              <If when={!selectedModel().modelID}>
+              <If when={defaultSelected()}>
                 <Icon name="check" size={desktop ? 13 : rowLayout.checkSize} color={desktop ? token('primary') : undefined} />
               </If>
             </Button>

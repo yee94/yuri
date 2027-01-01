@@ -8,6 +8,8 @@ import {
   View,
 } from 'nsh';
 import { Button } from 'nsh/base';
+import { modelSelectionIssue } from './chat-models-helpers';
+import { ModelPickerValidation } from './model-picker';
 import { DesktopModalOverlay } from './desktop-motion';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
@@ -29,10 +31,12 @@ import {
   SettingsSelectRow,
   settingsCanvasStyle,
   settingsPalette,
+  settingsRowGeometry,
   settingsType,
   settingsWideSurface,
 } from './settings-controls';
 import { memoryT, type MemoryI18nKey } from './settings-memory-i18n';
+import { MemoryIntro } from './settings-memory-intro';
 import { SettingsMemoryModelDraftPicker } from './settings-memory-model';
 import type { SettingsRequest } from './settings-protocol';
 import {
@@ -41,7 +45,6 @@ import {
   DEFAULT_REENABLE_MEMORY_DAYS,
   initializeMemory,
   initializeRequestId,
-  isMemoryModelAvailable,
   MEMORY_BACKFILL_DAY_OPTIONS,
   MEMORY_HISTORY_ONLY_DAY_OPTIONS,
   memoryInitializePayloadKey,
@@ -49,7 +52,6 @@ import {
   parseModelConfigResponse,
   type MemoryBackfillDays,
   type MemoryPolicy,
-  type ModelOption,
   type ModelRef,
 } from './usage-memory-core';
 import { notifyMemoryPolicyChanged } from './usage-memory-runtime';
@@ -100,13 +102,32 @@ type MemorySetupSharedProps = {
   cancelTestID?: string;
 };
 
+export function MemoryOnboarding(props: Omit<MemorySetupSharedProps, 'mode' | 'onCancel' | 'cancelTestID' | 'estimateSessions'> & { compact: boolean; testID: string }) {
+  return (
+    <View testID={props.testID} style={{ alignSelf: 'center', width: '100%', maxWidth: 560, gap: props.compact ? 18 : 26, paddingTop: 12 }}>
+      <MemoryIntro compact={props.compact} />
+      <MemorySetupFields
+        inline
+        mode="initial"
+        desktop={props.desktop}
+        send={props.send}
+        active={props.active}
+        sourceKey={props.sourceKey}
+        onOpenProviders={props.onOpenProviders}
+        onSuccess={props.onSuccess}
+        submitTestID={props.submitTestID}
+      />
+    </View>
+  );
+}
+
 /** Shared model + history range fields and initialize submission for memory onboarding, re-enable, and history backfill. */
 export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boolean }) {
   const [st, set] = createStore({
     days: defaultDaysForMode(props.mode) as MemoryBackfillDays,
     selected: null as ModelRef | null,
     userEditedModel: false,
-    models: [] as ModelOption[],
+    attempted: false,
     providers: [] as Row[],
     modelsLoading: false,
     modelsReady: false,
@@ -147,7 +168,6 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
       if (!matchesRequest()) return;
       if (!parsed) throw new Error('invalid_model_config');
       set({
-        models: parsed.models,
         providers: buildMemoryModelProviders(parsed.models),
         modelsReady: true,
         ...(st.userEditedModel() ? {} : { selected: parsed.selected }),
@@ -181,7 +201,7 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
           days: defaultDaysForMode(mode),
           selected: null,
           userEditedModel: false,
-          models: [],
+          attempted: false,
           providers: [],
           modelsLoading: false,
           modelsReady: false,
@@ -209,11 +229,10 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
     return props.estimateSessions ? props.estimateSessions(days) : null;
   });
 
-  const modelUnavailable = computed(() => st.modelsReady() && !isMemoryModelAvailable(st.selected(), st.models()));
-  const modelCatalogUnavailable = computed(() => !st.modelsReady());
-  const canSubmit = computed(
-    () => !st.submitting() && !st.modelsLoading() && st.modelsReady() && !modelUnavailable(),
-  );
+  const canSubmit = computed(() => !st.submitting() && !st.modelsLoading());
+  const modelIssue = computed(() => modelSelectionIssue(st.selected(), {
+    required: props.mode === 'initial', inherited: st.userEditedModel() && !st.selected(), providers: st.providers(),
+  }));
 
   const submitLabel = computed(() => {
     const key: MemoryI18nKey = props.mode === 'backfill' ? 'setup.action.start' : 'setup.action.enable';
@@ -222,6 +241,10 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
 
   async function submit() {
     if (!isVisible() || !canSubmit()) return;
+    if (!st.modelsReady() || modelIssue()) {
+      set({ attempted: true, submitError: '' });
+      return;
+    }
     const reqMode = props.mode;
     const reqSource = currentSource();
     const reqSend = props.send;
@@ -267,20 +290,24 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
     return st.days() === 'all' ? memoryT('setup.usage.allWarning') : memoryT('setup.usage.normal');
   });
 
-  const rowLayout = () => (props.desktop || settingsWideSurface() ? 'inline' : 'stacked');
+  const rowLayout = () => (props.mode === 'initial' || props.desktop || settingsWideSurface() ? 'inline' : 'stacked');
+  const showValidation = () => st.attempted() && !st.modelsLoading() && !!modelIssue();
 
   return (
-    <View testID="settings-memory-setup-fields" style={{ width: '100%', gap: 14 }}>
+    <View testID="settings-memory-setup-fields" style={{ width: '100%', gap: 14, paddingBottom: props.inline && !showValidation() ? 12 : 0 }}>
       <SettingsGroup>
         <SettingsRow
           label={t('settings.yuri.defaults.memoryModel')}
-          description={t('settings.memory.field.modelDescription')}
+          description={props.mode === 'initial' ? undefined : t('settings.memory.field.modelDescription')}
           layout={rowLayout()}
+          footer={<ModelPickerValidation testID="settings-memory-model-required" visible={showValidation()} />}
         >
           <SettingsMemoryModelDraftPicker
             testID="settings-memory-setup-model"
             sheetTestID="settings-memory-setup-model-dialog"
             value={st.selected()}
+            required={props.mode === 'initial'}
+            inherited={st.userEditedModel() && !st.selected()}
             providers={st.providers()}
             ready={st.modelsReady()}
             loading={st.modelsLoading()}
@@ -289,7 +316,7 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
             disabled={st.submitting()}
             reload={() => loadModels()}
             onChange={next => {
-              set({ selected: next, userEditedModel: true, submitError: '' });
+              set({ selected: next, userEditedModel: true, attempted: false, submitError: '' });
             }}
             onOpenProviders={props.onOpenProviders}
             fullWidth={rowLayout() === 'stacked'}
@@ -300,7 +327,7 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
           separated
           testID="settings-memory-setup-days"
           label={memoryT('setup.field.range')}
-          description={memoryT('setup.field.rangeDescription')}
+          description={props.mode === 'initial' ? memoryT('setup.field.rangeDescription') : estimateSummary()}
           value={encodeDays(st.days())}
           items={rangeItems()}
           disabled={st.submitting()}
@@ -310,81 +337,15 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
         />
       </SettingsGroup>
 
-      {/* Model unavailable warning (preserves selected model and blocks submission until resolved) */}
-      <If when={modelUnavailable()}>
-        <View
-          testID="settings-memory-setup-model-unavailable"
+      <If when={props.mode !== 'initial' && Boolean(usageNote())}>
+        <Text
+          testID="settings-memory-setup-summary"
           style={{
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-            borderRadius: 12,
-            backgroundColor: settingsPalette().offlineBg,
-            gap: 8,
+            ...settingsType('helper'),
+            color: st.days() === 'all' ? settingsPalette().attentionText : settingsPalette().secondaryLabel,
           }}
         >
-          <Text style={{ ...settingsType('helper'), color: settingsPalette().offlineText }}>
-            {memoryT('setup.model.unavailable')}
-          </Text>
-          <If when={Boolean(props.onOpenProviders)}>
-            <View style={{ flexDirection: 'row' }}>
-              <SettingsActionButton
-                testID="settings-memory-setup-configure-providers"
-                compact
-                label={memoryT('setup.action.configureProviders')}
-                onPress={() => props.onOpenProviders?.()}
-              />
-            </View>
-          </If>
-        </View>
-      </If>
-
-      {/* Model list load failure in any mode (including initial) prevents silent null submission */}
-      <If when={modelCatalogUnavailable() && Boolean(st.modelsError()) && !st.modelsLoading()}>
-        <View
-          testID="settings-memory-setup-model-retry"
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            paddingHorizontal: 12,
-            paddingVertical: 9,
-            borderRadius: 12,
-            backgroundColor: settingsPalette().offlineBg,
-          }}
-        >
-          <Text style={{ ...settingsType('helper'), color: settingsPalette().offlineText, flex: 1 }}>
-            {memoryT('setup.model.loadFailed')}
-          </Text>
-          <SettingsActionButton
-            testID="settings-memory-setup-model-retry-btn"
-            compact
-            label={t('usageInsights.actions.retry')}
-            onPress={() => void loadModels()}
-          />
-        </View>
-      </If>
-
-      {/* Session count estimate (unknown -> pending, never fabricated) & quota note */}
-      <View testID="settings-memory-setup-summary" style={{ paddingHorizontal: 4, gap: 4 }}>
-        <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>
-          {estimateSummary()}
-        </Text>
-        <If when={Boolean(usageNote())}>
-          <Text
-            style={{
-              ...settingsType('helper'),
-              color: st.days() === 'all' ? settingsPalette().offlineText : settingsPalette().secondaryLabel,
-            }}
-          >
-            {usageNote()}
-          </Text>
-        </If>
-      </View>
-
-      <If when={Boolean(st.submitError())}>
-        <Text testID="settings-memory-setup-error" role="alert" style={{ ...settingsType('helper'), color: settingsPalette().badgeDot, paddingHorizontal: 4 }}>
-          {st.submitError()}
+          {usageNote()}
         </Text>
       </If>
 
@@ -393,11 +354,20 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          justifyContent: props.inline ? 'center' : 'flex-end',
+          justifyContent: 'flex-end',
+          paddingHorizontal: props.inline ? settingsRowGeometry().paddingHorizontal + 1 : 0,
           gap: 10,
           paddingTop: 2,
         }}
       >
+        <If when={Boolean(st.submitError())}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+            <Icon name="alert" size={15} color={settingsPalette().attentionIcon} />
+            <Text testID="settings-memory-setup-error" role="alert" style={{ ...settingsType('helper'), color: settingsPalette().attentionText, flex: 1 }}>
+              {st.submitError()}
+            </Text>
+          </View>
+        </If>
         <If when={Boolean(props.onCancel)}>
           <SettingsActionButton
             testID={props.cancelTestID ?? 'settings-memory-setup-cancel'}
@@ -409,6 +379,8 @@ export function MemorySetupFields(props: MemorySetupSharedProps & { inline?: boo
         <SettingsActionButton
           testID={props.submitTestID ?? 'settings-memory-setup-confirm'}
           desktopPrimary
+          desktopLarge={props.inline}
+          icon={props.mode === 'backfill' ? undefined : 'memory'}
           label={submitLabel()}
           spinning={st.submitting()}
           disabled={!canSubmit()}

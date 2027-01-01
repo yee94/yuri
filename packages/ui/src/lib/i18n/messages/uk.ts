@@ -2706,6 +2706,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.modelControls.webFetch": "WebFetch",
   "chat.modelControls.customPrompt": "Власний промпт",
   "chat.modelControls.selectModel": "Вибрати модель",
+  "chat.modelControls.selectionRequired": "Спочатку виберіть модель.",
+  "chat.modelControls.selectionUnavailable": "Вибраної моделі більше немає у списку. Виберіть іншу.",
   "chat.modelControls.searchProvidersOrModels": "Пошук провайдерів або моделей",
   "chat.modelControls.clearSearch": "Очистити пошук",
   "chat.modelControls.current": "поточний",

@@ -4,6 +4,27 @@ import { orderModelVariants } from '../ui/src/lib/modelVariantOrder';
 import { buildModelSearchText, matchesModelSearch, scoreModelSearch } from '../ui/src/lib/search/modelSearch';
 
 export type ModelRef = { providerID: string; modelID: string; variant?: string };
+
+/** Only a complete catalog can disprove a saved selection. Hidden models are still valid. */
+export function modelSelectionIssue(value: ModelRef | null, options: {
+  required?: boolean;
+  inherited?: boolean;
+  providers?: readonly Row[];
+  providersReady?: boolean;
+  loading?: boolean;
+  partial?: boolean;
+  error?: string;
+}) {
+  if (!value?.providerID || !value.modelID) {
+    return options.required && !options.inherited ? 'required' : null;
+  }
+  if (!options.providers || options.providersReady === false || options.loading || options.partial || options.error) return null;
+  const provider = options.providers.find(row => row.id === value.providerID);
+  if (!provider) return 'unavailable';
+  const models = record(provider.models);
+  if (record(models[value.modelID]).id === value.modelID) return null;
+  return Object.values(models).some(model => record(model).id === value.modelID) ? null : 'unavailable';
+}
 export type PickerModel = ModelRef & { provider: Row; model: Row };
 export type PickerRow = { key: string; section: 'favorite' | 'recent' | 'provider' | 'search'; providerID?: string; title?: string; entry?: PickerModel };
 

@@ -18,7 +18,7 @@ import type { Row } from './model';
 import { createModelPickerSheet } from './model-picker-presentation';
 import { NativeSheet } from './native-sheet';
 import { peekNewSessionProviders } from './new-session-selection';
-import { SettingsValue, settingsCanvasStyle, settingsPalette, settingsType } from './settings-controls';
+import { SettingsValue, settingsCanvasStyle, settingsPalette, settingsRowGeometry, settingsType } from './settings-controls';
 import { app, type captureHostRequest } from './state';
 
 const isDesktop = () => platform?.desktop === true;
@@ -58,6 +58,9 @@ export type ModelPickerProps = {
   allowClear?: boolean;
   /** Placeholder shown when no model is selected and as the clear-row label. */
   emptyLabel?: string;
+  required?: boolean;
+  /** Explicitly choosing the inherited default satisfies a required field. */
+  inherited?: boolean;
   accessibilityLabel?: string;
   testID?: string;
   sheetTestID?: string;
@@ -71,6 +74,19 @@ export type ModelPickerProps = {
   fullWidth?: boolean;
   triggerStyle?: ViewStyle;
 };
+
+/** SettingsRow footer. Let the hint use the trigger's bottom inset without changing its alignment. */
+export function ModelPickerValidation(props: { visible: boolean; testID: string }) {
+  const inset = () => isDesktop() ? 2 : 5;
+  return (
+    <If when={props.visible}>
+      <Text testID={props.testID} role="alert" style={{ ...settingsType('helper'), color: settingsPalette().attentionText,
+        textAlign: 'right', marginTop: -settingsRowGeometry().gap - inset(), marginBottom: inset() - 4 }}>
+        {t('chat.modelControls.selectionRequired')}
+      </Text>
+    </If>
+  );
+}
 
 /** Unified reusable model picker backed by the Session `ChatModels` panel on both desktop and mobile. */
 export function ModelPicker(props: ModelPickerProps) {
@@ -92,7 +108,8 @@ export function ModelPicker(props: ModelPickerProps) {
     const scope = stableCatalogScope(app.connection?.()) ?? (app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
     return peekNewSessionProviders(props.directory ?? '', scope);
   };
-  const displayName = () => resolveModelPickerDisplayName(props.value, resolvedProviders(), emptyLabel());
+  const unselected = () => !!props.required && !props.inherited && !props.value.modelID;
+  const displayName = () => resolveModelPickerDisplayName(props.value, resolvedProviders(), unselected() ? t('chat.modelControls.selectModel') : emptyLabel());
   const showVariants = () => props.showVariants !== false;
   const desktopVariantText = () => (showVariants() && props.value.modelID ? compactVariantLabel(props.value.variant) : '');
   const mobileVariantText = () => (showVariants() && props.value.modelID ? variantLabel(props.value.variant, t('chat.modelControls.default')) : '');
@@ -111,6 +128,7 @@ export function ModelPicker(props: ModelPickerProps) {
     onSelect: next => props.onChange(next),
     get allowClear() { return props.allowClear === true; },
     get clearLabel() { return emptyLabel(); },
+    get unselected() { return unselected(); },
     get showVariants() { return showVariants(); },
     get rememberRecent() { return props.rememberRecent !== false; },
   };

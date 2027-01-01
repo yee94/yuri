@@ -2716,6 +2716,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.modelControls.webFetch': 'WebFetch',
   'chat.modelControls.customPrompt': '自訂提示詞',
   'chat.modelControls.selectModel': '選擇模型',
+  'chat.modelControls.selectionRequired': '請先選擇模型。',
+  'chat.modelControls.selectionUnavailable': '原模型已不在清單中，請重新選擇。',
   'chat.modelControls.searchProvidersOrModels': '搜尋供應商或模型',
   'chat.modelControls.clearSearch': '清除搜尋',
   'chat.modelControls.current': '目前',

@@ -2747,6 +2747,8 @@ export const dict = {
   'chat.modelControls.webFetch': 'WebFetch',
   'chat.modelControls.customPrompt': 'Custom Prompt',
   'chat.modelControls.selectModel': 'Select model',
+  'chat.modelControls.selectionRequired': 'Choose a model to continue.',
+  'chat.modelControls.selectionUnavailable': 'The selected model is no longer listed. Choose another model.',
   'chat.modelControls.searchProvidersOrModels': 'Search providers or models',
   'chat.modelControls.clearSearch': 'Clear search',
   'chat.modelControls.current': 'Current',

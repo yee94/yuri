@@ -58,6 +58,26 @@ function parseHexLuma(hex: string): number {
 }
 
 describe('resolveSettingsPalette', () => {
+  test('keeps inline feedback legible on settings cards and the canvas', () => {
+    const luminance = (color: string) => {
+      const [r, g, b] = parseColorRgba(color).map(channel => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    for (const theme of themes) {
+      const palette = resolveSettingsPalette({ dark: theme.metadata.variant === 'dark', theme });
+      for (const background of [palette.canvas, palette.card]) {
+        const bg = luminance(background);
+        for (const [key, minimum] of [['attentionIcon', 3], ['attentionText', 4.5]] as const) {
+          const fg = luminance(palette[key]);
+          expect((Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05), `${theme.metadata.id} ${key}`).toBeGreaterThanOrEqual(minimum);
+        }
+      }
+    }
+  });
+
   test('follows the active Yuri theme on the page and grouped cards', () => {
     const auraDark = getThemeById('aura-dark');
     expect(auraDark).toBeDefined();

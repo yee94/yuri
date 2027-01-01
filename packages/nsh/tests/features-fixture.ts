@@ -9,7 +9,7 @@ import * as botDefaults from '../features-bot-defaults';
 import * as taskDefaults from '../task-editor-defaults';
 import { createFeatureReceipt } from '../features-receipt';
 import * as calendar from '../features-calendar';
-import { pickerSheetHeight, rawModelVariants } from '../chat-models-helpers';
+import { modelSelectionIssue, pickerSheetHeight, rawModelVariants } from '../chat-models-helpers';
 import { nativeLayoutDensity } from '../native-density';
 
 type Row = Record<string, unknown>;
@@ -143,9 +143,10 @@ export function featureFixture(options: {
     './native-switch': switchModule,
     './native-date-picker': { NativeDatePicker: 'DatePicker' },
     './features-model-picker': { FeaturesModelPicker: 'FeaturesModelPicker' },
+    './model-picker': { ModelPickerValidation: 'ModelPickerValidation' },
     './appearance': { nativeAppearance: { current: () => options.appearance ?? null }, nativeDensity: () => nativeLayoutDensity(typeof options.appearance?.padding === 'number' ? options.appearance.padding : 100) },
     './features-calendar': calendar,
-    './chat-models-helpers': { pickerSheetHeight, rawModelVariants },
+    './chat-models-helpers': { modelSelectionIssue, pickerSheetHeight, rawModelVariants },
     './features-history': { FeaturesTaskHistory: 'FeaturesTaskHistory' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-controls': {

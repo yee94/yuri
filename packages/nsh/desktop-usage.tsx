@@ -311,7 +311,7 @@ function AppleMacSegmentedControl<T extends string>(props: {
       <Each of={props.options()} key={opt => opt.value}>
         {opt => {
           const active = computed(() => props.value() === opt().value);
-          const iconName = () => (opt().value === 'overview' ? 'bar-chart-2' : opt().value === 'limits' ? 'dashboard-3' : 'brain');
+          const iconName = () => (opt().value === 'overview' ? 'bar-chart-2' : opt().value === 'limits' ? 'dashboard-3' : 'memory');
           return (
             <Tab
               testID={opt().testID}
@@ -1730,6 +1730,7 @@ export function DesktopUsageView(props: { catalog: import('./desktop-swarm-contr
                   refreshTrigger={memoryRefreshTick}
                   onOpen={desktopOpenSession}
                   onOpenSettings={() => desktopOpenSettings({ page: 'memory' })}
+                  onOpenProviders={() => desktopOpenSettings({ page: 'providers' })}
                 />
               )}
             </Each>

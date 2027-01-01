@@ -46,9 +46,7 @@ import { t } from './i18n';
 import { createStore, createTimeout } from './kit';
 import { NativeSheet } from './native-sheet';
 import type { SettingsRequest } from './settings-protocol';
-import { SettingsActionButton } from './settings-controls';
-import { MemoryIntro } from './settings-memory-intro';
-import { MemorySetupDialog, type MemorySetupMode } from './settings-memory-setup';
+import { MemoryOnboarding, MemorySetupDialog } from './settings-memory-setup';
 import {
   detailPath,
   formatMemoryDate,
@@ -196,7 +194,7 @@ const entryBadgeVisual = (entry: Entry): {
             : 'list-check-2';
     return { icon, fg: tone.fg, bg: tone.bg };
   }
-  return { icon: 'brain', fg: pal.l2, bg: pal.fill };
+  return { icon: 'memory', fg: pal.l2, bg: pal.fill };
 };
 
 const entryKey = (entry: Pick<Entry, 'entityType' | 'id'>) => `${entry.entityType}:${entry.id}`;
@@ -549,6 +547,7 @@ export function UsageMemory(props: {
   lookupTitles: (sids: string[]) => Promise<unknown>;
   openSource: (ref: Source) => Promise<boolean>;
   onOpenSettings?: () => void;
+  onOpenProviders?: () => void;
   sourceKey?: string;
   estimateSessions?: (days: MemoryBackfillDays) => number | null;
   surface?: 'desktop' | 'mobile';
@@ -558,7 +557,7 @@ export function UsageMemory(props: {
   const desktop = () => (props.surface ? props.surface === 'desktop' : platform.desktop === true);
   const [ui, set] = createStore({
     policy: null as Awaited<ReturnType<typeof readMemoryPanelPolicy>> | null,
-    setupModal: null as Exclude<MemorySetupMode, 'backfill'> | null,
+    setupModal: false,
     busy: false,
     detailLoading: false,
     sourceTitles: new Map<string, string>(),
@@ -761,7 +760,7 @@ export function UsageMemory(props: {
         epoch++;
         detailEpoch++;
         timer.clear();
-        set({ busy: false, detailLoading: false, setupModal: null });
+        set({ busy: false, detailLoading: false, setupModal: false });
       }
     });
   });
@@ -1578,6 +1577,8 @@ export function UsageMemory(props: {
               <Button
                 testID="memory-disabled-enable"
                 style={{
+                  ...ROW,
+                  gap: 4,
                   height: 26,
                   paddingHorizontal: 10,
                   borderRadius: 999,
@@ -1586,8 +1587,9 @@ export function UsageMemory(props: {
                   ...CENTER,
                 }}
                 hoverStyle={desktop() ? { backgroundColor: m().fill2 } : undefined}
-                onPress={() => set('setupModal', 'reenable')}
+                onPress={() => set('setupModal', true)}
               >
+                <Icon name="memory" size={13} color={m().accentText} />
                 <Text style={txt(11.5, m().accentText, { fontWeight: '600' })}>
                   {t('settings.memory.onboarding.enable')}
                 </Text>
@@ -1694,7 +1696,7 @@ export function UsageMemory(props: {
           <View style={{ ...cardSurface(desktop(), 22), paddingVertical: 48, paddingHorizontal: 24, alignItems: 'center', gap: 8 }}>
             <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: m().fill2, ...CENTER }}>
               <Icon
-                name={ui.view() === 'matter' ? 'list-check-2' : 'brain'}
+                name={ui.view() === 'matter' ? 'list-check-2' : 'memory'}
                 size={20}
                 color={m().l2}
               />
@@ -1948,7 +1950,7 @@ export function UsageMemory(props: {
   const handleSetupInitialized = (policy: MemoryPolicy) => {
     lastPolicyVersion = memoryPolicyVersion();
     set({
-      setupModal: null,
+      setupModal: false,
       policy: { ...policy, showIntro: false },
       error: '',
     });
@@ -1957,56 +1959,29 @@ export function UsageMemory(props: {
 
   const renderSetupDialog = () => (
     <MemorySetupDialog
-      mode={ui.setupModal() ?? 'initial'}
-      open={() => ui.setupModal() !== null}
+      mode="reenable"
+      open={ui.setupModal}
       desktop={desktop()}
       send={props.send}
       sourceKey={() => props.sourceKey ?? ''}
       estimateSessions={props.estimateSessions}
-      onClose={() => set('setupModal', null)}
+      onClose={() => set('setupModal', false)}
       onSuccess={handleSetupInitialized}
     />
   );
 
   const renderOnboarding = () => (
-    <View
+    <MemoryOnboarding
       testID="memory-onboarding"
-      style={{
-        ...(desktop() ? { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 24 } : { alignItems: 'center', paddingVertical: 8 }),
-      }}
-    >
-      <View
-        style={{
-          ...cardSurface(desktop(), 26),
-          width: '100%',
-          maxWidth: desktop() ? 600 : 540,
-          paddingVertical: desktop() ? 40 : 30,
-          paddingHorizontal: desktop() ? 32 : 20,
-          alignItems: 'center',
-          gap: desktop() ? 22 : 18,
-        }}
-      >
-        <MemoryIntro testID="memory-onboarding-art" compact={!desktop()} />
-        <View style={{ width: '100%', alignItems: 'center' }}>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }}>
-            <SettingsActionButton
-              testID="memory-onboarding-enable"
-              desktopPrimary
-              icon="sparkling"
-              label={t('settings.memory.onboarding.enable')}
-              onPress={() => set('setupModal', 'initial')}
-            />
-            <If when={Boolean(props.onOpenSettings)}>
-              <SettingsActionButton
-                testID="memory-onboarding-settings"
-                label={t('settings.memory.onboarding.openSettings')}
-                onPress={() => props.onOpenSettings?.()}
-              />
-            </If>
-          </View>
-        </View>
-      </View>
-    </View>
+      submitTestID="memory-onboarding-enable"
+      compact={!desktop() || (props.width ?? 600) < 600}
+      desktop={desktop()}
+      send={props.send}
+      active={() => props.active && showIntro()}
+      sourceKey={() => props.sourceKey ?? ''}
+      onOpenProviders={props.onOpenProviders}
+      onSuccess={handleSetupInitialized}
+    />
   );
 
   // =========================================================================
@@ -2187,7 +2162,9 @@ export function UsageMemory(props: {
         </DesktopModalOverlay>
           </>
         )}>
-          {renderOnboarding()}
+          <Scroll class="flex-1" contentClass="grow justify-center" contentStyle={{ paddingVertical: 24 }}>
+            {renderOnboarding()}
+          </Scroll>
         </If>
         {renderSetupDialog()}
       </View>

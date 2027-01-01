@@ -1,25 +1,19 @@
-import { cleanup, computed, effect, platform, Text, untracked, View } from 'nsh';
+import { cleanup, computed, effect, platform, untracked, View } from 'nsh';
 import { t } from './i18n';
 import { mobileSwarmAuthorizedAccountKey } from './mobile-swarm-home';
 import type { Row } from './model';
 import { ModelPicker } from './model-picker';
 import {
   createStore,
-  SettingsActionButton,
-  settingsPalette,
-  settingsType,
   type settingsPageLifetime,
 } from './settings-controls';
-import { memoryT } from './settings-memory-i18n';
 import { swarmStatus } from './state';
 import {
   buildMemoryModelProviders,
-  isMemoryModelAvailable,
   modelPath,
   parseModelConfigResponse,
   sameModelRef,
   type ModelConfigResponse,
-  type ModelOption,
   type ModelRef,
 } from './usage-memory-core';
 import { memoryPolicyVersion, mobileMemoryRequest, notifyMemoryPolicyChanged } from './usage-memory-runtime';
@@ -36,19 +30,17 @@ export function SettingsMemoryModel(props: {
     loading: false,
     ready: false,
     selected: null as ModelRef | null,
-    models: [] as ModelOption[],
     providers: [] as Row[],
   });
   let reload: () => Promise<void> = async () => {};
   let save: (model: ModelRef) => Promise<void> = async () => {};
   let lastVersion = untracked(() => memoryPolicyVersion());
 
-  const modelUnavailable = computed(() => s.ready() && !isMemoryModelAvailable(s.selected(), s.models()));
 
   effect(() => {
     const op = state.operation(),
       key = account();
-    set({ ready: false, loading: false, selected: null, models: [], providers: [] });
+    set({ ready: false, loading: false, selected: null, providers: [] });
     if (!op || (!desktop() && !key)) return;
     const send = key ? mobileMemoryRequest(key) : op.request;
     let alive = true;
@@ -65,7 +57,6 @@ export function SettingsMemoryModel(props: {
         if (!parsed) throw new Error('invalid_model_config');
         set({
           selected: parsed.selected,
-          models: parsed.models,
           providers: buildMemoryModelProviders(parsed.models),
           ready: true,
         });
@@ -126,26 +117,8 @@ export function SettingsMemoryModel(props: {
         allowClear
         showVariants={false}
         rememberRecent={false}
-        emptyLabel={t(s.ready() ? 'settings.yuri.defaults.followSummary' : s.loading() ? 'common.loading' : 'common.unavailable')}
+        emptyLabel={t('settings.yuri.defaults.followSummary')}
       />
-      <If when={modelUnavailable()}>
-        <View
-          testID="settings-memory-model-unavailable"
-          style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}
-        >
-          <Text style={{ ...settingsType('helper'), color: settingsPalette().offlineText, flexShrink: 1 }}>
-            {memoryT('setup.model.unavailable')}
-          </Text>
-          <If when={Boolean(props.onOpenProviders)}>
-            <SettingsActionButton
-              testID="settings-memory-model-configure"
-              compact
-              label={memoryT('setup.action.configureProviders')}
-              onPress={() => props.onOpenProviders?.()}
-            />
-          </If>
-        </View>
-      </If>
     </View>
   );
 }
@@ -157,6 +130,8 @@ export function SettingsMemoryModelDraftPicker(props: {
   value: ModelRef | null;
   providers: Row[];
   ready: boolean;
+  required: boolean;
+  inherited: boolean;
   loading: boolean;
   error: string;
   disabled?: boolean;
@@ -188,7 +163,9 @@ export function SettingsMemoryModelDraftPicker(props: {
       showVariants={false}
       rememberRecent={false}
       fullWidth={props.fullWidth}
-      emptyLabel={t(props.ready ? 'settings.yuri.defaults.followSummary' : props.loading ? 'common.loading' : 'common.unavailable')}
+      emptyLabel={t('settings.yuri.defaults.followSummary')}
+      required={props.required}
+      inherited={props.inherited}
     />
   );
 }

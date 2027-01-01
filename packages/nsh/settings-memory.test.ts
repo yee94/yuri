@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import * as core from './usage-memory-core';
+import { modelSelectionIssue } from './chat-models-helpers';
 
 const localeState = vi.hoisted(() => ({ current: 'en' }));
 
@@ -191,9 +192,13 @@ function createSetupHarness() {
       }),
       settingsType: () => ({}),
       settingsWideSurface: () => false,
+      settingsRowGeometry: () => ({ paddingHorizontal: 15 }),
     },
     './settings-memory-i18n': { memoryT },
+    './settings-memory-intro': { MemoryIntro: 'MemoryIntro' },
+    './chat-models-helpers': { modelSelectionIssue },
     './settings-memory-model': { SettingsMemoryModelDraftPicker: 'SettingsMemoryModelDraftPicker' },
+    './model-picker': { ModelPickerValidation: 'ModelPickerValidation' },
     './usage-memory-core': core,
     './usage-memory-runtime': { notifyMemoryPolicyChanged },
   };
@@ -324,7 +329,7 @@ function createSettingsMemoryHarness(options: { desktop?: boolean } = {}) {
     './settings-memory-model': { SettingsMemoryModel: 'SettingsMemoryModel' },
     './settings-memory-setup': {
       MemorySetupDialog: 'MemorySetupDialog',
-      MemorySetupFields: 'MemorySetupFields',
+      MemoryOnboarding: 'MemoryOnboarding',
       memoryDaysLabel: (d: number | 'all') => String(d),
     },
     './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll: () => {}, reveal: () => {} }) },
@@ -453,7 +458,10 @@ describe('settings-memory i18n and UI wiring contracts', () => {
     expect(settingsSetup).toContain('DEFAULT_INITIAL_MEMORY_DAYS');
     expect(settingsSetup).toContain('DEFAULT_REENABLE_MEMORY_DAYS');
 
-    expect(settingsMemory).toContain('MemorySetupFields');
+    expect(settingsMemory).toContain('<MemoryOnboarding');
+    expect(usageMemory).toContain('<MemoryOnboarding');
+    expect(usageMemory).not.toContain('memory-onboarding-settings');
+    expect(settingsSetup).toContain('<SettingsGroup>');
     expect(settingsMemory).toContain('MemorySetupDialog');
     expect(settingsMemory).toContain('backfillsPath');
     expect(settingsMemory).toContain('commandMemoryBackfill');
@@ -490,6 +498,7 @@ describe('settings-memory i18n and UI wiring contracts', () => {
 
     const tree = harness.MemorySetupFields({
       mode: 'initial',
+      inline: true,
       desktop: true,
       send,
       onSuccess,
@@ -497,9 +506,19 @@ describe('settings-memory i18n and UI wiring contracts', () => {
     });
     await flush();
 
+    expect(findByTestID(tree, 'settings-memory-setup-confirm')!.props.icon).toBe('memory');
+    expect(findByTestID(tree, 'settings-memory-setup-confirm')!.props.desktopLarge).toBe(true);
+    expect(findByTestID(tree, 'settings-memory-setup-days')!.props.description).toBe(memoryT('setup.field.rangeDescription'));
+
     // Cancel writes no policy
     (findByTestID(tree, 'settings-memory-setup-cancel')!.props.onPress as () => void)();
     expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(initBodies).toHaveLength(0);
+
+    // An untouched empty model must not silently opt into the summary model.
+    const confirm = findByTestID(tree, 'settings-memory-setup-confirm')!.props.onPress as () => void;
+    confirm();
+    await flush();
     expect(initBodies).toHaveLength(0);
 
     // Pick model and submit twice with failure -> identical requestId reused
@@ -507,7 +526,6 @@ describe('settings-memory i18n and UI wiring contracts', () => {
       providerID: 'openai',
       modelID: 'gpt-5-mini',
     });
-    const confirm = findByTestID(tree, 'settings-memory-setup-confirm')!.props.onPress as () => void;
     confirm();
     await flush();
     confirm();
@@ -629,6 +647,8 @@ describe('settings-memory i18n and UI wiring contracts', () => {
     active.set(true);
     await flush();
     const confirm = findByTestID(tree, 'settings-memory-setup-confirm')!.props.onPress as () => void;
+    // Explicitly opt into the summary model.
+    (findByTestID(tree, 'settings-memory-setup-model')!.props.onChange as (next: core.ModelRef | null) => void)(null);
     confirm();
     await flush();
     expect(postCalls).toHaveLength(1);

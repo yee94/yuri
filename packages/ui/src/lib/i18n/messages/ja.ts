@@ -2745,6 +2745,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.modelControls.webFetch': 'WebFetch',
   'chat.modelControls.customPrompt': 'カスタムプロンプト',
   'chat.modelControls.selectModel': 'モデルを選択',
+  'chat.modelControls.selectionRequired': 'モデルを選択してください。',
+  'chat.modelControls.selectionUnavailable': '以前のモデルは一覧にありません。選び直してください。',
   'chat.modelControls.searchProvidersOrModels': 'プロバイダーまたはモデルを検索',
   'chat.modelControls.clearSearch': '検索をクリア',
   'chat.modelControls.current': '現在',
