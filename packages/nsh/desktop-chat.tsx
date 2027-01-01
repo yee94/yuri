@@ -99,7 +99,7 @@ import {
   desktopConversationQuotes,
   desktopRemoveConversationQuote,
 } from './desktop-selection';
-import { expandDesktopWindowedTailCount, resolveDesktopWindowedStartIndex } from './history-context';
+import { createDesktopHistoryWindow, expandDesktopWindowedTailCount } from './history-context';
 import {
   DesktopGoalPanelCard,
   NativeGoalChip,
@@ -1369,9 +1369,8 @@ export function DesktopChat(props: DesktopChatProps) {
     const remaining = quotes.filter(q => !submittedSet.has(q));
     return remaining.length === quotes.length ? quotes : remaining;
   });
-  const windowedStartIndex = computed(() =>
-    resolveDesktopWindowedStartIndex(rawMessages(), visibleTailCount(), session),
-  );
+  const historyWindow = createDesktopHistoryWindow();
+  const windowedStartIndex = computed(() => historyWindow(rawMessages(), visibleTailCount(), session));
   const hasLocalPrefix = computed(() => windowedStartIndex() > 0);
   const canLoadOlder = computed(() => hasLocalPrefix() || chat.more());
   const loadingOlder = computed(() => expandingLocalPrefix() || chat.olderLoading());

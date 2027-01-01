@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -570,9 +570,13 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
                         metadata: { truncated: false },
                       },
                     }] : []),
-                    { type: 'text', text: sent ? 'Desktop reply received' : ${JSON.stringify(options?.replyMarkdown ?? 'Welcome to Yuri Desktop NSH')} },
+                    { type: 'text', text: sent && !${!!options?.completedSteps} ? 'Desktop reply received' : ${JSON.stringify(options?.replyMarkdown ?? 'Welcome to Yuri Desktop NSH')} },
                   ],
                 },
+                ...Array.from({ length: ${JSON.stringify(options?.completedSteps ?? 0)} }, (_, i) => ({
+                  id: 'completed_step_' + i, type: 'assistant', parentID: 'msg_user_1', finish: 'tool-calls',
+                  content: [{ type: 'reasoning', text: 'Completed reasoning ' + i }],
+                })),
                 {
                   id: 'msg_user_1',
                   type: 'user',
@@ -2621,6 +2625,32 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(gutter);
       await checkPreview(1100, 12);
     `, { platform: 'macos', longHistoryCount: 8 });
+  }, 60_000);
+
+  test.each([false, true])('keeps the completed long turn visible while the next prompt is in flight (image %s)', pasteImage => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      const reply = 'Welcome to Yuri Desktop NSH';
+      await app.waitFor(reply);
+      await app.wait(500);
+      const baseline = app.layout(reply).y;
+      if (${pasteImage}) {
+        await app.paste('id:desktop-composer-input', { files: [TEST_IMAGE_PATH] });
+        await app.waitFor('id:desktop-composer-attachments');
+      }
+      await app.type('id:desktop-composer-input', 'Continue here');
+      await app.clock.pause();
+      await app.press('id:desktop-composer-send');
+      for (const ms of [1, 15, 16, 80, 240, 500, 1000]) {
+        await app.clock.runFor(ms);
+        expect(app.shows(reply)).toBe(true);
+        expect(Math.abs(app.layout(reply).y - baseline)).toBeLessThan(250);
+      }
+      expect(app.shows(${pasteImage} ? 'id:user-attachments-bubble' : 'Continue here')).toBe(true);
+      await app.clock.resume();
+    `, { platform: 'macos', clock: true, completedSteps: 90, pasteImage, localConnection: true });
   }, 60_000);
 
   test('runs native send-flight animation after snapping to bottom from detached older history', () => {
