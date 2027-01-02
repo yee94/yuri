@@ -778,6 +778,7 @@ describe('mobile-swarm-client (Y3 single-hop named services)', () => {
         knownContentRevision: 5,
         knownWriterEpoch: 2,
         knownPageDigest: digest,
+        cachePage: true,
         allowReplica: false,
       },
     });

@@ -12,6 +12,12 @@
 
 ## 正文
 
+桌面预取用 `prefetch: true`，只在内存暂存至多两页候选文本，12 秒内可复用。单独悬停不会登记关注或写入磁盘。正式打开校验命中或建立本机转发的实时订阅后，才可复用授权页。活跃订阅期间持续跟进，最后一个订阅断开后开始计时。移动端直读写入端时同样请求 `cachePage`，仅持久化 `replicaSeal` 以内的已完成文本。
+
+新节点只合并目录，不批量拉取远端正文。重启时仅恢复本机写入端需要核对的封口。远端会话实际读取后，本进程最多跟进最近 24 个会话的最新已完成回复，最后一次读取 5 分钟后停止跟进。历史页只在请求指定游标时加载，重连仅允许重试近期请求过的缺口。停止跟进不会删除旧页。`localOnly` 探测、命令列表和其他节点的复制请求不延长跟进时间。
+
+本机网关转发普通打开请求时附带 `cachePage: true`。写入端确认 `session.replicate` 权限后返回 `replicaSeal`。接收端核对会话、写入代次、封口和本机权限，再将同一次响应中的已完成文本写入副本。未获复制权限仍可按读取权限展示在线内容。单次打开不会自动追到历史末尾。若来源离线，其他有权提供该页的节点或本机已有副本仍可用于阅读，未复制的正文需要等待来源恢复。
+
 桌面首次打开远端会话时，可在正常读取写入实例的同时，向本机请求 `POST /session/open`，传入 `{sid, localOnly: true, allowReplica: true}`。这次读取只使用本机已验证的正文页，沿已有分页游标向前补足首屏，遇到缺页立即停止。未命中时不访问写入实例、不启动补页。副本只用于展示，无法证明实时状态或替代完整消息页的校验信息。
 
 写入实例返回首页 `pageDigest`。复用完整页时传 `knownContentRevision`、`knownWriterEpoch` 和 `knownPageDigest`。三者匹配时返回 `unchanged: true` 和空 `page`，同时更新实时状态、事件位置和分页游标。流式正文变化或写入实例换代后重新返回完整页。旧客户端只传版本号时沿用原有协议。传入 `limit` 的首页在来源离线时也会拼接本机已有的前序页，避免临时展示的正文被单个增量页覆盖。节点间 `sealedOnly` 复制仍逐页校验和传输。
@@ -23,7 +29,7 @@
 | 存储节点 → 声明 `bodyReplica: 1` 的来源 | `{sid, writerEpoch, seal, before?, after?, sealedOnly: true}` | `{sid, writerEpoch, seal, before, next, page, digest}`。每条消息只含 `id`、`role`、`text`。来源检查 `session.read` 和 `session.replicate`，显式授权需包含两者 |
 | 客户端 → 存储节点 | `{sid, before?, allowReplica: true}` | 副本页含 `readOnly: true`、`executionAvailable: false`、`eventCut: null` 和 `bodyCoverage`。缺页返回 503，`error.details.bodyCoverage` 说明等待位置 |
 
-`catalog_body_page` 以空间、会话、写入代次、封口消息和分页位置隔离。事务同时写入已校验页和首页的下一个缺口。`bodyCoverage` 返回 `writerEpoch`、`coveredThroughTurn`、`targetTurn`、`missingBefore`、`complete` 和 `waiting`。旧 `storeReplica` 整体副本仍可读。撤销或删除优先于本机命中。收到新目录变更、重启或来源恢复后继续处理缺口，沿用复制通知，无独立轮询。
+`catalog_body_page` 以空间、会话、写入代次、封口消息和分页位置隔离。事务同时写入已校验页和首页的下一个缺口。`bodyCoverage` 返回 `writerEpoch`、`coveredThroughTurn`、`targetTurn`、`missingBefore`、`complete` 和 `waiting`。`coveredThroughTurn` 与 `targetTurn` 一致表示已跟上最新回复，`complete` 还要求没有更早的缺页。旧 `storeReplica` 整体副本仍可读。撤销或删除优先于本机命中。后台更新沿用目录通知，无独立轮询。
 
 声明 `bodyHints: 1` 的来源支持增量衔接。接收端用同一写入代次的上一条已校验封口消息计算 `after` 摘要，包含消息 ID、角色和文本。来源遇到摘要相同的消息后，只发送其后的内容。`catalog_body_link` 在页提交事务中连接旧页并继承尚未补齐的游标。边界正好落在两页之间时，来源可返回空增量和衔接游标。旧端和摘要不一致的历史仍按常规分页取得。
 

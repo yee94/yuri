@@ -48,6 +48,7 @@ import {
 import { isSwarmRemoteTarget } from './swarm-catalog-client';
 import { isMobileSwarmSelected } from './mobile-swarm-home';
 import { createMobileSwarmCatalogController, type MobileSwarmCatalogPhase } from './mobile-swarm-controller';
+import { prefetchMobileSwarmSession } from './mobile-swarm-chat';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import { NativeShimmerText } from './text-motion';
@@ -737,16 +738,24 @@ export function RemoteProjectCard(props: {
   }
   const openSession = (r: Parameters<RemoteList['open']>[1]) => { const target = props.list.open(props.entry.key, r); if (target) openTarget(target); };
   const prefetchRemoteRow = (r: Parameters<RemoteList['open']>[1]) => {
-    if (typeof prefetchSessionHistory !== 'function') return;
     const target = props.list.open(props.entry.key, r);
-    if (!target || isSwarmRemoteTarget(target)) return;
-    prefetchSessionHistory({
-      kind: 'session',
+    if (!target) return;
+    const chatTarget = {
+      kind: 'session' as const,
       id: target.sessionId,
       title: target.title,
       directory: target.directory,
       remote: { hubId: target.hubId, hostId: target.hostId, instanceId: target.instanceId, ...(target.scopeGeneration ? { scopeGeneration: target.scopeGeneration } : {}) },
-    });
+    };
+    if (isSwarmRemoteTarget(target)) {
+      if (typeof prefetchMobileSwarmSession === 'function') {
+        void prefetchMobileSwarmSession(chatTarget, { mode: 'press' });
+      }
+      return;
+    }
+    if (typeof prefetchSessionHistory === 'function') {
+      prefetchSessionHistory(chatTarget);
+    }
   };
   function showNextPage() {
     if (!props.list.current() || !state().online || state().loading) return;
@@ -920,7 +929,7 @@ export function RemoteProjectCard(props: {
           </View>
           <If when={!sidebarMode() && !!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
         </View>;
-        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={label()} remoteHostName={hostLabel()} sourceDeviceName={resolvedSourceDevice()} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
+        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={label()} remoteHostName={hostLabel()} sourceDeviceName={resolvedSourceDevice()} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onPressDown={() => { if (!props.taskDrag?.dragClaimed?.() && state().online) prefetchRemoteRow(row()); }} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />

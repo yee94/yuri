@@ -40,11 +40,13 @@ import {
   type SendOptions,
 } from './state';
 import {
+  isSwarmChatTarget,
   parseSwarmScopeGeneration,
   parseSwarmSessionWatchFrame,
   resolveSwarmSessionSid,
   SWARM_REMOTE_HUB_ID,
   type SwarmSessionLiveState,
+  type SwarmSessionOpenResult,
 } from './swarm-catalog-client';
 import type { SwarmSessionStreamHandle } from './swarm-service-router';
 import type { NativeCompactReceipt } from './transcript-actions-compaction';
@@ -62,11 +64,23 @@ import {
 import { isSwarmError, type SwarmIdentity, type SwarmStatus } from './swarm-types';
 import {
   clearSwarmTranscriptPageDigest,
+  dropSwarmTranscriptOpenFlight,
+  flushMobileSwarmDurableTranscript,
   getSwarmTranscriptCache,
+  invalidateMobileSwarmDurableTranscriptByAccount,
+  invalidateMobileSwarmDurableTranscriptBySession,
   invalidateSwarmTranscriptScope,
   invalidateSwarmTranscriptSession,
+  joinSwarmTranscriptOpenFlight,
+  mobileSwarmHistoryCacheKey,
+  prefetchSwarmTranscript,
+  projectSettledSwarmTextMessages,
+  readMobileSwarmDurableTranscript,
   setSwarmTranscriptCache,
+  writeMobileSwarmDurableTranscript,
+  type MobileSwarmDurableHistoryAdapter,
   type SwarmTranscriptCacheKey,
+  type SwarmTranscriptPrefetchMode,
   type SwarmTranscriptSessionPartition,
 } from './swarm-transcript-cache';
 import {
@@ -78,9 +92,93 @@ import {
 } from './mobile-swarm-home';
 
 export type MobileChatController = ReturnType<typeof createChat>;
+export type { MobileSwarmDurableHistoryAdapter };
 export type MobileSwarmChatDependencies = Parameters<typeof createChat>[1] & {
   runtime?: MobileSwarmRuntimeOverrides;
+  durableHistory?: MobileSwarmDurableHistoryAdapter;
 };
+
+function resolveMobileDurableHistory(override?: MobileSwarmDurableHistoryAdapter): MobileSwarmDurableHistoryAdapter {
+  if (override) return override;
+  return {
+    read: readMobileSwarmDurableTranscript,
+    write: writeMobileSwarmDurableTranscript,
+    flush: flushMobileSwarmDurableTranscript,
+    invalidateAccount: invalidateMobileSwarmDurableTranscriptByAccount,
+    invalidateSession: invalidateMobileSwarmDurableTranscriptBySession,
+  };
+}
+
+/**
+ * Intent-driven mobile Swarm transcript prefetch (touch press-down).
+ * Uses ONLY the authenticated Swarm `'session'` service `POST /open` path (never legacy Hub),
+ * skips when already cached in memory, never writes durable persistence (visited-session only),
+ * and shares its in-flight promise with `createMobileSwarmChat` on press release.
+ */
+export function prefetchMobileSwarmSession(
+  target: ChatTarget,
+  options?: {
+    mode?: SwarmTranscriptPrefetchMode;
+    runtime?: MobileSwarmRuntimeOverrides;
+    durableHistory?: MobileSwarmDurableHistoryAdapter;
+  },
+): Promise<SwarmSessionOpenResult | null> {
+  if (!isSwarmChatTarget(target)) return Promise.resolve(null);
+  const sid = resolveSwarmSessionSid(target);
+  const writerTarget: MobileSwarmWriterTarget = {
+    deviceId: target.remote.hostId ?? '',
+    instanceId: target.remote.instanceId ?? '',
+  };
+  const initialScopeMeta = parseSwarmScopeGeneration(target.remote.scopeGeneration);
+  const deps = resolveMobileDeps(options?.runtime);
+  const accountScope = mobileSwarmAuthorizedAccountKey(deps.status);
+  if (
+    !sid ||
+    !writerTarget.deviceId ||
+    !writerTarget.instanceId ||
+    !accountScope ||
+    !deps.transport ||
+    !isMobileSwarmConnected(deps.status) ||
+    isMobileSwarmRevokedOrSignedOut(deps.status) ||
+    (initialScopeMeta.accountScope && initialScopeMeta.accountScope !== accountScope)
+  ) {
+    return Promise.resolve(null);
+  }
+  const capturedLease = `swarm-epoch-${deps.status.membershipEpoch ?? 1}`;
+  const partition: SwarmTranscriptSessionPartition = {
+    surface: 'mobile',
+    accountScope,
+    hostId: SWARM_REMOTE_HUB_ID,
+    lease: capturedLease,
+    deviceId: writerTarget.deviceId,
+    instanceId: writerTarget.instanceId,
+    sid,
+  };
+  const durable = resolveMobileDurableHistory(options?.durableHistory);
+  return prefetchSwarmTranscript({
+    partition,
+    writerEpoch: initialScopeMeta.writerEpoch,
+    mode: options?.mode ?? 'press',
+    fetcher: async () => {
+      await ensureMobileSwarmServiceWatch(deps, 'session');
+      return openMobileSwarmSessionPage(deps, writerTarget, { sid, limit: 20 });
+    },
+    isStillValid: () => {
+      const latest = resolveMobileDeps(options?.runtime).status;
+      return (
+        !isMobileSwarmRevokedOrSignedOut(latest) &&
+        mobileSwarmAuthorizedAccountKey(latest) === accountScope &&
+        `swarm-epoch-${latest.membershipEpoch ?? 1}` === capturedLease
+      );
+    },
+    onRevoked: () => {
+      void durable.invalidateAccount(accountScope).catch(() => {});
+    },
+    onNotFound: () => {
+      void durable.invalidateSession(partition).catch(() => {});
+    },
+  });
+}
 
 type MessageCommit = { kind: 'snapshot'; error?: string } | { kind: 'patch'; messages: readonly Message[] };
 
@@ -395,6 +493,10 @@ export function createMobileSwarmChat(
     }
   };
   const mobileLeaseFrom = (status: SwarmStatus): string => `swarm-epoch-${status.membershipEpoch ?? 1}`;
+  const durableHistory = resolveMobileDurableHistory(dependencies?.durableHistory);
+  let lastDurableKey = '';
+  let lastDurableSignature = '';
+  let durableReadAttemptedKey = '';
   const buildCachePartition = (status: SwarmStatus): SwarmTranscriptSessionPartition | null => {
     if (
       !initialChatAccountKey ||
@@ -421,6 +523,53 @@ export function createMobileSwarmChat(
     const partition = buildCachePartition(status);
     if (!partition) return null;
     return { ...partition, writerEpoch: epochVal };
+  };
+  const buildDurableKey = (status: SwarmStatus, epochVal = writerEpoch): string | null => {
+    if (
+      !initialChatAccountKey ||
+      untracked(retiredSig) ||
+      isMobileSwarmRevokedOrSignedOut(status) ||
+      mobileSwarmAuthorizedAccountKey(status) !== initialChatAccountKey ||
+      !writerTarget.deviceId ||
+      !writerTarget.instanceId ||
+      !sid
+    ) {
+      return null;
+    }
+    return mobileSwarmHistoryCacheKey({
+      accountScope: initialChatAccountKey,
+      membershipEpoch: status.membershipEpoch ?? 1,
+      deviceId: writerTarget.deviceId,
+      instanceId: writerTarget.instanceId,
+      sid,
+      writerEpoch: epochVal,
+    });
+  };
+  const persistSettledTextToDurable = (status: SwarmStatus, replicaSeal: string) => {
+    if (!hasFullPage || untracked(readOnlySig)) return;
+    const key = buildDurableKey(status, writerEpoch);
+    if (!key) return;
+    const list = untracked(messages);
+    const boundary = list.findIndex(m => m.id === replicaSeal && m.role === 'assistant');
+    if (boundary < 0) return;
+    const settled = projectSettledSwarmTextMessages(list.slice(0, boundary + 1), untracked(streamingIDsSig));
+    if (settled.length === 0) return;
+    const signature = settled.map(m => `${m.id}:${m.role}:${m.text.length}:${m.time?.completed ?? ''}:${m.text}`).join('\0');
+    if (key === lastDurableKey && signature === lastDurableSignature) return;
+    lastDurableKey = key;
+    lastDurableSignature = signature;
+    const capturedLease = mobileLeaseFrom(status);
+    void durableHistory
+      .write(key, settled, () => {
+        const latest = currentDeps().status;
+        return (
+          !untracked(retiredSig) &&
+          !isMobileSwarmRevokedOrSignedOut(latest) &&
+          mobileSwarmAuthorizedAccountKey(latest) === initialChatAccountKey &&
+          mobileLeaseFrom(latest) === capturedLease
+        );
+      })
+      .catch(() => {});
   };
   const persistFullPageToCache = (status: SwarmStatus) => {
     if (!hasFullPage || untracked(readOnlySig)) return;
@@ -468,7 +617,52 @@ export function createMobileSwarmChat(
     });
     return true;
   };
-  hydrateFromMemoryCache(currentDeps().status);
+  const hydrateFromDurableHistory = (status: SwarmStatus): void => {
+    if (hasFullPage || untracked(resolvedSig) || untracked(historySeedShown) || untracked(messages).length > 0) return;
+    const key = buildDurableKey(status, writerEpoch);
+    if (!key || key === durableReadAttemptedKey) return;
+    durableReadAttemptedKey = key;
+    const capturedLease = mobileLeaseFrom(status);
+    const capturedEpochGen = epochGeneration;
+    void durableHistory
+      .read(key)
+      .then(restored => {
+        if (
+          !alive ||
+          untracked(retiredSig) ||
+          !restored?.length ||
+          hasFullPage ||
+          untracked(resolvedSig) ||
+          untracked(messages).length > 0 ||
+          capturedEpochGen !== epochGeneration
+        ) {
+          return;
+        }
+        const latest = currentDeps().status;
+        if (
+          isMobileSwarmRevokedOrSignedOut(latest) ||
+          mobileSwarmAuthorizedAccountKey(latest) !== initialChatAccountKey ||
+          mobileLeaseFrom(latest) !== capturedLease
+        ) {
+          return;
+        }
+        const safeTextSeed = projectSettledSwarmTextMessages(restored);
+        if (safeTextSeed.length === 0) return;
+        seededFromReplica = true;
+        batch(() => {
+          messages.set(safeTextSeed);
+          refreshTasksFromMessages(safeTextSeed);
+          historySeedShown.set(true);
+          loading.set(false);
+        });
+        emitMessageCommit({ kind: 'snapshot' });
+      })
+      .catch(() => {});
+  };
+  const initialStatus = currentDeps().status;
+  if (!hydrateFromMemoryCache(initialStatus)) {
+    hydrateFromDurableHistory(initialStatus);
+  }
 
     const swarmScope = (): RuntimeScope | null => {
       const deps = currentDeps();
@@ -605,7 +799,10 @@ export function createMobileSwarmChat(
             const epochAdvanced = frame.writerEpoch !== writerEpoch;
             if (epochAdvanced) {
               const partition = buildCachePartition(latestStatus);
-              if (partition) invalidateSwarmTranscriptSession(partition, frame.writerEpoch);
+              if (partition) {
+                invalidateSwarmTranscriptSession(partition, frame.writerEpoch);
+                void durableHistory.invalidateSession(partition, frame.writerEpoch).catch(() => {});
+              }
               writerEpoch = frame.writerEpoch;
               epochGeneration++;
               hasLoadedOlder = false;
@@ -697,7 +894,10 @@ export function createMobileSwarmChat(
           if (frame.event === 'tail_resync' || frame.event === 'epoch_changed') {
             if (frame.event === 'epoch_changed' && typeof frame.currentEpoch === 'number' && frame.currentEpoch > writerEpoch) {
               const partition = buildCachePartition(currentDeps().status);
-              if (partition) invalidateSwarmTranscriptSession(partition, frame.currentEpoch);
+              if (partition) {
+                invalidateSwarmTranscriptSession(partition, frame.currentEpoch);
+                void durableHistory.invalidateSession(partition, frame.currentEpoch).catch(() => {});
+              }
               writerEpoch = frame.currentEpoch;
               epochGeneration++;
               contentRevision = 0;
@@ -761,8 +961,18 @@ export function createMobileSwarmChat(
     const work = (async () => {
       if (showSpinner && !untracked(resolvedSig) && !untracked(historySeedShown)) loading.set(true);
       try {
-        await ensureMobileSwarmServiceWatch(deps, 'session');
-        const res = await openMobileSwarmSessionPage(deps, writerTarget, { sid, limit: 20, ...knownFields });
+        const requestPartition = buildCachePartition(deps.status);
+        if (force && requestPartition) {
+          dropSwarmTranscriptOpenFlight(requestPartition);
+        }
+        const sharedFlight = !force && !canSendKnown && requestPartition ? joinSwarmTranscriptOpenFlight(requestPartition, authoritativeEpochKnown ? requestEpoch : initialScopeMeta.writerEpoch) : null;
+        let res: SwarmSessionOpenResult;
+        if (sharedFlight) {
+          res = await sharedFlight;
+        } else {
+          await ensureMobileSwarmServiceWatch(deps, 'session');
+          res = await openMobileSwarmSessionPage(deps, writerTarget, { sid, limit: 20, ...knownFields });
+        }
         const latestStatus = currentDeps().status;
         if (
           !alive ||
@@ -779,7 +989,10 @@ export function createMobileSwarmChat(
         const epochAdvanced = epochChanged && (!authoritativeEpochKnown || res.writerEpoch > writerEpoch);
         if (epochAdvanced) {
           const partition = buildCachePartition(latestStatus);
-          if (partition) invalidateSwarmTranscriptSession(partition, res.writerEpoch);
+          if (partition) {
+            invalidateSwarmTranscriptSession(partition, res.writerEpoch);
+            void durableHistory.invalidateSession(partition, res.writerEpoch).catch(() => {});
+          }
           writerEpoch = res.writerEpoch;
           epochGeneration++;
           hasLoadedOlder = false;
@@ -843,6 +1056,13 @@ export function createMobileSwarmChat(
           messageReadError.set('');
           historyError.set('');
         });
+        if (!res.readOnly && hasFullPage) {
+          if (res.replicaSeal) persistSettledTextToDurable(latestStatus, res.replicaSeal);
+          else if (requestPartition) {
+            lastDurableSignature = '';
+            void durableHistory.invalidateSession(requestPartition).catch(() => {});
+          }
+        }
         if (!res.readOnly && hasFullPage && !acceptedUnchanged) {
           persistFullPageToCache(latestStatus);
         }
@@ -862,7 +1082,10 @@ export function createMobileSwarmChat(
         const errRec = record(err);
         if (errRec.status === 404 || errRec.code === 'not_found') {
           const partition = buildCachePartition(currentDeps().status);
-          if (partition) invalidateSwarmTranscriptSession(partition);
+          if (partition) {
+            invalidateSwarmTranscriptSession(partition);
+            void durableHistory.invalidateSession(partition).catch(() => {});
+          }
         }
         const msg = err instanceof Error ? err.message : String(err ?? 'Failed to open Swarm session');
         batch(() => {
@@ -921,6 +1144,7 @@ export function createMobileSwarmChat(
           olderLoading.set(false);
         });
         if (hasFullPage && !untracked(readOnlySig)) {
+          if (res.replicaSeal && !res.readOnly && res.writerEpoch === writerEpoch) persistSettledTextToDurable(latestStatus, res.replicaSeal);
           persistFullPageToCache(latestStatus);
         }
         emitMessageCommit({ kind: 'snapshot' });
@@ -1309,6 +1533,7 @@ export function createMobileSwarmChat(
     seenEventKeys.clear();
     if (initialChatAccountKey) {
       invalidateSwarmTranscriptScope({ surface: 'mobile', accountScope: initialChatAccountKey });
+      void durableHistory.invalidateAccount(initialChatAccountKey).catch(() => {});
     }
     const wipeStorage = Boolean(initialIdentity);
     batch(() => {
@@ -1379,12 +1604,15 @@ export function createMobileSwarmChat(
         if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
           persistFullPageToCache(deps.status);
         }
+        durableHistory.flush(buildDurableKey(deps.status, writerEpoch));
         stopSessionWatch();
         if (!isActive) streamState.set('inactive');
         return;
       }
       if (!hasFullPage && !untracked(resolvedSig) && untracked(messages).length === 0) {
-        hydrateFromMemoryCache(deps.status);
+        if (!hydrateFromMemoryCache(deps.status)) {
+          hydrateFromDurableHistory(deps.status);
+        }
       }
       if (!connected) {
         // Same authorized account is temporarily offline: keep already-loaded messages visible
@@ -1409,9 +1637,11 @@ export function createMobileSwarmChat(
 
   const dispose = () => {
     if (!alive) return;
+    const latestStatus = currentDeps().status;
     if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
-      persistFullPageToCache(currentDeps().status);
+      persistFullPageToCache(latestStatus);
     }
+    durableHistory.flush(buildDurableKey(latestStatus, writerEpoch));
     alive = false;
     loadSeq++;
     stopSessionWatch();

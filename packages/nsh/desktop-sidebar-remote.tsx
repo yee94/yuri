@@ -90,6 +90,7 @@ export type RemoteSidebarSessionRow = Readonly<{
   model?: { providerID: string; id: string; variant?: string };
   metadata?: Record<string, unknown>;
   sourceDeviceName?: string;
+  swarmWriterEpoch?: number;
 }>;
 
 export type RemoteProjectStateLike = Readonly<{

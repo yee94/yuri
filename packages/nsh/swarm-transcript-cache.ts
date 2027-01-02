@@ -559,6 +559,7 @@ function classifyPrefetchError(err: unknown): 'not_found' | 'revoked' | 'transie
 }
 
 type PrefetchFlight = {
+  writerEpoch?: number;
   partition: NormalizedPartition;
   promise: Promise<SwarmSessionOpenResult>;
   invalidated: boolean;
@@ -613,7 +614,9 @@ export function createSwarmTranscriptPrefetcher(
     // Deduplicate concurrent hover/press intents on the same session partition.
     const existing = flights.get(norm.serialized);
     if (existing && !existing.invalidated) {
-      return existing.promise.catch(() => null);
+      if (existing.writerEpoch === input.writerEpoch) return existing.promise.catch(() => null);
+      existing.invalidated = true;
+      flights.delete(norm.serialized);
     }
 
     const ts = now();
@@ -625,13 +628,13 @@ export function createSwarmTranscriptPrefetcher(
     }
 
     const flight: PrefetchFlight = {
+      writerEpoch: input.writerEpoch,
       partition: norm,
       invalidated: false,
       promise: Promise.resolve() as unknown as Promise<SwarmSessionOpenResult>,
     };
 
-    const rawPromise = Promise.resolve()
-      .then(() => input.fetcher())
+    const rawPromise = (async () => input.fetcher())()
       .then(res => {
         if (!flight.invalidated && (!input.isStillValid || input.isStillValid())) {
           if (!res.readOnly) {
@@ -696,11 +699,11 @@ export function createSwarmTranscriptPrefetcher(
     return rawPromise.catch(() => null);
   }
 
-  function joinInflight(partition: SwarmTranscriptSessionPartition): Promise<SwarmSessionOpenResult> | null {
+  function joinInflight(partition: SwarmTranscriptSessionPartition, writerEpoch?: number): Promise<SwarmSessionOpenResult> | null {
     const norm = normalizePartition(partition);
     if (!norm) return null;
     const hit = flights.get(norm.serialized);
-    if (!hit || hit.invalidated) return null;
+    if (!hit || hit.invalidated || (writerEpoch !== undefined && hit.writerEpoch !== writerEpoch)) return null;
     return hit.promise;
   }
 
@@ -809,3 +812,51 @@ export const prefetchSwarmTranscript = sharedSwarmTranscriptPrefetcher.prefetch;
 export const joinSwarmTranscriptOpenFlight = sharedSwarmTranscriptPrefetcher.joinInflight;
 export const dropSwarmTranscriptOpenFlight = sharedSwarmTranscriptPrefetcher.dropSession;
 export const swarmTranscriptPrefetchStats = sharedSwarmTranscriptPrefetcher.stats;
+
+export type MobileSwarmDurableHistoryAdapter = Readonly<{
+  read: (key: string | null) => Promise<Message[] | undefined>;
+  write: (key: string | null, messages: readonly Message[], current: () => boolean) => Promise<void>;
+  flush: (key?: string | null) => void;
+  invalidateAccount: (accountScope?: string) => Promise<void>;
+  invalidateSession: (
+    partition: Readonly<{ accountScope: string; deviceId: string; instanceId: string; sid: string }>,
+    keepWriterEpoch?: number,
+  ) => Promise<void>;
+}>;
+
+let mobileSwarmDurableBackend: MobileSwarmDurableHistoryAdapter | null = null;
+
+export function registerMobileSwarmDurableHistoryBackend(
+  backend: MobileSwarmDurableHistoryAdapter | null,
+): void {
+  mobileSwarmDurableBackend = backend;
+}
+
+export function readMobileSwarmDurableTranscript(key: string | null): Promise<Message[] | undefined> {
+  return mobileSwarmDurableBackend ? mobileSwarmDurableBackend.read(key) : Promise.resolve(undefined);
+}
+
+export function writeMobileSwarmDurableTranscript(
+  key: string | null,
+  messages: readonly Message[],
+  current: () => boolean,
+): Promise<void> {
+  return mobileSwarmDurableBackend ? mobileSwarmDurableBackend.write(key, messages, current) : Promise.resolve();
+}
+
+export function flushMobileSwarmDurableTranscript(key?: string | null): void {
+  mobileSwarmDurableBackend?.flush(key);
+}
+
+export function invalidateMobileSwarmDurableTranscriptByAccount(accountScope?: string): Promise<void> {
+  return mobileSwarmDurableBackend ? mobileSwarmDurableBackend.invalidateAccount(accountScope) : Promise.resolve();
+}
+
+export function invalidateMobileSwarmDurableTranscriptBySession(
+  partition: Readonly<{ accountScope: string; deviceId: string; instanceId: string; sid: string }>,
+  keepWriterEpoch?: number,
+): Promise<void> {
+  return mobileSwarmDurableBackend
+    ? mobileSwarmDurableBackend.invalidateSession(partition, keepWriterEpoch)
+    : Promise.resolve();
+}

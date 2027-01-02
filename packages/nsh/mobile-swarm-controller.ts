@@ -24,7 +24,10 @@ import {
   type SwarmCatalogProjectRow,
 } from './swarm-catalog-client';
 import type { SwarmRoutesChangeEvent } from './swarm-bridge';
-import { invalidateSwarmTranscriptScope } from './swarm-transcript-cache';
+import {
+  invalidateMobileSwarmDurableTranscriptByAccount,
+  invalidateSwarmTranscriptScope,
+} from './swarm-transcript-cache';
 import { isSwarmError, type SwarmCatalogSessionRow, type SwarmIdentity, type SwarmRoute } from './swarm-types';
 import { canAdoptCatalogSnapshot } from './swarm-vector';
 import {
@@ -483,6 +486,7 @@ export function createMobileSwarmCatalogController(
       retiringAccountKey ? { surface: 'mobile', accountScope: retiringAccountKey } : { surface: 'mobile' },
     );
     if (purgeRouterCache) {
+      void invalidateMobileSwarmDurableTranscriptByAccount(retiringAccountKey || undefined).catch(() => {});
       const router = currentDeps().router;
       if (identityToRetire && typeof router?.retireIdentity === 'function') {
         void router.retireIdentity(identityToRetire).catch(() => {});

@@ -197,6 +197,7 @@ export async function handleSessionOpen(
     readonly knownWriterEpoch?: number;
     readonly knownPageDigest?: string;
     readonly localOnly?: boolean;
+    readonly prefetch?: boolean;
     readonly allowReplica?: boolean;
     readonly bodyPages?: ReturnType<typeof createBodyPages>;
     readonly sealedOnly?: boolean;
@@ -223,7 +224,7 @@ export async function handleSessionOpen(
   const sourceMap = localWriter ? store.getSourceMapBySid(session.sid) : null;
   const demand = !localWriter && !input.isRemoteForward && !input.localOnly && !input.commandsOnly && !input.sealedOnly
     ? input.bodyPages : undefined;
-  demand?.visit(session);
+  if (!input.prefetch) demand?.visit(session);
 
   if (input.commandsOnly && sourceMap && sessionSource?.listCommands) {
     const commands = await sessionSource.listCommands(sourceMap.runtimeId, sourceMap.localDirectory, input.caller.signal).catch(() => null);
@@ -319,7 +320,7 @@ export async function handleSessionOpen(
         if (res.status === 401 || res.status === 403 || res.ok) {
           const parsed = (await res.json()) as CatalogEnvelope<Record<string, unknown>>;
           if (res.ok && demand && parsed.data) {
-            await demand.retain(session, input.before ?? '', parsed.data, input.caller.signal).catch(() => {});
+            await demand.retain(session, input.before ?? '', parsed.data, input.caller.signal, input.prefetch).catch(() => {});
           }
           return { status: res.status, body: parsed };
         }
@@ -346,7 +347,7 @@ export async function handleSessionOpen(
   if (input.bodyPages && session.lastSettledTurn) {
     const before = input.before ?? '';
     let data = input.bodyPages.read(session, before);
-    if ((!data || (!before && data.seal !== session.lastSettledTurn)) && !input.localOnly && !input.isRemoteForward && !input.sealedOnly) {
+    if ((!data || (!before && data.seal !== session.lastSettledTurn)) && !input.localOnly && !input.prefetch && !input.isRemoteForward && !input.sealedOnly) {
       await input.bodyPages.fill(session, before);
       if (!input.caller.signal.aborted) {
         const refreshed = store.getSession(session.sid);
@@ -363,7 +364,7 @@ export async function handleSessionOpen(
         while (next && page.length < limit && !seen.has(next)) {
           seen.add(next);
           const older = input.bodyPages.read(session, next);
-          if (!older?.page.length) break;
+          if (!older) break;
           page = [...older.page, ...page];
           next = older.next;
         }

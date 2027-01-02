@@ -1633,6 +1633,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         knownWriterEpoch: typeof payload.knownWriterEpoch === 'number' ? payload.knownWriterEpoch : undefined,
         knownPageDigest: typeof payload.knownPageDigest === 'string' ? payload.knownPageDigest : undefined,
         localOnly: payload.localOnly === true,
+        prefetch: payload.prefetch === true,
         allowReplica: typeof payload.allowReplica === 'boolean' ? payload.allowReplica : undefined,
         isRemoteForward: isRemoteSessionForward,
         caller: { ...caller, signal },
@@ -1664,7 +1665,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       }
       const writerEpochRaw = payload.writerEpoch ?? (url.searchParams.get('writerEpoch') ? Number(url.searchParams.get('writerEpoch')) : undefined);
       const afterEventRaw = payload.afterEvent ?? (url.searchParams.get('afterEvent') ? Number(url.searchParams.get('afterEvent')) : undefined);
-      return handleSessionWatch(sessionOpsDeps, {
+      const response = await handleSessionWatch(sessionOpsDeps, {
         requestId,
         sid,
         writerEpoch: typeof writerEpochRaw === 'number' && Number.isFinite(writerEpochRaw) ? writerEpochRaw : undefined,
@@ -1672,6 +1673,13 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         isRemoteForward: isRemoteSessionForward,
         caller,
       });
+      if (response.ok && bodyPages && !isRemoteSessionForward && !caller.signal.aborted) {
+        const session = s.getSession(sid);
+        if (session && session.writer.deviceId !== self.deviceId && (writerEpochRaw === undefined || session.writer.epoch === writerEpochRaw)) {
+          bodyPages.watch(session, caller.signal);
+        }
+      }
+      return response;
     }
 
     // ---- Session command ----

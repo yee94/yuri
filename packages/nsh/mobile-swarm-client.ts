@@ -768,6 +768,7 @@ function parseOpenResult(
     sid,
     messages,
     ...(pageDigest ? { pageDigest } : {}),
+    ...(!readOnly && typeof data.replicaSeal === 'string' && data.replicaSeal && { replicaSeal: data.replicaSeal }),
     unchanged: data.unchanged === true,
     next: nextRaw || null,
     writerEpoch: Math.max(1, Math.floor(finiteNumber(data.writerEpoch, 1))),
@@ -818,6 +819,7 @@ export async function openMobileSwarmSessionPage(
   };
   const writerPayload: Record<string, unknown> = {
     ...basePayload,
+    ...(!input.commandsOnly && { cachePage: true }),
     ...(typeof input.knownContentRevision === 'number' ? { knownContentRevision: input.knownContentRevision } : {}),
     ...(typeof input.knownWriterEpoch === 'number' ? { knownWriterEpoch: input.knownWriterEpoch } : {}),
     ...(typeof input.knownPageDigest === 'string' && input.knownPageDigest ? { knownPageDigest: input.knownPageDigest } : {}),

@@ -645,6 +645,27 @@ describe('root Projects attention observer', () => {
     await loadPromise;
     expect(chat.messages()[0]?.text).toBe('hello remote');
   });
+  it('prefetchSessionHistory refuses Swarm targets so they never hit legacy Hub endpoints', async () => {
+    const state = await import('./state');
+    const { SWARM_REMOTE_HUB_ID, encodeSwarmScopeGeneration } = await import('./swarm-catalog-client');
+    await state.loadConnections();
+    state.app.online.set(true);
+    const before = harness.call.mock.calls.length;
+    state.prefetchSessionHistory({
+      kind: 'session',
+      id: 'sid-swarm-blocked',
+      title: 'Swarm',
+      directory: 'ws://repo',
+      remote: {
+        hubId: SWARM_REMOTE_HUB_ID,
+        hostId: 'dev-peer',
+        instanceId: 'gw-peer',
+        scopeGeneration: encodeSwarmScopeGeneration('default', 2, 'loc-1', 'iss:acc:net'),
+      },
+    });
+    await flush();
+    expect(harness.call.mock.calls.slice(before)).toEqual([]);
+  });
 });
 
 describe('native chat authority and lifecycle', () => {

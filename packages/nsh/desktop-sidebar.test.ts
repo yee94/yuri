@@ -1012,3 +1012,24 @@ describe('desktop sidebar footer Liquid Glass update icon button', () => {
     expect(block).toContain("marginLeft: 'auto'");
   });
 });
+
+describe('intent-driven Swarm transcript prefetch wiring across desktop and mobile entrypoints', () => {
+  it('wires desktop hover dwell + press-down and mobile press-down prefetch to Swarm-only paths without legacy Hub fallback', () => {
+    const remoteListSource = readFileSync(path.join(root, 'projects-remote-list.tsx'), 'utf8');
+    const taskCardSource = readFileSync(path.join(root, 'projects-task-card.tsx'), 'utf8');
+
+    // Desktop sidebar rows emit both hover and press-down intents.
+    expect(rowsSource).toContain("props.env.onPrefetchSession?.(props.item(), 'hover')");
+    expect(rowsSource).toContain("props.env.onPrefetchSession?.(props.item(), 'press')");
+    expect(sidebarSource).toContain("from './desktop-swarm-chat'");
+    expect(sidebarSource).toContain('void prefetchSwarmDesktopSession(target, { mode });');
+    expect(sidebarSource).toContain('hoverPrefetchTimer.schedule(run, 120);');
+
+    // Mobile remote project tree, pinned rows, and task cards route Swarm press-down to prefetchMobileSwarmSession.
+    expect(remoteListSource).toContain("from './mobile-swarm-chat'");
+    expect(remoteListSource).toContain("void prefetchMobileSwarmSession(chatTarget, { mode: 'press' });");
+    expect(remoteListSource).toContain('onPressDown={() => { if (!props.taskDrag?.dragClaimed?.() && state().online) prefetchRemoteRow(row()); }}');
+    expect(taskCardSource).toContain('onPressDown?: () => void;');
+    expect(taskCardSource).toContain('props.onPressDown?.();');
+  });
+});

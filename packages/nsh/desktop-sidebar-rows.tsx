@@ -110,7 +110,7 @@ export type DesktopSidebarRowEnv = Readonly<{
   onShowMoreProject: (project: UnifiedProjectRecord) => void;
   onShowFewerProject: (project: UnifiedProjectRecord) => void;
   onOpenSession: (item: UnifiedSessionRecord, event: PressEvent, options: { rowKey: string; allowDoubleClick?: boolean }) => void;
-  onPrefetchSession?: (item: UnifiedSessionRecord | null) => void;
+  onPrefetchSession?: (item: UnifiedSessionRecord | null, mode?: 'hover' | 'press') => void;
   onToggleSessionPin: (item: UnifiedSessionRecord, pinned: boolean) => void;
   onArchiveSession: (item: UnifiedSessionRecord, options: { taskView: boolean }) => void;
   onShowSessionMenu: (item: UnifiedSessionRecord, pinned: boolean, at?: Point, options?: { taskView?: boolean }) => void;
@@ -578,7 +578,7 @@ export function DesktopUnifiedSessionRow(props: {
     <View
       onMouseEnter={() => {
         setHovered(true);
-        if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item());
+        if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item(), 'hover');
       }}
       onMouseLeave={() => {
         setHovered(false);
@@ -636,6 +636,9 @@ export function DesktopUnifiedSessionRow(props: {
               flexDirection: 'row',
               alignItems: 'center',
               gap: 6,
+            }}
+            onPressDown={() => {
+              if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item(), 'press');
             }}
             onPress={e => {
               hoverCard.close();
@@ -931,7 +934,7 @@ export function DesktopUnifiedTaskCardRow(props: {
       testID={cardTestID()}
       onMouseEnter={() => {
         setHovered(true);
-        if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item());
+        if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item(), 'hover');
       }}
       onMouseLeave={() => {
         setHovered(false);
@@ -980,6 +983,9 @@ export function DesktopUnifiedTaskCardRow(props: {
             accessible
             focusable
             style={{ flex: 1, minWidth: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', gap: 4 }}
+            onPressDown={() => {
+              if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item(), 'press');
+            }}
             onPress={e => {
               hoverCard.close();
               if (props.env.consumeDragClick(props.rowKey())) return;
@@ -1115,6 +1121,9 @@ export function DesktopUnifiedTaskCardRow(props: {
             focusable
             testID={isRemote() ? undefined : `desktop-session-row-${sessionId()}`}
             style={{ width: '100%', minWidth: 0, flexDirection: 'column', gap: 1 }}
+            onPressDown={() => {
+              if (!isActive() && !props.env.dragging()) props.env.onPrefetchSession?.(props.item(), 'press');
+            }}
             onPress={e => {
               hoverCard.close();
               if (props.env.consumeDragClick(props.rowKey())) return;

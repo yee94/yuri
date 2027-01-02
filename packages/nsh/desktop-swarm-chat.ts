@@ -33,6 +33,7 @@ import { app, epoch, resolveActiveHostRuntime, type createChat, type SendOptions
 import {
   buildSwarmDraftHostKey,
   createFetchBinaryPut,
+  isSwarmChatTarget,
   openSwarmSessionPage,
   parseSwarmScopeGeneration,
   parseSwarmSessionWatchFrame,
@@ -43,14 +44,19 @@ import {
   uploadSwarmSessionAttachment,
   type SwarmBinaryPutFn,
   type SwarmSessionLiveState,
+  type SwarmSessionOpenResult,
 } from './swarm-catalog-client';
 import {
   clearSwarmTranscriptPageDigest,
+  dropSwarmTranscriptOpenFlight,
   getSwarmTranscriptCache,
   invalidateSwarmTranscriptScope,
   invalidateSwarmTranscriptSession,
+  joinSwarmTranscriptOpenFlight,
+  prefetchSwarmTranscript,
   setSwarmTranscriptCache,
   type SwarmTranscriptCacheKey,
+  type SwarmTranscriptPrefetchMode,
   type SwarmTranscriptSessionPartition,
 } from './swarm-transcript-cache';
 import type { NativeCompactReceipt } from './transcript-actions-compaction';
@@ -97,6 +103,55 @@ function mergeChronologicalMessages(base: readonly Message[], incoming: readonly
     pushList(incoming);
   }
   return order.map(id => byId.get(id)!);
+}
+
+/**
+ * Intent-driven desktop Swarm transcript prefetch (hover dwell / pointer press-down).
+ * Uses ONLY the authenticated Swarm `/api/yuri/swarm/catalog/session/open` path (never legacy Hub),
+ * skips when already cached in memory, bounds concurrent hover flights, and shares its in-flight
+ * promise with `createSwarmDesktopChat` when the user completes the click.
+ */
+export function prefetchSwarmDesktopSession(
+  target: ChatTarget,
+  options?: {
+    mode?: SwarmTranscriptPrefetchMode;
+    scope?: RuntimeScope | null;
+    request?: (path: string, method?: string, body?: unknown) => Promise<unknown>;
+  },
+): Promise<SwarmSessionOpenResult | null> {
+  if (!isSwarmChatTarget(target)) return Promise.resolve(null);
+  const sid = resolveSwarmSessionSid(target);
+  const parsedScopeMeta = parseSwarmScopeGeneration(target.remote.scopeGeneration);
+  const accountScope = parsedScopeMeta.accountScope ?? '';
+  const deviceId = target.remote.hostId ?? '';
+  const instanceId = target.remote.instanceId ?? '';
+  const boundRuntime = resolveActiveHostRuntime();
+  const resolveScope = (): RuntimeScope | null =>
+    options?.scope !== undefined
+      ? runtimeScopeFrom(options.scope)
+      : runtimeScopeFrom(boundRuntime ? boundRuntime.runtimeScope() : app.runtimeScope());
+  const online = untracked(() => (boundRuntime ? boundRuntime.online() : app.online()));
+  const scope = untracked(resolveScope);
+  if (!sid || !scope || !online || !accountScope || !deviceId || !instanceId) {
+    return Promise.resolve(null);
+  }
+  const partition: SwarmTranscriptSessionPartition = {
+    surface: 'desktop',
+    accountScope,
+    hostId: scope.hostID,
+    lease: scope.lease,
+    deviceId,
+    instanceId,
+    sid,
+  };
+  const req = options?.request ?? bindRequest(scope);
+  return prefetchSwarmTranscript({
+    partition,
+    writerEpoch: parsedScopeMeta.writerEpoch,
+    mode: options?.mode ?? 'hover',
+    fetcher: () => openSwarmSessionPage(req, { sid, limit: 20, prefetch: true }),
+    isStillValid: () => sameRuntimeScope(untracked(resolveScope), scope),
+  });
 }
 
 /**
@@ -809,7 +864,14 @@ export function createSwarmDesktopChat(
       }
       try {
         const version = selectionVersion;
-        const res = await openSwarmSessionPage(req, { sid, limit: 20, ...knownFields });
+        const partition = buildCachePartition(scope);
+        if (force && partition) {
+          dropSwarmTranscriptOpenFlight(partition);
+        }
+        const sharedFlight = !force && !canSendKnown && partition ? joinSwarmTranscriptOpenFlight(partition, authoritativeEpochKnown ? requestEpoch : initialScopeMeta.writerEpoch) : null;
+        const res = sharedFlight
+          ? await sharedFlight
+          : await openSwarmSessionPage(req, { sid, limit: 20, ...knownFields });
         authoritativeSettled = true;
         if (!alive || seq !== loadSeq || !sameRuntimeScope(currentScope(), scope)) return;
         if (authoritativeEpochKnown && res.writerEpoch < writerEpoch) return;

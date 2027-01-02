@@ -10,7 +10,9 @@
 
 桌面蜂群会话按来源设备判断离线状态。在线切换会话时优先展示已有正文，首次读取未命中时沿用本地会话的延迟骨架屏。确认来源离线后，`desktop-swarm-chat.ts` 保留已加载的消息并阻止写操作，`desktop-chat.tsx` 在无正文时显示离线提示，有正文时允许继续编辑草稿。仅当前台正在查看离线来源会话时退避检查设备状态，手动重连复用同一检查。恢复后重新读取正文，不自动发送草稿。账号撤权、整个蜂群断联及普通加载错误仍走各自的处理流程。
 
-桌面和移动端蜂群会话共用 `swarm-transcript-cache.ts` 内存有界完整正文 SWR 缓存（按端别、账号、Host/租约、写入设备、实例、SID 与 writer epoch 隔离，不缓存实时运行状态）。切换返回时先同步展示缓存正文并保留已加载分页，随后向写入端后台校验；仅当此前完整页返回了 `data.pageDigest` 时携带 `knownContentRevision`、`knownWriterEpoch`、`knownPageDigest` 进行无变化短路，否则全量校验。桌面冷打开无内存命中时并发请求本机网关 `localOnly: true, allowReplica: true` 仅作临时文本种子，不写入完整页缓存，由写入端完整页替换。writer epoch 变化、本地流式/发送变更、撤权、切账号、切 Host/租约与清理缓存时同步失效，离线或失败保留已有正文且不隐藏真实断联。
+桌面和移动端蜂群会话共用 `swarm-transcript-cache.ts` 内存有界完整正文 SWR 缓存（按端别、账号、Host/租约、写入设备、实例、SID 与 writer epoch 隔离，不缓存实时运行状态）与按意图预取协调器。桌面侧栏悬停（120ms 防抖、并发上限与失败冷却防划过风暴）和按下经 `prefetchSwarmDesktopSession`、移动端项目/置顶/任务行手指按下经 `prefetchMobileSwarmSession` 预取蜂群会话最近一页，禁止走旧 Hub 路径、已有内存缓存时直接跳过，并在正式打开时复用同分区在途 `/open` 请求。切换返回时先同步展示缓存正文并保留已加载分页，随后向写入端后台校验实时状态；仅当此前完整页返回了 `data.pageDigest` 时携带 `knownContentRevision`、`knownWriterEpoch`、`knownPageDigest` 进行无变化短路，否则全量校验。桌面冷打开无内存命中时并发请求本机网关 `localOnly: true, allowReplica: true` 仅作临时文本种子，不写入完整页缓存，由写入端完整页替换；移动端作为纯控制端不后台复制，仅对已访问会话复用根 `historyCache` 有界跨重启持久化已完成纯文本（按账号、成员代次、设备、实例、SID 与 writer epoch 严格隔离，剥离工具输出/文件/推理与未完成流式消息），重启冷打开作临时文本种子并由写入端完整页替换。writer epoch 变化、本地流式/发送变更、撤权、切账号、切 Host/租约与清理缓存时同步失效并立即清理移动端对应磁盘记录，离线或失败保留已有正文且不隐藏真实断联。
+
+移动端在写入端 `/open` 请求中携带 `cachePage: true`，只有返回 `replicaSeal` 才能把该条及之前的已完成文本写入 `historyCache`，每个会话最多 40 条。在线读取权限本身不允许落盘。桌面端预取请求带 `prefetch: true`，单独悬停不产生本机持久副本，也不订阅新回复。
 
 ### 蜂群账号与工作空间
 

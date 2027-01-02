@@ -1038,4 +1038,54 @@ describe('swarm-catalog-client', () => {
     );
     expect(older.pageDigest).toBeUndefined();
   });
+
+  it('encodes row.swarmWriterEpoch into buildSwarmSessionChatTarget scopeGeneration so desktop prefetch and open hit the exact epoch cache partition', () => {
+    const target = buildSwarmSessionChatTarget({
+      entry: {
+        key: `${SWARM_REMOTE_HUB_ID}:dev-peer:proj-1`,
+        project: {
+          id: 'swarm:dev-peer:proj-1',
+          hostId: 'dev-peer',
+          remoteProjectId: 'proj-1',
+          path: 'ws://repo',
+          paths: ['ws://repo'],
+          label: 'Repo',
+          remoteState: 'ok',
+        },
+        host: {
+          id: 'dev-peer',
+          name: 'Mac Peer',
+          state: 'connected',
+          available: true,
+          source: 'relay',
+          instanceId: 'gw-peer',
+        },
+        target: {
+          hubId: SWARM_REMOTE_HUB_ID,
+          hostId: 'dev-peer',
+          instanceId: 'gw-peer',
+          scopeGeneration: encodeSwarmScopeGeneration('default', undefined, 'loc-1', 'iss:acc:net'),
+        },
+        online: true,
+      },
+      row: {
+        id: 'sid-epoch-4',
+        title: 'Epoch 4 Session',
+        directory: 'ws://repo',
+        updated: 1000,
+        activity: 1000,
+        created: 900,
+        workspaceId: null,
+        archived: false,
+        archivedAt: 0,
+        swarmWriterEpoch: 4,
+      },
+    });
+    expect(parseSwarmScopeGeneration(target.remote?.scopeGeneration)).toEqual({
+      runtimeId: 'default',
+      writerEpoch: 4,
+      locationId: 'loc-1',
+      accountScope: 'iss:acc:net',
+    });
+  });
 });

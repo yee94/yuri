@@ -369,6 +369,90 @@ function bodyMesh() {
 const answer = (id: string) => ({ id, role: 'assistant', text: id, finish: 'stop' });
 
 describe('Catalog mirror initial join & admission coordinator', () => {
+  it('keeps an active watch hot until five minutes after the last subscriber disconnects', async () => {
+    const { start } = bodyMesh();
+    const messages = [answer('one')];
+    const writer = await start('a', async () => ({ messages, next: null }));
+    const sid = await writer.publish('s', 'one');
+    let clock = Date.now() - 1_200_000;
+    const reader = await start('b', undefined, undefined, () => clock);
+    await reader.sync();
+    await reader.local('session/open', { sid, prefetch: true });
+    const request = reader.network.request.bind(reader.network);
+    reader.network.request = (offers, req) => new URL(req.url).pathname === '/watch' ? Promise.resolve(new Response()) : request(offers, req);
+    const controller = new AbortController();
+    const res = await reader.node.handle(new Request(`http://localhost/api/yuri/swarm/catalog/session/watch?sid=${sid}&writerEpoch=1`),
+      { principal: reader.network.self, signal: controller.signal });
+    expect(res.status).toBe(200);
+    const probe = async () => (await reader.local('session/open', { sid, localOnly: true, allowReplica: true, limit: 20 })).data.page.length;
+    expect(await probe()).toBe(1);
+    async function update(id: string, elapsed: number) {
+      clock += elapsed;
+      messages.push(answer(id));
+      await writer.publish('s', id);
+      await reader.sync();
+      return probe();
+    }
+    expect(await update('two', 310_000)).toBe(2);
+    controller.abort();
+    expect(await update('three', 250_000)).toBe(3);
+    expect(await update('four', 60_000)).toBe(3);
+  });
+  it('keeps hover speculative until a real open and promotes its authorized page without refetching it', async () => {
+    const { start } = bodyMesh();
+    const writer = await start('a', async () => ({ messages: [answer('one')], next: null }));
+    const sid = await writer.publish('s', 'one');
+    const reader = await start('b');
+    await reader.sync();
+    const initial = (await reader.local('session/open', { sid, prefetch: true })).data;
+    const seed = async () => (await reader.local('session/open', { sid, allowReplica: true, localOnly: true })).data;
+    expect(await seed()).toBeUndefined();
+    const result = (await reader.local('session/open', { sid, knownPageDigest: initial.pageDigest,
+      knownWriterEpoch: initial.writerEpoch, knownContentRevision: initial.contentRevision })).data;
+    expect(result.unchanged).toBe(true);
+    expect((await seed()).page[0].id).toBe('one');
+    expect(reader.requests).toHaveLength(2);
+    const other = await writer.publish('unopened', 'one');
+    await reader.sync();
+    await reader.local('session/open', { sid: other, prefetch: true });
+    await writer.publish('unopened', 'two');
+    await reader.sync();
+    expect(reader.requests).toHaveLength(3);
+  });
+  it('bounds recent demand without evicting stored text or extending interest on a cache probe', async () => {
+    const { start } = bodyMesh();
+    let version = 1;
+    const writer = await start('a', async () => ({ messages: [answer(`v${version}`)], next: null }));
+    const ids = [];
+    for (let i = 0; i < 25; i++) ids.push(await writer.publish(`s${i}`, 'v1'));
+    const reader = await start('b');
+    await reader.sync();
+    for (const sid of ids) await reader.visit(sid);
+    const probe = async (sid: string) => (await reader.local('session/open', { sid, localOnly: true, allowReplica: true })).data;
+    expect((await probe(ids[0]!)).page[0].id).toBe('v1');
+    version++;
+    await writer.publish('s0', 'v2');
+    await writer.publish('s24', 'v2');
+    await reader.sync();
+    expect(reader.requests).toHaveLength(26);
+    expect((await probe(ids[0]!)).bodyCoverage).toMatchObject({ coveredThroughTurn: 'v1', targetTurn: 'v2', complete: false });
+    expect((await probe(ids[24]!)).page[0].id).toBe('v2');
+  });
+  it('persists an authoritative empty last page without scheduling another read after restart', async () => {
+    const { start } = bodyMesh();
+    const writer = await start('a', async ({ before }) => before ? { messages: [], next: null } : { messages: [answer('end')], next: 'last' });
+    const sid = await writer.publish('session', 'end');
+    const reader = await start('b');
+    await reader.sync();
+    await reader.local('session/open', { sid, limit: 1 });
+    expect(reader.requests).toHaveLength(1);
+    await reader.local('session/open', { sid, limit: 1, before: 'last' });
+    writer.network.online = false;
+    await reader.restart();
+    const seed = await reader.local('session/open', { sid, localOnly: true, allowReplica: true });
+    expect(seed.data).toMatchObject({ next: null, page: [{ id: 'end' }], bodyCoverage: { complete: true } });
+    expect(reader.requests).toHaveLength(2);
+  });
   it('lets cold sessions go stale without discarding their pages, then fetches just the missing turn on demand', async () => {
     const { start } = bodyMesh();
     const messages = [answer('one')];

@@ -161,6 +161,7 @@ import {
   isSwarmRemoteTarget,
 } from './swarm-catalog-client';
 import type { DesktopSwarmCatalogController } from './desktop-swarm-controller';
+import { prefetchSwarmDesktopSession } from './desktop-swarm-chat';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import {
   archiveDesktopSessions,
@@ -4783,7 +4784,7 @@ export function DesktopSidebar(props: {
         pendingFocusScope = null;
       }
     },
-    onPrefetchSession: item => {
+    onPrefetchSession: (item, mode = 'hover') => {
       hoverPrefetchTimer.clear();
       if (!item) return;
       if (item.origin.kind === 'local') {
@@ -4793,13 +4794,41 @@ export function DesktopSidebar(props: {
           directory: item.origin.session.directory,
           title: item.origin.session.title,
         };
-        hoverPrefetchTimer.schedule(() => {
+        const run = () => {
           if (!alive() || desktopState.activeChat()?.id === target.id) return;
           prefetchSessionHistory(target);
-        }, 65);
+        };
+        if (mode === 'press') run();
+        else hoverPrefetchTimer.schedule(run, 65);
         return;
       }
-      if (!item.origin.entry.online || !item.origin.entry.target || isSwarmRemoteTarget(item.origin.entry.target)) return;
+      if (!item.origin.entry.online || !item.origin.entry.target) return;
+      if (isSwarmRemoteTarget(item.origin.entry.target)) {
+        if (!item.origin.online || props.swarmCatalog?.offline?.()) return;
+        const devices = props.swarmCatalog?.status?.().devices;
+        const source = item.origin.entry.target;
+        const sourceDevice = devices?.find(d => d.deviceId === source.hostId);
+        if (sourceDevice && !sourceDevice.online) return;
+        const target = buildSwarmSessionChatTarget({ entry: item.origin.entry, row: item.origin.row });
+        const run = () => {
+          const active = desktopState.activeChat();
+          if (
+            !alive() ||
+            (active?.kind === 'session' &&
+              active.id === target.id &&
+              isSwarmRemoteTarget(active.remote) &&
+              active.remote?.hostId === source.hostId &&
+              active.remote.instanceId === source.instanceId &&
+              active.remote.scopeGeneration === target.remote?.scopeGeneration)
+          ) {
+            return;
+          }
+          void prefetchSwarmDesktopSession(target, { mode });
+        };
+        if (mode === 'press') run();
+        else hoverPrefetchTimer.schedule(run, 120);
+        return;
+      }
       const target = {
         kind: 'session' as const,
         id: item.origin.row.id,
@@ -4807,11 +4836,13 @@ export function DesktopSidebar(props: {
         title: item.origin.row.title,
         remote: item.origin.entry.target,
       };
-      hoverPrefetchTimer.schedule(() => {
+      const run = () => {
         const active = desktopState.activeChat();
         if (!alive() || (active?.id === target.id && active.remote?.hostId === target.remote.hostId)) return;
         prefetchSessionHistory(target);
-      }, 65);
+      };
+      if (mode === 'press') run();
+      else hoverPrefetchTimer.schedule(run, 65);
     },
     onToggleSessionPin: (item, pinned) => {
       const origin = item.origin;

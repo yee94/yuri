@@ -133,6 +133,7 @@ export type SwarmSessionOpenResult = Readonly<{
   sid: string;
   messages: readonly Message[];
   pageDigest?: string;
+  replicaSeal?: string;
   unchanged: boolean;
   next: string | null;
   writerEpoch: number;
@@ -411,11 +412,28 @@ export function buildSwarmSessionChatTarget(input: {
   row: RemoteSidebarSessionRow;
 }): Extract<ChatTarget, { kind: 'session' }> {
   const { entry, row } = input;
-  const remoteTarget: RemoteRuntimeTarget = entry.target ?? {
+  const baseTarget: RemoteRuntimeTarget = entry.target ?? {
     hubId: SWARM_REMOTE_HUB_ID,
     hostId: entry.project.hostId,
     instanceId: entry.host?.instanceId ?? entry.project.hostId,
   };
+  const parsedScope = parseSwarmScopeGeneration(baseTarget.scopeGeneration);
+  const effectiveEpoch =
+    typeof row.swarmWriterEpoch === 'number' && Number.isSafeInteger(row.swarmWriterEpoch) && row.swarmWriterEpoch > 0
+      ? row.swarmWriterEpoch
+      : parsedScope.writerEpoch;
+  const remoteTarget: RemoteRuntimeTarget =
+    effectiveEpoch !== undefined && effectiveEpoch !== parsedScope.writerEpoch
+      ? {
+          ...baseTarget,
+          scopeGeneration: encodeSwarmScopeGeneration(
+            parsedScope.runtimeId,
+            effectiveEpoch,
+            parsedScope.locationId,
+            parsedScope.accountScope,
+          ),
+        }
+      : baseTarget;
   const hostLabel = entry.host?.name ?? entry.project.hostId;
   const remoteProject: RemoteProjectDraftTarget = {
     ...remoteProjectDraft(entry.project, remoteTarget, hostLabel, row.directory),
@@ -1038,6 +1056,7 @@ export function projectSwarmCatalogForDesktop(input: {
         archived: row.archivedAt > 0 || isProjectArchived,
         archivedAt: Math.max(row.archivedAt, row.projectArchivedAt ?? 0),
         ...(row.sourceDeviceName ? { sourceDeviceName: row.sourceDeviceName } : {}),
+        swarmWriterEpoch: row.writer.epoch,
       };
 
       if (!isTaskArchived) {
@@ -1197,6 +1216,7 @@ export async function openSwarmSessionPage(
     knownWriterEpoch?: number;
     knownPageDigest?: string;
     localOnly?: boolean;
+    prefetch?: boolean;
     allowReplica?: boolean;
   },
 ): Promise<SwarmSessionOpenResult> {
@@ -1209,6 +1229,7 @@ export async function openSwarmSessionPage(
     ...(typeof input.knownWriterEpoch === 'number' ? { knownWriterEpoch: input.knownWriterEpoch } : {}),
     ...(typeof input.knownPageDigest === 'string' && input.knownPageDigest ? { knownPageDigest: input.knownPageDigest } : {}),
     ...(input.localOnly === true ? { localOnly: true } : {}),
+    ...(input.prefetch === true ? { prefetch: true } : {}),
     ...(typeof input.allowReplica === 'boolean' ? { allowReplica: input.allowReplica } : {}),
   };
   const envelope = record(await request('/api/yuri/swarm/catalog/session/open', 'POST', payload));

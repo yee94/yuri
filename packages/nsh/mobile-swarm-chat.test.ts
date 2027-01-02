@@ -146,8 +146,14 @@ vi.mock('./state', () => ({
   getNativeSwarmTransport: () => nshState.nativeTransport,
 }));
 
-import { createMobileSwarmChat, createMobileSwarmPageOperations } from './mobile-swarm-chat';
-import { clearSwarmTranscriptCache } from './swarm-transcript-cache';
+import { createNativeHistoryCache } from './history-cache';
+import { createMobileSwarmChat, createMobileSwarmPageOperations, prefetchMobileSwarmSession } from './mobile-swarm-chat';
+import {
+  clearSwarmTranscriptCache,
+  matchesMobileSwarmHistoryAccount,
+  matchesMobileSwarmHistorySession,
+  registerMobileSwarmDurableHistoryBackend,
+} from './swarm-transcript-cache';
 
 function makeSessionRoute(deviceId = 'dev-mac', instanceId = 'gw-mac'): SwarmRoute {
   return {
@@ -750,6 +756,7 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
       knownContentRevision: 5,
       knownWriterEpoch: 2,
       knownPageDigest: digest,
+      cachePage: true,
       allowReplica: false,
     });
 
@@ -845,7 +852,7 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
     const c2 = createMobileSwarmChat(target);
     expect(c2.messages().map(m => m.text)).toEqual(['Msg 1']);
     await new Promise(resolve => setTimeout(resolve, 20));
-    expect(openBodies[1]).toEqual({ sid: 'sid-iso-mob', limit: 20, allowReplica: false });
+    expect(openBodies[1]).toEqual({ sid: 'sid-iso-mob', limit: 20, allowReplica: false, cachePage: true });
     expect(c2.messages().map(m => m.text)).toEqual(['Msg 1', 'Msg 2']);
     c2.dispose();
 
@@ -882,5 +889,223 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
     expect(cOtherIssuer.messages()).toEqual([]);
     expect(cOtherIssuer.historySeedShown()).toBe(false);
     cOtherIssuer.dispose();
+  });
+
+  it('mobile press-down prefetch joins formal open without duplicate /open or durable disk writes, while visited sessions persist settled text across restart with strict isolation and revocation cleanup', async () => {
+    const disk = new Map<string, string>();
+    const storageAdapter = {
+      getItem: async (k: string) => disk.get(k) ?? null,
+      setItem: async (k: string, v: string) => {
+        disk.set(k, v);
+      },
+      removeItem: async (k: string) => {
+        disk.delete(k);
+      },
+    };
+    const bindHistoryCache = () => {
+      const hc = createNativeHistoryCache(storageAdapter, { sessions: 12, bytes: 1024 * 1024, durableSessions: 50 }, { durableDelay: 0 });
+      registerMobileSwarmDurableHistoryBackend({
+        read: async key => (key ? (await hc.read(key))?.messages : undefined),
+        write: (key, msgs, current) =>
+          key && msgs.length
+            ? hc.write(key, { messages: [...msgs], cursor: null, complete: false, revert: null, partial: true }, current)
+            : Promise.resolve(),
+        flush: key => hc.flushDurable(key),
+        invalidateAccount: accountScope => hc.invalidateMatching(k => matchesMobileSwarmHistoryAccount(k, accountScope)),
+        invalidateSession: (partition, keepEpoch) =>
+          hc.invalidateMatching(k => matchesMobileSwarmHistorySession(k, partition, keepEpoch)),
+      });
+      return hc;
+    };
+
+    bindHistoryCache();
+    try {
+      const route = makeSessionRoute('dev-mac', 'gw-mac');
+      const openCalls: Array<Record<string, unknown>> = [];
+      let pendingOpenResolve: ((v: unknown) => void) | null = null;
+      let holdNextOpen = true;
+      let writerMode: 'initial' | 'after_restart' = 'initial';
+      let allowCopy = false;
+
+      const transport: SwarmRouterTransport = {
+        identity: () => mobileIdentity,
+        networkEnvironment: () => onlineEnv,
+        listRoutes: service => (service === 'session' ? [route] : []),
+        async request<T>(_route: SwarmRoute, req: SwarmServiceRequest) {
+          openCalls.push((req.body ?? {}) as Record<string, unknown>);
+          const buildResp = () => ({
+            status: 200,
+            headers: {},
+            body: {
+              requestId: `open-${openCalls.length}`,
+              servingInstance: 'gw-mac',
+              data: {
+                sid: 'sid-durable-1',
+                ...(allowCopy && { replicaSeal: 'a1' }),
+                page:
+                  writerMode === 'initial'
+                    ? [
+                        { id: 'u1', role: 'user', text: 'Explain swarm cache', time: { created: 100 } },
+                        {
+                          id: 'a1',
+                          role: 'assistant',
+                          text: 'Settled answer text',
+                          reasoning: 'Hidden reasoning',
+                          finish: 'stop',
+                          time: { created: 101, completed: 105 },
+                          parts: [
+                            { type: 'text', text: 'Settled answer text' },
+                            { type: 'tool', name: 'bash', state: { status: 'completed', output: 'PRIVATE_TOOL_OUTPUT' } },
+                          ],
+                        },
+                        {
+                          id: 'a2-live',
+                          role: 'assistant',
+                          text: 'Unsettled streaming chunk',
+                          time: { created: 106 },
+                        },
+                      ]
+                    : [
+                        { id: 'u1', role: 'user', text: 'Explain swarm cache', time: { created: 100 } },
+                        {
+                          id: 'a1',
+                          role: 'assistant',
+                          text: 'Settled answer text',
+                          finish: 'stop',
+                          time: { created: 101, completed: 105 },
+                          parts: [
+                            { type: 'text', text: 'Settled answer text' },
+                            { type: 'tool', name: 'bash', state: { status: 'completed', output: 'FULL_TOOL_OUTPUT' } },
+                          ],
+                        },
+                      ],
+                pageDigest: 'c'.repeat(64),
+                next: null,
+                writerEpoch: 2,
+                contentRevision: 9,
+                eventCut: 15,
+                liveState: { status: 'idle', updatedAt: 200 },
+                readOnly: false,
+              },
+            } as T,
+          });
+          if (holdNextOpen) {
+            return (await new Promise(resolve => {
+              pendingOpenResolve = () => resolve(buildResp());
+            })) as { status: number; headers: Record<string, string>; body: T };
+          }
+          return buildResp();
+        },
+        openStream: () => ({ close: vi.fn() }),
+        verifyAuthority: async () => ({ valid: true }),
+      };
+
+      nshState.router = createSwarmServiceRouter({ transport });
+      nshState.nativeTransport = { transport, startWatch: vi.fn(async () => {}) };
+      const target = makeSwarmTarget('sid-durable-1');
+
+      holdNextOpen = false;
+      const onlineOnly = createMobileSwarmChat(target);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(onlineOnly.messages()).toHaveLength(3);
+      onlineOnly.dispose();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect([...disk.values()].join('')).not.toContain('Settled answer text');
+      clearSwarmTranscriptCache();
+      openCalls.length = 0;
+      holdNextOpen = true;
+      allowCopy = true;
+
+      // 1. Touch press-down prefetch starts /open; formal open joins the exact in-flight request (1 total call).
+      const pref = prefetchMobileSwarmSession(target, { mode: 'press' });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(openCalls).toHaveLength(1);
+      // Prefetch alone must NEVER write durable disk entries (visited-session only, no background replication).
+      expect([...disk.keys()].filter(k => k.includes(':record:'))).toHaveLength(0);
+
+      const visited = createMobileSwarmChat(target);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(openCalls).toHaveLength(1);
+
+      pendingOpenResolve?.(null);
+      pendingOpenResolve = null;
+      await pref;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(visited.messages().map(m => m.id)).toEqual(['u1', 'a1', 'a2-live']);
+      visited.dispose();
+      await new Promise(resolve => setTimeout(resolve, 20));
+
+      // Verify disk stored ONLY settled text (no tool output, no reasoning, no unsettled streaming row).
+      const rawDiskValues = [...disk.values()].join('\n');
+      expect(rawDiskValues).toContain('Settled answer text');
+      expect(rawDiskValues).not.toContain('PRIVATE_TOOL_OUTPUT');
+      expect(rawDiskValues).not.toContain('Hidden reasoning');
+      expect(rawDiskValues).not.toContain('Unsettled streaming chunk');
+
+      // 2. Simulate full app restart (clear memory caches + fresh history-cache instance over same Storage).
+      clearSwarmTranscriptCache();
+      bindHistoryCache();
+      writerMode = 'after_restart';
+      holdNextOpen = true;
+      openCalls.length = 0;
+
+      const restarted = createMobileSwarmChat(target);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      // Before writer /open returns, settled text seed is shown immediately from bounded durable storage.
+      expect(restarted.historySeedShown()).toBe(true);
+      expect(restarted.messages().map(m => m.id)).toEqual(['u1', 'a1']);
+      expect(restarted.messages()[1]?.tools).toEqual([]);
+      // Durable text seed must NOT trigger knownPageDigest short-circuit; full authoritative open runs.
+      expect(openCalls[0]).toEqual({ sid: 'sid-durable-1', limit: 20, allowReplica: false, cachePage: true });
+
+      // Authoritative writer response replaces durable text seed with full rich transcript.
+      pendingOpenResolve?.(null);
+      pendingOpenResolve = null;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(restarted.messages()[1]?.tools).toHaveLength(1);
+      restarted.dispose();
+
+      // 3. Strict isolation across membershipEpoch and writerEpoch after restart.
+      clearSwarmTranscriptCache();
+      bindHistoryCache();
+      nshState.swarmStatusSig.set({
+        ...nshState.swarmStatusSig(),
+        connected: false,
+        accountState: 'active',
+        membershipEpoch: 2,
+      });
+      const otherMembership = createMobileSwarmChat(target);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(otherMembership.messages()).toEqual([]);
+      otherMembership.dispose();
+
+      // Same membershipEpoch=1 offline cold restart still shows visited settled text read-only!
+      nshState.swarmStatusSig.set({
+        ...nshState.swarmStatusSig(),
+        connected: false,
+        accountState: 'active',
+        membershipEpoch: 1,
+      });
+      const offlineSameEpoch = createMobileSwarmChat(target);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(offlineSameEpoch.messages().map(m => m.id)).toEqual(['u1', 'a1']);
+      expect(offlineSameEpoch.sendAdmission().allowed).toBe(false);
+
+      // 4. Revocation immediately purges both memory and durable disk records.
+      nshState.swarmStatusSig.set({
+        available: true,
+        connected: false,
+        accountState: 'revoked',
+        devices: [],
+        reason: 'revoked',
+        vpnFree: true,
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(offlineSameEpoch.messages()).toEqual([]);
+      expect([...disk.keys()].filter(k => k.includes(':record:'))).toHaveLength(0);
+      offlineSameEpoch.dispose();
+    } finally {
+      registerMobileSwarmDurableHistoryBackend(null);
+    }
   });
 });

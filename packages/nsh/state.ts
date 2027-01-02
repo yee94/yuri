@@ -28,7 +28,8 @@ import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
 import { clearDesktopImageCache } from './desktop-image-cache';
-import { clearSwarmTranscriptCache } from './swarm-transcript-cache';
+import { clearSwarmTranscriptCache, invalidateSwarmTranscriptScope, matchesMobileSwarmHistoryAccount, matchesMobileSwarmHistorySession, registerMobileSwarmDurableHistoryBackend } from './swarm-transcript-cache';
+import { isSwarmRemoteTarget } from './swarm-catalog-client';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
@@ -601,21 +602,30 @@ function applySwarmStatus(next: SwarmStatus): SwarmStatus {
   if (isMobileSwarmSelected(prev) && isMobileSwarmRevokedOrSignedOut(next)) {
     identityToRetire = resolveMobileSwarmIdentity(prev);
   }
+  const prevAccountKey = mobileSwarmAuthorizedAccountKey(prev);
+  const nextAccountKey = mobileSwarmAuthorizedAccountKey(next);
   if (!sameSwarmStatus(prev, next)) {
     swarmStatusSignal.set(next);
   }
   if (!untracked(swarmStatusReadySignal)) {
     swarmStatusReadySignal.set(true);
   }
-  if (identityToRetire && boundSwarmRouter) {
-    const router = boundSwarmRouter;
+  if (prevAccountKey && nextAccountKey !== prevAccountKey) {
+    invalidateSwarmTranscriptScope({ surface: 'mobile', accountScope: prevAccountKey });
+  }
+  if (identityToRetire) {
     const retiredKey = formatMobileSwarmIdentityKey(identityToRetire);
-    void router.retireIdentity(identityToRetire).then(() => {
-      const activeKey = mobileSwarmAuthorizedAccountKey(untracked(swarmStatusSignal));
-      if (boundSwarmRouter === router && (activeKey === null || activeKey === retiredKey)) {
-        swarmCatalogStateSignal.set(router.state());
-      }
-    }).catch(() => {});
+    invalidateSwarmTranscriptScope({ surface: 'mobile', accountScope: retiredKey });
+    void invalidateMobileSwarmDurableHistoryByAccount(retiredKey).catch(() => {});
+    if (boundSwarmRouter) {
+      const router = boundSwarmRouter;
+      void router.retireIdentity(identityToRetire).then(() => {
+        const activeKey = mobileSwarmAuthorizedAccountKey(untracked(swarmStatusSignal));
+        if (boundSwarmRouter === router && (activeKey === null || activeKey === retiredKey)) {
+          swarmCatalogStateSignal.set(router.state());
+        }
+      }).catch(() => {});
+    }
   }
   return next;
 }
@@ -819,10 +829,12 @@ export async function retireSwarmAccount(identity: SwarmIdentity): Promise<void>
     return;
   }
   const targetKey = formatMobileSwarmIdentityKey(identity);
+  invalidateSwarmTranscriptScope({ surface: 'mobile', accountScope: targetKey });
   const router = boundSwarmRouter;
-  if (router) {
-    await router.retireIdentity(identity);
-  }
+  await Promise.all([
+    router ? router.retireIdentity(identity) : Promise.resolve(),
+    invalidateMobileSwarmDurableHistoryByAccount(targetKey).catch(() => {}),
+  ]);
   const latest = swarmStatusSignal();
   const latestKey = mobileSwarmAuthorizedAccountKey(latest);
   // If a different verified identity became active while retirement was awaiting, never overwrite it.
@@ -1194,6 +1206,43 @@ export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise
 };
 export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); clearSwarmTranscriptCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID), remoteProjectCatalogCache.retireAuthorization(connectionID, authorizationID, Storage)]); };
 
+/** Bounded cross-restart durable text seed for visited mobile Swarm sessions, reusing the sole root `historyCache` writer. */
+export const readMobileSwarmDurableHistory = async (key: string | null): Promise<Message[] | undefined> => {
+  if (!key) return undefined;
+  const snapshot = await historyCache.read(key);
+  return snapshot?.messages.length ? snapshot.messages : undefined;
+};
+export const writeMobileSwarmDurableHistory = (
+  key: string | null,
+  messages: readonly Message[],
+  current: () => boolean,
+): Promise<void> => {
+  if (!key || messages.length === 0) return Promise.resolve();
+  return historyCache.write(
+    key,
+    { messages: [...messages], cursor: null, complete: false, revert: null, partial: true },
+    current,
+  );
+};
+export const flushMobileSwarmDurableHistory = (key?: string | null): void => {
+  historyCache.flushDurable(key);
+};
+export const invalidateMobileSwarmDurableHistoryByAccount = (accountScope?: string): Promise<void> =>
+  historyCache.invalidateMatching(key => matchesMobileSwarmHistoryAccount(key, accountScope));
+export const invalidateMobileSwarmDurableHistoryBySession = (
+  partition: Readonly<{ accountScope: string; deviceId: string; instanceId: string; sid: string }>,
+  keepWriterEpoch?: number,
+): Promise<void> =>
+  historyCache.invalidateMatching(key => matchesMobileSwarmHistorySession(key, partition, keepWriterEpoch));
+
+registerMobileSwarmDurableHistoryBackend({
+  read: readMobileSwarmDurableHistory,
+  write: writeMobileSwarmDurableHistory,
+  flush: flushMobileSwarmDurableHistory,
+  invalidateAccount: invalidateMobileSwarmDurableHistoryByAccount,
+  invalidateSession: invalidateMobileSwarmDurableHistoryBySession,
+});
+
 type PrefetchedSessionFlight = {
   session: Promise<Row>;
   messages: Promise<unknown>;
@@ -1246,6 +1295,7 @@ export function peekPrefetchedSessionRecord(target: ChatTarget, maxAgeMs = PREFE
  * if the user clicks before the prefetch settles.
  */
 export function prefetchSessionHistory(target: ChatTarget): void {
+  if (isSwarmRemoteTarget(target.remote)) return;
   const ready = untracked(() => {
     const activeRuntime = resolveActiveHostRuntime();
     return activeRuntime

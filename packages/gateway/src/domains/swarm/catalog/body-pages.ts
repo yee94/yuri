@@ -87,8 +87,10 @@ export function sealedWriterPage(session: CatalogSessionRow, before: string, raw
   if (!session.lastSettledTurn || next === before) return null;
   const boundary = before ? raw.length - 1 : raw.findIndex(item => record(item) &&
     (record(item.info) ? item.info.id : item.id) === session.lastSettledTurn);
-  if (boundary < 0) return null;
-  const page = messages(raw.slice(0, boundary + 1), true, !before);
+  // An exact turn boundary can leave a final cursor whose authoritative page is empty.
+  const emptyEnd = before && !raw.length && next === null;
+  if (boundary < 0 && !emptyEnd) return null;
+  const page = emptyEnd ? [] : messages(raw.slice(0, boundary + 1), true, !before);
   if (!page || (!before && page.at(-1)?.id !== session.lastSettledTurn)) return null;
   const data = { sid: session.sid, writerEpoch: session.writer.epoch, seal: session.lastSettledTurn, before, next, page };
   return trimSealedPage(data, after);
@@ -115,17 +117,34 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
   const ownRef = ref(network.self.instanceId);
   // Interest is local to this process. A durable page is not a permanent subscription.
   const recent = new Map<string, { epoch: number; until: number }>();
+  const previews = new Map<string, { page: Page; until: number; policy: number }>();
+  const watching = new Map<string, { epoch: number; count: number }>();
+  function watch(session: CatalogSessionRow, request: AbortSignal) {
+    if (request.aborted || signal.aborted) return;
+    const { sid, writer: { epoch } } = session;
+    const current = watching.get(sid);
+    const entry = current?.epoch === epoch ? current : { epoch, count: 0 };
+    entry.count++;
+    watching.set(sid, entry);
+    request.addEventListener('abort', () => {
+      if (--entry.count || watching.get(sid) !== entry) return;
+      watching.delete(sid);
+      visit(session);
+    }, { once: true });
+    void promote(session, request).catch(() => {});
+  }
   function visit(session: CatalogSessionRow) {
     recent.delete(session.sid);
     recent.set(session.sid, { epoch: session.writer.epoch, until: now() + 5 * 60_000 });
     if (recent.size > 24) {
       const oldest = recent.keys().next().value!;
       recent.delete(oldest);
-      forget(oldest);
+      if (!watching.has(oldest)) forget(oldest);
     }
   }
 
   function following(session: CatalogSessionRow) {
+    if (watching.get(session.sid)?.epoch === session.writer.epoch) return true;
     const entry = recent.get(session.sid);
     if (entry && entry.epoch === session.writer.epoch && entry.until > now()) return true;
     recent.delete(session.sid);
@@ -209,7 +228,9 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     const row = lookup(storedBefore, link ? link.base_seal : undefined);
     if (!row) return null;
     let page: Message[] | null;
-    try { page = messages(JSON.parse(row.messages), false, !storedBefore); } catch { return null; }
+    try {
+      page = storedBefore && row.next_key === null && row.messages === '[]' ? [] : messages(JSON.parse(row.messages), false, !storedBefore);
+    } catch { return null; }
     if (!page) return null;
     const stored = { sid: session.sid, writerEpoch: session.writer.epoch, seal: row.seal, before: storedBefore, next: row.next_key, page };
     if (digest(stored) !== row.digest) return null;
@@ -232,7 +253,7 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
       // If the old seal is exactly on a page boundary, the cursor itself aliases the old head.
       if (base) db.prepare(`INSERT INTO catalog_body_link(space_id,sid,writer_epoch,seal,cursor,base_seal) VALUES (?,?,?,?,?,?)`)
         .run(spaceId, page.sid, page.writerEpoch, page.seal, page.page.length ? page.next : page.before, base.seal);
-      if (page.page.length) db.prepare(`INSERT INTO catalog_body_page(space_id,sid,writer_epoch,seal,before_key,next_key,revision,digest,messages,source_device)
+      if (page.page.length || !base) db.prepare(`INSERT INTO catalog_body_page(space_id,sid,writer_epoch,seal,before_key,next_key,revision,digest,messages,source_device)
         VALUES (?,?,?,?,?,?,?,?,?,?)`).run(spaceId, page.sid, page.writerEpoch, page.seal, page.before, page.next,
           session.contentRevision, digest(page), JSON.stringify(page.page), source);
       db.prepare(`UPDATE catalog_body_page SET missing_before=? WHERE space_id=? AND sid=? AND writer_epoch=? AND seal=? AND before_key=''`)
@@ -259,14 +280,36 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     await replica.write(hintScope, [{ key: hintKey(session.sid, network.self.instanceId), value: JSON.stringify(hint) }]);
   }
 
-  async function retain(session: CatalogSessionRow, before: string, data: Record<string, unknown>, requestSignal: AbortSignal) {
+  async function promote(session: CatalogSessionRow, requestSignal: AbortSignal) {
+    const preview = previews.get(session.sid);
+    if (!preview) return;
+    previews.delete(session.sid);
+    if (preview.until <= now() || preview.policy !== store.getPolicyState().policyRevision ||
+        preview.page.seal !== session.lastSettledTurn || preview.page.writerEpoch !== session.writer.epoch) return;
+    await retainPage(session, preview.page, requestSignal);
+  }
+
+  async function retain(session: CatalogSessionRow, before: string, data: Record<string, unknown>, requestSignal: AbortSignal, prefetch = false) {
     if (!session.lastSettledTurn || data.replicaSeal !== session.lastSettledTurn || data.sid !== session.sid ||
-        data.writerEpoch !== session.writer.epoch || data.readOnly !== false || data.unchanged || !Array.isArray(data.page) ||
+        data.writerEpoch !== session.writer.epoch || data.readOnly !== false || !Array.isArray(data.page) ||
         (data.next !== null && typeof data.next !== 'string')) return;
+    if (data.unchanged) return promote(session, requestSignal);
     const missing = gap(session);
     if (missing === null || (missing ?? '') !== before) return;
     const page = sealedWriterPage(session, before, data.page, data.next);
-    if (!page || !(await canCopy(session)) || requestSignal.aborted || signal.aborted || sync?.paused) return;
+    if (!page) return;
+    previews.delete(session.sid);
+    if (prefetch) {
+      if (page.page.reduce((size, m) => size + m.text.length + m.id.length + 64, 0) > 256 * 1024) return;
+      if (previews.size >= 2) previews.delete(previews.keys().next().value!);
+      previews.set(session.sid, { page, until: now() + 12_000, policy: store.getPolicyState().policyRevision });
+      return;
+    }
+    await retainPage(session, page, requestSignal);
+  }
+
+  async function retainPage(session: CatalogSessionRow, page: Page, requestSignal: AbortSignal) {
+    if (!(await canCopy(session)) || requestSignal.aborted || signal.aborted || sync?.paused) return;
     const current = store.getSession(session.sid);
     if (current?.writer.epoch !== page.writerEpoch || current.lastSettledTurn !== page.seal ||
         store.getPolicyState().revokedDevices.has(current.writer.deviceId)) return;
@@ -344,7 +387,7 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
       if (data.sid !== sid || data.writerEpoch !== writer.epoch || data.seal !== seal || data.before !== before ||
           (data.next !== null && (typeof data.next !== 'string' || !data.next || data.next === before))) continue;
       const linked = base && offer.metadata.bodyHints === 1 && data.next === BASE_PREFIX + after ? base : null;
-      const page = linked && before && Array.isArray(data.page) && !data.page.length ? [] : messages(data.page, false, !before);
+      const page = (linked || data.next === null) && before && Array.isArray(data.page) && !data.page.length ? [] : messages(data.page, false, !before);
       if (!page || (!before && page.at(-1)?.id !== seal)) continue;
       const value = { sid, writerEpoch: writer.epoch, seal, before, next: data.next, page };
       if (digest(value) !== data.digest) continue;
@@ -421,7 +464,7 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
   }
 
   function enqueue(sid: string, remote = false) {
-    if (signal.aborted || (remote && !recent.has(sid))) return;
+    if (signal.aborted || (remote && !recent.has(sid) && !watching.has(sid))) return;
     pending.add(sid);
     drain();
   }
@@ -483,7 +526,9 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     }
     if (pending.size) drain();
   });
-  return { read, fill, enqueue, resume, visit, retain, close() {
+  return { read, fill, enqueue, resume, visit, retain, watch, close() {
+    watching.clear();
+    previews.clear();
     recent.clear();
     unsubscribe?.(); unsubscribeHints(); controller.abort(); pending.clear(); waiting.clear(); bySource.clear(); online.clear(); busy.clear(); queues.clear();
   } };

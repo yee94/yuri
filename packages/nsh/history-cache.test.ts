@@ -673,3 +673,45 @@ it('deduplicates tools, files, and contextRaw parts on disk, slims bulky settled
   const legacyRestored = await createNativeHistoryCache(storage).read('legacy');
   expect(legacyRestored?.messages[0]?.id).toBe('legacy-1');
 });
+
+it('invalidateMatching cancels delayed/in-flight writes, purges matching memory and disk records, and leaves unrelated scopes intact', async () => {
+  vi.useFakeTimers();
+  try {
+    const storage = storageFixture();
+    const cache = createNativeHistoryCache(storage, undefined, { durableDelay: 1000 });
+    const kAcc1a = JSON.stringify(['__yuri_swarm_mobile__', 'acc-1#m1', 'dev-a', 'gw-a', 's1', 1]);
+    const kAcc1b = JSON.stringify(['__yuri_swarm_mobile__', 'acc-1#m2', 'dev-a', 'gw-a', 's2', 1]);
+    const kAcc2 = JSON.stringify(['__yuri_swarm_mobile__', 'acc-2#m1', 'dev-a', 'gw-a', 's1', 1]);
+
+    const w1 = cache.write(kAcc1a, snapshot('acc1-committed'), () => true);
+    const w2 = cache.write(kAcc2, snapshot('acc2-committed'), () => true);
+    cache.flushDurable();
+    await Promise.all([w1, w2]);
+
+    // Queue a delayed write for acc-1 that has not hit disk yet.
+    const pendingAcc1 = cache.write(kAcc1b, snapshot('acc1-pending'), () => true);
+    expect(cache.peek(kAcc1b)?.messages[0]?.id).toBe('acc1-pending');
+
+    // Immediately invalidate all acc-1 records (both committed disk and pending delayed write).
+    await cache.invalidateMatching(k => k.includes('acc-1#m'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await pendingAcc1;
+
+    expect(cache.peek(kAcc1a)).toBeUndefined();
+    expect(cache.peek(kAcc1b)).toBeUndefined();
+    expect(cache.peek(kAcc2)?.messages[0]?.id).toBe('acc2-committed');
+
+    const cold = createNativeHistoryCache(storage);
+    expect(await cold.read(kAcc1a)).toBeUndefined();
+    expect(await cold.read(kAcc1b)).toBeUndefined();
+    expect((await cold.read(kAcc2))?.messages[0]?.id).toBe('acc2-committed');
+
+    // Re-authorization under acc-1 can write again cleanly.
+    const reAuth = cache.write(kAcc1a, snapshot('acc1-reauth'), () => true);
+    cache.flushDurable();
+    await reAuth;
+    expect((await createNativeHistoryCache(storage).read(kAcc1a))?.messages[0]?.id).toBe('acc1-reauth');
+  } finally {
+    vi.useRealTimers();
+  }
+});

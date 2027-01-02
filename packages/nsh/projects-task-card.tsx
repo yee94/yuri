@@ -56,7 +56,7 @@ export function ProjectsTaskCard(props: {
   projectMark?: Parameters<typeof NativeProjectIcon>[0]['project']; branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
-  onReveal?: (id: string | null) => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
+  onReveal?: (id: string | null) => void; onPressDown?: () => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
   menuItems?: readonly NativeActionMenuItem[]; onMenuSelect?: (id: string) => void;
   dragHandlers?: Record<string, unknown>; dragActive?: () => boolean; dragClaimed?: () => boolean; consumeDragClick?: () => boolean; cancelDrag?: () => void;
   /** Compact PC-sidebar card presentation used inside the wide left sidebar. */
@@ -148,6 +148,7 @@ export function ProjectsTaskCard(props: {
     <View class={`relative flex-col ${st.offset() < 0 ? 'bg-background' : ''}`} style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
       <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col ${compact() ? 'rounded-lg' : ''} ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
         accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: compact() ? 8 : bodyInset, paddingRight: compact() ? 8 : inset, paddingVertical: compact() ? 8 : 14, ...mobilePressTransition('card') }} activeStyle={mobilePressActiveStyle('card')}
+        onPressDown={() => { if (!props.dragClaimed?.() && props.current && !suppress && !st.offset()) props.onPressDown?.(); }}
         onPress={() => { if (props.consumeDragClick?.()) return; if (!props.current || suppress) return; if (st.offset()) { close(); props.onReveal?.(null); return; } props.onReveal?.(null); props.onSelect(); }}>
         <If when={!compact()}>
           <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>

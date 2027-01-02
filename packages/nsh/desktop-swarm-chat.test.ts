@@ -114,7 +114,7 @@ vi.mock('./state', () => ({
   resolveActiveHostRuntime: () => null,
 }));
 
-import { createSwarmDesktopChat } from './desktop-swarm-chat';
+import { createSwarmDesktopChat, prefetchSwarmDesktopSession } from './desktop-swarm-chat';
 import { clearSwarmTranscriptCache, swarmTranscriptCacheStats } from './swarm-transcript-cache';
 
 function emitHostEvent(event: string, payload: unknown) {
@@ -1254,5 +1254,98 @@ describe('desktop-swarm-chat', () => {
     expect(cOtherLease.messages()).toEqual([]);
     expect(cOtherLease.historySeedShown()).toBe(false);
     cOtherLease.dispose();
+  });
+
+  it('desktop Swarm hover/press prefetch joins formal open in-flight, avoids duplicate requests, skips when in memory, and validates liveState against writer on click', async () => {
+    const digest = 'd'.repeat(64);
+    const seenPaths: string[] = [];
+    const seenBodies: Array<Record<string, unknown>> = [];
+    let releaseFirstOpen!: (res: unknown) => void;
+    let phase: 'inflight' | 'revalidate' = 'inflight';
+
+    mockRequestHandler = async (path, _method, body) => {
+      seenPaths.push(path);
+      const reqBody = (body ?? {}) as Record<string, unknown>;
+      if (reqBody.localOnly) throw Object.assign(new Error('miss'), { code: 'session_source_unavailable' });
+      seenBodies.push(reqBody);
+      if (phase === 'inflight') {
+        return await new Promise(resolve => {
+          releaseFirstOpen = resolve;
+        });
+      }
+      return {
+        requestId: 'revalidate',
+        data: {
+          sid: 'sid-prefetch-1',
+          page: [],
+          pageDigest: digest,
+          unchanged: true,
+          next: 'cur-old',
+          writerEpoch: 2,
+          contentRevision: 6,
+          eventCut: 12,
+          liveState: { status: 'running' },
+          readOnly: false,
+        },
+      };
+    };
+
+    const target = makeSwarmTarget('sid-prefetch-1');
+    // 1. Hover prefetch starts a single Swarm /open request (never legacy /api/session).
+    const hoverPromise = prefetchSwarmDesktopSession(target, { mode: 'hover' });
+    await flushMicrotasks();
+    expect(seenBodies).toHaveLength(1);
+    expect(seenBodies[0]).toMatchObject({ prefetch: true });
+    expect(seenPaths.every(p => p === '/api/yuri/swarm/catalog/session/open')).toBe(true);
+
+    // 2. Formal open while hover prefetch is still in-flight joins the exact same request (no duplicate /open).
+    const chat1 = createSwarmDesktopChat(target, {});
+    await flushMicrotasks();
+    expect(seenBodies).toHaveLength(1);
+
+    releaseFirstOpen({
+      requestId: 'prefetched',
+      data: {
+        sid: 'sid-prefetch-1',
+        page: [{ id: 'm1', role: 'assistant', text: 'Prefetched latest page' }],
+        pageDigest: digest,
+        next: 'cur-old',
+        writerEpoch: 2,
+        contentRevision: 6,
+        eventCut: 11,
+        liveState: { status: 'idle' },
+        readOnly: false,
+      },
+    });
+    await hoverPromise;
+    await flushMicrotasks();
+    expect(chat1.messages().map(m => m.text)).toEqual(['Prefetched latest page']);
+    expect(chat1.busy()).toBe(false);
+    chat1.dispose();
+
+    // 3. Memory-first: subsequent hover/press prefetch skips network completely.
+    seenBodies.length = 0;
+    expect(await prefetchSwarmDesktopSession(target, { mode: 'hover' })).toBeNull();
+    expect(await prefetchSwarmDesktopSession(target, { mode: 'press' })).toBeNull();
+    expect(seenBodies).toHaveLength(0);
+
+    // 4. Reopening after prefetch completes renders immediately from memory and still validates liveState via known* with writer.
+    phase = 'revalidate';
+    const chat2 = createSwarmDesktopChat(target, {});
+    expect(chat2.messages().map(m => m.text)).toEqual(['Prefetched latest page']);
+    expect(chat2.historySeedShown()).toBe(true);
+    expect(chat2.busy()).toBe(false);
+    await flushMicrotasks();
+    expect(seenBodies).toEqual([
+      {
+        sid: 'sid-prefetch-1',
+        limit: 20,
+        knownContentRevision: 6,
+        knownWriterEpoch: 2,
+        knownPageDigest: digest,
+      },
+    ]);
+    expect(chat2.busy()).toBe(true);
+    chat2.dispose();
   });
 });
