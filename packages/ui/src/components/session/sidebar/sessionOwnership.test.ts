@@ -4,6 +4,24 @@ import type { Session } from '@/lib/opencode/v2-types';
 import { createSessionOwnershipIndex } from './sessionOwnership';
 
 describe('createSessionOwnershipIndex', () => {
+  test('resolves same-checkout forks from their source without overriding moves or explicit ownership', () => {
+    const fork = (id: string, sessionID: string, directory = '/wt') => ({ id, directory, fork: { sessionID } });
+    const sessions = [
+      fork('nested', 'child'), fork('child', 'source'), fork('moved', 'source', '/other'),
+      { ...fork('assigned', 'source'), metadata: { yuri: { workspaceId: 'b' } } },
+      fork('cycle', 'cycle'), fork('unknown', 'missing'), fork('elsewhere', 'source', '/wt2'),
+      { ...fork('unrelated', 'source'), projectID: 'different' },
+      { id: 'source', directory: '/wt', projectID: 'repo', metadata: { yuri: { workspaceId: 'a' } } },
+    ];
+    const result = createSessionOwnershipIndex(sessions, [
+      { id: 'a', normalizedPath: '/repo' }, { id: 'b', normalizedPath: '/other' },
+    ], new Map(), false);
+    expect(result.sessionsByProject.get('a')?.map(s => s.id)).toEqual(['nested', 'child', 'source']);
+    expect(result.sessionsByProject.get('b')?.map(s => s.id)).toEqual(['moved', 'assigned']);
+    expect(result.bySessionId.get('nested')).toMatchObject({ scopeDirectory: '/wt', kind: 'worktree' });
+    expect(result.bySessionId.size).toBe(5);
+  });
+
   test('assigns sessions to the deepest project and registered worktree', () => {
     const sessions = [
       { id: 'nested', directory: '/projects/app/packages/admin/src' },

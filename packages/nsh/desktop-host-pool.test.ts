@@ -449,6 +449,47 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('reads one Relay suggestion per turn across both streams and rejects unrelated tips', async () => {
+    const { createNextPrompt } = await import('./chat-next-prompt');
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    let reads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/yuri/session/s/next-prompt') {
+        return { status: 200, body: { text: `Suggestion ${++reads}` } };
+      }
+      return mock.handler(name, body);
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire(); await flushMicrotasks(40);
+    const target = { kind: 'session' as const, id: 's', directory: '/repo', title: 'test' };
+    const chat = runWithHostRuntime(rt, () => createChat(target));
+    createNextPrompt(chat, target, () => true);
+    await flushMicrotasks();
+    const wire = mock.calls.find(c => c.name === 'runtime.stream' && c.body.ownerID)!.body;
+    const global = { key: 'global:local', expectedHost: wire.expectedHost };
+    const tip = (stream: object, sessionID = 's', type = 'yuri:session-next-prompt-changed') =>
+      hoisted.rt.host.emit('runtime.event', { ...stream, data: JSON.stringify({ type, properties: { sessionID } }) });
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reads).toBe(1);
+    tip(global, 'other');
+    tip({ ...global, expectedHost: { hostID: 'local', lease: 'old' } });
+    expect(reads).toBe(1);
+    tip(global); tip(wire);
+    await flushMicrotasks();
+    expect(reads).toBe(2);
+    tip(wire, 's', 'session.execution.started');
+    tip(wire, 's', 'session.execution.succeeded');
+    tip(wire); await flushMicrotasks(); tip(global);
+    expect(reads).toBe(3);
+    hoisted.rt.host.emit('runtime.disconnected', wire);
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    await flushMicrotasks();
+    expect(reads).toBe(4);
+    chat.active.set(false); release();
+  });
+
   it('shares desktop Relay chats, isolates directories and repairs a silent running session', async () => {
     const mock = createMultiHostMock();
     mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });

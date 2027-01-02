@@ -2866,7 +2866,9 @@ export function createChat(target: ChatTarget, dependencies: {
     const titleUpdate = isSession ? sessionTitleUpdate(event) : undefined;
     if (!(isAssistant ? text(event.body.assistantID) === target.id || event.type === 'yuri:assistants-changed' : (titleUpdate?.id || eventSessionID(event)) === target.id)) return;
     if (event.id) { if (seenEvents.has(event.id)) return; boundedAdd(seenEvents, event.id, 4096); }
-    if (isSession && event.key === 'chat' && (event.created === undefined || event.created >= latestStatusClock)) notifySessionObservers(event);
+    // A whole-window Relay connection can receive the Host tip independently of the directory stream.
+    const relayPrompt = event.key === 'global' && event.type === 'yuri:session-next-prompt-changed' && localRelaySession();
+    if (isSession && (event.key === 'chat' || relayPrompt) && (event.created === undefined || event.created >= latestStatusClock)) notifySessionObservers(event);
     if (titleUpdate) { adoptTitle(titleUpdate.title, titleUpdate.timestamp, true); return; }
     if (isSession && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
     if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {

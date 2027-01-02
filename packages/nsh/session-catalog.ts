@@ -167,6 +167,10 @@ function mergeLiveSessionMetadata(previous: Row | undefined, incoming: Row): Row
   const prevYuri = record(previous?.yuri);
   const nextYuri = record(incoming.yuri);
   const mergedYuri: Row = { ...nextYuri };
+  // Title/status updates can omit the indexed workspace. An explicit clear still wins.
+  if (!Object.hasOwn(nextYuri, 'workspaceId') && typeof prevYuri.workspaceId === 'string') {
+    mergedYuri.workspaceId = prevYuri.workspaceId;
+  }
   if (!isPlainObject(nextYuri.sessionStatus) && isPlainObject(prevYuri.sessionStatus)) {
     mergedYuri.sessionStatus = prevYuri.sessionStatus;
   }

@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote' | 'lagging' | 'relay-window'; remotePrompt?: boolean; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote' | 'lagging' | 'relay-window'; relayFork?: boolean; remotePrompt?: boolean; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -52,7 +52,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
       const savedDownloads = [];
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
-      const relayWindow = ${options?.smartTitle === 'relay-window'};
+      const relayWindow = ${options?.smartTitle === 'relay-window' || options?.relayFork === true};
       const connectionId = ${JSON.stringify(options?.localConnection ? 'local' : 'desktop-fixture')};
       const runtimeScope = { hostID: connectionId, lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
@@ -457,7 +457,11 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
                   })),
                   { id: 'ses_desk_settled', title: 'Settled archive task', time: { updated: Date.now() - 3_600_000, settled: Date.now() - 1_800_000 } },
                 ],
-              }, ...(pinnedSessions ? [{
+              }, ...(${options?.relayFork === true} ? [{
+                directory: '/worktrees/topic/yuri', checkout: { path: '/worktrees/topic/yuri', linked: true, branch: 'feat/topic' },
+                sessions: [{ id: 'ses_fork', title: 'Topic (fork #1)', fork: { sessionID: 'source' }, projectID: 'repo-id',
+                  metadata: { yuri: { workspaceId: 'proj_1' } }, time: { updated: fixtureNow + 10 } }],
+              }] : []), ...(pinnedSessions ? [{
                 directory: '/workspace/tools',
                 sessions: [{ id: 'ses_pin_tools', title: 'Review changes', time: { created: Date.now() - 2000, updated: Date.now() - 2000 } }],
               }] : [])],
@@ -712,7 +716,11 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
                 emit('session.idle', input.body.id + '-idle', 'ses_desk_1');
                 if (suggest) {
                   nextPrompt = 'Run the regression tests';
-                  emit('yuri:session-next-prompt-changed', input.body.id + '-suggestion', 'ses_desk_1');
+                  if (relayWindow) {
+                    player.hostEvent('runtime.events', { ...globalStream, items: [JSON.stringify({
+                      type: 'yuri:session-next-prompt-changed', properties: { sessionID: 'ses_desk_1' },
+                    })] });
+                  } else emit('yuri:session-next-prompt-changed', input.body.id + '-suggestion', 'ses_desk_1');
                 }
               }, suggest ? 650 : 120);
             }
@@ -3085,6 +3093,44 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(indicator, { state: 'gone' });
       await app.waitFor(unread);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('a Relay window keeps a linked worktree fork under its workspace through live metadata updates', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Topic (fork #1)');
+      expect(app.shows('No project')).toBe(false);
+      const stream = { key: 'global:desktop-fixture', expectedHost: { hostID: 'desktop-fixture', lease: 'desktop-lease' } };
+      await app.host.send('runtime.event', { ...stream, data: JSON.stringify({ type: 'yuri:session-metadata', properties: {
+        sessionID: 'ses_fork', metadata: { yuri: { titleRefresh: { activityUpdatedAt: Date.now() } } },
+      } }) });
+      await app.hover('id:desktop-session-row-ses_fork');
+      await app.waitFor('id:desktop-session-hover-details-ses_fork');
+      expect(app.shows('No project')).toBe(false);
+      expect(app.shows('feat/topic')).toBe(true);
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor('Topic (fork #1)');
+    `, { platform: 'macos', relayFork: true });
+  }, 60_000);
+
+  test('a Relay window receives a next prompt through the Host global feed alone', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      const input = 'id:desktop-composer-editor';
+      await app.waitFor(input);
+      await app.type(input, 'Check the implementation');
+      await app.press('id:desktop-composer-send');
+      await app.waitFor('Check the implementation');
+      await app.waitFor('id:desktop-next-prompt-key');
+      await app.type(input, 'draft');
+      expect(app.shows('id:desktop-next-prompt-key')).toBe(false);
+      await app.clear(input);
+      await app.waitFor('id:desktop-next-prompt-key');
+      await app.keyboard.press('tab');
+      await app.waitUntil(() => app.value(input) === 'Run the regression tests');
+    `, { platform: 'macos', smartTitle: 'relay-window' });
   }, 60_000);
 
   test('accepts a remote next prompt when only the subscription response confirms readiness', () => {
