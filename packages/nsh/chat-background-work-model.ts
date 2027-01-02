@@ -86,6 +86,7 @@ export function createChatBackgroundWork(input: {
   busy?: () => boolean;
   /** Disable automatic background child fetches (used when owned privately by an unopened sheet). */
   autoFetch?: boolean;
+  fromSessionStream?: boolean;
 }) {
   const children = signal<readonly BackgroundWorkChild[]>([]);
   const childrenState = signal<BackgroundWorkChildrenState>('idle');
@@ -111,6 +112,7 @@ export function createChatBackgroundWork(input: {
   cleanup(() => { remoteRequestToken++; cache.clear(); });
 
   const refreshChildren = () => {
+    if (input.fromSessionStream) { childrenState.set('ready'); return Promise.resolve(); }
     const lane = ensureLane();
     const authorized = () => input.operation() === lane && input.current() && lane?.current() === true;
     if (!authorized()) return Promise.resolve();
@@ -156,7 +158,7 @@ export function createChatBackgroundWork(input: {
     void refreshChildren();
   });
 
-  const remoteShells = createRemoteShells(input.target, () => input.current() && input.operation()?.current() === true);
+  const remoteShells = input.fromSessionStream ? undefined : createRemoteShells(input.target, () => input.current() && input.operation()?.current() === true);
   const childByID = computed(() => {
     const map = new Map(children().map(r => [r.id, r]));
     for (const r of work()?.identities.values() ?? []) {

@@ -3,6 +3,7 @@ import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desk
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
+import { locationSessionKey } from '../ui/src/lib/remote-projects/location';
 import { readRemoteTaskRunStartedAt, type RemoteHostSummaries } from '../ui/src/lib/remote-projects/summaries';
 import {
   parseHostCatalog,
@@ -50,7 +51,8 @@ import {
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
-import { app, subscribeRemoteSessionActivity } from './state';
+import { sameRuntimeScope } from './runtime-scope';
+import { app, subscribeRemoteSessionActivity, subscribeRemoteSessionTitle } from './state';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import {
   buildSessionReorderMutation,
@@ -597,8 +599,9 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   const [ui, setUi] = createStore({
     visibleLimits: {} as Record<string, number>,
     orderOverrides: {} as Record<string, SessionOrderSnapshot>,
-    titleOverrides: {} as Record<string, string>,
   });
+  const titleOverrides = new Map<string, { remote: RemoteRuntimeTarget; title: string; updated: number }>();
+  const titleRevision = signal(0);
 
   let seq = 0;
   let stopCatalog: (() => void) | undefined;
@@ -610,6 +613,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
   // Bounded per-revision caches: avoid redundant `projectState` and `orderScopedSessions`
   // work when unrelated local state or collapse toggles recompute `sidebarItems`.
   const projectStateCache = new Map<string, ReturnType<ReturnType<typeof createRemoteProjectCatalog>['projectState']>>();
+  function titlesChanged(remote?: RemoteRuntimeTarget) {
+    for (const entry of catalog.entries()) {
+      if (!remote || (entry.target?.hubId === remote.hubId && entry.target.hostId === remote.hostId)) {
+        projectStateCache.delete(entry.key);
+      }
+    }
+    titleRevision.set(untracked(titleRevision) + 1);
+  }
   const orderedRowsCache = new Map<
     string,
     {
@@ -712,6 +723,16 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     }),
   );
 
+  cleanup(subscribeRemoteSessionTitle((scope, remote, directory, id, title, updated) => {
+    const op = untracked(hostLane.lane);
+    if (!op?.current() || !sameRuntimeScope(op.scope, scope)) return;
+    const identity = locationSessionKey({ hubId: remote.hubId, hostId: remote.hostId, directory }, id);
+    const prior = titleOverrides.get(identity);
+    if (prior && prior.remote.instanceId === remote.instanceId && prior.remote.scopeGeneration === remote.scopeGeneration && prior.updated > updated) return;
+    titleOverrides.set(identity, { remote, title, updated });
+    titlesChanged(remote);
+  }));
+
   let boundHostID: string | null = null;
   effect(() => {
     const enabled = isEnabled();
@@ -748,8 +769,12 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         remoteOrderWriteSeqByKey.clear();
         remoteOrderWriteQueueByKey.clear();
         confirmedRemoteOrderByKey.clear();
-        setUi({ visibleLimits: {}, orderOverrides: {}, titleOverrides: {} });
+        setUi({ visibleLimits: {}, orderOverrides: {} });
         catalogMeta.set(null);
+      }
+      if (titleOverrides.size && (hostChanged || scope?.lease !== activeCacheLease)) {
+        titleOverrides.clear();
+        titlesChanged();
       }
       if (!op || !scope) {
         if (hostLane.displayCurrent() && boundHostID !== null) {
@@ -895,6 +920,27 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     const cached = projectStateCache.get(entry.key);
     if (cached) return cached;
     const computedState = catalog.projectState(entry.key);
+    if (titleOverrides.size && entry.target) {
+      const remote = entry.target;
+      const confirmed = new Set<string>();
+      const pending = new Set<string>();
+      const applyTitle = (row: (typeof computedState.rows)[number]) => {
+        const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+        const override = titleOverrides.get(identity);
+        if (!override) return row;
+        if (remote.instanceId !== override.remote.instanceId || remote.scopeGeneration !== override.remote.scopeGeneration ||
+            row.title === override.title || (Number.isFinite(override.updated) && row.updated > override.updated)) {
+          confirmed.add(identity);
+          return row;
+        }
+        pending.add(identity);
+        return { ...row, title: override.title };
+      };
+      computedState.rows = computedState.rows.map(applyTitle);
+      computedState.taskRows = computedState.taskRows.map(applyTitle);
+      // A paginated row and its task-index counterpart can catch up independently.
+      for (const identity of confirmed) if (!pending.has(identity)) titleOverrides.delete(identity);
+    }
     projectStateCache.set(entry.key, computedState);
     return computedState;
   };
@@ -952,14 +998,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     revision();
     const meta = catalogMeta();
     const orderOverrides = ui.orderOverrides();
-    const titleOverrides = ui.titleOverrides();
-    const hasTitleOverrides = Object.keys(titleOverrides).length > 0;
-    const applyRowTitleOverride = (entry: RemoteProjectEntry, row: RemoteSidebarSessionRow): RemoteSidebarSessionRow => {
-      if (!hasTitleOverrides) return row;
-      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
-      const override = titleOverrides[identity];
-      return override !== undefined && override !== row.title ? { ...row, title: override } : row;
-    };
+    titleRevision();
     if (!isEnabled() || !meta || !meta.supported || !hostLane.displayCurrent()) {
       return {
         projects: [] as RemoteProjectSourceInput[],
@@ -998,7 +1037,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         entry.project.path.toLowerCase().includes(q);
       const orderedRows = resolveCachedOrderedRows(
         entry,
-        hasTitleOverrides ? state.rows.map(r => applyRowTitleOverride(entry, r)) : state.rows,
+        state.rows,
         state.summary?.order ?? null,
         orderOverrides[entry.key],
         flags.pinnedSessionIds,
@@ -1026,11 +1065,11 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       }
 
       const taskRows = new Map(
-        state.taskRows.map(row => [row.id, applyRowTitleOverride(entry, row)] as const),
+        state.taskRows.map(row => [row.id, row] as const),
       );
       for (const rawRow of state.rows) {
         if (taskRows.has(rawRow.id) || flags.pinnedSessionIds.has(rawRow.id)) {
-          taskRows.set(rawRow.id, applyRowTitleOverride(entry, rawRow));
+          taskRows.set(rawRow.id, rawRow);
         }
       }
       for (const row of taskRows.values()) {
@@ -1188,8 +1227,8 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       );
       if (!op.current()) return false;
       const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
-      orderedRowsCache.clear();
-      setUi('titleOverrides', prev => ({ ...prev, [identity]: trimmed }));
+      titleOverrides.set(identity, { remote, title: trimmed, updated: row.updated });
+      titlesChanged(remote);
       const cur = untracked(desktopState.activeChat);
       if (
         cur?.kind === 'session' &&
@@ -1218,15 +1257,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       const session = { id: target.sessionId, directory: target.directory, title: target.title };
       const requestedAt = await requestSmartSessionTitle(lane.request, session);
       const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
-      if (Object.hasOwn(untracked(ui.titleOverrides), identity)) {
-        orderedRowsCache.clear();
-        setUi('titleOverrides', prev => {
-          if (!Object.hasOwn(prev, identity)) return prev;
-          const next = { ...prev };
-          delete next[identity];
-          return next;
-        });
-      }
+      if (titleOverrides.delete(identity)) titlesChanged(target);
       followRemoteSmartSessionTitle(lane, session, requestedAt, invalidate);
       return true;
     } catch {

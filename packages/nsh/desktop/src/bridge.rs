@@ -562,6 +562,9 @@ fn is_session_message_page_path(path: &str) -> bool {
 
 fn is_session_generate_path(path: &str) -> bool {
     let route = path.split_once('?').map_or(path, |(p, _)| p);
+    if route == "/api/yuri/swarm/catalog/session/generate" {
+        return true;
+    }
     let endpoint = match route.strip_prefix("/api/hosts/") {
         Some(rest) => match rest.find('/') {
             Some(index) if index > 0 => &rest[index..],
@@ -5206,6 +5209,7 @@ mod tests {
     #[test]
     fn generation_wait_applies_to_local_and_single_hub_session_paths_only() {
         assert!(super::is_session_generate_path("/api/session/s/generate"));
+        assert!(super::is_session_generate_path("/api/yuri/swarm/catalog/session/generate"));
         assert!(super::is_session_generate_path("/api/hosts/peer/api/session/s/generate?directory=%2Fwork"));
         assert!(!super::is_session_generate_path("/api/hosts/peer/api/session/s/prompt"));
         assert!(!super::is_session_generate_path("/api/hosts/peer/api/hosts/h/api/session/s/generate"));

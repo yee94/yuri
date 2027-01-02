@@ -755,8 +755,8 @@ it('shares the desktop remote host icon with phone and wide task rows', () => {
   const remoteList = readFileSync(path.join(root, 'projects-remote-list.tsx'), 'utf8');
   const hostIcon = readFileSync(path.join(root, 'sidebar-task-host-icon.tsx'), 'utf8');
 
-  expect(rowsSource).toMatch(/<If when=\{isRemote\(\)\}>\s*<SidebarTaskHostIcon[^>]*\/>\s*<\/If>\s*<View[^>]*>\{props\.env\.renderSessionProjectBadge/);
-  expect(mobileCard).toMatch(/<If when=\{props\.remoteHostName !== undefined\}>\s*<SidebarTaskHostIcon[^>]*\/>\s*<\/If>\s*<If when=\{compact\(\)\}>[^\n]*<NativeProjectIcon/);
+  expect(rowsSource).toMatch(/<SidebarTaskHostIcon[^>]*\/>\s*<Text\s+testID=\{`desktop-task-source-device-/);
+  expect(mobileCard).toMatch(/<SidebarTaskHostIcon[^>]*\/>\s*<Text testID=\{`projects-task-source-device-/);
   expect(remoteList).toMatch(/<ProjectsTaskCard[^\n]*remoteHostName=\{hostLabel\(\)\}/);
   expect(hostIcon).toContain('<Icon name="computer" size={12}');
 });

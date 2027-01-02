@@ -143,8 +143,9 @@ function sameSessionSummary(a: Session, b: Session): boolean {
 export function stabilizeSessions(
   previous: readonly Session[],
   incoming: readonly Session[],
+  reconcile?: (row: Session) => Session,
 ): readonly Session[] {
-  if (!previous.length) return incoming;
+  if (!previous.length && !reconcile) return incoming;
   const byId = new Map<string, Session>();
   for (let i = 0; i < previous.length; i += 1) {
     const item = previous[i]!;
@@ -153,7 +154,7 @@ export function stabilizeSessions(
   let allSameRef = previous.length === incoming.length;
   const next = new Array<Session>(incoming.length);
   for (let i = 0; i < incoming.length; i += 1) {
-    const candidate = incoming[i]!;
+    const candidate = reconcile ? reconcile(incoming[i]!) : incoming[i]!;
     const existing = byId.get(candidate.id);
     const chosen = existing && sameSessionSummary(existing, candidate) ? existing : candidate;
     next[i] = chosen;
@@ -166,6 +167,10 @@ function mergeLiveSessionMetadata(previous: Row | undefined, incoming: Row): Row
   const prevYuri = record(previous?.yuri);
   const nextYuri = record(incoming.yuri);
   const mergedYuri: Row = { ...nextYuri };
+  // Title/status updates can omit the indexed workspace. An explicit clear still wins.
+  if (!Object.hasOwn(nextYuri, 'workspaceId') && typeof prevYuri.workspaceId === 'string') {
+    mergedYuri.workspaceId = prevYuri.workspaceId;
+  }
   if (!isPlainObject(nextYuri.sessionStatus) && isPlainObject(prevYuri.sessionStatus)) {
     mergedYuri.sessionStatus = prevYuri.sessionStatus;
   }

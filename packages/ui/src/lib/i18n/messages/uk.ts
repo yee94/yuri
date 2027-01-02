@@ -217,6 +217,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.response.continuingAfterRestart': 'Продовження після перезапуску',
   'chat.queuedMessage.inheritsSessionSelection': 'Під час виконання успадковує модель, агента й варіант сеансу.',
   'chat.sessionRecovery.awaitingConfirmation': 'Службу перезапущено. Очікуємо підтвердження стану завдання.',
+  'chat.btw.resume': 'Далі',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'Помилка створення відповіді. Спробуйте ще раз.',
   'chat.btw.description': 'Запитайте про розмову, зберігаючи її історію без змін.',

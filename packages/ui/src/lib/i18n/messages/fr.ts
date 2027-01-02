@@ -200,6 +200,7 @@ export const dict = {
   'chat.response.continuingAfterRestart': 'Reprise après redémarrage',
   'chat.queuedMessage.inheritsSessionSelection': 'Hérite du modèle, de l’agent et de la variante de la session à l’exécution.',
   'chat.sessionRecovery.awaitingConfirmation': 'Service redémarré. En attente de confirmation de l’état de la tâche.',
+  'chat.btw.resume': 'Reprendre',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'La génération de la réponse a échoué. Veuillez réessayer.',
   'chat.btw.description': 'Posez une question sur la conversation en conservant son historique intact.',

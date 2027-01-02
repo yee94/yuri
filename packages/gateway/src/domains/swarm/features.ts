@@ -1,4 +1,5 @@
 import type { Feature, Network } from './contracts.ts';
+import { createSwarmPreview, type PreviewBindings, type SwarmPreview } from './preview.ts';
 import { createRuntimeModels, type RuntimeModels } from './runtime-models.ts';
 import { createModelSources, installedProviderPlugin } from './model-sources.ts';
 import { hasLocalMirror, type WorkspaceFeature } from './workspace.ts';
@@ -23,6 +24,7 @@ import { createNodes, type NodeUpdater } from './nodes.ts';
 import { createSwarmTasks, type SwarmTasksBindings, type SwarmTasksFeature } from './tasks/index.ts';
 
 export interface FeatureBindings {
+  preview?: PreviewBindings;
   runtimeModels?: {
     configDir: string;
     pluginInventory: () => Promise<unknown>;
@@ -130,9 +132,15 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     resources.push(policies.onChange(() => tasksFeature?.onPolicyChanged()));
     signal.throwIfAborted();
     const context = { network, dataDir, replica };
+    let preview: SwarmPreview | undefined;
     const catalogNetwork: Network = {
       ...network,
       publish(service, metadata, handler) {
+        if (service === 'workspace') return network.publish(service, metadata, (request, caller) => {
+          const route = new URL(request.url).pathname;
+          if (preview && (route.startsWith('/api/') || route === '/preview/channel')) return preview.receive(request, caller);
+          return handler(request, caller);
+        });
         if (service !== 'catalog') return network.publish(service, metadata, handler);
         return network.publish(service, metadata, async (request, caller) => {
           const pathname = new URL(request.url).pathname;
@@ -189,6 +197,12 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     });
     resources.push(() => catalog.close());
     await catalog.ready();
+    if (bindings.preview) {
+      preview = createSwarmPreview(network, signal, bindings.preview, catalog.localPreviewRoot);
+      bindings.preview.attach(preview);
+      resources.push(policies.onChange(access => { if (access !== 'full') bindings.preview?.retireTerminals?.(); }));
+      resources.push(() => { bindings.preview?.attach(undefined); bindings.preview?.retireTerminals?.(); preview = undefined; });
+    }
     routes.set('catalog', catalog);
     signal.throwIfAborted();
     const usage = await createUsage(context);

@@ -6,6 +6,10 @@ import {
 } from './session-source-device';
 import {
   parseSwarmCatalogWatchFrame,
+  parseSwarmScopeGeneration,
+  encodeSwarmScopeGeneration,
+  swarmAccountScopeKey,
+  parseLiveState,
   parseSwarmTranscriptMessages,
   type SwarmCatalogLocationRow,
   type SwarmCatalogProjectRow,
@@ -14,7 +18,6 @@ import {
   type SwarmCreateSessionResult,
   type SwarmSessionCommandKind,
   type SwarmSessionCommandResult,
-  type SwarmSessionLiveState,
   type SwarmSessionOpenResult,
   type SwarmSessionReceiptStatus,
 } from './swarm-catalog-client';
@@ -36,7 +39,9 @@ import {
   type SwarmServingInstance,
   type SwarmStatus,
 } from './swarm-types';
-import { isMobileSwarmConnected, isMobileSwarmSelected } from './mobile-swarm-home';
+import type { PageOperation } from './page-operations';
+import type { RemoteRuntimeTarget } from './runtime-scope';
+import { isMobileSwarmConnected, isMobileSwarmSelected, resolveMobileSwarmIdentity } from './mobile-swarm-home';
 
 export type MobileSwarmRuntimeDeps = Readonly<{
   router: SwarmServiceRouter | null;
@@ -101,29 +106,6 @@ function optionalFinitePositive(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-function parseLiveState(raw: unknown): SwarmSessionLiveState | undefined {
-  const r = record(raw);
-  const st = text(r.status);
-  if (
-    st !== 'idle' &&
-    st !== 'running' &&
-    st !== 'waiting_input' &&
-    st !== 'waiting_approval' &&
-    st !== 'queued' &&
-    st !== 'error' &&
-    st !== 'unknown'
-  ) {
-    return undefined;
-  }
-  return {
-    status: st,
-    ...(Array.isArray(r.pendingPermissions) ? { pendingPermissions: r.pendingPermissions.map(record) } : {}),
-    ...(Array.isArray(r.pendingQuestions) ? { pendingQuestions: r.pendingQuestions.map(record) } : {}),
-    ...(typeof r.queueDepth === 'number' && Number.isFinite(r.queueDepth) ? { queueDepth: r.queueDepth } : {}),
-    ...(typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? { updatedAt: r.updatedAt } : {}),
-  };
-}
-
 export function buildMobileVerifiedDeviceNames(status: SwarmStatus): ReadonlyMap<string, string> {
   return buildVerifiedDeviceNameMap(
     status.devices.map(d => ({
@@ -135,12 +117,12 @@ export function buildMobileVerifiedDeviceNames(status: SwarmStatus): ReadonlyMap
 }
 
 /**
- * Ensures Tandem discovery watch is active for the requested named service (`'catalog'` or `'session'`).
+ * Ensures Tandem discovery watch is active for the requested named service.
  * Deduplicates concurrent watch starts per transport instance.
  */
 export async function ensureMobileSwarmServiceWatch(
   deps: MobileSwarmRuntimeDeps,
-  service: 'catalog' | 'session',
+  service: 'catalog' | 'session' | 'workspace',
   force = false,
 ): Promise<void> {
   if (!deps.startWatch || !deps.transport) return;
@@ -310,7 +292,7 @@ export function inspectMobileSwarmCatalogRoutes(
       ...(seenCoverage && Object.keys(seenCoverage).length > 0 ? { minimumCoverage: seenCoverage } : {}),
     },
   );
-  const readyIds = new Set(filtered.ready.map(o => o.id));
+  const readyOffers = new Set(filtered.ready);
   const activeInstances = deps.router?.state().activeCatalogInstances;
   const affinityInstanceId =
     options?.affinityInstanceId ??
@@ -319,7 +301,7 @@ export function inspectMobileSwarmCatalogRoutes(
     (activeInstances ? Object.values(activeInstances)[0] : undefined);
   const env = transport.networkEnvironment();
   const readyRoutes = rankSwarmRoutes(
-    routes.filter(r => readyIds.has(r.offer.id)),
+    routes.filter(r => readyOffers.has(r.offer)),
     {
       now,
       env,
@@ -330,11 +312,11 @@ export function inspectMobileSwarmCatalogRoutes(
     r => r.offer.service === 'catalog' && r.offer.expiresAt > now && r.expiresAt > now && (r.offer.major ?? 1) === 1,
   );
   const hasExplicitUnreadyOffer = liveCatalogRoutes.some(r => r.offer.metadata.mirrorReady === false);
-  const catchingUpIds = new Set(filtered.catchingUp.map(entry => entry.offer.id));
+  const catchingUpOffers = new Set(filtered.catchingUp.map(entry => entry.offer));
   const hasCatchingUpRoute =
-    catchingUpIds.size > 0 &&
+    catchingUpOffers.size > 0 &&
     rankSwarmRoutes(
-      routes.filter(r => catchingUpIds.has(r.offer.id)),
+      routes.filter(r => catchingUpOffers.has(r.offer)),
       { now, env },
     ).length > 0;
   return {
@@ -393,33 +375,69 @@ export async function connectMobileCatalogDevice(deps: MobileSwarmRuntimeDeps, d
   return false;
 }
 
-function selectRankedSessionRoutes(
+function selectMobileRoutes(
   deps: MobileSwarmRuntimeDeps,
   target?: MobileSwarmWriterTarget,
   allowReadOnlyReplica = false,
+  service: 'session' | 'workspace' = 'session',
 ) {
   const transport = deps.transport;
   if (!transport) return [];
   const now = transport.now ? transport.now() : Date.now();
-  const routes = transport.listRoutes('session');
+  const routes = transport.listRoutes(service);
   const filtered = filterEligibleOffers(
     routes.map(r => r.offer),
     {
-      service: 'session',
+      service,
       now,
       ...(target ? { targetDeviceId: target.deviceId, targetInstanceId: target.instanceId } : {}),
       allowReadOnlyReplica,
     },
   );
-  const readyIds = new Set(filtered.ready.map(o => o.id));
+  const readyOffers = new Set(filtered.ready);
   return rankSwarmRoutes(
-    routes.filter(r => readyIds.has(r.offer.id)),
+    routes.filter(r => readyOffers.has(r.offer)),
     {
       now,
       env: transport.networkEnvironment(),
       ...(target ? { affinityInstanceId: target.instanceId } : {}),
     },
   );
+}
+
+export function mobileWorkspaceRequest(remote: RemoteRuntimeTarget | undefined, deps: () => MobileSwarmRuntimeDeps, current: () => boolean): PageOperation['request'] {
+  const owner = swarmAccountScopeKey(resolveMobileSwarmIdentity(deps().status));
+  return async (path, method = 'GET', body) => {
+    const route = path.split('?')[0] ?? '';
+    const read = method === 'GET' && /^\/api\/(fs\/(stat|list|find)|git\/(status|diff|file-diff)|shell(\/[\w-]+(\/output)?)?|voice\/settings)$/.test(route);
+    const stop = method === 'DELETE' && /^\/api\/shell\/[\w-]+$/.test(route);
+    if (!remote || (!read && !stop) || body != null) throw new Error('swarm_legacy_http_unsupported');
+    const runtime = deps();
+    const scope = parseSwarmScopeGeneration(remote.scopeGeneration);
+    const account = swarmAccountScopeKey(resolveMobileSwarmIdentity(runtime.status));
+    const valid = () => {
+      const latest = deps();
+      return current() && runtime.transport === latest.transport && isMobileSwarmConnected(latest.status) &&
+        runtime.status.membershipEpoch === latest.status.membershipEpoch && account === swarmAccountScopeKey(resolveMobileSwarmIdentity(latest.status));
+    };
+    if (!runtime.transport || !account || owner !== account || !scope.locationId || !remote.hostId || !remote.instanceId ||
+        (scope.accountScope && account !== scope.accountScope) || !valid()) throw new Error('stale_host');
+    const writer = { deviceId: remote.hostId, instanceId: remote.instanceId };
+    const select = () => selectMobileRoutes(runtime, writer, false, 'workspace')[0];
+    let selected = select();
+    if (!selected) {
+      await ensureMobileSwarmServiceWatch(runtime, 'workspace', true);
+      selected = select();
+    }
+    if (!selected || !valid()) throw new Error('host_unavailable');
+    const result = await runtime.transport.request(selected, { service: 'workspace', path, method: stop ? 'DELETE' : 'GET', headers: {
+      'x-yuri-target-instance': writer.instanceId,
+      'x-yuri-target-scope-generation': encodeSwarmScopeGeneration(scope.runtimeId, scope.writerEpoch, scope.locationId, account),
+    } });
+    if (!valid()) throw new Error('stale_host');
+    if (result.status < 200 || result.status >= 300) throw Object.assign(new Error(`http_${result.status}`), { status: result.status });
+    return result.body;
+  };
 }
 
 /**
@@ -735,6 +753,7 @@ function parseOpenResult(
   rawBody: unknown,
   fallbackSid: string,
   forceReadOnly = false,
+  hasBefore = false,
 ): SwarmSessionOpenResult {
   const envelope = record(rawBody);
   const data = record(envelope.data);
@@ -742,16 +761,20 @@ function parseOpenResult(
   const messages = parseSwarmTranscriptMessages(data.page);
   const nextRaw = text(data.next).trim();
   const sourceDeviceName = normalizeSourceDeviceName(text(data.sourceDeviceName) || undefined);
-  const readOnly = forceReadOnly || data.readOnly === true;
+  if (sid !== fallbackSid || envelope.error) throw new SwarmError('unavailable', 'Session open mismatch');
+  const readOnly = forceReadOnly || data.readOnly === true || data.executionAvailable === false;
+  const pageDigest = !readOnly && !hasBefore && typeof data.pageDigest === 'string' ? data.pageDigest.trim() : '';
   return {
     sid,
     messages,
+    ...(pageDigest ? { pageDigest } : {}),
     unchanged: data.unchanged === true,
     next: nextRaw || null,
     writerEpoch: Math.max(1, Math.floor(finiteNumber(data.writerEpoch, 1))),
     contentRevision: finiteNumber(data.contentRevision),
     eventCut: typeof data.eventCut === 'number' && Number.isFinite(data.eventCut) ? data.eventCut : null,
     liveState: readOnly ? undefined : parseLiveState(data.liveState),
+    ...(!readOnly && Array.isArray(data.commands) && { commands: data.commands.map(record) }),
     readOnly,
     ...(sourceDeviceName ? { sourceDeviceName } : {}),
     ...(envelope.servingInstance ? { servingInstance: envelope.servingInstance as SwarmServingInstance } : {}),
@@ -767,10 +790,13 @@ export async function openMobileSwarmSessionPage(
   deps: MobileSwarmRuntimeDeps,
   target: MobileSwarmWriterTarget,
   input: {
+    commandsOnly?: boolean;
     sid: string;
     before?: string;
     limit?: number;
     knownContentRevision?: number;
+    knownWriterEpoch?: number;
+    knownPageDigest?: string;
     allowReplica?: boolean;
   },
 ): Promise<SwarmSessionOpenResult> {
@@ -778,17 +804,24 @@ export async function openMobileSwarmSessionPage(
     throw new SwarmError('unavailable', 'Swarm transport unavailable');
   }
 
-  let writerRoutes = selectRankedSessionRoutes(deps, target, false);
+  let writerRoutes = selectMobileRoutes(deps, target, false);
   if (writerRoutes.length === 0) {
     await ensureMobileSwarmServiceWatch(deps, 'session', true);
-    writerRoutes = selectRankedSessionRoutes(deps, target, false);
+    writerRoutes = selectMobileRoutes(deps, target, false);
   }
 
   const basePayload: Record<string, unknown> = {
     sid: input.sid,
+    ...(input.commandsOnly && { commandsOnly: true }),
     ...(input.before ? { before: input.before } : {}),
     ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
+  };
+  const writerPayload: Record<string, unknown> = {
+    ...basePayload,
     ...(typeof input.knownContentRevision === 'number' ? { knownContentRevision: input.knownContentRevision } : {}),
+    ...(typeof input.knownWriterEpoch === 'number' ? { knownWriterEpoch: input.knownWriterEpoch } : {}),
+    ...(typeof input.knownPageDigest === 'string' && input.knownPageDigest ? { knownPageDigest: input.knownPageDigest } : {}),
+    allowReplica: false,
   };
 
   let lastWriterError: unknown = null;
@@ -799,7 +832,7 @@ export async function openMobileSwarmSessionPage(
           service: 'session',
           method: 'POST',
           path: '/open',
-          body: { ...basePayload, allowReplica: false },
+          body: writerPayload,
         });
         if (res.status === 401 || res.status === 403) {
           throw new SwarmError('denied', `Session open denied (${res.status})`);
@@ -816,7 +849,7 @@ export async function openMobileSwarmSessionPage(
         }
         return res;
       });
-      return parseOpenResult(response.body, input.sid, false);
+      return parseOpenResult(response.body, input.sid, false, Boolean(input.before));
     } catch (error) {
       if (
         (isSwarmError(error) && (error.code === 'denied' || error.code === 'revoked' || error.code === 'cancelled')) ||
@@ -830,7 +863,7 @@ export async function openMobileSwarmSessionPage(
 
   // Verified read-only replica fallback when authoritative writer is offline/unreachable.
   if (input.allowReplica !== false) {
-    const replicaRoutes = selectRankedSessionRoutes(deps, undefined, true).filter(
+    const replicaRoutes = selectMobileRoutes(deps, undefined, true).filter(
       r => !(r.offer.deviceId === target.deviceId && r.offer.instanceId === target.instanceId),
     );
     if (replicaRoutes.length > 0) {
@@ -850,7 +883,7 @@ export async function openMobileSwarmSessionPage(
           }
           return res;
         });
-        return parseOpenResult(response.body, input.sid, true);
+        return parseOpenResult(response.body, input.sid, true, Boolean(input.before));
       } catch (replicaErr) {
         if (isSwarmError(replicaErr) && (replicaErr.code === 'denied' || replicaErr.code === 'revoked')) {
           throw replicaErr;
@@ -906,10 +939,10 @@ export async function reconcileMobileSwarmSessionReceipt(
   // 2. Direct single-hop POST /receipt to the authoritative writer (used for create receipts
   // or commands not tracked in router.pendingCommands()).
   if (deps.transport && isMobileSwarmConnected(deps.status)) {
-    let routes = selectRankedSessionRoutes(deps, target, false);
+    let routes = selectMobileRoutes(deps, target, false);
     if (routes.length === 0) {
       await ensureMobileSwarmServiceWatch(deps, 'session', true);
-      routes = selectRankedSessionRoutes(deps, target, false);
+      routes = selectMobileRoutes(deps, target, false);
     }
     if (routes.length > 0) {
       try {
@@ -978,7 +1011,7 @@ export async function sendMobileSwarmSessionCommand(
     return { status: 'rejected', errorCode: 'unavailable', errorMessage: 'Swarm router unavailable' };
   }
 
-  if (deps.transport && selectRankedSessionRoutes(deps, target, false).length === 0) {
+  if (deps.transport && selectMobileRoutes(deps, target, false).length === 0) {
     await ensureMobileSwarmServiceWatch(deps, 'session', true);
   }
 
@@ -1064,10 +1097,10 @@ export async function createMobileSwarmSession(
   if (!deps.transport || !isMobileSwarmConnected(deps.status)) {
     throw new SwarmError('unavailable', 'Swarm transport unavailable');
   }
-  let routes = selectRankedSessionRoutes(deps, target, false);
+  let routes = selectMobileRoutes(deps, target, false);
   if (routes.length === 0) {
     await ensureMobileSwarmServiceWatch(deps, 'session', true);
-    routes = selectRankedSessionRoutes(deps, target, false);
+    routes = selectMobileRoutes(deps, target, false);
   }
   if (routes.length === 0) {
     throw new SwarmError('unavailable', 'Target project host is currently offline');

@@ -1,5 +1,5 @@
 import { cleanup, computed, effect, Text, View, type JSX, type Point, type PressEvent, type ViewStyle } from 'nsh';
-import { Button } from 'nsh/base';
+import { Button, Tooltip } from 'nsh/base';
 import {
   DESKTOP_BTN_TRANSITION,
   DesktopBusyRing,
@@ -28,6 +28,12 @@ import { PINNED_SESSION_ORDER_SCOPE } from './session-order';
 import { normalizeSourceDeviceName } from './session-source-device';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { NativeShimmerText } from './text-motion';
+
+function sidebarMachineLabel(item: UnifiedSessionRecord) {
+  if (item.origin.kind === 'local') return t('settings.swarm.devices.thisDevice');
+  return normalizeSourceDeviceName(item.sourceDeviceName)
+    ?? compactRemoteHostName(item.origin.hostName, item.origin.entry.host?.source === 'ssh');
+}
 
 function smallActionBtnStyle(): ViewStyle {
   return {
@@ -348,7 +354,7 @@ export function DesktopUnifiedProjectHeaderRow(props: {
               return (
                 <View
                   testID={`desktop-remote-project-host-${projectId()}`}
-                  tooltip={tip()}
+                  tooltip={<Tooltip><Text>{tip()}</Text></Tooltip>}
                   style={{
                     flexDirection: 'row',
                     alignItems: 'center',
@@ -406,7 +412,7 @@ export function DesktopUnifiedProjectHeaderRow(props: {
             {badge => (
               <View
                 testID={`desktop-local-project-host-${projectId()}`}
-                tooltip={badge().tooltip}
+                tooltip={<Tooltip><Text>{badge().tooltip}</Text></Tooltip>}
                 style={{
                   flexDirection: 'row',
                   alignItems: 'center',
@@ -526,7 +532,7 @@ export function DesktopUnifiedSessionRow(props: {
     inPinnedSection() ? props.env.resolveTaskSubtitle(props.item()) : props.env.resolveTreeSubtitle(props.item()),
   );
   const projectLabel = computed(() => props.env.resolveTaskProjectLabel(props.item()));
-  const sourceDeviceLabel = computed(() => normalizeSourceDeviceName(props.item().sourceDeviceName));
+  const sourceDeviceLabel = computed(() => sidebarMachineLabel(props.item()));
   const pinnedMetaTextStyle = () => ({
     flexShrink: 1,
     minWidth: 0,
@@ -639,7 +645,7 @@ export function DesktopUnifiedSessionRow(props: {
           >
             <View style={{ flex: 1, minWidth: 0, flexDirection: 'column', justifyContent: 'center', gap: 2 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                <If when={isRemote() && props.depth() === 0}>
+                <If when={isRemote() && props.depth() === 0 && !inPinnedSection()}>
                   <View style={{ flexShrink: 0 }}>
                     <Icon name="computer" size={12} color={p().mutedForeground} />
                   </View>
@@ -679,41 +685,6 @@ export function DesktopUnifiedSessionRow(props: {
                     textOverflow: 'ellipsis',
                   }}
                 />
-                <If when={!inPinnedSection() && !subtitle() ? sourceDeviceLabel() : undefined}>
-                  {device => (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 2,
-                        minWidth: 0,
-                        flexShrink: 1,
-                        maxWidth: '38%',
-                      }}
-                    >
-                      <Icon
-                        name="computer"
-                        size={10}
-                        color={desktopColorWithAlpha(p().sidebarMutedForeground, 0.72)}
-                        style={{ flexShrink: 0 }}
-                      />
-                      <Text
-                        testID={`desktop-session-source-device-${sessionId()}`}
-                        style={{
-                          minWidth: 0,
-                          flexShrink: 1,
-                          fontSize: 10,
-                          lineHeight: 14,
-                          color: desktopColorWithAlpha(p().sidebarMutedForeground, 0.80),
-                          numberOfLines: 1,
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {device()}
-                      </Text>
-                    </View>
-                  )}
-                </If>
               </View>
               <If when={inPinnedSection()}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -783,41 +754,6 @@ export function DesktopUnifiedSessionRow(props: {
                         >
                           {sub().label}
                         </Text>
-                        <If when={sourceDeviceLabel()}>
-                          {device => (
-                            <View
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 2,
-                                minWidth: 0,
-                                flexShrink: 1,
-                                maxWidth: '42%',
-                              }}
-                            >
-                              <Icon
-                                name="computer"
-                                size={10}
-                                color={desktopColorWithAlpha(p().sidebarMutedForeground, 0.72)}
-                                style={{ flexShrink: 0 }}
-                              />
-                              <Text
-                                testID={`desktop-session-source-device-${sessionId()}`}
-                                style={{
-                                  minWidth: 0,
-                                  flexShrink: 1,
-                                  fontSize: 10,
-                                  lineHeight: 14,
-                                  color: desktopColorWithAlpha(p().sidebarMutedForeground, 0.80),
-                                  numberOfLines: 1,
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {device()}
-                              </Text>
-                            </View>
-                          )}
-                        </If>
                       </View>
                     )}
                   >
@@ -866,41 +802,6 @@ export function DesktopUnifiedSessionRow(props: {
                       >
                         {sub().label}
                       </Text>
-                      <If when={sourceDeviceLabel()}>
-                        {device => (
-                          <View
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 2,
-                              minWidth: 0,
-                              flexShrink: 1,
-                              maxWidth: '40%',
-                            }}
-                          >
-                            <Icon
-                              name="computer"
-                              size={10}
-                              color={desktopColorWithAlpha(p().sidebarMutedForeground, 0.72)}
-                              style={{ flexShrink: 0 }}
-                            />
-                            <Text
-                              testID={`desktop-session-source-device-${sessionId()}`}
-                              style={{
-                                minWidth: 0,
-                                flexShrink: 1,
-                                fontSize: 10,
-                                lineHeight: 14,
-                                color: desktopColorWithAlpha(p().sidebarMutedForeground, 0.80),
-                                numberOfLines: 1,
-                                textOverflow: 'ellipsis',
-                              }}
-                            >
-                              {device()}
-                            </Text>
-                          </View>
-                        )}
-                      </If>
                     </View>
                   </If>
                 )}
@@ -1017,11 +918,7 @@ export function DesktopUnifiedTaskCardRow(props: {
     isActive()
       ? desktopColorWithAlpha(p().sidebarInk, 0.60)
       : desktopColorWithAlpha(p().sidebarMutedForeground, 0.60);
-  const remoteHostName = () => {
-    const origin = props.item().origin;
-    return origin.kind === 'remote' ? origin.hostName : '';
-  };
-  const sourceDeviceLabel = computed(() => normalizeSourceDeviceName(props.item().sourceDeviceName));
+  const sourceDeviceLabel = computed(() => sidebarMachineLabel(props.item()));
   const cardTestID = () => {
     const origin = props.item().origin;
     return origin.kind === 'remote'
@@ -1092,9 +989,6 @@ export function DesktopUnifiedTaskCardRow(props: {
               });
             }}
           >
-            <If when={isRemote()}>
-              <SidebarTaskHostIcon hostName={remoteHostName()} color={p().sidebarMutedForeground} />
-            </If>
             <View style={{ flexShrink: 0 }}>{props.env.renderSessionProjectBadge(props.item, 13)}</View>
             <If when={unread() && !busy() && !hasPendingQuestion() && !hasPendingPermission()}>
               <View
@@ -1109,7 +1003,7 @@ export function DesktopUnifiedTaskCardRow(props: {
             </If>
             <Text
               style={{
-                ...(sourceDeviceLabel() ? { flexShrink: 1 } : { flex: 1 }),
+                flexShrink: 1,
                 minWidth: 0,
                 fontSize: 11,
                 lineHeight: 15,
@@ -1134,32 +1028,7 @@ export function DesktopUnifiedTaskCardRow(props: {
                     maxWidth: '48%',
                   }}
                 >
-                  <If
-                    when={isRemote()}
-                    else={() => (
-                      <Icon
-                        name="computer"
-                        size={10}
-                        color={
-                          isActive()
-                            ? desktopColorWithAlpha(p().sidebarInk, 0.58)
-                            : desktopColorWithAlpha(p().sidebarMutedForeground, 0.72)
-                        }
-                        style={{ flexShrink: 0 }}
-                      />
-                    )}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 10,
-                        lineHeight: 14,
-                        color: desktopColorWithAlpha(p().sidebarMutedForeground, 0.55),
-                        flexShrink: 0,
-                      }}
-                    >
-                      ·
-                    </Text>
-                  </If>
+                  <SidebarTaskHostIcon hostName={device()} color={desktopColorWithAlpha(p().sidebarMutedForeground, 0.72)} />
                   <Text
                     testID={`desktop-task-source-device-${sessionId()}`}
                     style={{

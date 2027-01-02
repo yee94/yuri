@@ -310,6 +310,34 @@ it('shares remote work by lease, merges child events during a read and never sta
   } finally { first.release(); second.release(); other.release(); }
 });
 
+it('admits a current remote subscription receipt once and rejects a retired receipt', async () => {
+  const { createRemoteChatStream } = await import('./remote-chat-stream');
+  const remote = { hubId: 'hub', hostId: 'peer', instanceId: 'instance', scopeGeneration: 'scope' };
+  const host = { ...remote, id: remote.hostId, state: 'connected', generation: 'wire' };
+  const lease = { id: 'lease', channelId: 'channel', readyGeneration: 'ready' };
+  const old = deferred<unknown>();
+  const send = vi.fn(async (_path: string, method?: string): Promise<unknown> => method === 'POST' ? lease : null).mockImplementationOnce(() => old.promise);
+  const state = vi.fn(), receive = vi.fn();
+  const stream = createRemoteChatStream({ ...target, remote }, send, { current: () => true, state, receive, failed: vi.fn() });
+  stream.hostStatus(host);
+  stream.recover();
+  stream.disconnect();
+  old.resolve({ ...lease, id: 'retired' });
+  await ticks();
+  expect(state).not.toHaveBeenCalledWith('live');
+  expect(send).toHaveBeenCalledWith('/subscriptions/retired', 'DELETE');
+  stream.recover();
+  await ticks();
+  expect(state).toHaveBeenLastCalledWith('live');
+  state.mockClear();
+  const frame = { directory: target.directory, generation: host.generation };
+  stream.receive({ ...frame, payload: { type: 'yuri:content-ready', properties: { ...lease, sessionId: target.id } } });
+  expect(state).not.toHaveBeenCalled();
+  stream.receive({ ...frame, payload: { type: 'yuri:session-next-prompt-changed', properties: { sessionID: target.id } } });
+  expect(receive).toHaveBeenCalledTimes(1);
+  stream.close();
+});
+
 it('rejects malformed remote chat identity without falling back to local requests', async () => {
   const state = await import('./state'); await state.loadConnections(); await ticks();
   const before = h.call.mock.calls.length;

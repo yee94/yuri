@@ -723,6 +723,14 @@ describe('Swarm NetworkService (YN full contract)', () => {
       expect(cost()).toEqual([]);
       expect(await (await invoke()).json()).toBe(true);
       expect(harness.openAttempts[1]?.route.path).toBe('direct_tcp');
+      b.requireNetwork().publish('workspace', {}, async () => Response.json(true));
+      await b.requireNetwork().flushPublications();
+      const workspace = await network.syncService('workspace');
+      for (const path of ['/api/fs/raw?path=file.mp4', '/api/fs/stat?path=file.mp4', '/preview/channel']) {
+        await (await network.request(workspace, new Request(`http://swarm.local${path}`))).json();
+      }
+      expect(intents.slice(-3)).toEqual([{ goal: 'bulk', direction: 'receive' },
+        { goal: 'interactive', direction: 'duplex' }, { goal: 'realtime', direction: 'duplex' }]);
     } finally {
       await Promise.all([a.close(), b.close()]);
     }
@@ -1995,7 +2003,7 @@ export const Tandem = {
       await Promise.all(Array.from({ length: 50 }, () => svc.status()));
       await svc.status();
       expect(reads).toBe(2);
-      await svc.requireNetwork().syncService('folio');
+      await Promise.all(Array.from({ length: 50 }, () => svc.requireNetwork().syncService('folio')));
       expect(reads).toBe(3);
       clock += 15000;
       await svc.status();
@@ -2136,6 +2144,8 @@ export const Tandem = {
     const dirC = await makeTempDir();
 
     const openRoutesBatches: Array<Array<{ instanceId: string; path: string }>> = [];
+    let rejectDirect = false;
+    let clock = Date.now();
     const origOpen = harness.driver.open;
 
     const multiPathDriver: TandemSdkDriver = {
@@ -2162,6 +2172,7 @@ export const Tandem = {
             // Every batch passed to openRoutes MUST target a single (deviceId, instanceId)!
             const uniqueInstances = new Set(routes.map((r) => `${r.offerKey.deviceId}:${r.offerKey.instanceId}`));
             expect(uniqueInstances.size).toBe(1);
+            if (rejectDirect && routes.every(route => route.path !== 'relay')) throw Object.assign(new Error('direct unavailable'), { code: 'transportFailedBeforeDispatch' });
             // Simulate first route failing before dispatch and second route succeeding
             for (let i = 0; i < routes.length; i++) {
               if (i === 0 && routes.length > 1) continue;
@@ -2176,6 +2187,7 @@ export const Tandem = {
     const svcA = createNetworkService({
       dataDir: dirA,
       profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId, instanceId: 'inst_mp_a_0001' },
+      now: () => clock,
       policy: { routingMode: 'adaptive' },
       sdkLoader: async () => ({ ok: true, driver: multiPathDriver, source: 'mp' }),
     });
@@ -2225,6 +2237,22 @@ export const Tandem = {
     const res3 = await netA.request(fixed, new Request('http://swarm.local/fixed'));
     expect(await res3.json()).toEqual({ node: 'B' });
     expect(openRoutesBatches.map(batch => batch.map(r => r.path))).toEqual([['lan', 'ipv6']]);
+    await svcA.setRelayTransit(true);
+    rejectDirect = true;
+    openRoutesBatches.length = 0;
+    for (let i = 0; i < 10; i++) expect(await (await netA.request(fixed, new Request('http://swarm.local/fixed'))).json()).toEqual({ node: 'B' });
+    expect(openRoutesBatches.length).toBe(1);
+    clock += 31000;
+    rejectDirect = false;
+    await (await netA.request(fixed, new Request('http://swarm.local/fixed'))).json();
+    expect(openRoutesBatches.length).toBe(2);
+    openRoutesBatches.length = 0;
+    const dropInteractive = netB.publish('session', {}, async () => Response.json(true));
+    await netB.flushPublications();
+    const writer = await netA.syncService('session');
+    expect(await (await netA.request(writer, new Request('http://swarm.local/open'))).json()).toBe(true);
+    expect(openRoutesBatches.map(batch => batch.map(r => r.path))).toEqual([['lan', 'relay', 'ipv6']]);
+    dropInteractive();
 
     unsubB();
     unsubC();

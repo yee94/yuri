@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS catalog_session_link (
 );
 CREATE INDEX IF NOT EXISTS idx_catalog_session_activity
   ON catalog_session_link(space_id, activity_updated_at DESC, sid DESC);
+CREATE INDEX IF NOT EXISTS idx_catalog_session_parent ON catalog_session_link(space_id, parent_sid) WHERE parent_sid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_catalog_session_project
   ON catalog_session_link(space_id, project_id, activity_updated_at DESC, sid DESC);
 
@@ -217,6 +218,16 @@ CREATE INDEX IF NOT EXISTS idx_catalog_body_link_cursor ON catalog_body_link(spa
 CREATE TABLE IF NOT EXISTS catalog_body_source (
   space_id TEXT NOT NULL, sid TEXT NOT NULL, source_ref TEXT NOT NULL,
   PRIMARY KEY (space_id, sid, source_ref)
+);
+CREATE TABLE IF NOT EXISTS catalog_seal_state (
+  space_id TEXT NOT NULL,
+  sid TEXT NOT NULL,
+  writer_epoch INTEGER NOT NULL,
+  checked_revision INTEGER NOT NULL,
+  checked_updated_at INTEGER NOT NULL,
+  seal_dirty INTEGER NOT NULL DEFAULT 0,
+  dirty_seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, sid)
 );
 CREATE TRIGGER IF NOT EXISTS catalog_body_unlink AFTER DELETE ON catalog_body_page WHEN OLD.before_key=''
 BEGIN
@@ -643,6 +654,7 @@ export function createCatalogStore(options: CatalogStoreOptions) {
         db.prepare('DELETE FROM catalog_session_replica WHERE space_id = ? AND sid = ?').run(spaceId, sid);
         db.prepare('DELETE FROM catalog_body_page WHERE space_id = ? AND sid = ?').run(spaceId, sid);
         db.prepare('DELETE FROM catalog_body_source WHERE space_id = ? AND sid = ?').run(spaceId, sid);
+        db.prepare('DELETE FROM catalog_seal_state WHERE space_id = ? AND sid = ?').run(spaceId, sid);
         db.prepare('UPDATE catalog_session_link SET deleted_at = ?, hidden = 1, updated_at = ? WHERE space_id = ? AND sid = ?')
           .run(now(), now(), spaceId, sid);
         bumpCatalogRevision();
@@ -1637,15 +1649,139 @@ export function createCatalogStore(options: CatalogStoreOptions) {
   const computeReplicaDigest = (chunks: readonly unknown[]): string =>
     crypto.createHash('sha256').update(JSON.stringify(chunks)).digest('hex');
 
-  const adoptHistoricalSeal = (session: CatalogSessionRow, seal: string) => db.transaction(() => {
-    const result = db.prepare(`UPDATE catalog_session_link SET last_settled_turn=?
-      WHERE space_id=? AND sid=? AND writer_epoch=? AND content_revision=? AND last_settled_turn IS NULL
-      AND writer_device_id=? AND writer_gateway_id=? AND hidden=0 AND deleted_at IS NULL`)
-      .run(seal, spaceId, session.sid, session.writer.epoch, session.contentRevision, session.writer.deviceId, session.writer.gatewayId);
-    if (!result.changes) return null;
-    bumpCatalogRevision();
-    return getSession(session.sid);
+  const getSealCheck = (sid: string): {
+    readonly writerEpoch: number;
+    readonly checkedRevision: number;
+    readonly checkedUpdatedAt: number;
+    readonly sealDirty: boolean;
+    readonly dirtySeq: number;
+  } | null => {
+    const row = db.prepare(
+      `SELECT writer_epoch, checked_revision, checked_updated_at, seal_dirty, dirty_seq
+       FROM catalog_seal_state WHERE space_id = ? AND sid = ?`,
+    ).get<{
+      writer_epoch: number;
+      checked_revision: number;
+      checked_updated_at: number;
+      seal_dirty: number;
+      dirty_seq: number;
+    }>(spaceId, sid);
+    if (!row) return null;
+    return {
+      writerEpoch: row.writer_epoch,
+      checkedRevision: row.checked_revision,
+      checkedUpdatedAt: row.checked_updated_at,
+      sealDirty: row.seal_dirty !== 0,
+      dirtySeq: row.dirty_seq,
+    };
+  };
+
+  const markSealDirty = (sid: string, writerEpoch: number): void => {
+    db.prepare(
+      `INSERT INTO catalog_seal_state(space_id, sid, writer_epoch, checked_revision, checked_updated_at, seal_dirty, dirty_seq)
+       VALUES (?, ?, ?, 0, 0, 1, 1)
+       ON CONFLICT(space_id, sid) DO UPDATE SET
+         writer_epoch = excluded.writer_epoch,
+         seal_dirty = 1,
+         dirty_seq = catalog_seal_state.dirty_seq + 1`,
+    ).run(spaceId, sid, writerEpoch);
+  };
+
+  const markSealChecked = (
+    session: Pick<CatalogSessionRow, 'sid' | 'writer' | 'contentRevision' | 'updatedAt'>,
+  ): void => {
+    db.prepare(
+      `INSERT INTO catalog_seal_state(space_id, sid, writer_epoch, checked_revision, checked_updated_at, seal_dirty, dirty_seq)
+       VALUES (?, ?, ?, ?, ?, 0, 1)
+       ON CONFLICT(space_id, sid) DO UPDATE SET
+         writer_epoch = excluded.writer_epoch,
+         checked_revision = CASE
+           WHEN catalog_seal_state.writer_epoch = excluded.writer_epoch
+             THEN MAX(catalog_seal_state.checked_revision, excluded.checked_revision)
+           ELSE excluded.checked_revision
+         END,
+         checked_updated_at = CASE
+           WHEN catalog_seal_state.writer_epoch = excluded.writer_epoch
+             THEN MAX(catalog_seal_state.checked_updated_at, excluded.checked_updated_at)
+           ELSE excluded.checked_updated_at
+         END,
+         seal_dirty = 0,
+         dirty_seq = catalog_seal_state.dirty_seq + 1`,
+    ).run(spaceId, session.sid, session.writer.epoch, session.contentRevision, session.updatedAt);
+  };
+
+  const adoptTurnSeal = (
+    session: CatalogSessionRow,
+    seal: string | null,
+    expectedDirtySeq: number,
+  ): { readonly session: CatalogSessionRow | null; readonly retry: boolean } => db.transaction(() => {
+    const current = db.prepare(
+      `SELECT writer_epoch, writer_device_id, writer_gateway_id, content_revision, last_settled_turn, updated_at, hidden, deleted_at
+       FROM catalog_session_link WHERE space_id = ? AND sid = ?`,
+    ).get<{
+      writer_epoch: number;
+      writer_device_id: string;
+      writer_gateway_id: string;
+      content_revision: number;
+      last_settled_turn: string | null;
+      updated_at: number;
+      hidden: number;
+      deleted_at: number | null;
+    }>(spaceId, session.sid);
+    if (
+      !current ||
+      current.hidden !== 0 ||
+      current.deleted_at !== null ||
+      current.writer_epoch !== session.writer.epoch ||
+      current.writer_device_id !== session.writer.deviceId ||
+      current.writer_gateway_id !== session.writer.gatewayId
+    ) {
+      return { session: null, retry: false };
+    }
+    const expectedPrev = session.lastSettledTurn ?? null;
+    if (current.last_settled_turn !== expectedPrev) {
+      const state = getSealCheck(session.sid);
+      return { session: null, retry: Boolean(state?.sealDirty) };
+    }
+    let updated: CatalogSessionRow | null = null;
+    let finalRevision = current.content_revision;
+    if (seal && seal !== current.last_settled_turn) {
+      finalRevision = current.content_revision + 1;
+      const res = db.prepare(
+        `UPDATE catalog_session_link SET last_settled_turn = ?, content_revision = ?
+         WHERE space_id = ? AND sid = ? AND writer_epoch = ? AND writer_device_id = ? AND writer_gateway_id = ?
+           AND hidden = 0 AND deleted_at IS NULL AND (last_settled_turn IS ?)`,
+      ).run(
+        seal,
+        finalRevision,
+        spaceId,
+        session.sid,
+        session.writer.epoch,
+        session.writer.deviceId,
+        session.writer.gatewayId,
+        expectedPrev,
+      );
+      if (res.changes > 0) {
+        bumpCatalogRevision();
+        updated = getSession(session.sid);
+      }
+    }
+    const existingState = getSealCheck(session.sid);
+    const stillDirty = existingState !== null && existingState.dirtySeq !== expectedDirtySeq ? 1 : 0;
+    const nextDirtySeq = existingState?.dirtySeq ?? expectedDirtySeq;
+    db.prepare(
+      `INSERT INTO catalog_seal_state(space_id, sid, writer_epoch, checked_revision, checked_updated_at, seal_dirty, dirty_seq)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(space_id, sid) DO UPDATE SET
+         writer_epoch = excluded.writer_epoch,
+         checked_revision = excluded.checked_revision,
+         checked_updated_at = excluded.checked_updated_at,
+         seal_dirty = excluded.seal_dirty,
+         dirty_seq = excluded.dirty_seq`,
+    ).run(spaceId, session.sid, current.writer_epoch, finalRevision, current.updated_at, stillDirty, nextDirtySeq);
+    return { session: updated, retry: stillDirty === 1 };
   });
+
 
   const storeVerifiedReplica = (input: {
     readonly sid: string;
@@ -2124,6 +2260,13 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     listPendingParentLinks,
     savePendingParentLinks,
     getProject,
+    localPreviewRoot(locationId: string, deviceId: string, gatewayId: string) {
+      return db.prepare(`SELECT l.workspace_ref, l.project_id FROM catalog_location l JOIN catalog_project p
+        ON p.space_id=l.space_id AND p.project_id=l.project_id
+        WHERE l.space_id=? AND l.location_id=? AND l.device_id=? AND l.gateway_id=?
+        AND l.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at=0`)
+        .get<{ workspace_ref: string; project_id: string }>(spaceId, locationId, deviceId, gatewayId);
+    },
     renameProject,
     inspectSessionForRename,
     renameSession,
@@ -2133,6 +2276,14 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     resolveOrCreateSourceMap,
     getSourceMapBySid,
     findSidByNativeSessionId,
+    sessionChildren(sid: string, nativeId?: string) {
+      return db.prepare(`SELECT m.native_session_id AS nativeId, s.sid, s.title, s.writer_epoch AS epoch
+        FROM catalog_session_link s JOIN catalog_source_map m ON s.space_id=m.space_id AND s.sid=m.sid
+        WHERE s.space_id=? AND s.parent_sid=? AND s.hidden=0 AND s.deleted_at IS NULL
+        AND s.writer_gateway_id=m.gateway_id AND s.writer_runtime_id=m.runtime_id
+        ${nativeId ? 'AND m.native_session_id=?' : ''}`)
+        .all<{ nativeId: string; sid: string; title: string; epoch: number }>(spaceId, sid, ...(nativeId ? [nativeId] : []));
+    },
     listKnownSources,
     getSession,
     upsertSessionLink,
@@ -2141,7 +2292,10 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     readOrgFieldsForResource,
     mergeOrgField,
     storeVerifiedReplica,
-    adoptHistoricalSeal,
+    getSealCheck,
+    markSealDirty,
+    markSealChecked,
+    adoptTurnSeal,
     getVerifiedReplica,
     getCommandReceipt,
     reserveCommandReceipt,

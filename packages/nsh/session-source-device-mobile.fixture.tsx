@@ -1,6 +1,7 @@
 import { mount, signal, Text, View } from 'nsh';
 import { ProjectsTaskCard } from './projects-task-card';
 import { ProjectsPinnedSubtitle } from './projects-task-presentation';
+import { t } from './i18n';
 import { RemoteProjectCard } from './projects-remote-list';
 
 const entry = {
@@ -199,14 +200,14 @@ mount(() => {
         </View>
       </View>
       <View testID="wrap-pin-sub-plain">
-        <ProjectsPinnedSubtitle sessionID="pin_loc" projectLabel="Yuri" checkout={{ kind: 'branch', label: 'main' }} />
+        <ProjectsPinnedSubtitle sessionID="pin_loc" projectLabel="Yuri" checkout={{ kind: 'branch', label: 'main' }} sourceDeviceName={t('settings.swarm.devices.thisDevice')} />
       </View>
       <View testID="wrap-pin-sub-swarm">
         <ProjectsPinnedSubtitle
           sessionID="pin_swarm"
           projectLabel="Yuri"
           checkout={{ kind: 'branch', label: 'main' }}
-          sourceDeviceName="Mac Studio"
+          sourceDeviceName={t('settings.swarm.devices.thisDevice')}
         />
       </View>
       <View testID="wrap-rem-pinned">

@@ -294,6 +294,19 @@ describe('Y1 identity, space isolation, authorization and revocation', () => {
     await catalog.ready();
 
     // Grant mobile only catalog.read (NOT session.read or session.approve)
+    const registered = await catalog.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'registerProject', name: 'Orders', workspaceRef: '/repo/orders',
+    }), { principal: self, signal: new AbortController().signal });
+    const { data: { location: { locationId } } } = await registered.json() as { data: { location: { locationId: string } } };
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, false)).toBe('/repo/orders');
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, true)).toBeUndefined();
+    fleetAccess = 'full';
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, true)).toBe('/repo/orders');
+    await catalog.handle(jsonPost('/api/yuri/swarm/catalog/policy', {
+      action: 'setGrant', deviceId: 'dev-m', operations: ['workspace.read', 'workspace.full'], projectIds: ['other'],
+    }), { principal: self, signal: new AbortController().signal });
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, true)).toBeUndefined();
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, false)).toBeUndefined();
     const grantRes = await catalog.handle(
       jsonPost('/api/yuri/swarm/catalog/policy', {
         action: 'setGrant',
@@ -303,6 +316,7 @@ describe('Y1 identity, space isolation, authorization and revocation', () => {
       { principal: self, signal: new AbortController().signal },
     );
     expect(grantRes.status).toBe(200);
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, false)).toBeUndefined();
 
     // Mobile can read catalog page
     const pageRes = await catalog.handle(
@@ -350,6 +364,8 @@ describe('Y1 identity, space isolation, authorization and revocation', () => {
       { principal: self, signal: new AbortController().signal },
     );
     expect(revokeRes.status).toBe(200);
+    fleetAccess = 'full';
+    expect(await catalog.localPreviewRoot(locationId, peerMobile, true)).toBeUndefined();
 
     const afterRevoke = await catalog.handle(
       jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),

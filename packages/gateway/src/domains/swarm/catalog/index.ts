@@ -18,6 +18,7 @@ import { createBodyPages } from './body-pages.ts';
 import {
   handleSessionAttachmentUpload,
   handleSessionCommand,
+  handleSessionGenerate,
   handleSessionOpen,
   handleSessionReceipt,
   handleSessionTakeover,
@@ -85,6 +86,7 @@ const SERVICE_ALLOWLIST: Record<
   ],
   session: [
     { path: '/open', canonical: '/session/open', methods: ['POST'] },
+    { path: '/generate', canonical: '/session/generate', methods: ['POST'] },
     { path: '/watch', canonical: '/session/watch', methods: ['GET', 'POST'] },
     { path: '/command', canonical: '/session/command', methods: ['POST'] },
     { path: '/receipt', canonical: '/session/receipt', methods: ['POST'] },
@@ -102,6 +104,7 @@ const LOCAL_UI_ALLOWLIST: ReadonlyArray<{ readonly canonical: string; readonly m
   { canonical: '/sync', methods: ['POST'] },
   { canonical: '/policy', methods: ['POST'] },
   { canonical: '/session/open', methods: ['POST'] },
+  { canonical: '/session/generate', methods: ['POST'] },
   { canonical: '/session/watch', methods: ['GET', 'POST'] },
   { canonical: '/session/command', methods: ['POST'] },
   { canonical: '/session/receipt', methods: ['POST'] },
@@ -327,10 +330,10 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     mirrorJoin.refreshPublishedMetadata();
   };
 
-  const emitCatalogChange = (notification: CatalogChangeNotification, fromBody = false): void => {
+  const emitCatalogChange = (notification: CatalogChangeNotification, fromBody = false, remote = false): void => {
     if (store) refreshPublishedMetadata(store);
     if (!fromBody && bodyPages && mirrorJoin.isMirrorReady()) {
-      for (const key of notification.keys) if (key.startsWith('session/')) bodyPages.enqueue(key.slice(8));
+      for (const key of notification.keys) if (key.startsWith('session/')) bodyPages.enqueue(key.slice(8), remote);
     }
     options.onCatalogChanged?.(notification);
     for (const listener of catalogWatchListeners) {
@@ -377,6 +380,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         onSessionChanged: async (session, deletedAt) => {
           if (closed) return;
           await replicaBridge?.publishSession(session, deletedAt);
+        },
+        onSealDirty: (sid) => {
+          if (!closed && bodyPages && mirrorJoin.isMirrorReady()) bodyPages.enqueue(sid);
         },
       });
       await eventQueue;
@@ -480,6 +486,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
             await replicaBridge?.publishSession(session, deletedAt);
             refreshPublishedMetadata(s);
           },
+          onSealDirty: (sid) => {
+            if (!closed && bodyPages && mirrorJoin.isMirrorReady()) bodyPages.enqueue(sid);
+          },
         });
       })
       .catch(() => {});
@@ -540,7 +549,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       replica: context.replica,
       store: s,
       spaceId,
-      onChange: emitCatalogChange,
+      onChange: (notification, remote) => emitCatalogChange(notification, false, remote),
     });
     mirrorJoin.initialize(s, replicaBridge);
     if (options.publishServices !== false && !closed) {
@@ -1531,6 +1540,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
           updatedAt: typeof payload.updatedAt === 'number' ? payload.updatedAt : ts,
           archivedAt: typeof payload.archivedAt === 'number' ? payload.archivedAt : existing?.archivedAt ?? 0,
         });
+        if (typeof payload.lastSettledTurn === 'string' && payload.lastSettledTurn) {
+          s.markSealChecked(upserted.session);
+        }
         await replicaBridge?.publishProject(project);
         await replicaBridge?.publishSession(upserted.session);
         refreshPublishedMetadata(s);
@@ -1562,6 +1574,29 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
 
     const isRemoteSessionForward = serviceNamespace !== undefined || !isSelfCaller;
 
+    if (routePath === '/session/generate') {
+      const sid = String(payload.sid ?? '');
+      const session = s.getSession(sid);
+      const resource = { sid, projectId: session?.projectId, locationId: session?.locationId };
+      const denied = await checkAuth('session.write', resource) ?? await checkAuth('session.read', resource);
+      if (denied) return denied;
+      const accountScope = [self.issuerId, self.accountId, self.networkId].map(encodeURIComponent).join(':');
+      if (!session || payload.accountScope !== accountScope || payload.deviceId !== session.writer.deviceId ||
+          payload.gatewayId !== session.writer.gatewayId || (payload.writerEpoch !== undefined && payload.writerEpoch !== session.writer.epoch)) {
+        return Response.json({ code: 'stale_session' }, { status: 409 });
+      }
+      if (typeof payload.prompt !== 'string' || !payload.prompt.trim()) return Response.json({ code: 'invalid_prompt' }, { status: 400 });
+      const ctrl = new AbortController();
+      const unregister = registerWatchController(caller.principal.deviceId, ctrl);
+      const signal = AbortSignal.any([caller.signal, ctrl.signal]);
+      try {
+        const result = await handleSessionGenerate(sessionOpsDeps, session, payload.prompt, accountScope, isRemoteSessionForward, signal);
+        if (closed || signal.aborted || s.getSession(sid)?.writer.epoch !== session.writer.epoch ||
+            s.getPolicyState().revokedDevices.has(session.writer.deviceId)) return new Response(null, { status: 403 });
+        return result;
+      } finally { unregister(); }
+    }
+
     // ---- Session open ----
     if (routePath === '/session/open') {
       const sid = String(payload.sid ?? '');
@@ -1569,6 +1604,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       const resource = { sid, projectId: session?.projectId, locationId: session?.locationId };
       const denied = await checkAuth('session.read', resource);
       if (denied) return denied;
+      if (payload.localOnly === true && (payload.allowReplica !== true || payload.sealedOnly || payload.commandsOnly)) {
+        return envelope(requestId, selfInstance, { error: { code: 'validation_error', message: 'Expected a local replica read' } }, 400);
+      }
       if (payload.sealedOnly === true) {
         const blocked = await checkAuth('session.replicate', resource);
         if (blocked) return blocked;
@@ -1583,6 +1621,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       const unregister = registerWatchController(caller.principal.deviceId, read);
       const signal = AbortSignal.any([caller.signal, read.signal]);
       const res = await handleSessionOpen(sessionOpsDeps, {
+        commandsOnly: payload.commandsOnly === true && payload.sealedOnly !== true,
         bodyPages,
         sealedOnly: payload.sealedOnly === true,
         after: typeof payload.after === 'string' ? payload.after : undefined,
@@ -1591,6 +1630,9 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         before: typeof payload.before === 'string' ? payload.before : undefined,
         limit: typeof payload.limit === 'number' ? payload.limit : undefined,
         knownContentRevision: typeof payload.knownContentRevision === 'number' ? payload.knownContentRevision : undefined,
+        knownWriterEpoch: typeof payload.knownWriterEpoch === 'number' ? payload.knownWriterEpoch : undefined,
+        knownPageDigest: typeof payload.knownPageDigest === 'string' ? payload.knownPageDigest : undefined,
+        localOnly: payload.localOnly === true,
         allowReplica: typeof payload.allowReplica === 'boolean' ? payload.allowReplica : undefined,
         isRemoteForward: isRemoteSessionForward,
         caller: { ...caller, signal },
@@ -1604,6 +1646,10 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         const revoked = await checkAuth('session.read', resource) ??
           (payload.sealedOnly === true ? await checkAuth('session.replicate', resource) : null);
         if (revoked) return revoked;
+        if (payload.cachePage === true && !payload.sealedOnly && session?.lastSettledTurn && res.body.data?.readOnly === false &&
+            !await checkAuth('session.replicate', resource)) {
+          return Response.json({ ...res.body, data: { ...res.body.data, replicaSeal: session.lastSettledTurn } });
+        }
       }
       return Response.json(res.body, { status: res.status });
     }
@@ -1634,6 +1680,13 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       const projectId = typeof payload.projectId === 'string' ? payload.projectId : undefined;
       const locationId = typeof payload.locationId === 'string' ? payload.locationId : undefined;
       const kind = String(payload.kind ?? 'prompt') as import('./types.ts').CommandKind;
+      if (isRecord(payload.body) && payload.body.inputMode === 'shell' && !isSelfCaller) {
+        const session = sid ? s.getSession(sid) : undefined;
+        const access = await options.getFleetAccess?.();
+        if (!session || access !== 'full' || session.writer.gatewayId !== selfInstance.gatewayId || session.writer.deviceId !== self.deviceId) {
+          return envelope(requestId, selfInstance, { error: { code: 'forbidden', message: 'Shell requires full access to the writer' } }, 403);
+        }
+      }
       const requiredOp: CatalogOperation = kind === 'approval' || kind === 'question' ? 'session.approve' : 'session.write';
       const denied = await checkAuth(requiredOp, { sid, projectId, locationId });
       if (denied) return denied;
@@ -1918,6 +1971,14 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       return mirrorJoin.getProgress();
     },
     getInitialJoinProgress: mirrorJoin.getInitialJoinProgress,
+    async localPreviewRoot(locationId, principal, full) {
+      const s = store;
+      const row = s?.localPreviewRoot(locationId, self.deviceId, selfInstance.gatewayId);
+      if (closed || !s || !row) return;
+      const operation = full ? 'workspace.full' : 'workspace.read';
+      const decision = await authorizeCaller(s, principal, operation, {}, { projectId: row.project_id, locationId });
+      if (decision.allowed && !closed) return row.workspace_ref;
+    },
     retryInitialJoin: mirrorJoin.retryInitialJoin,
     resolveKnowledgeSource(nativeId) {
       const sid = store?.findSidByNativeSessionId(nativeId);

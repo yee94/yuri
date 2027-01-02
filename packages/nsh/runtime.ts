@@ -45,7 +45,8 @@ const COALESCEABLE_READ_PREFIXES = [
   '/api/session-folders/order',
 ];
 const inFlightSafeReads = new Map<string, Promise<RawNativeResponse>>();
-const isSessionGenerate = (path: string, method: string) => method === 'POST' && /^\/api\/session\/[^/?]+\/generate(?:\?|$)/.test(path);
+const isSessionGenerate = (path: string, method: string) => method === 'POST' &&
+  (path === '/api/yuri/swarm/catalog/session/generate' || /^\/api\/session\/[^/?]+\/generate(?:\?|$)/.test(path));
 
 function isCoalesceableReadPath(path: string): boolean {
   const q = path.indexOf('?');

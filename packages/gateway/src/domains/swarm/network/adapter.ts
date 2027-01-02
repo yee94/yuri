@@ -106,6 +106,11 @@ function confidenceLabel(value: TandemObserveEvent['confidence']): string | unde
 }
 
 function routeIntent(service: string, req: Request): RouteIntent {
+  if (service === 'workspace') {
+    const path = new URL(req.url).pathname;
+    if (path === '/api/fs/raw' && req.method !== 'HEAD') return { goal: 'bulk', direction: 'receive' };
+    if (path === '/preview/channel' || path === '/api/terminal/ws') return { goal: 'realtime', direction: 'duplex' };
+  }
   if (service === 'folio') {
     if (req.url.endsWith('/v1/ops')) return { goal: 'bulk', direction: 'send' };
     if (req.url.endsWith('/v1/want') || req.url.endsWith('/v1/wantPart')) return { goal: 'bulk', direction: 'receive' };
@@ -122,7 +127,8 @@ function routePathToTransport(pathKind: string | undefined): 'local' | 'direct' 
 // Globally prioritize transport tiers (local > direct > relay) across all eligible targets,
 // and within each tier group strictly by target (deviceId, instanceId) in priority order so:
 // 1. Direct paths on ANY eligible target are always attempted before relay on ANY target (F2).
-// 2. Bounded multi-path probing (openRoutes) only probes same-tier paths of a single instance.
+// 2. Multi-instance selection never races different targets. A fixed interactive target can
+//    use the SDK's staggered handshake below without duplicating any business frames.
 function groupByTransport(routes: readonly TandemRoute[], preserveRank = false): TandemRoute[][] {
   if (preserveRank) {
     const batches: TandemRoute[][] = [];
@@ -244,6 +250,8 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
   const totals = { sent: 0, received: 0 };
   const trafficEpoch = crypto.randomUUID();
   const affinityByService = new Map<string, string>();
+  // One short recovery window per verified service offer. Never share failure history across accounts.
+  const directRetryAt = new Map<string, number>();
 
   function trackWithdrawal(promise: Promise<unknown>): void {
     pendingWithdrawals.add(promise);
@@ -480,6 +488,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     const cancels: Promise<unknown>[] = [];
     if (!allowed) {
       relayEpoch++;
+      directRetryAt.clear();
       for (const [id, tracked] of activeStreams) {
         if (isRelayPath(tracked.pathKind)) {
           tracked.abortController?.abort();
@@ -702,10 +711,20 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     } });
   }
 
-  async function refreshServiceFromSdk(service: string): Promise<void> {
+  const refreshFlights = new Map<string, Promise<void>>();
+  function refreshServiceFromSdk(service: string): Promise<void> {
+    const pending = refreshFlights.get(service);
+    if (pending) return pending;
+    const flight = refreshDirectory(service).finally(() => { refreshFlights.delete(service); });
+    refreshFlights.set(service, flight);
+    return flight;
+  }
+
+  async function refreshDirectory(service: string): Promise<void> {
     if (closed) return;
     if (typeof handle.refreshOffers === 'function') {
       const items = await handle.refreshOffers(service, 1);
+      if (closed) return;
       if (typeof handle.getCachedOffers === 'function') {
         lastSyncedCacheRef.set(service, handle.getCachedOffers(service));
       }
@@ -714,6 +733,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     }
     if (typeof handle.listOffers === 'function') {
       const items = await handle.listOffers(service, 1);
+      if (closed) return;
       if (typeof handle.getCachedOffers === 'function') {
         lastSyncedCacheRef.set(service, handle.getCachedOffers(service));
       }
@@ -842,6 +862,20 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     }
 
     const routeGroups = groupByTransport(routes, useIntent && options.routingMode === 'adaptive');
+    const fixed = useIntent ? resolvedOffers[0] : undefined;
+    const recoveryKey = fixed && routes.some(r => isRelayPath(r.path)) && routes.every(r =>
+      r.path !== 'local' && r.offerKey.deviceId === fixed.key.deviceId && r.offerKey.instanceId === fixed.key.instanceId)
+      ? `${offerKeyString(fixed.key)}:${fixed.generation}` : undefined;
+    if (recoveryKey && (directRetryAt.get(recoveryKey) ?? 0) > now()) {
+      // Retain every direct candidate as a fallback if the relay has also become unavailable.
+      routeGroups.sort((a, b) => Number(isRelayPath(b[0]?.path)) - Number(isRelayPath(a[0]?.path)));
+    } else if (recoveryKey && handle.openRoutes && (serviceName === 'session' || serviceName === 'workspace') &&
+        routeGroups.length === 2 && routePathToTransport(routeGroups[0]?.[0]?.path) === 'direct' && isRelayPath(routeGroups[1]?.[0]?.path)) {
+      const [direct, relay] = routeGroups;
+      // Let one relay handshake start if the first direct dial stalls. The SDK cancels losers.
+      routeGroups.splice(0, 2, [direct![0]!, relay![0]!, ...direct!.slice(1), ...relay!.slice(1)]);
+    }
+    let directFailed = false;
 
     let lastPreDispatchError: SwarmNetworkError | null = null;
 
@@ -899,6 +933,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
         });
 
         if (mapped.code === 'transportFailedBeforeDispatch') {
+          if (recoveryKey && !isRelayPath(primaryRoute.path)) directFailed = true;
           if (
             routePathToTransport(primaryRoute.path) !== 'relay' &&
             affinityByService.get(serviceName) === expectedInstanceId
@@ -906,7 +941,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
             affinityByService.delete(serviceName);
           }
           lastPreDispatchError = mapped;
-          void refreshServiceFromSdk(primaryRoute.offerKey.service).catch(() => {});
+          if (instanceRoutes === routeGroups.at(-1)) void refreshServiceFromSdk(primaryRoute.offerKey.service).catch(() => {});
           continue;
         }
         if (mapped.code === 'stale_offer') {
@@ -1031,7 +1066,11 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
         });
         // Only record affinity for local/direct paths so a relay-only fallback never outranks directly reachable peers
         if (establishedTransport !== 'relay') {
+          if (recoveryKey) directRetryAt.delete(recoveryKey);
           affinityByService.set(serviceName, route.offerKey.instanceId);
+        } else if (recoveryKey && (directFailed || !isRelayPath(primaryRoute.path)) && requestEpoch === relayEpoch && !req.signal.aborted) {
+          if (directRetryAt.size >= 256) directRetryAt.delete(directRetryAt.keys().next().value!);
+          directRetryAt.set(recoveryKey, now() + 30_000);
         }
         return response;
       } catch (error) {

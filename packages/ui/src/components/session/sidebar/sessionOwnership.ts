@@ -20,7 +20,7 @@ export type DirectoryOwner = {
   kind: 'project' | 'worktree';
 };
 
-type SessionDirectoryIdentity = { id: string; directory?: string | null; project?: { worktree?: string | null } | null; metadata?: unknown };
+type SessionDirectoryIdentity = { id: string; directory?: string | null; project?: { worktree?: string | null } | null; metadata?: unknown; fork?: unknown };
 
 export type SessionOwnershipIndex<S = Session> = {
   bySessionId: Map<string, DirectoryOwner>;
@@ -280,6 +280,39 @@ export const createSessionOwnershipIndex = <S extends SessionDirectoryIdentity =
 
   const unresolvedOpenCodeProjectIds = new Set<string>();
 
+  // A fork may arrive before its workspace metadata. Only follow explicit links
+  // in this catalog and checkout. Keep bucket insertion in the original order.
+  let sources: Map<string, S> | undefined;
+  const inherited = new Map<string, DirectoryOwner | null>();
+  const resolveForkOwner = (session: S, directory: string): DirectoryOwner | null => {
+    if (inherited.has(session.id)) return inherited.get(session.id) ?? null;
+    const chain: string[] = [];
+    let current = session;
+    let owner: DirectoryOwner | null = null;
+    while (current.fork && typeof current.fork === 'object') {
+      const sourceId = (current.fork as { sessionID?: unknown }).sessionID;
+      if (typeof sourceId !== 'string' || !sourceId || readSessionWorkspaceId(current)) break;
+      if (!sources) {
+        sources = new Map();
+        for (const row of archivedSessions) sources.set(row.id, row);
+        for (const row of sessions) sources.set(row.id, row);
+      }
+      chain.push(current.id);
+      inherited.set(current.id, null); // Break cycles before following the next link.
+      const source = sources.get(sourceId);
+      if (!source || resolveSessionDirectory(source) !== directory) break;
+      const projectID = readOpenCodeProjectId(current);
+      const sourceProjectID = readOpenCodeProjectId(source);
+      if (projectID && sourceProjectID && projectID !== sourceProjectID) break;
+      if (inherited.has(sourceId)) { owner = inherited.get(sourceId) ?? null; break; }
+      owner = resolveExplicitWorkspaceOwner(source) ?? resolveExplicitWorktreeOwner(source);
+      if (owner) break;
+      current = source;
+    }
+    for (const id of chain) inherited.set(id, owner);
+    return owner;
+  };
+
   const bucket = (
     input: S[],
     target: Map<string, S[]>,
@@ -290,6 +323,7 @@ export const createSessionOwnershipIndex = <S extends SessionDirectoryIdentity =
       if (!owner) {
         const directory = resolveSessionDirectory(session);
         owner = resolveOwner(directory);
+        if (!owner && !isVSCode && directory && session.fork) owner = resolveForkOwner(session, directory);
         if (!owner) {
           const openCodeProjectId = readOpenCodeProjectId(session);
           if (openCodeProjectId) unresolvedOpenCodeProjectIds.add(openCodeProjectId);

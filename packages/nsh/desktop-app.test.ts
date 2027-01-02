@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; streamPromptReply?: string; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote' | 'lagging' | 'relay-window'; relayFork?: boolean; remotePrompt?: boolean; pinnedSessions?: boolean; missedStart?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; remoteRecovery?: boolean; remoteWork?: boolean; longHistoryCount?: number; completedSteps?: number; streamPromptReply?: string; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean; projectArtwork?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -29,6 +29,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
     export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(drafts ? { draftStorage: true } : {}) };
     export function createHost(player) {
       let sent = false;
+      let finishSpeech;
       let nextPrompt = '';
       const sentSessionUsers = [];
       const goals = new Map();
@@ -51,6 +52,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
       const savedDownloads = [];
       let appearanceRev = 0;
       let sessionModel = { id: 'claude-4', providerID: 'anthropic' };
+      const relayWindow = ${options?.smartTitle === 'relay-window' || options?.relayFork === true};
       const connectionId = ${JSON.stringify(options?.localConnection ? 'local' : 'desktop-fixture')};
       const runtimeScope = { hostID: connectionId, lease: 'desktop-lease' };
       const starPrompt = ${JSON.stringify(options?.starPrompt ?? null)};
@@ -80,12 +82,17 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
       let remoteTitleReads = 0;
       let serverPinnedSessionIds = pinnedSessions ? ['ses_pin_yuri', 'ses_pin_tools'] : [];
       const remoteSession = { id: 'ses_remote', directory: '/remote/repo', title: 'Remote original title', time: { updated: 10 } };
+      const emitRemote = payload => player.hostEvent('runtime.events', { ...remoteStream, items: [JSON.stringify({ payload: {
+        type: 'yuri:host-event', properties: { ...remoteTarget, generation: 'wire', directory: remoteSession.directory, payload },
+      } })] });
       const remoteChildren = ${options?.remoteWork === true} ? Array.from({ length: 7 }, (_, i) => ({
         id: 'worker_' + i, parentID: remoteSession.id, title: 'Remote task ' + i, directory: '/remote/checkout',
       })) : [];
       let remoteBtwCalls = 0;
       const remoteRecovery = ${options?.remoteRecovery === true};
-      const mixedTaskOrder = remoteRecovery || ${options?.mixedTaskOrder === true};
+      const laggingTitle = ${options?.smartTitle === 'lagging'};
+      const remotePrompt = ${options?.remotePrompt === true};
+      const mixedTaskOrder = remotePrompt || laggingTitle || remoteRecovery || ${options?.mixedTaskOrder === true};
       const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
       let remoteFinished = false, failNextSummary = false;
       let remoteSpeechOwner, remoteSpoken = false;
@@ -159,6 +166,11 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
             }
             if (remoteEnabled && name === 'speech.play') {
               remoteSpoken = !!remoteSpeechOwner && input.owner === remoteSpeechOwner && input.rate === 1.25 && input.nodes.join('').includes('Remote needle');
+              return new Promise(resolve => { finishSpeech = resolve; });
+            }
+            if (name === 'speech.stop' && finishSpeech) {
+              finishSpeech(true);
+              finishSpeech = undefined;
               return true;
             }
             if (name === 'voiceRecognition.capabilities') return { supported: true, providers: ['local', 'volcengine'], streaming: true };
@@ -176,7 +188,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
           if (name === 'runtime.stagePastedAttachments') return { staged: [{ uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' }], fallbackPaths: [] };
           if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png', name: input.name, mime: 'image/png' };
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
-          if (remoteRecovery && name === 'runtime.stream' && input.key.startsWith('remote-global:')) {
+          if ((remoteRecovery || laggingTitle || remotePrompt) && name === 'runtime.stream' && input.key.startsWith('remote-global:')) {
             remoteStream = input;
             player.hostEvent('runtime.event', { ...input, type: 'reconnected' });
           }
@@ -204,7 +216,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
               selected: connectionId,
               runtimeScope,
               connections: [
-                { id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1 },
+                { id: connectionId, transportID: 'desktop-fixture-transport', label: 'Local Yuri', url: 'http://127.0.0.1:3456', lastUsedAt: 1, ...(relayWindow ? { transport: 'relay' } : {}) },
                 ...(configSyncDemo
                   ? [{ id: 'ssh:dev-box', transportID: 'ssh-dev-box', transport: 'ssh', sshHostId: 'dev-box', label: 'Dev Box', url: 'http://127.0.0.1:43456', lastUsedAt: 2 }]
                   : []),
@@ -270,6 +282,12 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
               return { status: 403, body: {} };
             }
             const path = input.path;
+            if (remotePrompt && path === '/api/yuri/session/ses_remote/next-prompt') return { status: 200, body: { text: 'Remote suggestion' } };
+            if ((laggingTitle || remotePrompt) && path === '/subscriptions') {
+              const lease = { id: 'title-sub', channelId: 'title-channel', readyGeneration: 'ready' };
+              if (!remotePrompt) emitRemote({ type: 'yuri:content-ready', properties: { ...lease, sessionId: remoteSession.id } });
+              return { status: 200, body: lease };
+            }
             if (remoteChildren.length) {
               if (path === '/api/session/active') return { status: 200, body: { data: Object.fromEntries([remoteSession, ...remoteChildren].map(s => [s.id, { type: 'running' }])) } };
               if (path.startsWith('/api/session?') && path.includes('parentID=')) return { status: 200, body: { data: path.includes('parentID=ses_remote') ? remoteChildren : [] } };
@@ -340,6 +358,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
               remoteSession.title = 'Generated remote title';
               return { status: 200, body: { data: remoteSession } };
             }
+            if (laggingTitle && path.startsWith('/api/session/ses_remote?')) return { status: 200, body: { data: { ...remoteRows[0], title: 'Generated remote title' } } };
             if (mixedTaskOrder && path.startsWith('/api/session/ses_remote?')) return { status: 200, body: { data: remoteRows[0] } };
             return { status: 404, body: {} };
           }
@@ -463,7 +482,11 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
                   })),
                   { id: 'ses_desk_settled', title: 'Settled archive task', time: { updated: Date.now() - 3_600_000, settled: Date.now() - 1_800_000 } },
                 ],
-              }, ...(pinnedSessions ? [{
+              }, ...(${options?.relayFork === true} ? [{
+                directory: '/worktrees/topic/yuri', checkout: { path: '/worktrees/topic/yuri', linked: true, branch: 'feat/topic' },
+                sessions: [{ id: 'ses_fork', title: 'Topic (fork #1)', fork: { sessionID: 'source' }, projectID: 'repo-id',
+                  metadata: { yuri: { workspaceId: 'proj_1' } }, time: { updated: fixtureNow + 10 } }],
+              }] : []), ...(pinnedSessions ? [{
                 directory: '/workspace/tools',
                 sessions: [{ id: 'ses_pin_tools', title: 'Review changes', time: { created: Date.now() - 2000, updated: Date.now() - 2000 } }],
               }] : [])],
@@ -471,12 +494,13 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
           } else if (p.startsWith('/api/yuri/session-index/session/') && p.endsWith('/pin')) {
             const sid = decodeURIComponent(p.slice('/api/yuri/session-index/session/'.length, -'/pin'.length));
             if (input.method === 'POST') {
+              if (laggingTitle) {
+                emitRemote({ type: 'session.updated', properties: { info: { ...remoteRows[0], title: 'Live remote title', time: { updated: fixtureNow } } } });
+                emitRemote({ type: 'session.updated', properties: { info: remoteRows[0] } });
+              }
               if (remoteRecovery) {
                 remoteFinished = failNextSummary = true;
-                const payload = { type: 'session.execution.succeeded', properties: { sessionID: remoteSession.id } };
-                player.hostEvent('runtime.events', { ...remoteStream, items: [JSON.stringify({ payload: {
-                  type: 'yuri:host-event', properties: { ...remoteTarget, generation: 'wire', directory: remoteSession.directory, payload },
-                } })] });
+                emitRemote({ type: 'session.execution.succeeded', properties: { sessionID: remoteSession.id } });
               }
               serverPinnedSessionIds = [sid, ...serverPinnedSessionIds.filter(id => id !== sid)];
               body = {};
@@ -595,9 +619,13 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
                         metadata: { truncated: false },
                       },
                     }] : []),
-                    { type: 'text', text: sent ? 'Desktop reply received' : ${JSON.stringify(options?.replyMarkdown ?? 'Welcome to Yuri Desktop NSH')} },
+                    { type: 'text', text: sent && !${!!options?.completedSteps} ? 'Desktop reply received' : ${JSON.stringify(options?.replyMarkdown ?? 'Welcome to Yuri Desktop NSH')} },
                   ],
                 },
+                ...Array.from({ length: ${JSON.stringify(options?.completedSteps ?? 0)} }, (_, i) => ({
+                  id: 'completed_step_' + i, type: 'assistant', parentID: 'msg_user_1', finish: 'tool-calls',
+                  content: [{ type: 'reasoning', text: 'Completed reasoning ' + i }],
+                })),
                 {
                   id: 'msg_user_1',
                   type: 'user',
@@ -748,7 +776,11 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
                 emit('session.idle', input.body.id + '-idle', 'ses_desk_1');
                 if (suggest) {
                   nextPrompt = 'Run the regression tests';
-                  emit('yuri:session-next-prompt-changed', input.body.id + '-suggestion', 'ses_desk_1');
+                  if (relayWindow) {
+                    player.hostEvent('runtime.events', { ...globalStream, items: [JSON.stringify({
+                      type: 'yuri:session-next-prompt-changed', properties: { sessionID: 'ses_desk_1' },
+                    })] });
+                  } else emit('yuri:session-next-prompt-changed', input.body.id + '-suggestion', 'ses_desk_1');
                 }
               }, suggest ? 650 : 120);
             }
@@ -797,7 +829,7 @@ function runDesktopSmoke(steps: string, options?: { replyMarkdown?: string; plat
             body = { metadata: {} };
           } else if (p === '/api/session/ses_desk_1' || p.startsWith('/api/session/ses_desk_1?')) {
             if (input.method === 'PATCH' && input.body?.title) manualTitleWrites++;
-            body = { data: { id: 'ses_desk_1', title: sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
+            body = { data: { id: 'ses_desk_1', title: relayWindow ? 'Updated relay title' : sessionTitle, location: { directory: '/workspace/yuri' }, execution: { type: 'idle' }, model: sessionModel, agent: 'build', contextUsage: { percentage: 24, totalTokens: 48000, contextLimit: 200000 } } };
           } else if (p.startsWith('/api/config/catalog/providers')) {
             body = {
               schemaVersion: 1,
@@ -2470,17 +2502,45 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press(row);
       await app.waitFor('${editor}');
       await app.waitFor('id:desktop-composer-stop');
+      await app.setViewport(1600, 800);
+      const resume = 'id:desktop-work-status-resume-btw';
+      await app.waitFor('id:desktop-work-status-panel');
+      expect(app.shows(resume)).toBe(false);
       await app.type('${editor}', '/btw Is the task still running?');
       await app.press('id:desktop-composer-send');
       await app.waitFor('id:desktop-btw-panel');
       await app.waitFor('Remote answer');
+      await app.press('id:desktop-workbench-close');
+      await app.waitFor('id:desktop-workbench-close', { state: 'gone' });
+      await app.waitFor(resume);
+      const panel = app.layout('id:desktop-work-status-panel');
+      const button = app.layout(resume);
+      expect(button.x >= panel.x && button.x + button.width <= panel.x + panel.width).toBe(true);
+      const arrow = 'id:desktop-work-status-btw-arrow';
+      expect(app.shows(arrow)).toBe(false);
+      await app.hover(resume);
+      await app.waitFor(arrow);
+      await app.hover(row);
+      await app.waitFor(arrow, { state: 'gone' });
+      await app.press('id:desktop-session-row-ses_desk_1');
+      await app.waitFor(resume, { state: 'gone' });
+      await app.press(row);
+      await app.waitFor(resume);
+      await app.setViewport(900, 800);
+      await app.waitFor('id:desktop-work-status-panel', { state: 'gone' });
+      await app.press('id:desktop-header-work-status-toggle');
+      await app.waitFor(resume);
+      await app.press(resume);
+      await app.waitFor('id:desktop-btw-panel');
+      await app.waitFor('Remote answer');
+      expect(app.shows('id:desktop-work-status-backdrop')).toBe(false);
       expect(app.texts().filter(t => /Unavailable|不可用/i.test(t))).toEqual([]);
       expect(app.value('${editor}')).toBe('');
       await app.type('id:desktop-btw-input', 'What remains?');
       await app.press('id:desktop-btw-send');
       await app.waitFor('Remote follow-up');
       expect(app.shows('id:desktop-composer-stop')).toBe(true);
-    `, { remoteRecovery: true, platform });
+    `, { remoteRecovery: true, platform, localConnection: true });
   }, 60_000);
 
   test('remote background capsule lists six live children, excludes the foreground tool and opens the correct checkout', () => {
@@ -2563,7 +2623,27 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(chat);
       await app.press(chat);
       await app.waitFor('id:speech-remote-msg');
+      await app.waitFor('id:desktop-composer-dictation');
       await app.press('id:speech-remote-msg');
+      await app.waitFor('id:tts-player-close');
+      const checkPlayer = () => {
+        const pill = app.layout('id:tts-media-player-pill');
+        const editor = app.layout('id:desktop-composer-editor');
+        expect(pill.height).toBeGreaterThan(0);
+        expect(pill.y + pill.height).toBeLessThan(editor.y);
+        expect(Math.abs(pill.x + pill.width / 2 - editor.x - editor.width / 2)).toBeLessThan(8);
+      };
+      checkPlayer();
+      await app.press('Desktop smoke session');
+      await app.waitFor('id:desktop-composer-editor');
+      checkPlayer();
+      await app.press('id:desktop-global-search-button');
+      await app.waitFor(chat);
+      await app.press(chat);
+      await app.waitFor('id:speech-remote-msg');
+      checkPlayer();
+      await app.press('id:tts-player-close');
+      await app.waitFor('id:tts-media-player-pill', { state: 'gone' });
       await app.waitFor('id:desktop-composer-dictation');
       await app.press('id:desktop-composer-dictation');
       await app.waitUntil(() => app.value('id:desktop-composer-input') === 'Draft from speech');
@@ -2694,6 +2774,32 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(gutter);
       await checkPreview(1100, 12);
     `, { platform: 'macos', longHistoryCount: 8 });
+  }, 60_000);
+
+  test.each([false, true])('keeps the completed long turn visible while the next prompt is in flight (image %s)', pasteImage => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      const reply = 'Welcome to Yuri Desktop NSH';
+      await app.waitFor(reply);
+      await app.wait(500);
+      const baseline = app.layout(reply).y;
+      if (${pasteImage}) {
+        await app.paste('id:desktop-composer-input', { files: [TEST_IMAGE_PATH] });
+        await app.waitFor('id:desktop-composer-attachments');
+      }
+      await app.type('id:desktop-composer-input', 'Continue here');
+      await app.clock.pause();
+      await app.press('id:desktop-composer-send');
+      for (const ms of [1, 15, 16, 80, 240, 500, 1000]) {
+        await app.clock.runFor(ms);
+        expect(app.shows(reply)).toBe(true);
+        expect(Math.abs(app.layout(reply).y - baseline)).toBeLessThan(250);
+      }
+      expect(app.shows(${pasteImage} ? 'id:user-attachments-bubble' : 'Continue here')).toBe(true);
+      await app.clock.resume();
+    `, { platform: 'macos', clock: true, completedSteps: 90, pasteImage, localConnection: true });
   }, 60_000);
 
   test('runs native send-flight animation after snapping to bottom from detached older history', () => {
@@ -3060,6 +3166,94 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(indicator, { state: 'gone' });
       await app.waitFor(unread);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('a Relay window keeps a linked worktree fork under its workspace through live metadata updates', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Topic (fork #1)');
+      expect(app.shows('No project')).toBe(false);
+      const stream = { key: 'global:local', expectedHost: { hostID: 'local', lease: 'desktop-lease' } };
+      await app.host.send('runtime.event', { ...stream, data: JSON.stringify({ type: 'yuri:session-metadata', properties: {
+        sessionID: 'ses_fork', metadata: { yuri: { titleRefresh: { activityUpdatedAt: Date.now() } } },
+      } }) });
+      await app.hover('id:desktop-session-row-ses_fork');
+      await app.waitFor('id:desktop-session-hover-details-ses_fork');
+      expect(app.shows('No project')).toBe(false);
+      expect(app.shows('feat/topic')).toBe(true);
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor('Topic (fork #1)');
+    `, { platform: 'macos', relayFork: true, localConnection: true });
+  }, 60_000);
+
+  test('a Relay window receives a next prompt through the Host global feed alone', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      const input = 'id:desktop-composer-editor';
+      await app.waitFor(input);
+      await app.type(input, 'Check the implementation');
+      await app.press('id:desktop-composer-send');
+      await app.waitFor('Check the implementation');
+      await app.waitFor('id:desktop-next-prompt-key');
+      await app.type(input, 'draft');
+      expect(app.shows('id:desktop-next-prompt-key')).toBe(false);
+      await app.clear(input);
+      await app.waitFor('id:desktop-next-prompt-key');
+      await app.keyboard.press('tab');
+      await app.waitUntil(() => app.value(input) === 'Run the regression tests');
+    `, { platform: 'macos', smartTitle: 'relay-window', localConnection: true });
+  }, 60_000);
+
+  test('accepts a remote next prompt when only the subscription response confirms readiness', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-remote-session-remote-project-ses_remote');
+      await app.press('id:desktop-remote-session-remote-project-ses_remote');
+      await app.waitFor('Remote needle');
+      await app.waitFor('Remote suggestion');
+      await app.keyboard.press('tab');
+      await app.waitUntil(() => app.value('id:desktop-composer-editor') === 'Remote suggestion');
+    `, { platform: 'macos', remotePrompt: true, localConnection: true });
+  }, 60_000);
+
+  test('updates the task title in a whole Relay window when only chat has the new name', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-sidebar-view-tasks');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      await app.waitFor('Updated relay title');
+      expect(app.texts().filter(t => t === 'Updated relay title').length).toBeGreaterThanOrEqual(2);
+      await app.hover('id:desktop-session-row-ses_desk_1');
+      await app.waitFor('id:desktop-session-hover-details-ses_desk_1');
+      expect(app.texts().filter(t => t === 'Updated relay title').length).toBeGreaterThanOrEqual(3);
+    `, { platform: 'macos', smartTitle: 'relay-window', localConnection: true });
+  }, 60_000);
+
+  test('keeps remote task and project titles aligned with chat while the index lags', () => {
+    runDesktopSmoke(`
+      await app.waitFor('id:desktop-sidebar-view-tasks');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor('Remote original title');
+      await app.press('Remote original title');
+      await app.waitFor('Generated remote title');
+      expect(app.texts().filter(text => text === 'Generated remote title').length).toBeGreaterThanOrEqual(2);
+      expect(app.shows('Remote original title')).toBe(false);
+      await app.hover('id:desktop-remote-task-remote-project-ses_remote');
+      await app.waitFor('id:desktop-session-hover-details-ses_remote');
+      expect(app.texts().filter(text => text === 'Generated remote title').length).toBeGreaterThanOrEqual(3);
+      await app.hover('id:desktop-sidebar-view-projects');
+      await app.waitFor('id:desktop-session-hover-details-ses_remote', { state: 'gone' });
+      await app.rightClick('id:desktop-session-row-ses_desk_1');
+      await app.chooseMenuItem('Pin');
+      await app.waitUntil(() => app.texts().filter(text => text === 'Live remote title').length >= 2);
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor('id:desktop-remote-session-remote-project-ses_remote');
+      expect(app.texts().filter(text => text === 'Live remote title').length).toBeGreaterThanOrEqual(2);
+      // The settled sibling still has the original name.
+      expect(app.texts().filter(text => text === 'Remote original title').length).toBe(1);
+    `, { platform: 'macos', smartTitle: 'lagging', localConnection: true });
   }, 60_000);
 
   test('clears the remote task timer and recovers its summary after a failed completion refresh', () => {

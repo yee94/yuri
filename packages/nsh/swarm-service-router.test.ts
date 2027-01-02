@@ -70,6 +70,7 @@ describe('swarm-service-router (Y3 / S04 / S05 / S16 / S18)', () => {
     const now = 1_700_000_000_000;
     const storage = createMemoryStorage();
     let nodeAOnline = true;
+    let nodeCFailing = false;
     let nodeCCoverage = { 'catalog/main': { a: 7, b: 6 } };
     let sessionStreamClosedCount = 0;
     let sessionEmit: ((frame: { type: string; data: Record<string, unknown> }) => void) | undefined;
@@ -99,6 +100,9 @@ describe('swarm-service-router (Y3 / S04 / S05 / S16 / S18)', () => {
       }
       if (service === 'session') {
         return [{
+          offer: { id: 'sess-b', service: 'session', instanceId: 'other', deviceId: 'other', revision: 's0', expiresAt: now + 60_000, metadata: {} },
+          path: 'local', observedAt: now, expiresAt: now + 60_000,
+        }, {
           offer: {
             id: 'sess-b', service: 'session', instanceId: 'inst-b', deviceId: 'dev-b',
             revision: 's1', expiresAt: now + 60_000, major: 1, features: ['open', 'watch', 'command', 'receipt'],
@@ -133,6 +137,7 @@ describe('swarm-service-router (Y3 / S04 / S05 / S16 / S18)', () => {
             return { status: 200, headers: {}, body };
           }
           if (route.offer.instanceId === 'inst-c') {
+            if (nodeCFailing) throw new SwarmError('transportFailedBeforeDispatch', 'unreachable');
             const body: SwarmCatalogPageResponse<SwarmCatalogSessionRow> = {
               requestId: 'req-c1', servingInstance: 'inst-c', revision: 'rev-c2',
               coverage: nodeCCoverage, complete: true, missingScopes: [],
@@ -194,18 +199,33 @@ describe('swarm-service-router (Y3 / S04 / S05 / S16 / S18)', () => {
 
     // 4. Node C catches up to {a:8, b:6}; switch succeeds cleanly without touching session B
     nodeCCoverage = { 'catalog/main': { a: 8, b: 6 } };
+    nodeAOnline = true;
+    nodeCFailing = true;
+    expect(await router.switchCatalogNode()).toMatchObject({ switched: false, preserved: true, servingInstance: 'inst-a' });
+    expect(router.state()).toMatchObject({ connected: true, offline: false });
+    nodeCFailing = false;
     const switchOk = await router.switchCatalogNode({ collection: 'sessions' });
+    nodeAOnline = false;
     expect(switchOk.switched).toBe(true);
     expect(switchOk.servingInstance).toBe('inst-c');
     expect(router.state().seenCoverage).toEqual({ 'catalog/main': { a: 8, b: 6 } });
+    expect(await router.switchCatalogNode({ collection: 'sessions' })).toMatchObject({ switched: false, preserved: true, servingInstance: 'inst-c' });
+    expect(router.state().connected).toBe(true);
     expect(router.getCachedPage('sessions').items.map(i => i.sid)).toEqual(['sid-1', 'sid-2']);
 
     // Session B stream was never closed or restarted
     sessionEmit?.({ type: 'delta', data: { seq: 12, text: 'still streaming after catalog switch' } });
     expect(sessionStreamClosedCount).toBe(0);
     expect(receivedEvents).toHaveLength(2);
+    const retired = sessionEmit;
+    router.onBackground();
+    expect((await router.onForeground()).resumedStreams).toBe(1);
+    retired?.({ type: 'delta', data: { seq: 100 } });
+    sessionEmit?.({ type: 'delta', data: { seq: 101, writerEpoch: 1 } });
+    expect(sessionHandle.lastEventSeq()).toBe(12);
+    expect(receivedEvents).toHaveLength(2);
     sessionHandle.close();
-    expect(sessionStreamClosedCount).toBe(1);
+    expect(sessionStreamClosedCount).toBe(2);
   });
 
   it('uses stable afterAnchor pagination across catalog node switches and never passes private DB cursors', async () => {

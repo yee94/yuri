@@ -2322,7 +2322,29 @@ export async function startGatewayServer(
   };
   const localFleetCatalog = (directory?: string, signal?: AbortSignal) => runtimeModels
     ? runtimeModels.fleet(signal) : readFleetCatalog(openCodeClient(), directory, signal);
+  const previewFiles = new GatewayRouter();
+  workspaceReg.fs.register(previewFiles);
+  workspaceReg.git.register(previewFiles);
+  workspaceReg.ops.voice.register(previewFiles);
+  // Only this private router receives the owner reconstructed from the Tandem principal.
+  workspaceReg.terminal?.register(previewFiles, ctx => ctx.headers.get('x-yuri-terminal-owner')!);
   const registerSwarm = () => registerSwarmRoutes(router, services.auth, {
+    preview: {
+      channel: guiNetwork.channel,
+      shell: services.sessions.upstream,
+      terminal: previewFiles.matchWs('/api/terminal/ws')?.handler,
+      retireTerminals: workspaceReg.terminal?.retireScoped,
+      checkFile: workspaceReg.fs.assertPreviewFileAllowed,
+      async authorizeSocket(ctx) {
+        if (ctx.auth?.method !== 'url-token') return isGatewayOwner(ctx, services.auth);
+        if (!ctx.auth.clientId || ctx.auth.usesRelay) return false;
+        const client = await services.auth.clients.get(ctx.auth.clientId);
+        return !!client && !client.revokedAt && !client.usesRelay && (client.clientKind === 'desktop-local' ||
+          (client.clientKind === 'desktop' && client.authMethod === 'password'));
+      },
+      read: request => Effect.runPromise(previewFiles.handle(request)),
+      attach: workspaceReg.remoteHosts.setSwarmPreview,
+    },
     dataDir: config.dataDir,
     pluginHost: services.pluginHost,
     setUsage: workspaceReg.ops.setSwarmUsage,
@@ -2375,6 +2397,7 @@ export async function startGatewayServer(
       listLocalProjects: async () => localProjects(await workspaceReg.settings.read()),
       getFleetAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
       sessionSource: createGatewaySessionSource({
+        nextPrompt: id => services.nextPrompt.snapshot(id).text,
         beforeHistoryScan,
         upstream: services.sessions.upstream,
         sessionIndex: services.sessions.index,

@@ -147,6 +147,10 @@ export function rankSwarmRoutes(
     const tierDiff = tierOf(a.path) - tierOf(b.path);
     if (tierDiff !== 0) return tierDiff;
 
+    // A short RTT on the occasional successful dial must not mask repeated failures.
+    const degraded = Number((a.failureRate ?? 0) > maxAffinityFailure) - Number((b.failureRate ?? 0) > maxAffinityFailure);
+    if (degraded) return degraded;
+
     const aAffinity = Boolean(
       options.affinityInstanceId &&
       a.offer.instanceId === options.affinityInstanceId &&

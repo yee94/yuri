@@ -32,6 +32,7 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const modules: Record<string, unknown> = {
+    './file-preview-unavailable': { filePreviewUnavailableArtworkSource: () => 'data:image/svg+xml,placeholder' },
     nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: options?.desktop === true }, computed: (fn: () => unknown) => fn, lifecycle: () => life, windowSize: () => ({ width: options?.windowWidth ?? 390, height: 844 }),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); },
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
@@ -215,7 +216,8 @@ it('on desktop, renders raster and svg images directly from thumbnail without mo
   f.replace('file:///work/broken.png'); f.sync(); await flush();
   f.reads[2]({ kind: 'binary', lease: 'desk-bad' }); await flush();
   const rendered = JSON.stringify(f.nodes());
-  expect(rendered).toContain('chat.fileAttachment.image.loadFailed');
+  expect(f.nodes().find(n => n.props.testID === 'attachment-preview-artwork')?.props.src).toMatch(/^data:image\/svg\+xml,/);
+  expect(f.button('attachment-preview-retry')?.props.accessibilityLabel).toContain('chat.fileAttachment.image.loadFailed');
   expect(rendered).not.toContain('mobile.files.error.readUnavailable');
   f.dispose(); await flush();
 });
@@ -445,7 +447,7 @@ it('passes bounded default frameWidth and container maxFrameWidth instead of raw
 
   f.reads[0]({ kind: 'binary', lease: 'bad-full' });
   await flush();
-  expect(JSON.stringify(f.nodes())).toContain('chat.fileAttachment.image.loadFailed');
+  expect(f.nodes().filter(n => n.type === 'Text').flatMap(n => n.children)).toEqual(['chat.questionDelegate.retry']);
   f.dispose();
   await flush();
 
@@ -459,6 +461,7 @@ it('passes bounded default frameWidth and container maxFrameWidth instead of raw
   const thumbTexts = thumb.nodes().filter(n => n.type === 'Text').flatMap(n => n.children);
   expect(thumbTexts).not.toContain('chat.fileAttachment.image.loadFailed');
   expect(thumbTexts).toContain('chat.questionDelegate.retry');
+  expect(thumb.nodes().some(n => n.props.testID === 'attachment-preview-artwork')).toBe(false);
   thumb.dispose();
   await flush();
 });

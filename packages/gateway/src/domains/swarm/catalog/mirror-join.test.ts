@@ -335,12 +335,12 @@ class SyncableReplica implements Replica, CatalogReplicaSync {
 function bodyMesh() {
   const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
   const drain = () => new Promise<void>(resolve => setImmediate(resolve));
-  async function start(name: string, load?: NonNullable<import('./types.ts').LocalSessionSource['loadTranscriptPage']>) {
+  async function start(name: string, load?: NonNullable<import('./types.ts').LocalSessionSource['loadTranscriptPage']>, generate?: import('./types.ts').LocalSessionSource['generate'], now?: () => number) {
     const id = makeIdentity({ deviceId: name, instanceId: `gw-${name}` });
     const network = new SnapshotBusNetwork(id, peers), replica = new SyncableReplica(name, id, mesh);
     const dataDir = makeTempDir();
     const open = () => createCatalog({ network, replica, dataDir }, {
-      isFirstDevice: () => true, sessionSource: { loadTranscriptPage: load },
+      isFirstDevice: () => true, sessionSource: { loadTranscriptPage: load, generate }, now,
     });
     let node = open();
     async function restart() { await node.close(); node = open(); await node.ready(); await drain(); }
@@ -360,7 +360,8 @@ function bodyMesh() {
       return send(offers, request);
     };
     async function sync() { await replica.sync(); await drain(); }
-    return { network, replica, node, publish, requests, local, sync, restart };
+    const visit = (sid: string, before?: string) => local('session/open', { sid, before, allowReplica: true });
+    return { network, replica, node, publish, requests, local, sync, restart, visit };
   }
   return { start, drain };
 }
@@ -368,6 +369,125 @@ function bodyMesh() {
 const answer = (id: string) => ({ id, role: 'assistant', text: id, finish: 'stop' });
 
 describe('Catalog mirror initial join & admission coordinator', () => {
+  it('lets cold sessions go stale without discarding their pages, then fetches just the missing turn on demand', async () => {
+    const { start } = bodyMesh();
+    const messages = [answer('one')];
+    const writer = await start('a', async () => ({ messages, next: null }));
+    const sid = await writer.publish('s', 'one');
+    let clock = Date.now();
+    const reader = await start('b', undefined, undefined, () => clock);
+    await reader.sync();
+    await reader.visit(sid);
+    clock += 301_000;
+    messages.push(answer('two'));
+    await writer.publish('s', 'two');
+    await reader.sync();
+    const old = await reader.local('session/open', { sid, localOnly: true, allowReplica: true });
+    expect(old.data.page).toEqual([{ id: 'one', role: 'assistant', text: 'one' }]);
+    expect(old.data.bodyCoverage.complete).toBe(false);
+    expect(reader.requests).toHaveLength(1);
+    clock = Date.now();
+    expect((await reader.visit(sid)).data.page).toEqual([{ id: 'two', role: 'assistant', text: 'two' }]);
+    expect(reader.requests).toHaveLength(2);
+  });
+  it('does not retain a writer page without session.replicate permission', async () => {
+    const { start } = bodyMesh();
+    const writer = await start('a', async () => ({ messages: [answer('one')], next: null }));
+    const sid = await writer.publish('s', 'one');
+    const reader = await start('b');
+    await writer.local('policy', { action: 'setGrant', deviceId: 'b', operations: ['catalog.read', 'session.read'] });
+    await reader.sync();
+    expect((await reader.local('session/open', { sid, limit: 20 })).data.page[0].id).toBe('one');
+    expect((await reader.local('session/open', { sid, allowReplica: true, localOnly: true })).data).toBeUndefined();
+  });
+  it('joins and restarts with zero unsolicited body reads, retains only requested pages and follows recent tails', async () => {
+    const { start } = bodyMesh();
+    let tip = 'last';
+    const writer = await start('a', async ({ before }) => ({ messages: [answer(before || tip)], next: before ? null : 'older' }));
+    const sid = await writer.publish('s', tip);
+    for (let i = 0; i < 100; i++) await writer.publish(`cold${i}`);
+    const reader = await start('b');
+    await reader.sync();
+    expect(reader.requests).toEqual([]);
+    const seed = async () => (await reader.local('session/open', { sid, localOnly: true, allowReplica: true })).data;
+    expect(await seed()).toBeUndefined();
+    expect((await reader.local('session/open', { sid, limit: 20 })).data.page[0].id).toBe(tip);
+    expect((await seed()).page[0].id).toBe(tip);
+    expect(reader.requests).toHaveLength(1);
+    tip = 'new';
+    await writer.publish('s', tip);
+    await writer.publish('cold1', tip);
+    await reader.sync();
+    expect((await seed()).page.at(-1).id).toBe(tip);
+    expect(reader.requests).toHaveLength(2);
+    await reader.restart();
+    expect(reader.requests).toHaveLength(2);
+    expect((await seed()).next).toBe('older');
+    await reader.local('session/open', { sid, before: 'older', limit: 20 });
+    writer.network.online = false;
+    await reader.restart();
+    expect((await seed()).page.map((m: { id: string }) => m.id)).toEqual(['older', 'new']);
+    expect(reader.requests).toHaveLength(3);
+  });
+  it('routes a side question only to the current session writer without admitting a main turn', async () => {
+    const { start } = bodyMesh();
+    const calls: string[] = [];
+    const writer = await start('a', undefined, async (id, _runtime, prompt) => { calls.push(id, prompt); return 'answer'; });
+    const sid = await writer.publish('ses_native', 'last');
+    const reader = await start('b');
+    await reader.sync();
+    const self = reader.network.self;
+    const accountScope = [self.issuerId, self.accountId, self.networkId].map(encodeURIComponent).join(':');
+    const input = { sid, accountScope, writerEpoch: 1, deviceId: 'a', gatewayId: 'gw-a', prompt: 'question' };
+    for (const change of [{ accountScope: 'other' }, { writerEpoch: 2 }, { gatewayId: 'wrong' }, { deviceId: 'b' }]) {
+      expect((await reader.local('session/generate', { ...input, ...change })).data).toBeUndefined();
+    }
+    expect((await reader.local('session/generate', input)).data).toEqual({ text: 'answer' });
+    writer.network.online = false;
+    expect((await reader.local('session/generate', input)).data).toBeUndefined();
+    expect(calls).toEqual(['ses_native', 'question']);
+  });
+  it('serves a local seed without a writer read or a network fill, including misses', async () => {
+    const { start } = bodyMesh();
+    let loads = 0;
+    const writer = await start('a', async () => {
+      loads++;
+      return { messages: [answer('last')], next: 'missing' };
+    });
+    const sid = await writer.publish('session', 'last');
+    const input = { sid, allowReplica: true, localOnly: true };
+    expect((await writer.local('session/open', input)).data).toBeUndefined();
+    expect(loads).toBe(0);
+    const reader = await start('b');
+    await reader.sync();
+    await reader.visit(sid);
+    const baseline = reader.requests.length;
+    expect((await reader.local('session/open', input)).data).toMatchObject({ readOnly: true, eventCut: null, page: [{ id: 'last' }] });
+    expect((await reader.local('session/open', { ...input, before: 'unavailable' })).data).toBeUndefined();
+    expect((await reader.local('session/open', { sid, localOnly: true })).error.code).toBe('validation_error');
+    expect((await reader.local('session/open', { ...input, commandsOnly: true })).error.code).toBe('validation_error');
+    expect(reader.requests).toHaveLength(baseline);
+  });
+  it('revalidates the exact writer page across nodes even when only streaming content changed', async () => {
+    const { start } = bodyMesh();
+    let text = 'initial';
+    const writer = await start('a', async () => ({ messages: [{ ...answer('last'), text }], next: null }));
+    const sid = await writer.publish('session', 'last');
+    const reader = await start('b');
+    await reader.sync();
+    const open = async (attrs = {}) => (await reader.local('session/open', { sid, ...attrs })).data;
+    const first = await open();
+    expect(first.pageDigest).toMatch(/^[a-f0-9]{64}$/);
+    const known = { knownPageDigest: first.pageDigest, knownWriterEpoch: first.writerEpoch, knownContentRevision: first.contentRevision };
+    expect(await open(known)).toMatchObject({ unchanged: true, page: [], liveState: { status: 'unknown' } });
+    expect((await open({ ...known, knownWriterEpoch: first.writerEpoch + 1 })).unchanged).toBe(false);
+    expect((await open({ ...known, knownPageDigest: undefined })).unchanged).toBe(false);
+    expect((await open({ ...known, knownContentRevision: first.contentRevision + 1 })).unchanged).toBe(false);
+    expect((await open({ ...known, before: 'older' })).unchanged).toBe(false);
+    expect((await open({ knownContentRevision: first.contentRevision })).unchanged).toBe(true);
+    text = 'finished';
+    expect(await open(known)).toMatchObject({ unchanged: false, page: [{ text }] });
+  });
   it('YR07 drains queued work once per session instead of repeatedly waking an entire busy writer queue', async () => {
     const { start, drain } = bodyMesh();
     const release = gate();
@@ -377,9 +497,13 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       return { messages: [answer(nativeSessionId)], next: null };
     });
     const count = 24;
-    for (let i = 0; i < count; i++) await writer.publish(`s${i}`);
-    await start('unrelated');
+    const ids = [];
+    for (let i = 0; i < count; i++) ids.push(await writer.publish(`s${i}`));
+    writer.network.online = false;
     const reader = await start('b');
+    await reader.sync();
+    for (const id of ids) await reader.visit(id);
+    writer.network.online = true;
     await reader.sync();
     expect(reader.requests).toHaveLength(1);
     release.resolve();
@@ -393,11 +517,12 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     const first = await start('a', load);
     const second = await start('c', load);
     for (let i = 0; i < 50; i++) await first.publish(`m${i}`);
-    await second.publish('other');
+    const other = await second.publish('other');
     first.network.online = second.network.online = false;
     const reader = await start('b');
     await reader.sync();
     expect(reader.requests).toHaveLength(0);
+    await reader.visit(other);
     const baseline = reader.replica.hintReads;
     await start('unrelated');
     await reader.sync();
@@ -426,17 +551,31 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       return result;
     };
     await reader.sync();
+    await reader.visit(sid);
     expect(transferred).toEqual(['m3', 'm4']);
     newest = 6;
     await writer.publish('s', 'm6');
     await reader.sync();
     expect(transferred).toEqual(['m3', 'm4', 'm5', 'm6']);
+    const first = (await reader.local('session/open', { sid, allowReplica: true, localOnly: true })).data;
+    expect(first.next).toBe('4');
+    expect(reader.requests).toHaveLength(2);
+    await reader.visit(sid, first.next);
+    const seed = (await reader.local('session/open', { sid, allowReplica: true, localOnly: true })).data;
+    expect(seed.page.map((m: { id: string }) => m.id)).toEqual(['m3', 'm4', 'm5', 'm6']);
+    expect(seed.next).toBe('2');
+    expect(seed.bodyCoverage.complete).toBe(false);
     const read = async (before?: string) => (await reader.local('session/open', { sid, before, allowReplica: true })).data;
     expect((await read()).bodyCoverage).toMatchObject({ complete: false, missingBefore: '2' });
     lost = false;
     await reader.restart();
+    expect(transferred).toEqual(['m3', 'm4', 'm5', 'm6']);
+    await reader.visit(sid, '2');
     expect(transferred).toEqual(['m3', 'm4', 'm5', 'm6', 'm1', 'm2']);
     writer.network.online = false;
+    const offline = (await reader.local('session/open', { sid, limit: 20 })).data;
+    expect(offline.page.map((m: { id: string }) => m.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+    expect(offline.next).toBeNull();
     const head = await read(), middle = await read(head.next), oldest = await read(middle.next);
     expect([head, middle, oldest].flatMap(p => p.page.map((m: { id: string }) => m.id))).toEqual(['m5', 'm6', 'm3', 'm4', 'm1', 'm2']);
     expect(head.bodyCoverage.complete).toBe(true);
@@ -458,6 +597,9 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       return result;
     };
     await reader.sync();
+    await reader.visit(sid);
+    expect(sent).toEqual([['m3', 'm4']]);
+    await reader.visit(sid, '2');
     expect(sent).toEqual([['m3', 'm4'], ['m1', 'm2']]);
     newest = 5;
     await writer.publish('s', 'm5');
@@ -480,6 +622,8 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     expect(sent).toHaveLength(3);
     const joiner = await start('c');
     await joiner.sync();
+    let cursor: string | undefined;
+    do { cursor = (await joiner.visit(sid, cursor)).data.next; } while (cursor);
     reader.network.online = false;
     await readAll(joiner);
   });
@@ -490,10 +634,11 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       await release.promise;
       return { messages: [answer(nativeSessionId)], next: null };
     });
-    await a.publish('one');
-    await a.publish('two');
+    const one = await a.publish('one');
+    const two = await a.publish('two');
     const c = await start('c', async () => ({ messages: [answer('three')], next: null }));
     const sid = await c.publish('three');
+    a.network.online = c.network.online = false;
     const reader = await start('b');
     let active = 0, peak = 0;
     const send = reader.network.request.bind(reader.network);
@@ -501,6 +646,9 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       peak = Math.max(peak, ++active);
       try { return await send(offers, req); } finally { active--; }
     };
+    await reader.sync();
+    for (const id of [one, two, sid]) await reader.visit(id);
+    a.network.online = c.network.online = true;
     await reader.sync();
     const snapshot = async () => (await reader.local('page', { collection: 'sessions' })).data.items;
     try {
@@ -516,9 +664,10 @@ describe('Catalog mirror initial join & admission coordinator', () => {
   it('YR07 ranks evidence-backed sources by receive estimate and excludes a cheaper device without this seal', async () => {
     const { start } = bodyMesh();
     const writer = await start('a', async () => ({ messages: [answer('last')], next: null }));
-    await writer.publish('s', 'last');
+    const sid = await writer.publish('s', 'last');
     const donor = await start('c');
     await donor.sync();
+    await donor.visit(sid);
     await start('unrelated');
     const reader = await start('b');
     const estimated: string[][] = [];
@@ -527,6 +676,7 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       return offers.map(o => ({ instanceId: o.instanceId, rttMs: o.deviceId === 'a' ? 100 : o.deviceId === 'c' ? 10 : 1 }));
     };
     await reader.sync();
+    await reader.visit(sid);
     expect(reader.requests).toEqual(['c/last/head']);
     expect(estimated).toEqual([['receive', 'bulk', 'a', 'c']]);
   });
@@ -543,6 +693,8 @@ describe('Catalog mirror initial join & admission coordinator', () => {
       return result;
     };
     await reader.sync();
+    await reader.visit(sid);
+    await reader.visit(sid, 'old');
     expect(reader.requests).toEqual(['a/seal/head', 'a/seal/old']);
     const scans = reader.replica.scans;
     await writer.replica.write('usage', [{ key: 'unrelated', value: '1' }]);
@@ -554,6 +706,8 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     expect(reader.requests).toHaveLength(2);
     expect(reader.replica.scans).toBe(scans);
     await donor.sync();
+    await donor.visit(sid);
+    await donor.visit(sid, 'old');
     await reader.sync();
     expect(reader.requests).toEqual(['a/seal/head', 'a/seal/old', 'c/seal/old']);
     expect((await reader.local('session/open', { sid, allowReplica: true })).data.bodyCoverage.complete).toBe(true);
@@ -698,7 +852,7 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     expect((await node.syncFromLocal()).complete).toBe(true);
     expect(node.isMirrorReady()).toBe(true);
   });
-  it('YR07 copies sealed text in the background, restarts offline and fills only the missing page from another replica', async () => {
+  it('YR07 copies requested sealed text, restarts offline and fills only the missing page from another replica', async () => {
     const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
     const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' }), c = makeIdentity({ deviceId: 'c', instanceId: 'c' });
     const netA = new SnapshotBusNetwork(a, peers), netB = new SnapshotBusNetwork(b, peers), netC = new SnapshotBusNetwork(c, peers);
@@ -736,6 +890,9 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     await node.ready();
     await waitUntil(() => node.isMirrorReady());
     const open = async (before?: string) => node.handle(jsonPost('/api/yuri/swarm/catalog/session/open', { sid, before, allowReplica: true }), caller);
+    expect(requests).toEqual([]);
+    await open();
+    await open('older');
     expect(requests).toEqual(['dev-a/head', 'dev-a/older']);
     offline = true;
     await node.close();
@@ -743,6 +900,9 @@ describe('Catalog mirror initial join & admission coordinator', () => {
     cleanups.push(() => donor.close());
     await donor.ready();
     await waitUntil(() => donor.isMirrorReady());
+    for (const before of [undefined, 'older']) {
+      await donor.handle(jsonPost('/api/yuri/swarm/catalog/session/open', { sid, before, allowReplica: true }), { ...caller, principal: c });
+    }
     await writer.close();
     netA.online = netC.online = false;
     node = start();

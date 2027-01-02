@@ -2,26 +2,38 @@ import { cleanup, computed, effect, signal, untracked } from 'nsh';
 import { eventBusy, record, type ChatTarget } from './model';
 import type { createChat } from './state';
 
-export function createNextPrompt(chat: ReturnType<typeof createChat>, target: ChatTarget, available: () => boolean) {
+export function createNextPrompt(chat: ReturnType<typeof createChat> & { swarmNextPrompt?: () => string }, target: ChatTarget, available: () => boolean) {
   if (target.kind !== 'session') return { text: () => '' };
   const path = `/api/yuri/session/${encodeURIComponent(target.id)}/next-prompt`;
   const prediction = signal('');
   let revision = 0;
+  let tipSource: 'chat' | 'global' | undefined;
   function clear() {
     revision++;
+    tipSource = undefined;
     prediction.set('');
   }
-  function refresh() {
+  function refresh(source?: 'chat' | 'global') {
+    if (chat.swarmNextPrompt) return;
     if (chat.streamState() !== 'live') return;
     const op = chat.captureOperation();
     if (!op.scope || !op.current()) return;
+    // One suggestion per turn. Either stream can arrive first, including during the GET.
+    if (source && tipSource && source !== tipSource) return;
+    tipSource = source;
     const ticket = ++revision;
     void op.request(path).then(result => {
       const value = record(result).text;
-      if (ticket === revision && op.current() && typeof value === 'string') prediction.set(value);
-    }).catch(() => { /* Keep the last snapshot on a transient read failure. */ });
+      if (ticket !== revision || !op.current()) return;
+      if (!value) tipSource = undefined;
+      if (typeof value === 'string') prediction.set(value);
+    }).catch(() => {
+      if (ticket === revision) tipSource = undefined;
+    });
   }
-  cleanup(chat.observeSessionEvents(['reconnected', 'yuri:session-next-prompt-changed'], refresh));
+  cleanup(chat.observeSessionEvents(['reconnected', 'yuri:session-next-prompt-changed'], event => {
+    refresh(event.type === 'reconnected' ? undefined : event.key);
+  }));
   cleanup(chat.observeSessionEvents([
     'session.execution.started', 'session.step.started', 'session.retry.scheduled', 'session.execution.failed',
     'session.execution.interrupted', 'session.error', 'session.inbox.delivered', 'session.reverted',
@@ -37,10 +49,11 @@ export function createNextPrompt(chat: ReturnType<typeof createChat>, target: Ch
     else clear();
   });
   cleanup(clear);
-  const text = computed(() => prediction() && chat.active() && chat.streamState() === 'live'
+  const suggestion = chat.swarmNextPrompt ?? prediction;
+  const text = computed(() => suggestion() && chat.active() && chat.streamState() === 'live'
     && !chat.busy() && !chat.sending() && !chat.inbox().length && !chat.pendingInboxAdmission()
     && !chat.permissions().length && !chat.forms().length && !chat.pendingSend()
     && !chat.draft() && chat.draftStatus() === 'ready' && !chat.attachments().length && !chat.references().length
-    && !chat.queueEdit() && !chat.stagedEdit() && available() ? prediction() : '');
+    && !chat.queueEdit() && !chat.stagedEdit() && available() ? suggestion() : '');
   return { text };
 }

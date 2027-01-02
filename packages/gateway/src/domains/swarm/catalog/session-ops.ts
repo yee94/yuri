@@ -161,6 +161,31 @@ function projectRemoteCreatedSessionLocally(store: CatalogStore, raw: unknown): 
   });
 }
 
+export async function handleSessionGenerate(deps: SessionOpsDeps, session: CatalogSessionRow, prompt: string,
+  accountScope: string, forwarded: boolean, signal: AbortSignal): Promise<Response> {
+  const unavailable = () => Response.json({ code: 'session_source_unavailable' }, { status: 503 });
+  const { sid, writer } = session;
+  if (session.readOnly || deps.store.getPolicyState().revokedDevices.has(writer.deviceId)) return unavailable();
+  try {
+    if (isLocalWriter(session, deps.selfInstance)) {
+      const source = deps.store.getSourceMapBySid(sid);
+      if (!source || !deps.sessionSource?.generate) return unavailable();
+      const text = await deps.sessionSource.generate(source.nativeSessionId, source.runtimeId, prompt, signal);
+      return Response.json({ data: { text } });
+    }
+    if (forwarded) return unavailable();
+    const offers = await resolveSessionOffers(deps, writer);
+    if (!offers.length) return unavailable();
+    const response = await deps.network.request(offers, new Request('http://yuri.internal/generate', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+      body: JSON.stringify({ sid, prompt, accountScope, deviceId: writer.deviceId, gatewayId: writer.gatewayId, writerEpoch: writer.epoch }),
+    }));
+    if (!response.ok) return new Response(null, { status: response.status });
+    const value = await response.json() as { data?: { text?: unknown } };
+    return typeof value.data?.text === 'string' ? Response.json({ data: { text: value.data.text } }) : unavailable();
+  } catch { return unavailable(); }
+}
+
 export async function handleSessionOpen(
   deps: SessionOpsDeps,
   input: {
@@ -169,9 +194,13 @@ export async function handleSessionOpen(
     readonly before?: string;
     readonly limit?: number;
     readonly knownContentRevision?: number;
+    readonly knownWriterEpoch?: number;
+    readonly knownPageDigest?: string;
+    readonly localOnly?: boolean;
     readonly allowReplica?: boolean;
     readonly bodyPages?: ReturnType<typeof createBodyPages>;
     readonly sealedOnly?: boolean;
+    readonly commandsOnly?: boolean;
     readonly after?: string;
     readonly isRemoteForward?: boolean;
     readonly caller: Caller;
@@ -192,8 +221,17 @@ export async function handleSessionOpen(
 
   const localWriter = isLocalWriter(session, selfInstance);
   const sourceMap = localWriter ? store.getSourceMapBySid(session.sid) : null;
+  const demand = !localWriter && !input.isRemoteForward && !input.localOnly && !input.commandsOnly && !input.sealedOnly
+    ? input.bodyPages : undefined;
+  demand?.visit(session);
 
-  if (localWriter && sourceMap && sessionSource?.loadTranscriptPage) {
+  if (input.commandsOnly && sourceMap && sessionSource?.listCommands) {
+    const commands = await sessionSource.listCommands(sourceMap.runtimeId, sourceMap.localDirectory, input.caller.signal).catch(() => null);
+    if (commands) return { status: 200, body: { requestId: input.requestId, servingInstance: selfInstance,
+      data: { sid: session.sid, writerEpoch: session.writer.epoch, commands } } };
+  }
+
+  if (!input.localOnly && !input.commandsOnly && localWriter && sourceMap && sessionSource?.loadTranscriptPage) {
     const [pageRes, liveState] = await Promise.all([
       sessionSource.loadTranscriptPage({
         nativeSessionId: sourceMap.nativeSessionId,
@@ -202,8 +240,9 @@ export async function handleSessionOpen(
         limit: input.sealedOnly ? 20 : input.limit,
         signal: input.caller.signal,
       }),
-      !input.sealedOnly && sessionSource.getLiveState
-        ? sessionSource.getLiveState(sourceMap.nativeSessionId, sourceMap.runtimeId).catch(() => ({
+      !input.sealedOnly && !input.before && sessionSource.getLiveState
+        ? sessionSource.getLiveState(sourceMap.nativeSessionId, sourceMap.runtimeId,
+          store.sessionChildren(session.sid), sourceMap.localDirectory).catch(() => ({
             status: 'unknown' as const,
             updatedAt: now(),
           }))
@@ -215,9 +254,13 @@ export async function handleSessionOpen(
       return { status: data ? 200 : 409, body: { requestId: input.requestId, servingInstance: selfInstance, ...(data && { data }) } };
     }
     const contentRevision = Math.max(pageRes.contentRevision ?? session.contentRevision, session.contentRevision);
+    // Streaming updates can change a page before the catalog revision advances.
+    const pageDigest = input.before ? undefined : sha256(JSON.stringify(pageRes.messages));
+    const legacy = input.knownWriterEpoch === undefined && input.knownPageDigest === undefined;
     const unchanged =
       typeof input.knownContentRevision === 'number' &&
       input.knownContentRevision === contentRevision &&
+      (legacy || (input.knownWriterEpoch === session.writer.epoch && input.knownPageDigest === pageDigest)) &&
       !input.before;
 
     return {
@@ -233,12 +276,15 @@ export async function handleSessionOpen(
         data: {
           sid: session.sid,
           page: unchanged ? [] : pageRes.messages,
+          pageDigest,
           unchanged,
           next: pageRes.next,
           writerEpoch: session.writer.epoch,
           contentRevision,
           eventCut: pageRes.eventCut ?? 0,
-          liveState: liveState ?? { status: 'unknown', updatedAt: now() },
+          liveState: { ...(liveState ?? { status: 'unknown', updatedAt: now() }),
+            title: store.getSession(session.sid)?.title ?? session.title,
+            nextPrompt: sessionSource.nextPrompt?.(sourceMap.nativeSessionId) },
           executionAvailable: true,
           readOnly: false,
           ...(session.sourceDeviceName ? { sourceDeviceName: session.sourceDeviceName } : {}),
@@ -248,7 +294,7 @@ export async function handleSessionOpen(
   }
 
   // Single-hop forward to the authoritative writer instance (strictly forbidden when already forwarded!)
-  if (!localWriter && !input.isRemoteForward && input.allowReplica !== true) {
+  if (!localWriter && !input.localOnly && !input.isRemoteForward && input.allowReplica !== true) {
     const offers = await resolveSessionOffers(deps, session.writer);
     if (offers.length > 0) {
       try {
@@ -259,8 +305,12 @@ export async function handleSessionOpen(
             requestId: input.requestId,
             sid: input.sid,
             before: input.before,
+            ...(input.commandsOnly && { commandsOnly: true }),
             limit: input.limit,
             knownContentRevision: input.knownContentRevision,
+            knownWriterEpoch: input.knownWriterEpoch,
+            knownPageDigest: input.knownPageDigest,
+            ...(demand && { cachePage: true }),
             allowReplica: false,
           }),
           signal: input.caller.signal,
@@ -268,6 +318,9 @@ export async function handleSessionOpen(
         const res = await network.request(offers, req);
         if (res.status === 401 || res.status === 403 || res.ok) {
           const parsed = (await res.json()) as CatalogEnvelope<Record<string, unknown>>;
+          if (res.ok && demand && parsed.data) {
+            await demand.retain(session, input.before ?? '', parsed.data, input.caller.signal).catch(() => {});
+          }
           return { status: res.status, body: parsed };
         }
       } catch (err) {
@@ -287,11 +340,13 @@ export async function handleSessionOpen(
     }
   }
 
+  if (input.commandsOnly) return { status: 503, body: { requestId: input.requestId, servingInstance: selfInstance,
+    error: { code: 'command_catalog_unavailable', message: 'Command catalog unavailable' } } };
   // Verified read-only replica path: NEVER reports liveState!
   if (input.bodyPages && session.lastSettledTurn) {
     const before = input.before ?? '';
     let data = input.bodyPages.read(session, before);
-    if (!data && !input.isRemoteForward && !input.sealedOnly) {
+    if ((!data || (!before && data.seal !== session.lastSettledTurn)) && !input.localOnly && !input.isRemoteForward && !input.sealedOnly) {
       await input.bodyPages.fill(session, before);
       if (!input.caller.signal.aborted) {
         const refreshed = store.getSession(session.sid);
@@ -299,6 +354,23 @@ export async function handleSessionOpen(
       }
     }
     if (data && (!input.sealedOnly || data.seal === session.lastSettledTurn)) {
+      if (!input.sealedOnly && !before && (input.localOnly || input.limit !== undefined)) {
+        // One replicated increment can be a single reply. Include its locally verified
+        // predecessors for the first screen without fetching a gap or changing wire pages.
+        let { page, next } = data;
+        const seen = new Set<string>();
+        const limit = Math.max(1, Math.min(20, input.limit ?? 20));
+        while (next && page.length < limit && !seen.has(next)) {
+          seen.add(next);
+          const older = input.bodyPages.read(session, next);
+          if (!older?.page.length) break;
+          page = [...older.page, ...page];
+          next = older.next;
+        }
+        return { status: 200, body: { requestId: input.requestId, servingInstance: selfInstance,
+          data: { sid: session.sid, writerEpoch: data.writerEpoch, contentRevision: data.contentRevision,
+            readOnly: true, executionAvailable: false, eventCut: null, page, next, bodyCoverage: data.bodyCoverage } } };
+      }
       return { status: 200, body: { requestId: input.requestId, servingInstance: selfInstance,
         data: input.sealedOnly ? trimSealedPage(data, input.after) : data } };
     }
@@ -534,12 +606,15 @@ export async function handleSessionWatch(
           seq: ev.seq,
           type: ev.type,
           timestamp: ev.timestamp,
-          ...(ev.properties ? { properties: ev.properties } : {}),
+          ...(ev.type === 'yuri:session-next-prompt-changed'
+            ? { properties: { nextPrompt: sessionSource.nextPrompt?.(sourceMap.nativeSessionId) ?? '' } }
+            : ev.properties ? { properties: ev.properties } : {}),
         });
       };
 
       try {
         const sub = await sessionSource.subscribeSessionEvents!({
+          child: id => store.sessionChildren(session.sid, id)[0],
           nativeSessionId: sourceMap.nativeSessionId,
           runtimeId: sourceMap.runtimeId,
           afterSeq: input.afterEvent,
@@ -579,6 +654,7 @@ export async function handleSessionWatch(
             });
           } else {
             send('ready', {
+              nextPrompt: sessionSource.nextPrompt?.(sourceMap.nativeSessionId),
               sid: session.sid,
               writerEpoch: expectedEpoch,
               eventCut: sub.eventCut ?? 0,
@@ -1171,7 +1247,7 @@ export async function handleSessionCommand(
         errorCode: dispatchRes.errorCode,
       });
 
-      if (session && input.kind !== 'selection' && (dispatchRes.status === 'accepted' || dispatchRes.status === 'completed')) {
+      if (session && input.kind !== 'selection' && !input.body.inboxAction && (dispatchRes.status === 'accepted' || dispatchRes.status === 'completed')) {
         const ts = now();
         const nextRev = Math.max(
           dispatchRes.contentRevision ?? session.contentRevision + 1,

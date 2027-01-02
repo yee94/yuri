@@ -145,7 +145,7 @@ export function Chat(props: ChatPageProps) {
   const columnInset = () => embedded ? detailColumnInset(paneSize().width, !session) : 0;
   const swarmSession = session && typeof isSwarmRemoteTarget === 'function' && isSwarmRemoteTarget(props.target.remote);
   const operations = swarmSession && typeof createMobileSwarmPageOperations === 'function'
-    ? createMobileSwarmPageOperations(isRouteOnTop)
+    ? createMobileSwarmPageOperations(isRouteOnTop, undefined, props.target)
     : createPageOperations(isRouteOnTop, props.target.remote), current = operations.displayCurrent;
   const [pageUi, setPageUi] = createStore({
     toast: null as ToastMessage | null, editorFocused: false, focusedAnswers: 0, contactComposing: false,
@@ -723,7 +723,8 @@ export function Chat(props: ChatPageProps) {
     historyReady: () => chat.messagesResolved() || chat.historySeedShown(),
     messagePage: () => chat.messagesResolved() || chat.historySeedShown() ? { data: chat.messages().slice(-20).reverse().flatMap(r => r.contextRaw ? [r.contextRaw] : []) } : undefined,
   });
-  const backgroundWork = session && !swarmSession ? createChatBackgroundWork({
+  const backgroundWork = session ? createChatBackgroundWork({
+    fromSessionStream: swarmSession,
     target: props.target, current: statusCurrent, operation: operations.operation, sessionWork: chat.sessionWork, messages: chat.visibleMessages,
     historyReady: () => chat.messagesResolved() || chat.historySeedShown(), busy: chat.busy,
   }) : undefined;

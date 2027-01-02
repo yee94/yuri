@@ -115,6 +115,7 @@ vi.mock('./state', () => ({
 }));
 
 import { createSwarmDesktopChat } from './desktop-swarm-chat';
+import { clearSwarmTranscriptCache, swarmTranscriptCacheStats } from './swarm-transcript-cache';
 
 function emitHostEvent(event: string, payload: unknown) {
   for (const cb of hostListeners.get(event) ?? []) cb(payload);
@@ -130,7 +131,7 @@ function makeSwarmTarget(sid = 'sid-peer-1'): Extract<ChatTarget, { kind: 'sessi
       hubId: SWARM_REMOTE_HUB_ID,
       hostId: 'dev-peer',
       instanceId: 'gw-peer',
-      scopeGeneration: encodeSwarmScopeGeneration('default', 2),
+      scopeGeneration: encodeSwarmScopeGeneration('default', 2, 'loc-1', 'issuer:account:network'),
     },
   };
 }
@@ -141,6 +142,7 @@ async function flushMicrotasks(ticks = 6) {
 
 describe('desktop-swarm-chat', () => {
   beforeEach(() => {
+    clearSwarmTranscriptCache();
     hostListeners.clear();
     nativeCalls.length = 0;
     mockScope = { hostID: 'local', lease: 'lease-chat-1' };
@@ -183,6 +185,10 @@ describe('desktop-swarm-chat', () => {
             eventCut: 10,
             liveState: {
               status: 'waiting_approval',
+              nextPrompt: 'Verify the preview',
+              shells: [{ id: 'sh_1', status: 'running', command: 'build', metadata: { background: true, callID: 'call' } }],
+              inbox: [{ id: 'msg_queue', sessionID: 'ses_peer', delivery: 'queue', text: 'Later' }],
+              children: [{ nativeId: 'ses_child', sid: 'sid_child', title: 'Explore', epoch: 3, running: true }],
               pendingPermissions: [{ id: 'perm-1', title: 'Run tests' }],
               updatedAt: 1000,
             },
@@ -215,6 +221,36 @@ describe('desktop-swarm-chat', () => {
       data: JSON.stringify({ sid: 'sid-peer-1', writerEpoch: 2, eventCut: 10 }),
     });
     expect(chat.streamState()).toBe('live');
+    expect(chat.scopedChatTarget({ kind: 'session', id: 'ses_child', directory: 'wsref_test', title: 'Explore' }).id).toBe('sid_child');
+    expect(chat.sessionWork().running.has('ses_child')).toBe(true);
+    expect(chat.swarmNextPrompt()).toBe('Verify the preview');
+    expect(chat.sessionWork().shells).toMatchObject([{ id: 'sh_1', sessionID: 'sid-peer-1', command: 'build' }]);
+    emitHostEvent('runtime.event', { key: streamCall!.body.key, expectedHost: mockScope, data: JSON.stringify({
+      sid: 'sid-peer-1', writerEpoch: 2, source: 'gw-peer:default', seq: 14, type: 'shell.exited', properties: { id: 'sh_1' },
+    }) });
+    expect(chat.sessionWork().shells).toEqual([]);
+    expect(chat.inbox()).toMatchObject([{ id: 'msg_queue', sessionID: 'sid-peer-1', payload: { text: 'Later' } }]);
+    emitHostEvent('runtime.event', { key: streamCall!.body.key, expectedHost: mockScope, data: JSON.stringify({
+      sid: 'sid-peer-1', writerEpoch: 2, source: 'gw-peer:default', seq: 13, type: 'session.inbox.cancelled', properties: { inboxID: 'msg_queue' },
+    }) });
+    expect(chat.inbox()).toEqual([]);
+    emitHostEvent('runtime.event', { key: streamCall!.body.key, expectedHost: mockScope, data: JSON.stringify({
+      sid: 'sid-peer-1', writerEpoch: 2, source: 'gw-peer:default', seq: 12, type: 'yuri:session-next-prompt-changed',
+      properties: { nextPrompt: 'Next step' },
+    }) });
+    expect(chat.swarmNextPrompt()).toBe('Next step');
+    const sendTip = (sid: string, seq: number, type: string, properties: Record<string, unknown>) =>
+      emitHostEvent('runtime.event', { key: streamCall!.body.key, expectedHost: mockScope, data: JSON.stringify({
+        sid, writerEpoch: 2, source: 'gw-peer:default', seq, type, properties,
+      }) });
+    sendTip('sid-other', 20, 'yuri:session-next-prompt-changed', { nextPrompt: 'Wrong session' });
+    expect(chat.swarmNextPrompt()).toBe('Next step');
+    sendTip('sid-peer-1', 19, 'session.execution.started', {});
+    sendTip('sid-peer-1', 18, 'yuri:session-next-prompt-changed', { nextPrompt: 'Late tip' });
+    expect(chat.swarmNextPrompt()).toBe('');
+    sendTip('sid-peer-1', 21, 'session.renamed', { sessionID: 'ses_peer', title: 'Writer title' });
+    sendTip('sid-peer-1', 17, 'session.updated', { info: { id: 'ses_peer', title: 'Older title' } });
+    expect(chat.title()).toBe('Writer title');
 
     // Deliver a live delta and verify deduplication by (source, writerEpoch, seq).
     const deltaFrame = JSON.stringify({
@@ -602,9 +638,10 @@ describe('desktop-swarm-chat', () => {
     const { signal } = await import('nsh');
     const down = signal(false);
     const opens: string[] = [];
-    mockRequestHandler = async path => {
+    mockRequestHandler = async (path, _method, body) => {
+      if ((body as { localOnly?: boolean })?.localOnly) return { data: { page: [], writerEpoch: 2, readOnly: true } };
       opens.push(path);
-      return { data: { page: [{ id: `m-${opens.length}`, role: 'assistant', text: 'History' }], writerEpoch: 1 } };
+      return { data: { page: [{ id: `m-${opens.length}`, role: 'assistant', text: 'History' }], writerEpoch: 2 } };
     };
     const chat = createSwarmDesktopChat(makeSwarmTarget('sid-peer-down'), { sourceOffline: down });
     await chat.draftReady;
@@ -633,7 +670,7 @@ describe('desktop-swarm-chat', () => {
           requestId: 'r-open-off',
           servingInstance: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default' },
           data: {
-            sid: 'sid-peer-1',
+            sid: 'sid-offline-1',
             page: [
               { id: 'm-1', type: 'assistant', text: 'Already authorized history', finish: 'stop' },
             ],
@@ -731,6 +768,8 @@ describe('desktop-swarm-chat', () => {
     const chat = createSwarmDesktopChat(makeSwarmTarget(), {});
     await flushMicrotasks();
 
+    await chat.draftReady;
+    chat.attachments.set([]);
     chat.inbox.set([{ id: 'inb-1', delivery: 'queue', payload: { text: 'Queued item', files: [] } }]);
     expect(await chat.steerInbox('inb-1')).toBe(true);
     expect(commands[0]).toMatchObject({
@@ -752,6 +791,20 @@ describe('desktop-swarm-chat', () => {
       kind: 'prompt',
       body: { command: { name: 'compact', args: '' } },
     });
+    chat.inbox.set(['q1','q2'].map(id => ({ id, delivery: 'queue', payload: { text: id } })));
+    expect(await chat.reorderInbox('q1', 'q2')).toBe(true);
+    expect(commands[3]).toMatchObject({ kind: 'queue', body: { inboxAction: 'reorder', expected: ['q1','q2'], move: ['q1'] } });
+    chat.setDraftText('Keep this');
+    expect(await chat.editInbox('q1')).toBe(false);
+    expect(chat.draft()).toBe('Keep this');
+    expect(commands).toHaveLength(4);
+    chat.setDraftText('');
+    const edited = await chat.editInbox('q1');
+    expect(chat.queueError()).toBe('');
+    expect(edited).toBe(true);
+    expect(chat.draft()).toBe('q1');
+    expect(chat.queueEdit()).toBeNull();
+    expect(commands[4]).toMatchObject({ kind: 'cancel', body: { inboxAction: 'delete', inboxId: 'q1' } });
 
     chat.pendingSend.set({
       id: 'cmd-uncertain-1',
@@ -766,5 +819,440 @@ describe('desktop-swarm-chat', () => {
     expect(chat.pendingSend()).toBeNull();
 
     chat.dispose();
+  });
+
+  it('hydrates A->B->A immediately from bounded SWR cache without caching liveState, and revalidates with knownContentRevision/knownWriterEpoch/knownPageDigest', async () => {
+    const digestV1 = 'd'.repeat(64);
+    const openRequests: Array<Record<string, unknown>> = [];
+    let releaseSecondOpen: (() => void) | null = null;
+    let openCall = 0;
+
+    mockRequestHandler = async (path, _method, body) => {
+      if (path !== '/api/yuri/swarm/catalog/session/open') return {};
+      const reqBody = (body ?? {}) as Record<string, unknown>;
+      openRequests.push(reqBody);
+      if (reqBody.localOnly) {
+        throw Object.assign(new Error('No local replica'), { code: 'session_source_unavailable' });
+      }
+      openCall++;
+      if (openCall === 1) {
+        return {
+          requestId: 'open-1',
+          servingInstance: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default' },
+          data: {
+            sid: 'sid-swr-1',
+            page: [
+              { id: 'm1', role: 'user', text: 'Question A' },
+              { id: 'm2', role: 'assistant', text: 'Rich Answer A' },
+            ],
+            pageDigest: digestV1,
+            next: 'cur-1',
+            writerEpoch: 2,
+            contentRevision: 5,
+            eventCut: 10,
+            liveState: {
+              status: 'running',
+              pendingPermissions: [{ id: 'perm-live', title: 'Approve' }],
+            },
+            readOnly: false,
+            sourceDeviceName: 'Mac Studio',
+          },
+        };
+      }
+      await new Promise<void>(resolve => {
+        releaseSecondOpen = resolve;
+      });
+      return {
+        requestId: 'open-2',
+        servingInstance: { deviceId: 'dev-peer', gatewayId: 'gw-peer', runtimeId: 'default' },
+        data: {
+          sid: 'sid-swr-1',
+          page: [],
+          pageDigest: digestV1,
+          unchanged: true,
+          next: 'cur-1',
+          writerEpoch: 2,
+          contentRevision: 5,
+          eventCut: 12,
+          liveState: { status: 'idle', pendingPermissions: [] },
+          readOnly: false,
+          sourceDeviceName: 'Mac Studio',
+        },
+      };
+    };
+
+    const targetA = makeSwarmTarget('sid-swr-1');
+    const chatA1 = createSwarmDesktopChat(targetA, {});
+    await flushMicrotasks();
+    expect(chatA1.messages().map(m => m.text)).toEqual(['Question A', 'Rich Answer A']);
+    expect(chatA1.busy()).toBe(true);
+    expect(chatA1.permissions()).toHaveLength(1);
+    chatA1.dispose();
+
+    // Reopen A (simulating A -> B -> A remount): must render immediately before /open settles,
+    // without loading/connecting state, without localOnly request, and without stale cached liveState!
+    openRequests.length = 0;
+    const chatA2 = createSwarmDesktopChat(targetA, {});
+    expect(chatA2.historySeedShown()).toBe(true);
+    expect(chatA2.historyDisplayable()).toBe(true);
+    expect(chatA2.initialHistoryPending()).toBe(false);
+    expect(chatA2.loading()).toBe(false);
+    expect(chatA2.messages().map(m => m.text)).toEqual(['Question A', 'Rich Answer A']);
+    expect(chatA2.more()).toBe(true);
+    // Live state must NEVER be restored from cache
+    expect(chatA2.busy()).toBe(false);
+    expect(chatA2.permissions()).toEqual([]);
+
+    await flushMicrotasks(12);
+    // Memory hit skips localOnly and sends full known* triplet to writer
+    expect(openRequests).toEqual([
+      {
+        sid: 'sid-swr-1',
+        limit: 20,
+        knownContentRevision: 5,
+        knownWriterEpoch: 2,
+        knownPageDigest: digestV1,
+      },
+    ]);
+
+    expect(releaseSecondOpen).toBeTruthy();
+    releaseSecondOpen!();
+    await flushMicrotasks(12);
+    expect(chatA2.messagesResolved()).toBe(true);
+    expect(chatA2.messages().map(m => m.text)).toEqual(['Question A', 'Rich Answer A']);
+    expect(chatA2.busy()).toBe(false);
+    expect(chatA2.permissions()).toEqual([]);
+    const watchCall = nativeCalls.filter(c => c.name === 'runtime.stream').at(-1);
+    expect(String(watchCall?.body.path)).toContain('afterEvent=12');
+    chatA2.dispose();
+  });
+
+  it('removes a warm transcript and blocks writes when its background check loses access', async () => {
+    const target = makeSwarmTarget('sid-revoked-swr');
+    mockRequestHandler = async () => ({ data: { sid: target.id, writerEpoch: 2, contentRevision: 1,
+      page: [{ id: 'm1', role: 'assistant', text: 'Visible before revocation' }], pageDigest: 'a'.repeat(64) } });
+    const first = createSwarmDesktopChat(target, {});
+    await flushMicrotasks(12);
+    first.dispose();
+    mockRequestHandler = async () => { throw Object.assign(new Error('denied'), { status: 403, code: 'denied' }); };
+    const reopened = createSwarmDesktopChat(target, {});
+    expect(reopened.messages()).toHaveLength(1);
+    await flushMicrotasks(12);
+    expect(reopened.messages()).toHaveLength(0);
+    expect(reopened.historySeedShown()).toBe(false);
+    expect(reopened.subagentPromptReadOnly()).toBe(true);
+    reopened.dispose();
+    const again = createSwarmDesktopChat(target, {});
+    expect(again.messages()).toHaveLength(0);
+    again.dispose();
+  });
+
+  it('does not short-circuit revalidation when gateway omits pageDigest', async () => {
+    const openRequests: Array<Record<string, unknown>> = [];
+    mockRequestHandler = async (path, _method, body) => {
+      if (path !== '/api/yuri/swarm/catalog/session/open') return {};
+      const reqBody = (body ?? {}) as Record<string, unknown>;
+      if (reqBody.localOnly) throw Object.assign(new Error('miss'), { code: 'session_source_unavailable' });
+      openRequests.push(reqBody);
+      return {
+        requestId: 'open-no-digest',
+        data: {
+          sid: 'sid-no-digest',
+          page: [{ id: 'm1', role: 'assistant', text: `Reply ${openRequests.length}` }],
+          next: null,
+          writerEpoch: 2,
+          contentRevision: 5,
+          eventCut: 3,
+          readOnly: false,
+        },
+      };
+    };
+
+    const target = makeSwarmTarget('sid-no-digest');
+    const c1 = createSwarmDesktopChat(target, {});
+    await flushMicrotasks();
+    c1.dispose();
+
+    const c2 = createSwarmDesktopChat(target, {});
+    expect(c2.messages().map(m => m.text)).toEqual(['Reply 1']);
+    await flushMicrotasks();
+    expect(openRequests[1]).toEqual({ sid: 'sid-no-digest', limit: 20 });
+    expect(c2.messages().map(m => m.text)).toEqual(['Reply 2']);
+    c2.dispose();
+  });
+
+  it('cold-opens with concurrent localOnly replica seed, upgrades to authoritative full page, and drops out-of-order late localOnly responses', async () => {
+    const digest = 'e'.repeat(64);
+    let resolveLocal: (() => void) | null = null;
+    let resolveWriter: (() => void) | null = null;
+    const seenPayloads: Array<Record<string, unknown>> = [];
+
+    // Case 1: localOnly returns fast before slow writer
+    mockRequestHandler = async (path, _method, body) => {
+      if (path !== '/api/yuri/swarm/catalog/session/open') return {};
+      const reqBody = (body ?? {}) as Record<string, unknown>;
+      seenPayloads.push(reqBody);
+      if (reqBody.localOnly) {
+        await new Promise<void>(r => { resolveLocal = r; });
+        return {
+          requestId: 'seed-local',
+          data: {
+            sid: 'sid-cold-1',
+            page: [{ id: 'rep-1', role: 'assistant', text: 'Plain text replica seed' }],
+            next: null,
+            writerEpoch: 2,
+            contentRevision: 4,
+            eventCut: null,
+            readOnly: true,
+          },
+        };
+      }
+      await new Promise<void>(r => { resolveWriter = r; });
+      return {
+        requestId: 'writer-full',
+        data: {
+          sid: 'sid-cold-1',
+          page: [
+            {
+              info: { id: 'm-full-1', role: 'assistant' },
+              parts: [
+                { type: 'text', text: 'Authoritative full message' },
+                { type: 'tool', id: 't1', tool: 'bash', state: { status: 'completed' } },
+              ],
+            },
+          ],
+          pageDigest: digest,
+          next: null,
+          writerEpoch: 2,
+          contentRevision: 5,
+          eventCut: 8,
+          liveState: { status: 'idle' },
+          readOnly: false,
+        },
+      };
+    };
+
+    const chat1 = createSwarmDesktopChat(makeSwarmTarget('sid-cold-1'), {});
+    await flushMicrotasks(12);
+    expect(seenPayloads).toEqual([
+      { sid: 'sid-cold-1', limit: 20, localOnly: true, allowReplica: true },
+      { sid: 'sid-cold-1', limit: 20 },
+    ]);
+
+    // Local seed arrives first -> immediately displayable, NOT resolved, NOT cached as full page
+    expect(resolveLocal).toBeTruthy();
+    resolveLocal!();
+    await flushMicrotasks(12);
+    expect(chat1.historySeedShown()).toBe(true);
+    expect(chat1.historyDisplayable()).toBe(true);
+    expect(chat1.initialHistoryPending()).toBe(false);
+    expect(chat1.messagesResolved()).toBe(false);
+    expect(chat1.messages().map(m => m.text)).toEqual(['Plain text replica seed']);
+    expect(swarmTranscriptCacheStats().entries).toBe(0);
+
+    // Authoritative full page arrives -> replaces replica seed cleanly and populates full-page SWR cache
+    expect(resolveWriter).toBeTruthy();
+    resolveWriter!();
+    await flushMicrotasks(12);
+    expect(chat1.messagesResolved()).toBe(true);
+    expect(chat1.messages().map(m => m.id)).toEqual(['m-full-1']);
+    expect(chat1.messages()[0]?.tools).toHaveLength(1);
+    expect(swarmTranscriptCacheStats().entries).toBe(1);
+    chat1.dispose();
+
+    // Case 2: Authoritative writer resolves BEFORE late localOnly -> late localOnly MUST be ignored!
+    clearSwarmTranscriptCache();
+    resolveLocal = null;
+    resolveWriter = null;
+    mockRequestHandler = async (path, _method, body) => {
+      if (path !== '/api/yuri/swarm/catalog/session/open') return {};
+      const reqBody = (body ?? {}) as Record<string, unknown>;
+      if (reqBody.localOnly) {
+        await new Promise<void>(r => { resolveLocal = r; });
+        return {
+          requestId: 'late-local',
+          data: {
+            sid: 'sid-cold-3',
+            page: [{ id: 'stale-rep', role: 'assistant', text: 'Late plain replica' }],
+            writerEpoch: 2,
+            contentRevision: 4,
+            readOnly: true,
+          },
+        };
+      }
+      await new Promise<void>(r => { resolveWriter = r; });
+      return {
+        requestId: 'fast-writer',
+        data: {
+          sid: 'sid-cold-3',
+          page: [{ id: 'm-fast', role: 'assistant', text: 'Fast full writer reply' }],
+          pageDigest: digest,
+          writerEpoch: 2,
+          contentRevision: 5,
+          eventCut: 9,
+          readOnly: false,
+        },
+      };
+    };
+    const chat3 = createSwarmDesktopChat(makeSwarmTarget('sid-cold-3'), {});
+    await flushMicrotasks(12);
+    expect(resolveWriter).toBeTruthy();
+    resolveWriter!();
+    await flushMicrotasks(12);
+    expect(chat3.messages().map(m => m.text)).toEqual(['Fast full writer reply']);
+    expect(resolveLocal).toBeTruthy();
+    resolveLocal!();
+    await flushMicrotasks(12);
+    expect(chat3.messages().map(m => m.text)).toEqual(['Fast full writer reply']);
+    chat3.dispose();
+  });
+
+  it('preserves paginated older messages across A->B->A unchanged revalidation, invalidates pageDigest on live delta, and protects against epoch/scope changes and offline failures', async () => {
+    const digest = 'f'.repeat(64);
+    const { signal } = await import('nsh');
+    let phase: 'initial' | 'unchanged' | 'offline' | 'epoch3' = 'initial';
+    const seenOpens: Array<Record<string, unknown>> = [];
+
+    mockRequestHandler = async (path, _method, body) => {
+      if (path !== '/api/yuri/swarm/catalog/session/open') return {};
+      const reqBody = (body ?? {}) as Record<string, unknown>;
+      if (reqBody.localOnly) throw Object.assign(new Error('miss'), { code: 'session_source_unavailable' });
+      seenOpens.push(reqBody);
+      if (reqBody.before === 'cur-old') {
+        return {
+          requestId: 'older',
+          data: {
+            sid: 'sid-page-1',
+            page: [{ id: 'm0', role: 'user', text: 'Older message' }],
+            next: null,
+            writerEpoch: 2,
+            contentRevision: 5,
+            readOnly: false,
+          },
+        };
+      }
+      if (phase === 'offline') {
+        throw Object.assign(new Error('Source offline'), { code: 'session_source_unavailable' });
+      }
+      if (phase === 'unchanged') {
+        return {
+          requestId: 'unchanged',
+          data: {
+            sid: 'sid-page-1',
+            page: [],
+            pageDigest: digest,
+            unchanged: true,
+            next: 'cur-old',
+            writerEpoch: 2,
+            contentRevision: 5,
+            eventCut: 10,
+            liveState: { status: 'idle' },
+            readOnly: false,
+          },
+        };
+      }
+      if (phase === 'epoch3') {
+        return {
+          requestId: 'epoch3',
+          data: {
+            sid: 'sid-page-1',
+            page: [{ id: 'm-e3', role: 'assistant', text: 'Epoch 3 message' }],
+            pageDigest: '9'.repeat(64),
+            unchanged: false,
+            next: null,
+            writerEpoch: 3,
+            contentRevision: 1,
+            eventCut: 1,
+            liveState: { status: 'idle' },
+            readOnly: false,
+          },
+        };
+      }
+      return {
+        requestId: 'init',
+        data: {
+          sid: 'sid-page-1',
+          page: [{ id: 'm1', role: 'assistant', text: 'Latest message' }],
+          pageDigest: digest,
+          next: 'cur-old',
+          writerEpoch: 2,
+          contentRevision: 5,
+          eventCut: 10,
+          liveState: { status: 'idle' },
+          readOnly: false,
+        },
+      };
+    };
+
+    const target = makeSwarmTarget('sid-page-1');
+    const c1 = createSwarmDesktopChat(target, {});
+    await flushMicrotasks();
+    await c1.loadOlder();
+    expect(c1.messages().map(m => m.id)).toEqual(['m0', 'm1']);
+    expect(c1.more()).toBe(false);
+    c1.dispose();
+
+    // 1. Reopen with unchanged: true -> keeps [m0, m1] and keeps more() === false!
+    phase = 'unchanged';
+    const c2 = createSwarmDesktopChat(target, {});
+    expect(c2.messages().map(m => m.id)).toEqual(['m0', 'm1']);
+    expect(c2.more()).toBe(false);
+    await flushMicrotasks();
+    expect(c2.messages().map(m => m.id)).toEqual(['m0', 'm1']);
+    expect(c2.more()).toBe(false);
+
+    // 2. Live streaming delta clears pageDigest -> flushing on dispose preserves streamed text
+    // and forces next reopen to do full revalidation (no knownPageDigest short-circuit)
+    const streamCall = nativeCalls.filter(c => c.name === 'runtime.stream').at(-1)!;
+    emitHostEvent('runtime.event', {
+      key: streamCall.body.key,
+      expectedHost: mockScope,
+      data: JSON.stringify({
+        sid: 'sid-page-1',
+        writerEpoch: 2,
+        source: 'gw-peer:default',
+        seq: 11,
+        type: 'session.text.delta',
+        timestamp: 2000,
+        properties: { assistantMessageID: 'm2', delta: 'Live chunk' },
+      }),
+    });
+    expect(c2.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    c2.dispose();
+
+    // 3. Reopen while writer is offline -> keeps cached messages visible (never clears!), surfaces real sourceOffline!
+    phase = 'offline';
+    const down = signal(false);
+    seenOpens.length = 0;
+    const c3 = createSwarmDesktopChat(target, { sourceOffline: down });
+    expect(c3.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    await flushMicrotasks();
+    // Because delta cleared pageDigest, no knownPageDigest was sent
+    expect(seenOpens[0]).toEqual({ sid: 'sid-page-1', limit: 20 });
+    expect(c3.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    expect(c3.sourceOffline()).toBe(true);
+    expect(c3.messageReadError()).toContain('Source offline');
+    expect(c3.sendAdmission().allowed).toBe(false);
+
+    // 4. Writer recovers on epoch 3 -> invalidates epoch 2 cache and replaces messages cleanly
+    phase = 'epoch3';
+    await c3.refreshHistory();
+    expect(c3.messages().map(m => m.id)).toEqual(['m-e3']);
+    expect(c3.sourceOffline()).toBe(false);
+    c3.dispose();
+
+    // 5. Cross-lease isolation: rotating lease must NOT hit cached epoch 3 entry
+    mockScope = { hostID: 'local', lease: 'lease-chat-2' };
+    phase = 'offline';
+    const cOtherLease = createSwarmDesktopChat(
+      {
+        ...target,
+        remote: { ...target.remote!, scopeGeneration: encodeSwarmScopeGeneration('default', 3) },
+      },
+      {},
+    );
+    expect(cOtherLease.messages()).toEqual([]);
+    expect(cOtherLease.historySeedShown()).toBe(false);
+    cOtherLease.dispose();
   });
 });

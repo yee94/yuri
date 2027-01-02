@@ -100,7 +100,7 @@ import {
   desktopConversationQuotes,
   desktopRemoveConversationQuote,
 } from './desktop-selection';
-import { expandDesktopWindowedTailCount, resolveDesktopWindowedStartIndex } from './history-context';
+import { createDesktopHistoryWindow, expandDesktopWindowedTailCount } from './history-context';
 import {
   DesktopGoalPanelCard,
   NativeGoalChip,
@@ -301,9 +301,9 @@ import { deviceChatPreferences } from './settings-preferences-device';
 import { fetchScheduledTask, findScheduledTask } from './schedules-state';
 import {
   bindGlobalSpeechSurface,
-  claimDesktopComposerAnchor,
   getGlobalSpeech,
 } from './global-speech';
+import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
 import {
   createNativeSpeechFollow,
 } from './speech';
@@ -627,6 +627,7 @@ function DesktopContactCard(props: {
 export type DesktopChatProps = {
   target: ChatTarget;
   active?: () => boolean;
+  showPlayer?: () => boolean;
   assistantSurface?: boolean;
   miniChat?: boolean;
   /** Native window hosting this surface when it has no window state of its own (MiniChat). */
@@ -714,7 +715,6 @@ export function DesktopChat(props: DesktopChatProps) {
   );
   const remote = !!props.target.remote;
   const isSwarm = isSwarmChatTarget(props.target);
-  const legacyHubRemote = isSwarm ? undefined : props.target.remote;
   const remoteIdentityParts = remote
     ? [
         props.target.remote?.hubId,
@@ -843,7 +843,7 @@ export function DesktopChat(props: DesktopChatProps) {
     cleanup(() => { cancelled = true; clearTimeout(timer); });
   });
   const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);
-  const remoteShells = createRemoteShells(props.target, () => !isSwarm && statusCurrent());
+  const remoteShells = isSwarm ? undefined : createRemoteShells(props.target, statusCurrent);
   const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
   const statusPopovers = createNativeChatStatusPopovers();
 
@@ -1414,9 +1414,8 @@ export function DesktopChat(props: DesktopChatProps) {
     const remaining = quotes.filter(q => !submittedSet.has(q));
     return remaining.length === quotes.length ? quotes : remaining;
   });
-  const windowedStartIndex = computed(() =>
-    resolveDesktopWindowedStartIndex(rawMessages(), visibleTailCount(), session),
-  );
+  const historyWindow = createDesktopHistoryWindow();
+  const windowedStartIndex = computed(() => historyWindow(rawMessages(), visibleTailCount(), session));
   const hasLocalPrefix = computed(() => windowedStartIndex() > 0);
   const canLoadOlder = computed(() => hasLocalPrefix() || chat.more());
   const loadingOlder = computed(() => expandingLocalPrefix() || chat.olderLoading());
@@ -1741,7 +1740,7 @@ export function DesktopChat(props: DesktopChatProps) {
   };
   const speech = bindGlobalSpeechSurface({
     current: () => current(),
-    remote: isSwarm ? undefined : props.target.remote, scopeKey: speechScopeKey,
+    remote: props.target.remote, scopeKey: speechScopeKey,
     operation: lane.lane,
     title: () => (props.target.kind === 'session' ? chat.title().trim() || 'Yuri' : props.target.id || 'Yuri'),
     subtitle: () => 'Yuri',
@@ -1759,15 +1758,6 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     },
   });
-
-  if (!props.miniChat) {
-    const desktopAnchor = claimDesktopComposerAnchor(effectiveWindowId);
-    effect(() => {
-      const active = viewActive() && chat.active();
-      desktopAnchor.update(ui.composerHeight(), workStatusReserve(), active);
-    });
-    cleanup(() => desktopAnchor.release());
-  }
 
   const speechFollow = createNativeSpeechFollow({
     speech,
@@ -1876,7 +1866,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   const hasComposerContent = () => !!displayedDraft().trim() || !!displayedAttachments().length || (!composer.isShellMode() && !!displayedQuotes().length);
   const dictation = createDesktopDictation({
-    remote: () => (isSwarm ? undefined : props.target.remote),
+    remote: () => props.target.remote,
     getText: () => displayedDraft(),
     setText: next => setComposerText(next),
     scope: () => lane.lane()?.scope,
@@ -3511,13 +3501,12 @@ export function DesktopChat(props: DesktopChatProps) {
       props.onOpenFile(resolved, directory);
       return;
     }
-    if (isSwarm) return;
     desktopOpenFileAtLocation({
       line: line === undefined ? undefined : Math.max(0, line - 1),
       title: nameOf(resolved),
       path: resolved,
       directory,
-      ...(legacyHubRemote ? { remote: legacyHubRemote } : {}),
+      ...(props.target.remote ? { remote: props.target.remote } : {}),
     });
   }
 
@@ -3530,7 +3519,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const directories = workspaceDirectories();
     return {
       ...source,
-      ...(legacyHubRemote ? { remote: legacyHubRemote } : {}),
+      ...(props.target.remote ? { remote: props.target.remote } : {}),
       loadFile: secondary?.length
         ? async path => {
             const file = secondary.find(i => i.file === path);
@@ -3564,8 +3553,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   function openDesktopDiff(filePath: string | undefined, directory: string) {
     if (filePath) {
-      if (isSwarm) return;
-      desktopOpenFileDiff(directory, filePath, false, legacyHubRemote);
+      desktopOpenFileDiff(directory, filePath, false, props.target.remote);
       return;
     }
     if (props.onOpenDiff) props.onOpenDiff(directory);
@@ -3654,12 +3642,11 @@ export function DesktopChat(props: DesktopChatProps) {
     }
     const loopback = parseLoopbackHttpUrl(href);
     if (loopback) {
-      if (isSwarm) return;
       desktopOpenBrowserTab(
         props.target.directory,
         t('contextPanel.mode.browser'),
         loopback.href,
-        legacyHubRemote,
+        props.target.remote,
       );
       return;
     }
@@ -3733,12 +3720,11 @@ export function DesktopChat(props: DesktopChatProps) {
     else if (source.kind === 'direct' && /^https?:/.test(source.src)) {
       const loopback = parseLoopbackHttpUrl(source.src);
       if (loopback) {
-        if (isSwarm) return;
         desktopOpenBrowserTab(
           props.target.directory,
           t('contextPanel.mode.browser'),
           loopback.href,
-          legacyHubRemote,
+          props.target.remote,
         );
       } else {
         void openUrl(source.src).catch(() => {});
@@ -4559,7 +4545,7 @@ export function DesktopChat(props: DesktopChatProps) {
       >
         <If when={openingHistory() && ui.skeletonDelayReady()}>
           <If
-            when={remote && !assistantSurface()}
+            when={remote && !isSwarm && !assistantSurface()}
             else={() => (
               <DesktopTranscriptSkeleton
                 assistantSurface={assistantSurface()}
@@ -5115,7 +5101,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                                   messageID: turn ? turnChangesMessageID(turn) : messageID,
                                                   files,
                                                   path: filePath,
-                                                  ...(legacyHubRemote ? { remote: legacyHubRemote } : {}),
+                                                  ...(props.target.remote ? { remote: props.target.remote } : {}),
                                                 },
                                                 row(),
                                               );
@@ -5360,6 +5346,7 @@ export function DesktopChat(props: DesktopChatProps) {
           <If
             when={
               !assistantSurface() &&
+              !isSwarm &&
               coldOpeningRows().length === 0 &&
               chat.loading() &&
               !chat.error()
@@ -5455,10 +5442,10 @@ export function DesktopChat(props: DesktopChatProps) {
         <View
           style={{
             position: 'absolute',
-            bottom: ui.composerHeight() + (getGlobalSpeech().visible() ? 66 : 12),
+            bottom: ui.composerHeight() + 12,
             left: 0,
             right: workStatusReserve(),
-            flexDirection: 'row',
+            flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
             gap: 8,
@@ -5485,6 +5472,9 @@ export function DesktopChat(props: DesktopChatProps) {
               <Icon name="arrow-down" size={16} color={p().foreground} />
             </Button>
           </DesktopFadeSlide>
+          <If when={props.showPlayer?.() === true}>
+            <NativeDesktopTtsMediaPlayer />
+          </If>
         </View>
 
         <If when={!contextPanel()}>
@@ -5584,7 +5574,7 @@ export function DesktopChat(props: DesktopChatProps) {
             <history.Indicator />
           </If>
 
-          <If when={session && !assistantSurface() && !isSwarm && rawMessages().length > 0}>
+          <If when={session && !assistantSurface() && rawMessages().length > 0}>
             <NativeChatBackgroundWork
               sessionWork={chat.sessionWork}
               remote={props.target.remote}

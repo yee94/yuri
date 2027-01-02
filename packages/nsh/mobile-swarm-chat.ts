@@ -15,6 +15,7 @@ import {
   eventBusy,
   id as generateId,
   messageFrom,
+  slashCommand,
   record,
   text,
   type Attachment,
@@ -28,7 +29,7 @@ import {
 import type { createPageOperations, PageOperation } from './page-operations';
 import { native } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { emptySessionWork } from './session-work';
+import { createSwarmSessionContext } from './swarm-session-context';
 import {
   epoch,
   getNativeSwarmTransport,
@@ -50,6 +51,7 @@ import type { NativeCompactReceipt } from './transcript-actions-compaction';
 import type { NativeRevert } from './transcript-actions-core';
 import {
   ensureMobileSwarmServiceWatch,
+  mobileWorkspaceRequest,
   openMobileSwarmSessionPage,
   reconcileMobileSwarmSessionReceipt,
   sendMobileSwarmSessionCommand,
@@ -57,7 +59,16 @@ import {
   type MobileSwarmRuntimeOverrides,
   type MobileSwarmWriterTarget,
 } from './mobile-swarm-client';
-import type { SwarmIdentity } from './swarm-types';
+import { isSwarmError, type SwarmIdentity, type SwarmStatus } from './swarm-types';
+import {
+  clearSwarmTranscriptPageDigest,
+  getSwarmTranscriptCache,
+  invalidateSwarmTranscriptScope,
+  invalidateSwarmTranscriptSession,
+  setSwarmTranscriptCache,
+  type SwarmTranscriptCacheKey,
+  type SwarmTranscriptSessionPartition,
+} from './swarm-transcript-cache';
 import {
   formatMobileSwarmIdentityKey,
   isMobileSwarmConnected,
@@ -149,6 +160,7 @@ function mergeChronologicalMessages(base: readonly Message[], incoming: readonly
 export function createMobileSwarmPageOperations(
   active: () => boolean = () => true,
   runtimeOverrides?: MobileSwarmRuntimeOverrides,
+  target?: ChatTarget,
 ): ReturnType<typeof createPageOperations> {
   const operation = signal<PageOperation | null>(null);
   const listeners = new Set<(previous: PageOperation | null) => void>();
@@ -209,9 +221,7 @@ export function createMobileSwarmPageOperations(
         scope,
         generation: typeof epoch === 'function' ? epoch() : 1,
         current,
-        request: async () => {
-          throw new Error('swarm_legacy_http_unsupported');
-        },
+        request: mobileWorkspaceRequest(target?.remote, () => resolveMobileDeps(runtimeOverrides), current),
       });
       operation.set(assigned);
     });
@@ -248,8 +258,9 @@ export function createMobileSwarmPageOperations(
 export function createMobileSwarmChat(
   target: ChatTarget,
   dependencies: MobileSwarmChatDependencies = {},
-): MobileChatController {
+): MobileChatController & { swarmNextPrompt: () => string } {
   const sid = resolveSwarmSessionSid(target) ?? target.id;
+  const sessionContext = createSwarmSessionContext(target);
   const writerTarget: MobileSwarmWriterTarget = {
     deviceId: target.remote?.hostId ?? '',
     instanceId: target.remote?.instanceId ?? '',
@@ -304,7 +315,7 @@ export function createMobileSwarmChat(
     },
   });
 
-  const title = signal(target.title || sid);
+  const title = sessionContext.title;
   const historySeedShown = signal(false);
   const compactReceipt = signal<NativeCompactReceipt | null>(null);
   const compactionBarrier = signal(false);
@@ -314,7 +325,7 @@ export function createMobileSwarmChat(
   const stagedEdit = signal<string | null>(null);
   const committingEdit = signal<string | null>(null);
   const historyRepairPending = signal(false);
-  const inbox = signal<Row[]>([]);
+  const inbox = sessionContext.inbox;
   const pendingInboxAdmission = signal<{
     id: string;
     delivery: 'queue';
@@ -332,13 +343,13 @@ export function createMobileSwarmChat(
   const busy = signal(false);
   const retry = signal<Row | null>(null);
   const streamState = signal<'inactive' | 'connecting' | 'live' | 'disconnected'>('inactive');
-  const commands = signal<Row[]>([]);
+  const commands = sessionContext.commands;
   const more = signal(false);
   const hasGap = signal(false);
   const active = signal(dependencies?.detachedFirstSend !== true);
   const syncActive = signal(false);
-  const queueBusy = signal('');
-  const queueError = signal('');
+  const queueBusy = sessionContext.queueBusy;
+  const queueError = sessionContext.queueError;
 
   const resolvedSig = signal(false);
   const readOnlySig = signal(false);
@@ -350,7 +361,14 @@ export function createMobileSwarmChat(
   const sourceDeviceNameSig = signal<string | undefined>(undefined);
 
   let writerEpoch = initialScopeMeta.writerEpoch ?? 1;
+  let authoritativeEpochKnown = false;
   let contentRevision = 0;
+  let cachedPageDigest: string | undefined;
+  let hasFullPage = false;
+  let hasLoadedOlder = false;
+  let seededFromReplica = false;
+  let cacheDirty = false;
+  let epochGeneration = 0;
   let lastEventCut: number | null = null;
   let cursor: string | null = null;
   let alive = true;
@@ -359,6 +377,7 @@ export function createMobileSwarmChat(
   let olderFlight: Promise<void> | null = null;
   let activeStream: SwarmSessionStreamHandle | null = null;
   let activeWatchIdentity = '';
+  let watchGeneration = 0;
   let resyncTimer: ReturnType<typeof setTimeout> | undefined;
   let attachmentOperation = 0;
   const seenEventKeys = new Set<string>();
@@ -375,6 +394,81 @@ export function createMobileSwarmChat(
       tasksSig.set(next);
     }
   };
+  const mobileLeaseFrom = (status: SwarmStatus): string => `swarm-epoch-${status.membershipEpoch ?? 1}`;
+  const buildCachePartition = (status: SwarmStatus): SwarmTranscriptSessionPartition | null => {
+    if (
+      !initialChatAccountKey ||
+      untracked(retiredSig) ||
+      isMobileSwarmRevokedOrSignedOut(status) ||
+      mobileSwarmAuthorizedAccountKey(status) !== initialChatAccountKey ||
+      !writerTarget.deviceId ||
+      !writerTarget.instanceId ||
+      !sid
+    ) {
+      return null;
+    }
+    return {
+      surface: 'mobile',
+      accountScope: initialChatAccountKey,
+      hostId: SWARM_REMOTE_HUB_ID,
+      lease: mobileLeaseFrom(status),
+      deviceId: writerTarget.deviceId,
+      instanceId: writerTarget.instanceId,
+      sid,
+    };
+  };
+  const buildCacheKey = (status: SwarmStatus, epochVal = writerEpoch): SwarmTranscriptCacheKey | null => {
+    const partition = buildCachePartition(status);
+    if (!partition) return null;
+    return { ...partition, writerEpoch: epochVal };
+  };
+  const persistFullPageToCache = (status: SwarmStatus) => {
+    if (!hasFullPage || untracked(readOnlySig)) return;
+    const key = buildCacheKey(status, writerEpoch);
+    if (!key) return;
+    setSwarmTranscriptCache(key, {
+      sid,
+      writerEpoch,
+      contentRevision,
+      ...(cachedPageDigest ? { pageDigest: cachedPageDigest } : {}),
+      messages: untracked(messages),
+      next: cursor,
+      hasLoadedOlder,
+      ...(untracked(sourceDeviceNameSig) ? { sourceDeviceName: untracked(sourceDeviceNameSig) } : {}),
+      updatedAt: Date.now(),
+    });
+    cacheDirty = false;
+  };
+  const invalidateDigestForLocalMutation = (status: SwarmStatus) => {
+    cachedPageDigest = undefined;
+    const key = buildCacheKey(status, writerEpoch);
+    if (key) clearSwarmTranscriptPageDigest(key);
+  };
+  const hydrateFromMemoryCache = (status: SwarmStatus): boolean => {
+    if (hasFullPage || untracked(resolvedSig) || untracked(messages).length > 0) return false;
+    const key = buildCacheKey(status, writerEpoch);
+    if (!key) return false;
+    const hit = getSwarmTranscriptCache(key);
+    if (!hit) return false;
+    batch(() => {
+      const restored = [...hit.messages];
+      messages.set(restored);
+      refreshTasksFromMessages(restored);
+      cursor = hit.next;
+      more.set(Boolean(hit.next));
+      hasLoadedOlder = hit.hasLoadedOlder;
+      contentRevision = hit.contentRevision;
+      cachedPageDigest = hit.pageDigest;
+      hasFullPage = true;
+      authoritativeEpochKnown = true;
+      seededFromReplica = false;
+      cacheDirty = false;
+      if (hit.sourceDeviceName) sourceDeviceNameSig.set(hit.sourceDeviceName);
+      historySeedShown.set(true);
+    });
+    return true;
+  };
+  hydrateFromMemoryCache(currentDeps().status);
 
     const swarmScope = (): RuntimeScope | null => {
       const deps = currentDeps();
@@ -430,6 +524,7 @@ export function createMobileSwarmChat(
   };
 
   const stopSessionWatch = () => {
+    watchGeneration++;
     clearResyncTimer();
     activeWatchIdentity = '';
     if (activeStream) {
@@ -440,6 +535,8 @@ export function createMobileSwarmChat(
   };
 
   const applyLiveState = (liveState?: SwarmSessionLiveState) => {
+    sessionContext.acceptWriter(writerEpoch);
+    sessionContext.snapshot(liveState, liveState ? lastEventCut : null);
     if (!liveState) return;
     batch(() => {
       busy.set(liveState.status === 'running');
@@ -448,12 +545,12 @@ export function createMobileSwarmChat(
     });
   };
 
-  const scheduleReopen = (delayMs = 120) => {
+  const scheduleReopen = (delayMs = 120, force = false) => {
     if (!alive || !untracked(active)) return;
     clearResyncTimer();
     resyncTimer = setTimeout(() => {
       resyncTimer = undefined;
-      void openLatest(false);
+      void openLatest(false, force);
     }, delayMs);
   };
 
@@ -476,6 +573,7 @@ export function createMobileSwarmChat(
     if (activeStream && activeWatchIdentity === watchId) return;
     stopSessionWatch();
     activeWatchIdentity = watchId;
+    const generation = watchGeneration;
     streamState.set('connecting');
 
     activeStream = deps.router.openSessionStream(
@@ -488,29 +586,51 @@ export function createMobileSwarmChat(
       },
       {
         onEvent: rawFrame => {
-          if (!alive) return;
+          if (!alive || generation !== watchGeneration) return;
           const frame = parseSwarmSessionWatchFrame(JSON.stringify(rawFrame.data ?? {}), rawFrame.type);
-          if (!frame) return;
+          if (!frame || (frame.event !== 'error' && frame.sid !== sid)) return;
           if (frame.event === 'ready') {
+            if (authoritativeEpochKnown && frame.writerEpoch < writerEpoch) return;
             writerEpoch = frame.writerEpoch;
+            authoritativeEpochKnown = true;
             lastEventCut = frame.eventCut;
+            sessionContext.acceptWriter(writerEpoch);
+            sessionContext.ready(frame.eventCut, frame.nextPrompt);
             streamState.set('live');
             return;
           }
           if (frame.event === 'snapshot') {
-            writerEpoch = frame.writerEpoch;
-            contentRevision = Math.max(contentRevision, frame.contentRevision);
+            if (authoritativeEpochKnown && frame.writerEpoch < writerEpoch) return;
+            const latestStatus = currentDeps().status;
+            const epochAdvanced = frame.writerEpoch !== writerEpoch;
+            if (epochAdvanced) {
+              const partition = buildCachePartition(latestStatus);
+              if (partition) invalidateSwarmTranscriptSession(partition, frame.writerEpoch);
+              writerEpoch = frame.writerEpoch;
+              epochGeneration++;
+              hasLoadedOlder = false;
+            }
+            authoritativeEpochKnown = true;
+            contentRevision = epochAdvanced ? frame.contentRevision : Math.max(contentRevision, frame.contentRevision);
+            cachedPageDigest = undefined;
+            const nextList =
+              epochAdvanced || seededFromReplica
+                ? [...frame.messages]
+                : mergeChronologicalMessages(untracked(messages), frame.messages, false);
+            hasFullPage = true;
+            seededFromReplica = false;
             batch(() => {
-              const merged = mergeChronologicalMessages(untracked(messages), frame.messages, false);
-              messages.set(merged);
-              refreshTasksFromMessages(merged);
+              messages.set(nextList);
+              refreshTasksFromMessages(nextList);
               resolvedSig.set(true);
               streamState.set('live');
             });
+            persistFullPageToCache(latestStatus);
             emitMessageCommit({ kind: 'snapshot' });
             return;
           }
           if (frame.event === 'session_event') {
+            if (frame.writerEpoch !== writerEpoch) return;
             const dedupKey = `${frame.source}:${frame.writerEpoch}:${frame.seq}`;
             if (seenEventKeys.has(dedupKey)) return;
             seenEventKeys.add(dedupKey);
@@ -528,6 +648,7 @@ export function createMobileSwarmChat(
               created: frame.timestamp,
               sequence: frame.seq,
             };
+            sessionContext.event(runtimeEvent);
             notifySessionObservers(runtimeEvent);
             const nextBusy = eventBusy(runtimeEvent);
             if (nextBusy !== undefined) {
@@ -539,6 +660,8 @@ export function createMobileSwarmChat(
               const prevMsg = prevList.find(m => m.id === messageID);
               const updated = applySessionContent(prevMsg, runtimeEvent);
               if (updated && updated !== prevMsg) {
+                invalidateDigestForLocalMutation(currentDeps().status);
+                if (hasFullPage) cacheDirty = true;
                 const nextList = prevMsg
                   ? prevList.map(m => (m.id === messageID ? updated : m))
                   : [...prevList, updated];
@@ -567,17 +690,27 @@ export function createMobileSwarmChat(
               frame.type === 'message.updated'
             ) {
               streamingIDsSig.set(EMPTY_STREAMING_IDS);
-              scheduleReopen(150);
+              scheduleReopen(150, true);
             }
             return;
           }
           if (frame.event === 'tail_resync' || frame.event === 'epoch_changed') {
-            if (frame.event === 'epoch_changed' && typeof frame.currentEpoch === 'number') {
+            if (frame.event === 'epoch_changed' && typeof frame.currentEpoch === 'number' && frame.currentEpoch > writerEpoch) {
+              const partition = buildCachePartition(currentDeps().status);
+              if (partition) invalidateSwarmTranscriptSession(partition, frame.currentEpoch);
               writerEpoch = frame.currentEpoch;
+              epochGeneration++;
+              contentRevision = 0;
+              cachedPageDigest = undefined;
+              hasFullPage = false;
+              hasLoadedOlder = false;
+              seededFromReplica = false;
+              cacheDirty = false;
+              loadSeq++;
             }
             if (frame.event === 'epoch_changed') applyLiveState(frame.liveState);
             stopSessionWatch();
-            scheduleReopen(50);
+            scheduleReopen(50, true);
             return;
           }
           if (frame.event === 'error') {
@@ -586,7 +719,8 @@ export function createMobileSwarmChat(
           }
         },
         onClosed: reason => {
-          if (!alive) return;
+          if (!alive || generation !== watchGeneration) return;
+          watchGeneration++;
           activeWatchIdentity = '';
           activeStream = null;
           if (reason === 'revoked' || reason === 'denied') {
@@ -599,32 +733,108 @@ export function createMobileSwarmChat(
     );
   };
 
-  async function openLatest(showSpinner = true): Promise<void> {
+  async function openLatest(showSpinner = true, force = false): Promise<void> {
     if (!alive) return;
-    if (openFlight) return openFlight;
+    if (openFlight && !force) return openFlight;
     const deps = currentDeps();
     if (!isMobileSwarmConnected(deps.status) || !deps.transport) {
       messageReadError.set('swarm_disconnected');
       return;
     }
+    const capturedLease = mobileLeaseFrom(deps.status);
+    const requestEpoch = writerEpoch;
+    const canSendKnown =
+      hasFullPage &&
+      !seededFromReplica &&
+      typeof cachedPageDigest === 'string' &&
+      cachedPageDigest.length > 0 &&
+      Number.isSafeInteger(writerEpoch) &&
+      writerEpoch > 0;
+    const knownFields = canSendKnown
+      ? {
+          knownContentRevision: contentRevision,
+          knownWriterEpoch: writerEpoch,
+          knownPageDigest: cachedPageDigest,
+        }
+      : {};
     const seq = ++loadSeq;
     const work = (async () => {
-      if (showSpinner && !untracked(resolvedSig)) loading.set(true);
+      if (showSpinner && !untracked(resolvedSig) && !untracked(historySeedShown)) loading.set(true);
       try {
         await ensureMobileSwarmServiceWatch(deps, 'session');
-        const res = await openMobileSwarmSessionPage(deps, writerTarget, { sid, limit: 20 });
-        if (!alive || seq !== loadSeq) return;
-        writerEpoch = res.writerEpoch;
-        contentRevision = Math.max(contentRevision, res.contentRevision);
+        const res = await openMobileSwarmSessionPage(deps, writerTarget, { sid, limit: 20, ...knownFields });
+        const latestStatus = currentDeps().status;
+        if (
+          !alive ||
+          untracked(retiredSig) ||
+          seq !== loadSeq ||
+          isMobileSwarmRevokedOrSignedOut(latestStatus) ||
+          mobileSwarmAuthorizedAccountKey(latestStatus) !== initialChatAccountKey ||
+          mobileLeaseFrom(latestStatus) !== capturedLease
+        ) {
+          return;
+        }
+        if (authoritativeEpochKnown && res.writerEpoch < writerEpoch) return;
+        const epochChanged = res.writerEpoch !== writerEpoch;
+        const epochAdvanced = epochChanged && (!authoritativeEpochKnown || res.writerEpoch > writerEpoch);
+        if (epochAdvanced) {
+          const partition = buildCachePartition(latestStatus);
+          if (partition) invalidateSwarmTranscriptSession(partition, res.writerEpoch);
+          writerEpoch = res.writerEpoch;
+          epochGeneration++;
+          hasLoadedOlder = false;
+          contentRevision = res.contentRevision;
+          cachedPageDigest = undefined;
+          cacheDirty = false;
+        }
+        if (!res.readOnly) authoritativeEpochKnown = true;
+        const acceptedUnchanged =
+          res.unchanged === true &&
+          canSendKnown &&
+          hasFullPage &&
+          !epochAdvanced &&
+          !res.readOnly &&
+          res.writerEpoch === requestEpoch;
         lastEventCut = res.eventCut;
-        cursor = res.next;
-        batch(() => {
-          if (!res.unchanged) {
-            const merged = mergeChronologicalMessages(untracked(messages), res.messages, false);
-            messages.set(merged);
-            refreshTasksFromMessages(merged);
+        let nextMessages: Message[] | null = null;
+        if (acceptedUnchanged) {
+          contentRevision = Math.max(contentRevision, res.contentRevision);
+          cachedPageDigest = res.pageDigest ?? cachedPageDigest;
+          if (!hasLoadedOlder) cursor = res.next;
+          hasFullPage = true;
+          seededFromReplica = false;
+        } else if (res.readOnly) {
+          if (hasFullPage && !epochAdvanced && res.contentRevision <= contentRevision) {
+            // Preserve existing full rich messages when falling back to read-only replica; never cache replica as full page.
+          } else {
+            nextMessages = [...res.messages];
+            hasFullPage = false;
+            seededFromReplica = true;
+            cachedPageDigest = undefined;
+            hasLoadedOlder = false;
+            cursor = res.next;
+            contentRevision = Math.max(contentRevision, res.contentRevision);
           }
-          more.set(Boolean(res.next));
+        } else {
+          nextMessages =
+            epochAdvanced || seededFromReplica
+              ? [...res.messages]
+              : mergeChronologicalMessages(untracked(messages), res.messages, false);
+          if (epochAdvanced || seededFromReplica || !hasLoadedOlder) {
+            cursor = res.next;
+          }
+          if (epochAdvanced || seededFromReplica) hasLoadedOlder = false;
+          hasFullPage = true;
+          seededFromReplica = false;
+          contentRevision = epochAdvanced ? res.contentRevision : Math.max(contentRevision, res.contentRevision);
+          cachedPageDigest = res.pageDigest;
+        }
+        batch(() => {
+          if (nextMessages !== null) {
+            messages.set(nextMessages);
+            refreshTasksFromMessages(nextMessages);
+          }
+          more.set(Boolean(cursor));
           readOnlySig.set(res.readOnly);
           if (res.sourceDeviceName) sourceDeviceNameSig.set(res.sourceDeviceName);
           applyLiveState(res.liveState);
@@ -633,6 +843,9 @@ export function createMobileSwarmChat(
           messageReadError.set('');
           historyError.set('');
         });
+        if (!res.readOnly && hasFullPage && !acceptedUnchanged) {
+          persistFullPageToCache(latestStatus);
+        }
         emitMessageCommit({ kind: 'snapshot' });
         if (!res.readOnly && untracked(active)) {
           startSessionWatch();
@@ -642,8 +855,18 @@ export function createMobileSwarmChat(
         }
       } catch (err) {
         if (!alive || seq !== loadSeq) return;
+        if (isSwarmError(err) && (err.code === 'revoked' || err.code === 'denied')) {
+          clearSessionStateOnRevocation();
+          return;
+        }
+        const errRec = record(err);
+        if (errRec.status === 404 || errRec.code === 'not_found') {
+          const partition = buildCachePartition(currentDeps().status);
+          if (partition) invalidateSwarmTranscriptSession(partition);
+        }
         const msg = err instanceof Error ? err.message : String(err ?? 'Failed to open Swarm session');
         batch(() => {
+          if (untracked(messages).length === 0) historySeedShown.set(false);
           loading.set(false);
           messageReadError.set(msg);
         });
@@ -663,6 +886,8 @@ export function createMobileSwarmChat(
     const deps = currentDeps();
     if (!isMobileSwarmConnected(deps.status) || !deps.transport) return;
     const before = cursor;
+    const capturedLease = mobileLeaseFrom(deps.status);
+    const capturedEpochGen = epochGeneration;
     const work = (async () => {
       olderLoading.set(true);
       historyError.set('');
@@ -675,15 +900,29 @@ export function createMobileSwarmChat(
           limit: 20,
           allowReplica: untracked(readOnlySig),
         });
-        if (!alive) return;
+        const latestStatus = currentDeps().status;
+        if (
+          !alive ||
+          untracked(retiredSig) ||
+          capturedEpochGen !== epochGeneration ||
+          isMobileSwarmRevokedOrSignedOut(latestStatus) ||
+          mobileSwarmAuthorizedAccountKey(latestStatus) !== initialChatAccountKey ||
+          mobileLeaseFrom(latestStatus) !== capturedLease
+        ) {
+          return;
+        }
         cursor = res.next === before ? null : res.next;
+        hasLoadedOlder = true;
+        const merged = mergeChronologicalMessages(untracked(messages), res.messages, true);
         batch(() => {
-          const merged = mergeChronologicalMessages(untracked(messages), res.messages, true);
           messages.set(merged);
           refreshTasksFromMessages(merged);
           more.set(Boolean(cursor));
           olderLoading.set(false);
         });
+        if (hasFullPage && !untracked(readOnlySig)) {
+          persistFullPageToCache(latestStatus);
+        }
         emitMessageCommit({ kind: 'snapshot' });
       } catch (err) {
         if (!alive) return;
@@ -702,7 +941,7 @@ export function createMobileSwarmChat(
   }
 
   async function send(options: SendOptions = {}, retryPending = false): Promise<boolean> {
-    if (!alive || untracked(retiredSig) || untracked(sending) || untracked(isWriteBlocked)) {
+    if (!alive || untracked(retiredSig) || untracked(sending) || untracked(queueEdit) || untracked(queueBusy) || untracked(isWriteBlocked)) {
       return false;
     }
     const deps = currentDeps();
@@ -726,6 +965,8 @@ export function createMobileSwarmChat(
               delivery: untracked(busy) && dependencies?.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer',
               uncertain: false,
               inputMode: options.inputMode ?? 'normal',
+              command: options.inputMode !== 'shell' && !options.prepare && !untracked(durable.references).length
+                ? slashCommand(textVal.replace(/^\/\u2003/, '/')) : undefined,
               ...(quotesVal.length ? { quotes: quotesVal } : {}),
             };
           })();
@@ -752,7 +993,7 @@ export function createMobileSwarmChat(
       pendingSend.set(submission);
       await durable.flush();
 
-      const kind = submission.delivery === 'queue' ? 'queue' : 'prompt';
+      const kind = submission.delivery === 'queue' && submission.inputMode !== 'shell' ? 'queue' : 'prompt';
       const body: Record<string, unknown> = {
         text: submission.text,
         ...(submission.files.length > 0 ? { files: submission.files } : {}),
@@ -772,7 +1013,7 @@ export function createMobileSwarmChat(
 
       if (!alive) return false;
       if (result.status === 'admitted' || result.status === 'duplicate') {
-        const optimisticUser = messageFrom({
+        const optimisticUser = submission.inputMode !== 'shell' && submission.delivery !== 'queue' && !submission.command && messageFrom({
           id: result.nativeInputId ?? submission.id,
           role: 'user',
           text: submission.text,
@@ -789,11 +1030,13 @@ export function createMobileSwarmChat(
             refreshTasksFromMessages(nextList);
           }
         });
+        invalidateDigestForLocalMutation(currentDeps().status);
+        if (hasFullPage && !untracked(readOnlySig)) persistFullPageToCache(currentDeps().status);
         await durable.flush();
         if (submission.quotes?.length) {
           dependencies?.onQuotesAdmitted?.(submission.quotes);
         }
-        scheduleReopen(150);
+        scheduleReopen(150, true);
         return true;
       }
 
@@ -907,71 +1150,17 @@ export function createMobileSwarmChat(
       },
     });
     if (res.status === 'admitted' || res.status === 'duplicate') {
-      scheduleReopen(150);
+      invalidateDigestForLocalMutation(currentDeps().status);
+      scheduleReopen(150, true);
       return true;
     }
     if (res.errorMessage || res.errorCode) error.set(res.errorMessage || res.errorCode || 'Command failed');
     return false;
   }
 
-  async function steerInbox(inboxId: string): Promise<boolean> {
-    if (!alive || untracked(isWriteBlocked) || !inboxId) return false;
-    queueBusy.set(inboxId);
-    queueError.set('');
-    try {
-      const res = await sendMobileSwarmSessionCommand(currentDeps(), writerTarget, {
-        sid,
-        commandId: generateId(),
-        writerEpoch,
-        kind: 'steer',
-        body: { inboxAction: 'update', inboxId, delivery: 'steer' },
-      });
-      if (res.status === 'admitted' || res.status === 'duplicate') {
-        inbox.update(list => list.map(item => (text(item.id) === inboxId ? { ...item, delivery: 'steer' } : item)));
-        return true;
-      }
-      queueError.set(res.errorMessage || res.errorCode || 'Failed to steer queued message');
-      return false;
-    } finally {
-      if (alive && untracked(queueBusy) === inboxId) queueBusy.set('');
-    }
-  }
-
-  async function cancelInbox(inboxId: string): Promise<boolean> {
-    if (!alive || untracked(isWriteBlocked) || !inboxId) return false;
-    queueBusy.set(inboxId);
-    queueError.set('');
-    try {
-      const res = await sendMobileSwarmSessionCommand(currentDeps(), writerTarget, {
-        sid,
-        commandId: generateId(),
-        writerEpoch,
-        kind: 'cancel',
-        body: { inboxAction: 'delete', inboxId },
-      });
-      if (res.status === 'admitted' || res.status === 'duplicate') {
-        inbox.update(list => list.filter(item => text(item.id) !== inboxId));
-        return true;
-      }
-      queueError.set(res.errorMessage || res.errorCode || 'Failed to cancel queued message');
-      return false;
-    } finally {
-      if (alive && untracked(queueBusy) === inboxId) queueBusy.set('');
-    }
-  }
-
-  async function editInbox(inboxId: string): Promise<boolean> {
-    const existing = untracked(inbox).find(item => text(item.id) === inboxId);
-    const cancelled = await cancelInbox(inboxId);
-    if (!cancelled || !alive) return false;
-    if (existing) {
-      const payload = record(existing.payload);
-      const nextText = text(payload.text);
-      if (nextText) draft.set(nextText);
-      await durable.flush();
-    }
-    return true;
-  }
+  const queue = sessionContext.bindQueue(durable,
+    () => alive && !untracked(retiredSig) && !untracked(isWriteBlocked) && swarmScope() ? writerEpoch : undefined,
+    input => sendMobileSwarmSessionCommand(currentDeps(), writerTarget, input), () => scheduleReopen(0, true));
 
   async function recoverPendingSend(): Promise<boolean> {
     const pending = untracked(pendingSend);
@@ -988,8 +1177,9 @@ export function createMobileSwarmChat(
         attachments.set([]);
         error.set('');
       });
+      invalidateDigestForLocalMutation(currentDeps().status);
       await durable.flush();
-      scheduleReopen(50);
+      scheduleReopen(50, true);
       return true;
     }
     if (checked.status === 'rejected') {
@@ -1109,11 +1299,22 @@ export function createMobileSwarmChat(
 
   const clearSessionStateOnRevocation = () => {
     loadSeq++;
+    epochGeneration++;
+    hasFullPage = false;
+    hasLoadedOlder = false;
+    seededFromReplica = false;
+    cachedPageDigest = undefined;
+    cacheDirty = false;
     stopSessionWatch();
     seenEventKeys.clear();
+    if (initialChatAccountKey) {
+      invalidateSwarmTranscriptScope({ surface: 'mobile', accountScope: initialChatAccountKey });
+    }
     const wipeStorage = Boolean(initialIdentity);
     batch(() => {
       retiredSig.set(true);
+      resolvedSig.set(false);
+      historySeedShown.set(false);
       messages.set([]);
       tasksSig.set(EMPTY_TASKS);
       permissions.set([]);
@@ -1175,30 +1376,42 @@ export function createMobileSwarmChat(
         return;
       }
       if (!isActive || life !== 'active') {
+        if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
+          persistFullPageToCache(deps.status);
+        }
         stopSessionWatch();
         if (!isActive) streamState.set('inactive');
         return;
       }
+      if (!hasFullPage && !untracked(resolvedSig) && untracked(messages).length === 0) {
+        hydrateFromMemoryCache(deps.status);
+      }
       if (!connected) {
         // Same authorized account is temporarily offline: keep already-loaded messages visible
         // and explicitly mark disconnected/read-only without falling back to any legacy Host.
+        if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
+          persistFullPageToCache(deps.status);
+        }
         stopSessionWatch();
         swarmOfflineSig.set(true);
         streamState.set('disconnected');
-        if (!untracked(resolvedSig)) {
+        if (!untracked(resolvedSig) && !untracked(historySeedShown)) {
           messageReadError.set('swarm_offline');
         }
         return;
       }
       swarmOfflineSig.set(offline);
-      if (!offline || !untracked(resolvedSig)) {
-        void openLatest(!untracked(resolvedSig));
+      if (!offline || (!untracked(resolvedSig) && !untracked(historySeedShown))) {
+        void openLatest(!untracked(resolvedSig) && !untracked(historySeedShown));
       }
     });
   });
 
   const dispose = () => {
     if (!alive) return;
+    if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
+      persistFullPageToCache(currentDeps().status);
+    }
     alive = false;
     loadSeq++;
     stopSessionWatch();
@@ -1211,11 +1424,8 @@ export function createMobileSwarmChat(
 
   const visibleMessages = () => messages();
   const presentedMessages = () => messages();
-  const canSend = () => !isWriteBlocked() && !sending() && swarmScope() !== null;
-  const scopedChatTarget = (destination: ChatTarget): ChatTarget =>
-    destination.kind === 'session' && target.remote
-      ? { ...destination, remote: target.remote, ...(target.remoteProject ? { remoteProject: target.remoteProject } : {}) }
-      : destination;
+  const canSend = () => !isWriteBlocked() && !sending() && !queueEdit() && !queueBusy() && swarmScope() !== null;
+  const scopedChatTarget = sessionContext.scope;
 
   const revert = Object.assign(() => revertSig(), {
     set: (next: NativeRevert | null) => revertSig.set(next),
@@ -1258,21 +1468,20 @@ export function createMobileSwarmChat(
     syncActive,
     queueBusy,
     queueError,
-    sessionWork: () => emptySessionWork,
+    sessionWork: sessionContext.work,
+    swarmNextPrompt: sessionContext.nextPrompt,
     scopedChatTarget,
     captureOperation: () => ({
       scope: swarmScope(),
       generation: typeof epoch === 'function' ? epoch() : 1,
       current: isCurrent,
-      request: async () => {
-        throw new Error('swarm_legacy_http_unsupported');
-      },
+      request: mobileWorkspaceRequest(target?.remote, currentDeps, () => isCurrent() && !isWriteBlocked()),
     }),
-    initialHistoryPending: () => !resolvedSig() && loading(),
-    historyDisplayable: () => resolvedSig() || messages().length > 0,
+    initialHistoryPending: () => !resolvedSig() && !historySeedShown() && loading(),
+    historyDisplayable: () => historySeedShown() || resolvedSig() || messages().length > 0,
     historyActionStorageKey,
     draftRevision: durable.draftRevision,
-    compact: async () => false,
+    compact: () => runSlashCommand('compact'),
     prepareHistoryAction: async () => false,
     historyActionSnapshot: () => ({
       messages: messages(),
@@ -1297,7 +1506,7 @@ export function createMobileSwarmChat(
         return;
       }
       retiredSig.set(false);
-      void openLatest(false);
+      void openLatest(false, true);
     },
     goal: {
       state: () => goalController.state(),
@@ -1356,7 +1565,7 @@ export function createMobileSwarmChat(
     historyBusy,
     historyBoundaryMissing: () => false,
     refreshHistory: async () => {
-      await openLatest(false);
+      await openLatest(false, true);
     },
     readSessionRecord: async () => ({
       id: sid,
@@ -1364,7 +1573,8 @@ export function createMobileSwarmChat(
       directory: target.directory,
       ...(untracked(sourceDeviceNameSig) ? { sourceDeviceName: untracked(sourceDeviceNameSig) } : {}),
     }),
-    loadCommands: async () => {},
+    loadCommands: () => sessionContext.loadCommands(() => openMobileSwarmSessionPage(currentDeps(), writerTarget, { sid, commandsOnly: true, allowReplica: false }),
+      () => alive && !untracked(retiredSig) && !untracked(isWriteBlocked) && swarmScope() ? writerEpoch : undefined),
     command: runSlashCommand,
     draft,
     references: () => (retiredSig() ? EMPTY_REFERENCES : durable.references()),
@@ -1386,11 +1596,7 @@ export function createMobileSwarmChat(
     attachments,
     pendingSend,
     queueEdit,
-    editInbox,
-    cancelInbox,
-    steerInbox,
-    reorderInbox: async () => false,
-    recoverQueueEdit: async () => false,
+    ...queue,
     discardQueueEdit: async () => {
       queueEdit.set(null);
       await durable.flush();
@@ -1437,5 +1643,5 @@ export function createMobileSwarmChat(
     dispose,
   };
 
-  return controller as unknown as MobileChatController;
+  return controller as unknown as MobileChatController & { swarmNextPrompt: () => string };
 }

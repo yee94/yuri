@@ -1,9 +1,10 @@
-import { cleanup, computed, effect, platform, Text, View, untracked } from 'nsh';
+import { cleanup, computed, effect, Image, platform, Text, View, untracked } from 'nsh';
 import { Button } from 'nsh/base';
 import { token } from './appearance-colors';
 import { createActive, createStore } from './kit';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
+import { filePreviewUnavailableArtworkSource } from './file-preview-unavailable';
 import { nativeAttachmentAudio, nativeAttachmentImage, nativeAttachmentName, nativeAttachmentSource, nativeAttachmentVideo } from './attachment-presentation';
 import { NativeContentImage, type NativeMessageImageGallery } from './native-image-preview';
 import { createNativeMediaSaver } from './native-media-save';
@@ -168,22 +169,18 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
         <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border' : undefined} frameStyle={props.messageThumbnail ? messageThumbnailStyle() : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : defaultFrameWidth()} maxFrameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : maxFrameWidth()} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && source().kind !== 'unavailable'} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />
         <If when={state.error()}>
-          <If
-            when={platform.desktop}
-            else={() => (
-              <View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 max-w-full px-2" onPress={() => { void load(); }}><Text class="text-xs" style={{ color: token('destructive'), textAlign: 'center' }}>{cropped() ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View>
-            )}
-          >
-            <View class="absolute inset-0 items-center justify-center" style={{ paddingHorizontal: cropped() ? 4 : 12 }}>
-              <View class={cropped() ? 'flex-row items-center gap-1 rounded-lg border px-2 py-1' : 'flex-row items-center gap-2 rounded-lg border px-3 py-2'} style={{ backgroundColor: `color-mix(in srgb, ${token('muted')} 40%, transparent)`, borderColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`, maxWidth: '100%' }}>
-                <If when={!cropped()}><Icon name="file-image" size={14} /></If>
-                <If when={!cropped()}><Text class="text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1, flexShrink: 1 }}>{t('chat.fileAttachment.image.loadFailed')}</Text></If>
-                <Button testID="attachment-preview-retry" class="min-h-6 px-2 rounded-md" style={{ backgroundColor: token('secondary'), flexShrink: 0 }} onPress={() => { void load(); }}>
-                  <Text class="text-xs" style={{ color: token('foreground') }}>{t('chat.questionDelegate.retry')}</Text>
-                </Button>
-              </View>
-            </View>
-          </If>
+          <View class="absolute inset-0 items-center justify-center gap-1">
+            <If when={!cropped()}>
+              <Image testID="attachment-preview-artwork" accessible={false} src={filePreviewUnavailableArtworkSource(token)}
+                style={{ width: 108, height: 72, maxWidth: '100%', objectFit: 'contain' }} />
+            </If>
+            <Button testID="attachment-preview-retry" onPress={() => { void load(); }}
+              accessibilityLabel={`${t('chat.fileAttachment.image.loadFailed')} ${t('chat.questionDelegate.retry')}`}
+              class="max-w-full items-center justify-center rounded-full active:bg-accent"
+              style={{ minHeight: platform.desktop ? 28 : 36, paddingHorizontal: cropped() ? 6 : 16, backgroundColor: `color-mix(in srgb, ${token('foreground')} 8%, transparent)` }}>
+              <Text class="text-xs font-medium" style={{ color: token('foreground'), numberOfLines: 1 }}>{t('chat.questionDelegate.retry')}</Text>
+            </Button>
+          </View>
         </If>
       </View>
     </If>

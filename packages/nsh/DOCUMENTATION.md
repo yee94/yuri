@@ -1,14 +1,22 @@
 # NSH native client
 
-普通会话的下一句建议由会话所在 Host 在每轮成功后生成，推理计入会话用量。桌面和移动端共用 `chat-next-prompt.ts`，打开、恢复聊天或收到聊天流的 `yuri:session-next-prompt-changed` 时读取 `/api/yuri/session/:id/next-prompt`，无需客户端发起推理。新一轮开始后丢弃过期读取。空草稿且无排队、审批或表单时显示占位文字，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。
+远程会话的内容订阅可通过 `yuri:content-ready` 或订阅响应中的 `readyGeneration` 确认就绪。响应只在发起订阅时已知且仍有效的 Host 连接代际内生效。同一代际的重复确认不会重复触发建议读取，旧版 Host 缺少回执时仍等待事件。
+
+普通会话的下一句建议由会话所在 Host 在每轮成功后生成，推理计入会话用量。桌面和移动端共用 `chat-next-prompt.ts`，打开、恢复聊天或收到聊天流的 `yuri:session-next-prompt-changed` 时读取 `/api/yuri/session/:id/next-prompt`，无需客户端发起推理。整窗连接 Relay PC 时也接收当前 Host 全局流中同一会话的建议通知，两条流的同轮通知共用一次读取。新一轮开始后丢弃过期读取。空草稿且无排队、审批或表单时显示占位文字，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。
 
 ## Ownership
 
 桌面退出后可以提交完整入驻凭证切换用户选择的节点。一次性链接只能用于当前节点。登录页分别提示节点不匹配、凭证无效和链接过期，只有明确的过期错误才提示重新获取链接。
 
-桌面蜂群会话按来源设备判断离线状态。`desktop-swarm-chat.ts` 保留已加载的消息并阻止写操作，`desktop-chat.tsx` 在无正文时显示连接插画，有正文时允许继续编辑草稿。仅当前台正在查看离线来源会话时退避检查设备状态，手动重连复用同一检查。恢复后重新读取正文，不自动发送草稿。账号撤权、整个蜂群断联及普通加载错误仍走各自的处理流程。
+桌面蜂群会话按来源设备判断离线状态。在线切换会话时优先展示已有正文，首次读取未命中时沿用本地会话的延迟骨架屏。确认来源离线后，`desktop-swarm-chat.ts` 保留已加载的消息并阻止写操作，`desktop-chat.tsx` 在无正文时显示离线提示，有正文时允许继续编辑草稿。仅当前台正在查看离线来源会话时退避检查设备状态，手动重连复用同一检查。恢复后重新读取正文，不自动发送草稿。账号撤权、整个蜂群断联及普通加载错误仍走各自的处理流程。
+
+桌面和移动端蜂群会话共用 `swarm-transcript-cache.ts` 内存有界完整正文 SWR 缓存（按端别、账号、Host/租约、写入设备、实例、SID 与 writer epoch 隔离，不缓存实时运行状态）。切换返回时先同步展示缓存正文并保留已加载分页，随后向写入端后台校验；仅当此前完整页返回了 `data.pageDigest` 时携带 `knownContentRevision`、`knownWriterEpoch`、`knownPageDigest` 进行无变化短路，否则全量校验。桌面冷打开无内存命中时并发请求本机网关 `localOnly: true, allowReplica: true` 仅作临时文本种子，不写入完整页缓存，由写入端完整页替换。writer epoch 变化、本地流式/发送变更、撤权、切账号、切 Host/租约与清理缓存时同步失效，离线或失败保留已有正文且不隐藏真实断联。
 
 ### 蜂群账号与工作空间
+
+桌面与手机共用 `swarm-session-context.ts` 处理下一句建议、子会话、后台 Shell 和用户队列。手机的 `mobileWorkspaceRequest` 按账号、设备、实例与项目位置选择 `workspace` 服务，用于目录、搜索、文件元数据、Git 差异、语音设置、Shell 日志和停止操作。未支持的路径拒绝执行，不回落到本机或旧 Host。
+
+切换目录节点会排除当前实例，并核对候选节点的数据覆盖范围。没有其他可用节点时保留原目录和会话。会话流固定在写入实例，恢复前台时忽略上一次连接的迟到事件。
 
 模型字段统一把 `ModelPickerValidation` 放在 `SettingsRow` 的 `footer`，提示紧贴选择器向下展开，标题与选择器保持原位。表单提交前调用 `modelSelectionIssue`，传入与选择器一致的必填、继承和目录状态。记忆首次开启和助理编辑要求选择模型，项目、全局默认及摘要允许留空。`ChatModels` 仅根据完整目录判断原模型是否失效，加载、部分结果和失败不视为模型下架。列表异常与重试留在选择器内。
 
@@ -31,6 +39,8 @@ iOS 与 Android 从同一平台已校验的 Tandem SDK 归档中编译 `TandemTr
 项目与会话列表复用现有视图。蜂群目录显示经验证的来源设备，打开会话后向写入实例请求正文、发送命令并核对回执。目录服务切换不改变写入实例。已选蜂群时不合并旧配对目录，断线只保留当前授权范围内的缓存。撤权和退出清理可见内容与活动流。设置页管理账号、设备审批、权限、服务与同步，无旧数据盘点步骤。
 
 客户端对 `catalog` 服务路由严格要求 `offer.metadata.mirrorReady === true`，`session` 与 `workspace` 等来源路由不受镜像筛选影响；移动端 `/mutate` 保留既有写路径行为（仅在派发前传输失败时切换路由，收到 5xx/503 不盲目跨节点重试），桌面本机 UI 仍可操作本机项目。`swarm-service-router.ts` 按集合主键（`projectId` / `sid`）去重并以 `queryCatalogCollection` 原子提交完整多页快照（移除移动端按条数补项目），桌面与移动端均解除 500 条分页截断并检测游标循环、空页停滞与页数截断。收到不完整页面（`complete !== true`、`missingScopes` 非空或 `preserved: true`）、覆盖向量倒退、503 或换镜像中途分页失败时，拒绝覆盖已有快照与 `seenCoverage`；移动端 `startMobileSwarmRuntime` 将已验证账号的目录缓存持久化至 NSH `Storage`（单集合上限 10,000 条），离线冷启动按完整身份恢复，撤权或退出时清理。
+
+桌面和移动端通过 `swarm-session-context.ts` 消费写入实例提供的推荐语和子会话状态。工具卡片沿用原生会话 ID，打开时按父会话内的映射转换为子会话 SID 和写入版本。相对媒体路径在原生资源请求中以 `/wsref_<摘要>/` 为虚拟根，由项目所在实例解析。浏览器预览随会话携带同一设备、实例和项目范围。
 
 桌面「用量与套餐」的统计和剩余额度共用窗口底色及 `window.backdrop` 装饰，页面根容器不铺实色背景。
 
@@ -150,7 +160,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `desktop-illustrations.tsx` | PC 桌面端空状态、异常与加载插画复用层（复用 Electron `filePreviewUnavailableArtwork` / `fileNonPreviewableArtwork` / `tasksAllDoneArtwork` 与 `GuiPreviewLoading` 折角文档脉冲动画、`ChatEmptyState` `YuriMark` 水印、`DictationTestDialog` 同心圆环 SVG 及 `DesktopGitCleanEmpty` Git 分支提交树+绿色校验徽章空态 SVG），按 `desktopPalette()` 实时投影主题色并应用于任务列表空态、Git 侧栏/Changes/Diff 工作区干净空态、不可预览文件引导态（`DesktopFileNonPreviewable`）、文件/图片/Diff/浏览器/GUI 插件失败态、GUI 插件文件预览加载态、空会话水印与语音测试弹窗 |
 | `welcome-hero-artwork.tsx` | 移动端新建会话（`new-session-page.tsx`）、移动端空会话（`chat-page.tsx`）与桌面端新会话欢迎页（`desktop-new-session.tsx`）共用的欢迎主视觉槽位组件：命中主题/插件注册的 `welcome.hero` 装饰（如圣诞限定皮肤）时直接透传 `DesktopChromeSlot`；默认无主题主视觉时渲染共享 `packages/ui/src/lib/welcomeGreetingArtwork.ts` 的 7 款淡雅几何线稿问候 SVG（按当前主题深浅色 token 实时投影，新会话不连续重复随机轮换、已有空会话按 `sessionID` 稳定映射），并附带受控 GPU 合成轻微入场、浮漂/招手与星芒呼吸微动效（严格遵循 `reduceMotion()`、`lifecycle()` 与页面可见态暂停/销毁） |
 | `chat-ambient-backdrop.tsx` / `chat-ambient-backdrop-preference.ts` | PC 桌面端（`desktop-chat.tsx` / `desktop-new-session.tsx`）与移动端（`chat-page.tsx` / `new-session-page.tsx`）常规会话共用的纯 SVG 拼豆艺术全屏自适应动态背景组件与开关偏好：由共享 `packages/ui/src/lib/chatAmbientBackdrop.ts` 提供 6 套主题、构图、尺幅与动效各不相同的展览意象场景（`whale-deep` 深海鲸影与零硬边羽化水下微光/波光微闪、`mist-peaks` 底部全景层叠山峦与山腰流云、`bamboo-grove` 左侧纵贯双竿修竹与 S 形飘落孤叶、`desk-figurine` 右下黄铜天文望远镜俯仰巡天、左上环带土星与左下弯月星芒、`arcane-magic` 星月巫师帽/星星魔杖与圆底药水瓶、`wind-chime` 顶部檐下垂挂玻璃风铃/延迟摇摆短册与远角折纸舟），结合 `modelBrand.ts` 品牌解析与模型名语义词元做柔和意境打分偏好（如 DeepSeek 偏深海鲸鱼、Mistral/Claude Haiku 偏玻璃风铃、Claude Sonnet/GLM 偏修竹、Gemini/Kimi/Opus 偏星月魔杖、GPT/Grok/Coder 偏天文望远镜、Hunyuan/Qwen/Llama 偏雪峰，无意境模型保持 6 选 1 均匀分布并保留轮换多样性）；新建会话打开、轮换及切到不契合模型时按柔和偏好选图（已契合或发送中保持稳定），并在首条发送创建会话后将当前场景同步绑定至新 `sessionID`（内存同步立即可读并经有界 LRU 尽最大努力持久化于 `yuri.chatAmbientBackdropSessions.v1`，失败静默降级不干扰主流程），确保切入对话页及后续重开/重启均与新建页一脉相承；已有未绑定会话仅以首帧初始模型与 `sessionID` 做确定性加权分配并锁定，会话中途切换模型绝不更换背景；可在「设置 → 通用 → 外观 → 对话动态背景」（`appearance.chat-ambient-backdrop`，桌面端按窗口持久化于 `desktop-appearance.ts`，移动端持久化于设备 `Storage` 键 `yuri.chatAmbientBackdropEnabled`，默认开启）随时关闭，关闭后零视图零动画且冷启动无闪烁；通过父子级 `rigMotion` 骨架层级驱动关节部位确保无缝不裂开，并按 `rigMotion` 与子 `part` 的全部关键帧包络对称外扩容器安全边距且重映射关节 `transformOrigin`（底层 SVG `<Image>` 保持原光栅尺寸，零位图开销），避免 Android `ViewGroup` 裁剪及 HWUI 离屏透明度层裁切平移/旋转中的拼豆图形；基于 `onLayout` 阈值响应窗口 resize，严格避让右上工作状态文字区；移动端/iPad 按容器宽度（`< 600pt` 紧凑精简与柔化透明度、`>= 600pt` 完整宽幅构图）区分，全出血光影铺满状态栏而锚定拼豆落在 `safeArea()` 安全舞台内以避让顶栏与底部输入框，并在软键盘弹出时锁定高度避免跳动；默认静息态极淡缓慢，loading/生成态温和提亮并适度加快律动频率但仍保持淡雅克制（仅水下鲸鱼与魔杖采用克制光影/微闪，其余场景零发光）；命中主题/插件 `window.backdrop` 或 `workspace.backdrop`（如圣诞限定皮肤）时零视图零动画退让，在可见失焦态（`lifecycle() === 'inactive'`）下保持动画连续不重置，仅在真正不可见的 `background`、隐藏或 `reduceMotion()` 时停止（暂停时保留 `motion.style` 停于当前帧不回弹，开启减少动态效果时复位） |
-| `desktop-selection-core.ts` / `desktop-selection.tsx` / `desktop-btw-core.ts` / `desktop-btw.tsx` | PC 桌面端选区动作与「问一嘴」侧栏对话（对齐 WebView `TextSelectionMenu` 与 `BtwPanel`）：在 Session 正文/代码块、工作台 `<Editor />`、Markdown 预览及 `<DiffView />` 行选区附近弹出「添加到对话 (`⌘L`)」与「问一嘴 (`⇧⌘S`)」双选项胶囊（其中 `<DiffView />` 通过末选行下方的零高度 `DiffAnnotation` 锚点跟随选中行与滚动并在滚出视口时自动隐藏，点外部、`Esc`、失焦或切换选区时同步清除原生选区高亮并按需 blur 编辑器），支持窗口级单一活跃选区协调、快捷键优先拦截、按 session/draft 隔离的引用队列，以及复用 `chat-btw-model.ts` 的工作台 `btw` 标签页与 Tab 关闭/Host 切换自动退休清理 |
+| `desktop-selection-core.ts` / `desktop-selection.tsx` / `desktop-btw-core.ts` / `desktop-btw.tsx` | PC 桌面端选区动作与「问一嘴」侧栏对话（对齐 WebView `TextSelectionMenu` 与 `BtwPanel`）：在 Session 正文/代码块、工作台 `<Editor />`、Markdown 预览及 `<DiffView />` 行选区附近弹出「添加到对话 (`⌘L`)」与「问一嘴 (`⇧⌘S`)」双选项胶囊（其中 `<DiffView />` 通过末选行下方的零高度 `DiffAnnotation` 锚点跟随选中行与滚动并在滚出视口时自动隐藏，点外部、`Esc`、失焦或切换选区时同步清除原生选区高亮并按需 blur 编辑器），支持窗口级单一活跃选区协调、快捷键优先拦截、按 session/draft 隔离的引用队列，以及复用 `chat-btw-model.ts` 的工作台 `btw` 标签页。提交首个问题后，当前会话右侧工作状态栏在变更下方显示「问一嘴」，悬停时显示右箭头，点击整行恢复并聚焦侧聊。关闭标签时取消待处理请求，保留已有轮次和草稿，未提问的标签直接清理。记录仅保存在窗口内存中，切换 Host 或销毁窗口时清除 |
 | `desktop-prompt-navigator-core.ts` / `desktop-prompt-navigator.tsx` | PC 桌面端会话左侧提示词导航条（对齐 Electron `PromptNavigatorRail`）：在常规会话正文区左侧垂直居中渲染加载更早按钮（`^`）与最多 30 格可滑动横线刻度（通过 `<List onViewableItemsChange>` 实时高亮视口内可见轮次含仅助理行可见，悬停呈现 Codex 风格近邻波浪缩放与带引用芯片/AI 回复摘要的悬浮预览卡片、滚轮步进、边缘自动轮播、窄视口自动收窄热区与旧历史 prepend 无跳动偏移补偿），点击直达对应轮次并支持 `Mod+Alt+P`（`toggle_prompt_navigator`）键盘导航与 `Esc` 关闭 |
 | `desktop-transcript-find.tsx` | PC 桌面端会话内搜索（`Mod+F` / 菜单栏 Edit → Find / 命令面板，支持主窗、多窗、普通会话、助理对话及 Mini Chat）：右上角 36px 紧凑液态玻璃悬浮条（避让顶栏与右侧工作状态栏），支持 `Enter` / `Mod+G` 下一条、`Shift+Enter` / `Mod+Shift+G` 上一条、`Esc` 关闭并恢复输入框焦点、重复 `Mod+F` 全选重聚，以及 `desktop-chat.tsx` 虚拟列表二阶段精准定位（自动展开本地窗口与折叠推理/工具/超长用户气泡 + 滚至目标行 + 零尺寸内联锚点二次对齐，且程序化滚动期间抑制历史自动回拉、用户手动滚动立即让权） |
 | `desktop-views.tsx` / `desktop-schedules.tsx` / `desktop-usage.tsx` / `desktop-settings-window.tsx` / `desktop-command-palette.tsx` | 独占主视图（Assistants 悬浮双栏 + `AssistantWallpaper`、独立 `DesktopSchedulesView` 原生 macOS 26 液态玻璃双栏与悬浮 Inspector 详情/编辑器含历史分页与实时刷新、参考 NSH 移动端的苹果 macOS 26 液态玻璃风 `DesktopUsageView` 含悬浮玻璃分段胶囊与操作胶囊、光泽渐变度量卡与份额色带、渐变双栏排行榜、53 周蓝调热力图与单列全宽等高窗口网格套餐额度卡片及统一 Canvas 刻度+时间指针与 Magpie 单项手动刷新反馈）、扁平单行 44px 顶栏的居中分组可搜索设置弹窗（通过 `DesktopNavPageProvider.trailingAction` 以真实 flex 槽位+细竖分隔线承载关闭键、避免悬浮覆盖，复用 `SettingsPage` 与统一桌面按钮规范 `desktopButtonStyle` / `desktopIconButtonStyle`）、全局搜索与命令面板（`Mod+P`，按连接 key 重建作用域并设 `requireLifecycleActive: false`，并发查询 `/api/session?search=`、`/api/yuri/content-search` 全文及跨标题+正文多词检索、`/api/fs/find` 文件检索与跨机远程会话，集成 `settingsSearchItems` 子设置深跳与中英双语命令关键词，基于共享 `rankCommandPaletteResults` 实现跨分类多词标题分层与平滑时间衰减混排、空查询优先展示近期会话与多端同步的最近搜索、支持 6 分类筛选、匹配高亮、2 行正文摘要与点击直达精确 `messageID`，同一连接下再次打开恢复上次查询、筛选与结果并全选查询后在后台重新校验）、快捷键弹窗（`Mod+.`）、新增项目弹窗与配对链接 / SSH 连接页 |
@@ -183,7 +193,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `projects-home-sheet.tsx` / `projects-presentation.ts` | 项目首页选项的系统 Sheet 生命周期、复用编辑/目录/工作树 owner，以及 Web 手机项目卡片、工作树表单的有限几何映射 |
 | `gui-apps.ts` / `gui-apps-sheet.tsx` / `gui-apps-native.ts` | iOS 与 Android 的 Projects 应用入口读取已启用 GUI 插件数，打开 `NativeSheet` 后加载实际注册页面。插件数与注册页面目录对齐 Web GUI host，各自按 Host lease 只确认一次：离开首页、切 Tab 或回到前台不重跑离屏探测，重开面板直接显示已确认目录；目录另按语言区分，失败不缓存。卡片选择等目录关闭后交给 GUI owner 呈现，原 owner 退休完成后才能再开。Android 的插件页面与匹配到插件的文件预览也用 `NativeSheet` 承载。隐藏、后台与 Host 失效取消旧请求并退休其页面。 |
 | `projects-task-card.tsx` / `projects-task-presentation.tsx` | 原生任务行、侧滑与空态，以及首页任务、项目和会话共用的更多菜单呈现；操作和归属仍由 Projects controller 管理 |
-| `sidebar-task-host-icon.tsx` | 桌面、移动宽屏和手机任务行共用的远程实例图标，由任务的远程归属控制显示 |
+| `sidebar-task-host-icon.tsx` | 桌面、移动宽屏和手机的每个任务都在项目名后显示电脑图标和设备标识。本机固定显示「本机」，远端显示机器名。项目树只在项目标题标注机器，独立置顶区保留来源标识。 |
 | `mobile-press-motion.ts` | 移动端导航、Tab、菜单、项目与会话、搜索、任务、助理、文件及变更列表共用按压预设。支持 `mobilePressTransition` 配合 `mobilePressActiveStyle`，或通过 `mobilePressClass` 向只接收 class 的控件传递同一预设。每个控件只使用一种方式。原生按压仅改变缩放和透明度，开启 `reduceMotion()` 后仅改变透明度。选中态和禁用态仍由控件管理。 |
 | `session-list-motion.tsx` | NSH 跨端（PC 桌面侧边栏 `<List>`、Settled 抽屉、移动端 `ProjectsSessionGroup`/`ProjectsTaskList`/会话切换器及远程项目/任务列表）共用的高性能原生会话列表动效引擎：`createSessionListMotion` + `SessionListAnimatedRow`。通过被动 `onLayout` 高度表、`estimateHeight` 异构行高估算与 `rowGap` 间距计算像素级精确的前缀累积 FLIP 位移（零 `measure()`、零重排），并在虚拟 `<List>` 滚动态（`scrollOffset > 0`）镜像原生 `ListState::reorder` 锚点补偿，避免视口外增删导致的整屏跳闪；从远端屏外跃升入顶的未挂载行改走轻微淡入而非大位移飞入重绘；拖拽落位在单次 `batch()` 内原子清除位移并提交新序，且 `suppressNext` 跨 `disabled` 切换保持生效；闲置回收 cell 零原生动画操作。`collapse` 模式仅在纯移除不超过 3 个已挂载行时原地收高淡出，混有新增或重排时退回单阶段 `compositor` FLIP；虚拟列表只动画已挂载行（单次最多 64 行滑移、36 行进入，列表上限 2000），`layout` 模式退出上限 3、进入上限 16；首次填充、整表替换、会话拖拽落位与 `reduceMotion` 静默提交 |
 | `desktop-session-mutations.ts` | 桌面归档/删除与撤销及本地会话置顶的唯一 owner（侧边栏、右键菜单、悬停按钮、归档快捷键共用）。本地会话置顶/取消置顶直接读写 Host `/api/yuri/session-index/session/:id/pin`（不再仅写窗口本地布局），通过按 Host 共享的 `sessionIndexPins` 乐观更新、404 幂等取消置顶、失败回滚与 `yuri:session-index-changed`（含 `desktop-host-pool.ts` 补拉缺失的旧置顶会话）实现 PC 多窗口与移动端/Web 实时双向同步。归档乐观移出并级联子会话，成功后给 5 秒撤销与「查看归档」；删除确认后先隐藏，窗口到期才发 `DELETE`。Toast 单槽，同一窗口期内的连续操作合并为一个批次（删除计时随之顺延）。批次捕获窗口、Host runtime 与 lease：lease 失效后不写旧 Host。任务视图的 settle 与 Electron 一致，不出撤销 Toast。桌面文件树与侧边栏项目折叠复用 `session-list-motion.tsx` / `projects-collapsible.tsx` |
@@ -326,6 +336,10 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## Desktop 侧栏四层架构与远程新会话草稿
 
+整窗连接 Relay PC 时，窗口直接绑定目标 Host，聊天目标没有 `remote` 字段。聊天详情或聊天流确认标题后，`desktop-host-pool.ts` 在当前租约内同步同目录、同 ID 的会话行。新建会话仍由索引决定何时加入列表。标题同步不改活动时间，索引确认、更新的改名或租约切换会清理临时标题。通过 Hub 打开的远程项目仍由 `desktop-sidebar-remote.tsx` 处理。
+
+任务和项目视图共用会话归属索引。实时元数据缺少 `workspaceId` 时保留索引中的值，显式更改和完整索引仍可更新或清除归属。外部工作树中的 fork 缺少归属且目录没有登记时，按 `fork.sessionID` 查找当前 Host 已加载的同目录来源会话，沿用其明确的工作区或工作树归属。不同仓库、移到其他目录的会话不沿用来源归属。
+
 远程项目的图标使用原机器的项目 ID 和图标版本，读取时携带当前远端目标。侧栏、任务、搜索和新会话选择器复用 `NativeProjectIcon`，机器名称单独显示。Hub 收到项目目录变更后同步图标及颜色，临时失败保留最近一次确认的外观。
 
 桌面侧栏通过 `projects-remote-catalog.ts` 读取远程项目摘要。仅在同一连接代次内，完整的实时摘要才可携带 `summaryTag` 发起条件读取。Host、Hub 和标签匹配且响应明确为 `unchanged: true`、`stale: false` 时复用已解析的摘要。磁盘恢复、切换连接代次或标签不匹配后，下一次读取请求完整摘要。旧版网关和移动端仍支持完整读取。
@@ -344,6 +358,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
    - 远程任务成员来自目标 Host 的会话索引和置顶集合。Hub 只提供整理信息时，桌面端按 Host 读取索引；已结束并标为 settled 的任务从活跃区移出，项目历史分页仍可在文件树中浏览。部分列表重排只交换可见位置，并保留暂时缺席的会话及其活动基线。
    - `buildMixedProjectOrderSettingsPatch` 优先使用实时 `hubId`，仅在没有实时值时才回落到持久化的 `hubProjectLayout.hubId`，避免陈旧 Hub id 让布局被拒收。
 2. `desktop-sidebar-remote.tsx`：`createDesktopRemoteSidebarController` 持有远程目录快照、可见条数、右键菜单、归档/删除/置顶/未读与布局持久化，并导出纯 helper（`groupRemoteProjectsByHost`、`buildRemoteSessionChatTarget` 等）。
+   - 远程聊天从详情或实时事件采纳新标题后，侧栏按当前 Hub 租约、远端实例、授权代际、目录和会话 ID 同步任务行与项目行，悬浮卡片沿用行标题。索引和分页确认标题或返回更新版本后清除临时标题。改名不修改活动时间，也不额外请求目录。
 3. `desktop-sidebar-rows.tsx`：`DesktopUnifiedProjectHeaderRow` / `DesktopUnifiedSessionRow` / `DesktopUnifiedTaskCardRow` / `DesktopUnifiedProjectFooterRow`，本地与远程共用同一套行组件；通过 `entityKey` 在行内按 O(1) 叶子 signal 读取易变字段（运行/未读/标题生成中等），父列表不因单行状态变化重算。
 4. `desktop-sidebar.tsx`：只做装配，组合上面三层、`createDesktopSidebarDrag`、聚焦滚动与 `<List>` 渲染。
 
@@ -497,6 +512,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 全局 TTS 媒体播放与后台断联恢复：`getGlobalSpeech()` 维护全局单例朗读 owner，各 Chat 与工作台 Markdown 预览通过 `bindGlobalSpeechSurface()` 绑定当前可见页面的字幕高亮与跳转锚点，离开聊天页、切换会话或锁屏/退后台不中断播放与拉流。Host `/api/voice/session` 固定下发 1.0x 原速合成参数（`speed: 1`）与用户偏好 `playbackRate`，由客户端原生音频引擎做实时不变调变速并防抖写回 `PUT /api/voice/settings { speechRate }`（仅变更 `speechRate` 时三端桥均跳过语音会话失效）。原生桥新增 `speech.play` / `speech.pause` / `speech.resume` / `speech.seek` / `speech.setRate` 能力并持续上报 `speech.state`（含 `position`/`buffered`/`duration`/`rate`/`nodeIndex`/`nodeCount`/`failedNodes`/`retrying`）。TTS 2.0 的 364 字幕通过 `speech-timeline.ts` 与原文对齐，支持前进和回退 seek 后的高亮重算与视口跟随；手动滚动暂停跟随而保留音频，跟随按钮在播放器显示时自动避让。设置页仅保留在线直连 TTS 与语音开关，语速调节移至全局悬浮播放器内，历史遗留 `voiceProvider` 静默归一化至 `volcengine`。
 - 自动朗读复用该全局 owner；设备偏好与当前运行状态分离，基于实际渲染的 body plan、`messagesResolved`、`historyGeneration` 和单消息 streaming authority 接纳未来完成的回复，不重播加载历史，不用 busy/SSE 状态猜流式。隐藏手动按钮不等于禁止显式开启的自动朗读。`speech.awake` 当前明确返回 unsupported，未更改 UIKit 全局 idle timer，不能宣称已支持常亮。
 - 朗读按钮首次点按开始播放，播放或准备音频时点按停止。同一正文存在中断进度时，iOS 和 Android 用按钮上的 `MenuButton` 提供「恢复播放」与「重新播放」。恢复从未读完的段落开头继续，重播从第一段开始。菜单快照失效或正文变更后，旧菜单动作不会启动播放。
+- 桌面朗读状态与原生事件订阅由应用根节点持有。当前主会话将播放条和回到底部按钮一起居中放在输入区上方，主会话不可见时由窗口显示播放条。`speech.stop` 的序号代表停止指令，同一 owner 的当前及更早播放均应取消，迟到的旧请求不能重新启动播放。
 - 桌面和移动端的手动与自动朗读共用恢复逻辑。发生可重试的播放异常或卡住时，当前段落最多自动重试两次。火山流式朗读使用实际播放到的最后一个匹配字幕，从该句起重新合成余文。无匹配字幕时从当前合成段落开头恢复。主动停止、离开播放范围或 Host 失效会取消待执行的重试。重试耗尽后保留同一正文的手动续读位置，完整播放后清除进度。
 - 普通 Chat 不显示 Yuri 品牌头像或署名。模型标题归属整个 turn，不因后续 assistant 的模型/Agent/variant 变化重复显示；用户 shell turn 不画普通模型标题。模型依次取完整 assistant identity、完整 user identity、仅 pending/active 可用的 composer selection、session selection，不拼接两个来源的 provider/model。目录名称（数组或字典）与未知 ID 的人类可读格式复用 Web formatter；variant、Agent 优先级及已挂载 identity 保留同样区分。pending 标题一旦显示，跨 busy/idle 间隙保留，收到 assistant 后移交，不能借当前 composer 覆盖已知历史身份。
 - 模型与 Agent 使用独立按钮及原生底部 Sheet；关闭的 picker 不构造目录行。默认 Agent 图像构建期生成，QuickJS 不加载 DiceBear 浏览器依赖树。
@@ -552,6 +568,8 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - NSH 0.4 的 `TextViewStyles` 没有 `document/listIndent` 字段；`transcript-body-markdown.ts` 使用支持的 list parts：有序/无序 gutter 19/18pt、item inset 1pt、marker intrinsic width、6pt gap 和 `.72em` 字号，不给整个正文补 inset，不改源编号。TextView 的 item 行内置逻辑 `paddingStart`（1.4em = 21pt）、marker 内置 `paddingEnd` 6pt，物理 `paddingLeft/paddingRight` 覆盖不了它们，所以 item inset 必须写 `listItem.paddingStart`、marker 间距写 `listMarker.paddingEnd`，否则缩进会叠成约 39pt、标记离文字约 12pt。模拟器实测与 WebView CSS 在 Chrome 中的渲染一致：内容起点 19/20pt，每级嵌套 +19/20pt，圆点中心距内容约 9pt。标记颜色与 WebView `li::marker` 一致，由 `NativeMessageText` 统一设为实色 `primary.base`，不用主题里带透明度的 `listMarker`。SF 的 `•` 比 Chrome 的 disc 小很多，所以标记字号不写在 `listMarker` 上，而是写在列表层：无序 1.3em、有序 0.8em，由 `listItemContent` 恢复正文字号。实测圆点约 3pt、`1.` 约 8pt 宽，Web 分别约 3.3pt 和 7.7pt。任务框是 `listMarker` 之后的空 view，`taskMarker` 必须还原 15pt 宽度，否则会被 `max-content` 压成竖线。headless mount-frame 回归及 UIKit 确认 9–16 编号完整；marker tint、字重和精确密度仍待同状态对帧。
 
 ## Chat 浮层、历史锚点与发送反馈
+
+桌面普通会话冷启动按消息条数定位最近的完整轮次。续发时，`createDesktopHistoryWindow` 保留已显示范围内最近三轮的上下文，避免一次长回复的工具步骤占满消息预算后，下一条提问把前一轮整体挤出列表。主动加载更早记录仍可扩大范围，原起点的消息身份变化时按新数据重新定位。此规则不依赖发送动画结束或视口自动补页。
 
 桌面和移动端共用 `session-reply-motion.tsx`。贴底时，单批滚动量的绝对值超过视口高度的 35% 或 240pt 时，清除旧弹簧并直接显示完整布局。首批流式内容增长和推理折叠都适用。多行高度变化相互抵消时，仍按各行实际位移检查同一上限，只让超限行直接落位。原生 List 继续负责滚动。
 

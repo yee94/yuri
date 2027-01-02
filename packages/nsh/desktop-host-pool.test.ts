@@ -449,6 +449,47 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('reads one Relay suggestion per turn across both streams and rejects unrelated tips', async () => {
+    const { createNextPrompt } = await import('./chat-next-prompt');
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    let reads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/yuri/session/s/next-prompt') {
+        return { status: 200, body: { text: `Suggestion ${++reads}` } };
+      }
+      return mock.handler(name, body);
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire(); await flushMicrotasks(40);
+    const target = { kind: 'session' as const, id: 's', directory: '/repo', title: 'test' };
+    const chat = runWithHostRuntime(rt, () => createChat(target));
+    createNextPrompt(chat, target, () => true);
+    await flushMicrotasks();
+    const wire = mock.calls.find(c => c.name === 'runtime.stream' && c.body.ownerID)!.body;
+    const global = { key: 'global:local', expectedHost: wire.expectedHost };
+    const tip = (stream: object, sessionID = 's', type = 'yuri:session-next-prompt-changed') =>
+      hoisted.rt.host.emit('runtime.event', { ...stream, data: JSON.stringify({ type, properties: { sessionID } }) });
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reads).toBe(1);
+    tip(global, 'other');
+    tip({ ...global, expectedHost: { hostID: 'local', lease: 'old' } });
+    expect(reads).toBe(1);
+    tip(global); tip(wire);
+    await flushMicrotasks();
+    expect(reads).toBe(2);
+    tip(wire, 's', 'session.execution.started');
+    tip(wire, 's', 'session.execution.succeeded');
+    tip(wire); await flushMicrotasks(); tip(global);
+    expect(reads).toBe(3);
+    hoisted.rt.host.emit('runtime.disconnected', wire);
+    hoisted.rt.host.emit('runtime.event', { ...wire, type: 'reconnected' });
+    await flushMicrotasks();
+    expect(reads).toBe(4);
+    chat.active.set(false); release();
+  });
+
   it('shares desktop Relay chats, isolates directories and repairs a silent running session', async () => {
     const mock = createMultiHostMock();
     mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
@@ -1234,6 +1275,67 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
 
     releaseLocal();
     releaseSsh();
+  });
+
+  it('waits for index membership when a new Relay chat title arrives first', async () => {
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    const target = { id: 'early', directory: '/repo', title: 'New session' };
+    let rows: Array<{ id: string; title: string; time: { updated: number } }> = [];
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === '/api/yuri/session-index') {
+        return { status: 200, body: { available: true, directories: [{ directory: target.directory, sessions: rows }] } };
+      }
+      return mock.handler(name, body);
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    await flushMicrotasks(40);
+    rt.adoptSessionTitle!(rt.runtimeScope()!, target, 'Generated', 2000);
+    await rt.refresh();
+    expect(rt.sessions()).toHaveLength(0);
+    rows = [{ id: target.id, title: target.title, time: { updated: 1000 } }];
+    await rt.refresh();
+    expect(rt.sessions()[0]?.title).toBe('Generated');
+    rows = [{ id: target.id, title: 'Generated', time: { updated: 2000 } }];
+    await rt.refresh();
+    rows = [{ id: target.id, title: 'Renamed', time: { updated: 3000 } }];
+    await rt.refresh();
+    expect(rt.sessions()[0]?.title).toBe('Renamed');
+    release();
+  });
+
+  it('keeps a Relay chat title across late index and work events until a newer rename arrives', async () => {
+    const mock = createMultiHostMock();
+    mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
+    hoisted.setCallHandler(mock.handler);
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    await flushMicrotasks(40);
+    const original = rt.sessions()[0]!;
+    const scope = rt.runtimeScope()!;
+    const adopt = (title: string, updated: number, lease = scope) =>
+      rt.adoptSessionTitle!(lease, original, title, updated);
+    adopt('Retired', 2000, { ...scope, lease: 'retired' });
+    expect(rt.sessions()[0]).toBe(original);
+    adopt('Generated', 2000);
+    const confirmed = rt.sessions();
+    expect(confirmed[0]).toEqual({ ...original, title: 'Generated' });
+    adopt('Generated', 2000);
+    adopt('Late detail', 1500);
+    await rt.refresh();
+    expect(rt.sessions()).toBe(confirmed);
+    const emit = (title: string, updated: number) => hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local', expectedHost: scope,
+      data: JSON.stringify({ type: 'yuri:session-work', properties: {
+        type: 'session.updated', properties: { info: { id: original.id, title, time: { updated } } },
+      } }),
+    });
+    emit(original.title, original.updated);
+    expect(rt.sessions()).toBe(confirmed);
+    emit('Manual rename', 3000);
+    expect(rt.sessions()[0]?.title).toBe('Manual rename');
+    release();
   });
 
   it('applies live yuri:session-metadata and session.renamed immediately and preserves them across in-flight session-index refreshes', async () => {

@@ -160,7 +160,7 @@ it('production List matches primitive identities, not replacement grouped row ob
   expect(source).toContain('const historyList = createNativeHistoryList(coldOpeningRows);');
   expect(source).toContain("chat.initialHistoryPending() ? noBodyRows : bodyRows()");
   expect(source).toContain('each={historyList.keys()}');
-  expect(source).toContain('keyExtractor={key => key}');
+  expect(source).toMatch(/each=\{historyList\.keys\(\)\}\s+keyExtractor=\{(\w+)\s*=>\s*\1\}/);
   expect(source).toContain('const observedRow = historyList.observe(key);');
   expect(source).toContain('when={observedRow()}');
   expect(source).not.toContain('each={bodyRows()}');

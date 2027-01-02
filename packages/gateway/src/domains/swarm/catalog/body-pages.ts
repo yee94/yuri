@@ -10,10 +10,39 @@ type Message = { id: string; role: 'assistant' | 'user'; text: string };
 type Page = { sid: string; writerEpoch: number; seal: string; before: string; next: string | null; page: Message[] };
 type Gap = { epoch: number; seal: string; before: string; tried: Map<string, string>; sources: Set<string> };
 const BASE_PREFIX = 'body-base:';
+const NON_FINAL_FINISHES = new Set(['tool-calls', 'error', 'content-filter', 'unknown']);
+const RUNNING_TOOL_STATES = new Set(['pending', 'running', 'queued', 'in_progress']);
 const anchor = (message: Message) => createHash('sha256').update(JSON.stringify(message)).digest('base64url');
 
+function hasPendingTool(item: Record<string, unknown>): boolean {
+  const parts = Array.isArray(item.parts) ? item.parts : Array.isArray(item.content) ? item.content : null;
+  if (!parts) return false;
+  for (const part of parts) {
+    if (!record(part) || part.type !== 'tool') continue;
+    const state = record(part.state) ? part.state : null;
+    const status = typeof state?.status === 'string' ? state.status.trim().toLowerCase() : '';
+    if (status && RUNNING_TOOL_STATES.has(status)) return true;
+  }
+  return false;
+}
+
+function isCompletedTurnAssistant(item: unknown): string | null {
+  if (!record(item)) return null;
+  const info = record(item.info) ? item.info : item;
+  if (info.role !== 'assistant' || info.clientRole === 'system' || info.clientRole === 'compaction') return null;
+  if (typeof info.id !== 'string' || !info.id || !isSettled(info) || info.error) return null;
+  const finish = typeof info.finish === 'string'
+    ? info.finish.trim()
+    : typeof info.rawFinish === 'string'
+      ? info.rawFinish.trim()
+      : '';
+  if (finish && NON_FINAL_FINISHES.has(finish)) return null;
+  if (hasPendingTool(item)) return null;
+  return info.id;
+}
+
 // This projection is also the wire allowlist. No tool results, files, reasoning or runtime metadata.
-function messages(raw: unknown, fromWriter: boolean): Message[] | null {
+function messages(raw: unknown, fromWriter: boolean, requireAssistantTail = true): Message[] | null {
   if (!Array.isArray(raw) || !raw.length) return null;
   const result: Message[] = [];
   for (const item of raw) {
@@ -27,7 +56,20 @@ function messages(raw: unknown, fromWriter: boolean): Message[] | null {
     if (typeof text !== 'string') return null;
     result.push({ id, role, text });
   }
-  return result.at(-1)?.role === 'assistant' ? result : null;
+  return result.length > 0 && (!requireAssistantTail || result.at(-1)?.role === 'assistant') ? result : null;
+}
+
+function findLatestSettledSeal(raw: readonly unknown[], currentSeal?: string): string | null {
+  const prevIdx = currentSeal
+    ? raw.findIndex(item => record(item) && (record(item.info) ? item.info.id : item.id) === currentSeal)
+    : -1;
+  for (let i = raw.length - 1; i >= 0; i--) {
+    if (prevIdx >= 0 && i <= prevIdx) return null;
+    const id = isCompletedTurnAssistant(raw[i]);
+    if (!id) continue;
+    if (messages(raw.slice(0, i + 1), true, true)) return id;
+  }
+  return null;
 }
 
 function digest(page: Page) {
@@ -46,7 +88,7 @@ export function sealedWriterPage(session: CatalogSessionRow, before: string, raw
   const boundary = before ? raw.length - 1 : raw.findIndex(item => record(item) &&
     (record(item.info) ? item.info.id : item.id) === session.lastSettledTurn);
   if (boundary < 0) return null;
-  const page = messages(raw.slice(0, boundary + 1), true);
+  const page = messages(raw.slice(0, boundary + 1), true, !before);
   if (!page || (!before && page.at(-1)?.id !== session.lastSettledTurn)) return null;
   const data = { sid: session.sid, writerEpoch: session.writer.epoch, seal: session.lastSettledTurn, before, next, page };
   return trimSealedPage(data, after);
@@ -71,6 +113,25 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
   const bySource = new Map<string, Set<string>>();
   const online = new Map<string, string>();
   const ownRef = ref(network.self.instanceId);
+  // Interest is local to this process. A durable page is not a permanent subscription.
+  const recent = new Map<string, { epoch: number; until: number }>();
+  function visit(session: CatalogSessionRow) {
+    recent.delete(session.sid);
+    recent.set(session.sid, { epoch: session.writer.epoch, until: now() + 5 * 60_000 });
+    if (recent.size > 24) {
+      const oldest = recent.keys().next().value!;
+      recent.delete(oldest);
+      forget(oldest);
+    }
+  }
+
+  function following(session: CatalogSessionRow) {
+    const entry = recent.get(session.sid);
+    if (entry && entry.epoch === session.writer.epoch && entry.until > now()) return true;
+    recent.delete(session.sid);
+    forget(session.sid);
+    return false;
+  }
 
   function follow(work: Gap, sid: string, key: string) {
     work.sources.add(key);
@@ -109,22 +170,22 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     return undefined;
   }
 
-  // Historical list responses may omit the last assistant ID. Inspect only the tail, off the admission path.
+  // Historical list responses and OpenCode execution.succeeded events may omit the last assistant ID.
+  // Inspect only the bounded tail off the admission path, persisting check state so repaired sessions do not rescan.
   async function discoverSeal(session: CatalogSessionRow) {
-    if (session.lastSettledTurn || !source?.loadTranscriptPage || !source.listSessionsPage) return;
+    if (!source?.loadTranscriptPage) return;
+    const check = store.getSealCheck(session.sid);
+    const needsRepair = Boolean(source.listSessionsPage && (!check || check.writerEpoch !== session.writer.epoch));
+    if (!check?.sealDirty && !needsRepair) return;
+    const dirtySeq = check?.dirtySeq ?? 0;
     const map = store.getSourceMapBySid(session.sid);
     if (!map || !(await canCopy(session)) || signal.aborted) return;
     const result = await source.loadTranscriptPage({ nativeSessionId: map.nativeSessionId, runtimeId: map.runtimeId, limit: 2, signal });
-    if (signal.aborted || sync?.paused) return;
-    for (let i = result.messages.length - 1; i >= 0; i--) {
-      const item = result.messages[i];
-      if (!record(item)) continue;
-      const info = record(item.info) ? item.info : item;
-      if (info.role !== 'assistant' || typeof info.id !== 'string' || !isSettled(info) || info.error) continue;
-      const updated = store.adoptHistoricalSeal(session, info.id);
-      if (updated) await publish(updated);
-      return;
-    }
+    if (signal.aborted || sync?.paused || !(await canCopy(session)) || signal.aborted) return;
+    const seal = findLatestSettledSeal(result.messages, session.lastSettledTurn);
+    const outcome = store.adoptTurnSeal(session, seal, dirtySeq);
+    if (outcome.session) await publish(outcome.session);
+    if (outcome.retry && !signal.aborted) pending.add(session.sid);
   }
 
   function gap(session: CatalogSessionRow) {
@@ -148,7 +209,7 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     const row = lookup(storedBefore, link ? link.base_seal : undefined);
     if (!row) return null;
     let page: Message[] | null;
-    try { page = messages(JSON.parse(row.messages), false); } catch { return null; }
+    try { page = messages(JSON.parse(row.messages), false, !storedBefore); } catch { return null; }
     if (!page) return null;
     const stored = { sid: session.sid, writerEpoch: session.writer.epoch, seal: row.seal, before: storedBefore, next: row.next_key, page };
     if (digest(stored) !== row.digest) return null;
@@ -189,6 +250,30 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
       .get(spaceId, session.sid, session.writer.epoch, session.lastSettledTurn!);
   }
 
+  async function save(session: CatalogSessionRow, page: Page, device: string, base: ReturnType<typeof read>) {
+    commit(session, page, device, base);
+    const remaining = base ? base.bodyCoverage.missingBefore : page.next;
+    if (gap(session) !== remaining) return;
+    forget(session.sid);
+    const hint = { epoch: page.writerEpoch, seal: page.seal, through: ref(page.before), complete: remaining === null };
+    await replica.write(hintScope, [{ key: hintKey(session.sid, network.self.instanceId), value: JSON.stringify(hint) }]);
+  }
+
+  async function retain(session: CatalogSessionRow, before: string, data: Record<string, unknown>, requestSignal: AbortSignal) {
+    if (!session.lastSettledTurn || data.replicaSeal !== session.lastSettledTurn || data.sid !== session.sid ||
+        data.writerEpoch !== session.writer.epoch || data.readOnly !== false || data.unchanged || !Array.isArray(data.page) ||
+        (data.next !== null && typeof data.next !== 'string')) return;
+    const missing = gap(session);
+    if (missing === null || (missing ?? '') !== before) return;
+    const page = sealedWriterPage(session, before, data.page, data.next);
+    if (!page || !(await canCopy(session)) || requestSignal.aborted || signal.aborted || sync?.paused) return;
+    const current = store.getSession(session.sid);
+    if (current?.writer.epoch !== page.writerEpoch || current.lastSettledTurn !== page.seal ||
+        store.getPolicyState().revokedDevices.has(current.writer.deviceId)) return;
+    // Commit the page synchronously. Publishing a discovery hint must not delay the foreground response.
+    void save(current, page, session.writer.deviceId, null).catch(() => {});
+  }
+
   async function copy(session: CatalogSessionRow, before: string, interactive: boolean) {
     const { sid, writer, lastSettledTurn: seal } = session;
     if (!seal || signal.aborted || sync?.paused || !(await canCopy(session)) || signal.aborted) return;
@@ -208,15 +293,16 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     const offers = filterOffers({ offers: sources(), spaceId, now: now(), excludeDeviceIds: state.revokedDevices });
     const owner = (o: Offer) => o.deviceId === writer.deviceId && o.metadata.gatewayId === writer.gatewayId;
     const candidates: { offer: Offer; version: string }[] = [];
+    const fallback: typeof candidates = [];
     for (const offer of offers) {
       const proof = owner(offer) ? 'writer' : evidence(hintKey(sid, offer.instanceId), work);
       if (proof) follow(work, sid, ref(offer.instanceId));
       if (!interactive && !proof) continue;
       const version = `${offer.id}\0${proof ?? ''}`;
       if (!interactive && work.tried.get(offer.instanceId) === version) continue;
-      candidates.push({ offer, version });
+      (proof ? candidates : fallback).push({ offer, version });
     }
-    if (!candidates.length) return;
+    if (!candidates.length && !fallback.length) return;
     const base = hasBase(session) ? null : read(session, '', true);
     const last = base?.page.at(-1);
     const after = last ? anchor(last) : undefined;
@@ -236,7 +322,7 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
         Number(owner(b.offer)) - Number(owner(a.offer)));
     }
     let deferred: string | undefined;
-    for (const { offer, version } of candidates) {
+    for (const { offer, version } of [...candidates, ...fallback]) {
       if (signal.aborted || sync?.paused || store.getPolicyState().policyRevision !== state.policyRevision) return;
       const blocked = busy.get(offer.instanceId);
       if (!interactive && blocked && blocked !== sid) { deferred ??= offer.instanceId; continue; }
@@ -258,20 +344,14 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
       if (data.sid !== sid || data.writerEpoch !== writer.epoch || data.seal !== seal || data.before !== before ||
           (data.next !== null && (typeof data.next !== 'string' || !data.next || data.next === before))) continue;
       const linked = base && offer.metadata.bodyHints === 1 && data.next === BASE_PREFIX + after ? base : null;
-      const page = linked && before && Array.isArray(data.page) && !data.page.length ? [] : messages(data.page, false);
+      const page = linked && before && Array.isArray(data.page) && !data.page.length ? [] : messages(data.page, false, !before);
       if (!page || (!before && page.at(-1)?.id !== seal)) continue;
       const value = { sid, writerEpoch: writer.epoch, seal, before, next: data.next, page };
       if (digest(value) !== data.digest) continue;
       if (signal.aborted || !(await canCopy(session)) || signal.aborted || sync?.paused) return;
       const current = store.getSession(sid);
       if (store.getPolicyState().policyRevision !== state.policyRevision || current?.writer.epoch !== writer.epoch || current.lastSettledTurn !== seal) return;
-      commit(current, value, offer.deviceId, linked);
-      const remaining = linked ? linked.bodyCoverage.missingBefore : value.next;
-      if (gap(current) === remaining) {
-        forget(sid);
-        const hint = { epoch: writer.epoch, seal, through: ref(before), complete: remaining === null };
-        await replica.write(hintScope, [{ key: hintKey(sid, network.self.instanceId), value: JSON.stringify(hint) }]);
-      }
+      await save(current, value, offer.deviceId, linked);
       return;
     }
     if (deferred && !signal.aborted) {
@@ -314,13 +394,12 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     if (session.writer.deviceId === self.deviceId && session.writer.gatewayId === self.gatewayId) {
       return discoverSeal(session);
     }
-    if (!session.lastSettledTurn) return;
+    if (!session.lastSettledTurn || !following(session)) return;
+    // A missing older cursor is expected. Only an explicitly requested gap may retry.
     const before = gap(session);
-    if (before === null) return;
-    await fill(session, before ?? '', false);
-    if (signal.aborted) return;
-    const next = gap(session);
-    if (next && next !== before) pending.add(sid);
+    if (before === undefined || (before && waiting.get(sid)?.before === before)) {
+      await fill(session, before ?? '', false);
+    }
   }
 
   function drain() {
@@ -341,20 +420,29 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     }
   }
 
-  function enqueue(sid: string) {
-    if (signal.aborted) return;
+  function enqueue(sid: string, remote = false) {
+    if (signal.aborted || (remote && !recent.has(sid))) return;
     pending.add(sid);
     drain();
   }
 
   function resume() {
     if (signal.aborted) return;
-    const rows = db.prepare(`SELECT s.sid FROM catalog_session_link s LEFT JOIN catalog_body_page b
-      ON b.space_id=s.space_id AND b.sid=s.sid AND b.writer_epoch=s.writer_epoch AND b.seal=s.last_settled_turn AND b.before_key=''
-      WHERE s.space_id=? AND s.deleted_at IS NULL AND s.hidden=0 AND (
-        (s.last_settled_turn IS NOT NULL AND (s.writer_device_id<>? OR s.writer_gateway_id<>?) AND (b.sid IS NULL OR b.missing_before IS NOT NULL))
-        OR (s.last_settled_turn IS NULL AND s.writer_device_id=? AND s.writer_gateway_id=? AND ?=1))`)
-      .all<{ sid: string }>(spaceId, self.deviceId, self.gatewayId, self.deviceId, self.gatewayId, source?.loadTranscriptPage && source.listSessionsPage ? 1 : 0);
+    const rows = db.prepare(`SELECT s.sid FROM catalog_session_link s
+      LEFT JOIN catalog_seal_state c
+        ON c.space_id=s.space_id AND c.sid=s.sid
+      WHERE s.space_id=? AND s.deleted_at IS NULL AND s.hidden=0
+        AND s.writer_device_id=? AND s.writer_gateway_id=? AND ?=1 AND (
+          c.seal_dirty=1 OR (?=1 AND (c.sid IS NULL OR c.writer_epoch<>s.writer_epoch))
+        )
+      ORDER BY COALESCE(c.seal_dirty, 0) DESC, s.activity_updated_at DESC, s.sid DESC`)
+      .all<{ sid: string }>(
+        spaceId,
+        self.deviceId,
+        self.gatewayId,
+        source?.loadTranscriptPage ? 1 : 0,
+        source?.listSessionsPage ? 1 : 0,
+      );
     for (const row of rows) enqueue(row.sid);
   }
 
@@ -395,7 +483,8 @@ export function createBodyPages(store: CatalogStore, network: Network, self: Ins
     }
     if (pending.size) drain();
   });
-  return { read, fill, enqueue, resume, close() {
+  return { read, fill, enqueue, resume, visit, retain, close() {
+    recent.clear();
     unsubscribe?.(); unsubscribeHints(); controller.abort(); pending.clear(); waiting.clear(); bySource.clear(); online.clear(); busy.clear(); queues.clear();
   } };
 }

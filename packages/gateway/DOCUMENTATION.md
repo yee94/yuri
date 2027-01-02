@@ -30,6 +30,16 @@ Notifications, permission handling, question delegation and next prompts subscri
 
 ## Swarm workspaces
 
+The writer exposes pending user inputs, running shells and command names. Synthetic shell results remain available to the model and do not count toward the user queue. A history page never polls live state. A queue cancellation addresses the inbox item, never the active execution. Reordering checks the original queue before replacing the moved suffix.
+
+Workspace requests resolve the location on the target device and apply both host access and catalog policy to its project. Explicit grants replace the default member operations. Directory listing, search, Git status and diffs, and public voice preferences require read access. File mutations, shell logs and cancellation, terminals, speech tickets and legacy speech endpoints require full access. Terminal ownership includes the calling device, instance and location. Access downgrade retires the affected streams.
+
+For a single session or workspace target, the SDK may stagger direct and relay handshakes before dispatch. Only the winner receives the request. A relay win suppresses repeated direct-first attempts for 30 seconds for that offer generation, with direct fallback still available. Concurrent service refreshes share one flight. These paths do not add periodic probes.
+
+The session writer resolves next-prompt suggestions by native session ID. Session open returns the suggestion and the direct children of the requested catalog SID. Watch forwards suggestion changes and child execution transitions. A replica cannot supply live execution state.
+
+For a `swarm:` target, the desktop gateway routes file previews and GUI Network through the selected instance's `workspace` service. The receiver checks account, instance and local project location. File access requires read permission and stays under the resolved project root. A raw download acknowledges each 192 KiB window and the last partial window before the sender closes the stream. The duplex preview channel requires full access and permits loopback destinations except the gateway's own port.
+
 `YURI_SWARM_ROUTING_MODE=observe` preserves existing path priorities while collecting local observations. `adaptive` opts into quality ranking for fixed targets. `off` disables quality estimates and ranking. Relay participation is controlled separately by the workspace. Set `YURI_SWARM_MULTI_SOURCE=0` to return to one-source exchange on restart without discarding durable progress. With no overrides the gateway uses observation mode and enables multi-source exchange when available.
 
 The gateway opens Tandem with relay use suspended until the current workspace policy loads. A missing preference enables forwarding by default. Sign-out and revocation fence the previous workspace. Closing and reopening transit invalidates pending relay admissions even if the old handshake finishes after reopening. No virtual interfaces, VPN settings, or system routes are changed.

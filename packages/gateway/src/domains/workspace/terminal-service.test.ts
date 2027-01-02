@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Effect } from 'effect';
 import { buildGatewayConfig } from '../../core/config.ts';
-import { GatewayRouter } from '../../core/router.ts';
+import { GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { startGatewayServer, type GatewayServerController } from '../../server.ts';
 import {
   createTerminalService,
@@ -146,6 +146,30 @@ describe('terminal-service (unit)', () => {
     });
     expect(fkRes.status).toBe(200);
     expect(await fkRes.json()).toEqual({ success: true, killedCount: 1 });
+    expect(svc.sessionCount()).toBe(0);
+  });
+
+  it('isolates terminal input and socket binding between workspace owners and retires owned processes', async () => {
+    const dir = makeTempDir('yuri-term-scope-');
+    const mock = createMockSpawner();
+    const svc = createTerminalService({ config: buildGatewayConfig({ dataDir: dir }), spawner: mock.spawner });
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }), () => svc.close());
+    const router = new GatewayRouter();
+    svc.register(router, ctx => ctx.headers.get('owner')!);
+    const call = (owner: string, path: string) => Effect.runPromise(router.handle(new Request('http://local/api/terminal/' + path, {
+      method: 'POST', headers: { owner, 'content-type': 'application/json' }, body: JSON.stringify({ cwd: dir, data: 'ok' }),
+    })));
+    const { sessionId } = await (await call('a','create')).json() as { sessionId: string };
+    expect((await call('b', sessionId + '/input')).status).toBe(404);
+    expect((await call('a', sessionId + '/input')).status).toBe(200);
+    const frames: unknown[] = [];
+    const ws = { id: 'b', path: TERMINAL_WS_PATH, data: { terminalOwner: 'b' }, close() {},
+      send(frame: string | Uint8Array) { if (typeof frame !== 'string') frames.push(decodeTerminalControlFrame(frame)); } };
+    const handler = router.matchWs(TERMINAL_WS_PATH)!.handler;
+    await handler.open!(ws, {} as RouteContext);
+    await handler.message!(ws, encodeTerminalControlFrame({ t: 'b', s: sessionId }));
+    expect(frames.at(-1)).toMatchObject({ c: 'SESSION_NOT_FOUND' });
+    svc.retireScoped();
     expect(svc.sessionCount()).toBe(0);
   });
 

@@ -32,15 +32,21 @@ const inlineMedia = (name: string, mime: string, data: string): NativeMediaSourc
 };
 function remoteMedia(source: string, mime: string, target: ChatTarget & { remote: RemoteRuntimeTarget }, origin: string): NativeAttachmentSource {
   if (!source || /^[/\\]{2}|^[?#]/.test(source)) return UNAVAILABLE;
+  // Native resource leases require an absolute path. Only the owning Gateway resolves this virtual root.
+  const swarm = target.remote.hubId === '__yuri_swarm__' && /^wsref_[\da-f]{16}$/.test(target.directory);
+  if (swarm) {
+    if (stripQuery(source).split(/[/\\]/).includes('..')) return UNAVAILABLE;
+    target = { ...target, directory: `/${target.directory}` };
+  }
   const prefix = `/api/hosts/${encodeURIComponent(target.remote.hostId)}`, http = /^https?:/i.test(source), routed = http ? new URL(source) : new URL(source, 'https://resource.invalid');
   if (routed.username || routed.password || (http && (!origin || routed.origin !== new URL(origin).origin))) return UNAVAILABLE;
   const localPath = routed.pathname.startsWith(`${prefix}/api/fs/`) ? routed.pathname.slice(prefix.length) : routed.pathname, directory = resourcePath(target.directory);
   const path = hostFsPath(localPath, routed.searchParams, mime, directory) ?? (http || /^\/api\//i.test(source) ? undefined : (() => { const l = nativeAttachmentSource({ url: source }, { ...target, remote: undefined }, '', origin); return l.kind === 'file' ? l.path : undefined; })());
-  if (!path || path.startsWith('/') !== directory.startsWith('/')) return UNAVAILABLE;
+  if (!path || (!swarm && path.startsWith('/') !== directory.startsWith('/'))) return UNAVAILABLE;
   const image = isImagePath(path);
   if (!image && !isAudioVideo(path, mime)) return target.kind === 'session' && resourceWithin(path, directory) ? { kind: 'file', path } : UNAVAILABLE;
   // Generated images can live beside the project. The remote Host authorizes the exact file.
-  const root = resourceWithin(path, directory) ? directory : image ? resourceParent(path) : null;
+  const root = swarm || resourceWithin(path, directory) ? directory : image ? resourceParent(path) : null;
   return root ? { kind: 'remoteMedia', name: mediaName(path, mime), path, directory: root, target: target.remote } : UNAVAILABLE;
 }
 

@@ -15,6 +15,7 @@ import {
   eventBusy,
   id as generateId,
   messageFrom,
+  slashCommand,
   record,
   text,
   type Attachment,
@@ -27,7 +28,7 @@ import {
 } from './model';
 import { bindRequest, native } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { emptySessionWork } from './session-work';
+import { createSwarmSessionContext } from './swarm-session-context';
 import { app, epoch, resolveActiveHostRuntime, type createChat, type SendOptions } from './state';
 import {
   buildSwarmDraftHostKey,
@@ -43,6 +44,15 @@ import {
   type SwarmBinaryPutFn,
   type SwarmSessionLiveState,
 } from './swarm-catalog-client';
+import {
+  clearSwarmTranscriptPageDigest,
+  getSwarmTranscriptCache,
+  invalidateSwarmTranscriptScope,
+  invalidateSwarmTranscriptSession,
+  setSwarmTranscriptCache,
+  type SwarmTranscriptCacheKey,
+  type SwarmTranscriptSessionPartition,
+} from './swarm-transcript-cache';
 import type { NativeCompactReceipt } from './transcript-actions-compaction';
 import type { NativeRevert } from './transcript-actions-core';
 
@@ -97,8 +107,9 @@ function mergeChronologicalMessages(base: readonly Message[], incoming: readonly
 export function createSwarmDesktopChat(
   target: ChatTarget,
   dependencies: SwarmDesktopChatDependencies = {},
-): DesktopChatController & { sourceOffline: () => boolean; selection: () => Row; saveSelection: (choice: Row) => Promise<void> } {
+): DesktopChatController & { swarmNextPrompt: () => string; sourceOffline: () => boolean; selection: () => Row; saveSelection: (choice: Row) => Promise<void> } {
   const sid = resolveSwarmSessionSid(target) ?? target.id;
+  const sessionContext = createSwarmSessionContext(target);
   const boundRuntime = resolveActiveHostRuntime();
   const chatConnection = () => (boundRuntime ? boundRuntime.connection() : app.connection());
   const chatRuntimeScope = () => (boundRuntime ? boundRuntime.runtimeScope() : app.runtimeScope());
@@ -126,7 +137,7 @@ export function createSwarmDesktopChat(
   });
   const { draft, attachments, pendingSend, queueEdit } = durable;
 
-  const title = signal(target.title || sid);
+  const title = sessionContext.title;
   const historySeedShown = signal(false);
   const compactReceipt = signal<NativeCompactReceipt | null>(null);
   const compactionBarrier = signal(false);
@@ -136,7 +147,7 @@ export function createSwarmDesktopChat(
   const stagedEdit = signal<string | null>(null);
   const committingEdit = signal<string | null>(null);
   const historyRepairPending = signal(false);
-  const inbox = signal<Row[]>([]);
+  const inbox = sessionContext.inbox;
   const pendingInboxAdmission = signal<{
     id: string;
     delivery: 'queue';
@@ -154,13 +165,13 @@ export function createSwarmDesktopChat(
   const busy = signal(false);
   const retry = signal<Row | null>(null);
   const streamState = signal<'inactive' | 'connecting' | 'live' | 'disconnected'>('inactive');
-  const commands = signal<Row[]>([]);
+  const commands = sessionContext.commands;
   const more = signal(false);
   const hasGap = signal(false);
   const active = signal(dependencies?.detachedFirstSend !== true);
   const syncActive = signal(false);
-  const queueBusy = signal('');
-  const queueError = signal('');
+  const queueBusy = sessionContext.queueBusy;
+  const queueError = sessionContext.queueError;
 
   const resolvedSig = signal(false);
   const readOnlySig = signal(false);
@@ -176,8 +187,18 @@ export function createSwarmDesktopChat(
   const sourceDeviceNameSig = signal<string | undefined>(undefined);
 
   const initialScopeMeta = parseSwarmScopeGeneration(target.remote?.scopeGeneration);
+  const accountScope = parsedScopeMeta.accountScope || 'unscoped';
+  const targetDeviceId = target.remote?.hostId ?? '';
+  const targetInstanceId = target.remote?.instanceId ?? '';
   let writerEpoch = initialScopeMeta.writerEpoch ?? 1;
+  let authoritativeEpochKnown = false;
   let contentRevision = 0;
+  let cachedPageDigest: string | undefined;
+  let hasFullPage = false;
+  let hasLoadedOlder = false;
+  let seededFromReplica = false;
+  let cacheDirty = false;
+  let epochGeneration = 0;
   let lastEventCut: number | null = null;
   let cursor: string | null = null;
   let alive = true;
@@ -186,6 +207,7 @@ export function createSwarmDesktopChat(
   let olderFlight: Promise<void> | null = null;
   let stopWatch: (() => void) | null = null;
   let activeWatchKey = '';
+  let watchGeneration = 0;
   let resyncTimer: ReturnType<typeof setTimeout> | undefined;
   const seenEventKeys = new Set<string>();
   const messageCommitListeners = new Set<(commit: MessageCommit) => void>();
@@ -193,6 +215,23 @@ export function createSwarmDesktopChat(
 
   const currentScope = (): RuntimeScope | null => runtimeScopeFrom(chatRuntimeScope());
   const makeRequest = () => bindRequest(currentScope());
+  const buildCachePartition = (scope: RuntimeScope | null): SwarmTranscriptSessionPartition | null => {
+    if (!scope || !scope.hostID || !scope.lease || !parsedScopeMeta.accountScope || !targetDeviceId || !targetInstanceId || !sid) return null;
+    return {
+      surface: 'desktop',
+      accountScope,
+      hostId: scope.hostID,
+      lease: scope.lease,
+      deviceId: targetDeviceId,
+      instanceId: targetInstanceId,
+      sid,
+    };
+  };
+  const buildCacheKey = (scope: RuntimeScope | null, epochVal = writerEpoch): SwarmTranscriptCacheKey | null => {
+    const partition = buildCachePartition(scope);
+    if (!partition) return null;
+    return { ...partition, writerEpoch: epochVal };
+  };
   const selection = signal<Row>({});
   let selectionVersion = 0;
   const saveSelection = async (choice: Row) => {
@@ -227,6 +266,53 @@ export function createSwarmDesktopChat(
       tasksSig.set(next);
     }
   };
+  const persistFullPageToCache = (scope: RuntimeScope | null) => {
+    if (!hasFullPage || untracked(readOnlySig)) return;
+    const key = buildCacheKey(scope, writerEpoch);
+    if (!key) return;
+    setSwarmTranscriptCache(key, {
+      sid,
+      writerEpoch,
+      contentRevision,
+      ...(cachedPageDigest ? { pageDigest: cachedPageDigest } : {}),
+      messages: untracked(messages),
+      next: cursor,
+      hasLoadedOlder,
+      ...(untracked(sourceDeviceNameSig) ? { sourceDeviceName: untracked(sourceDeviceNameSig) } : {}),
+      updatedAt: Date.now(),
+    });
+    cacheDirty = false;
+  };
+  const invalidateDigestForLocalMutation = (scope: RuntimeScope | null) => {
+    cachedPageDigest = undefined;
+    const key = buildCacheKey(scope, writerEpoch);
+    if (key) clearSwarmTranscriptPageDigest(key);
+  };
+  const hydrateFromMemoryCache = (scope: RuntimeScope | null): boolean => {
+    if (hasFullPage || untracked(resolvedSig) || untracked(messages).length > 0) return false;
+    const key = buildCacheKey(scope, writerEpoch);
+    if (!key) return false;
+    const hit = getSwarmTranscriptCache(key);
+    if (!hit) return false;
+    batch(() => {
+      const restored = [...hit.messages];
+      messages.set(restored);
+      refreshTasksFromMessages(restored);
+      cursor = hit.next;
+      more.set(Boolean(hit.next));
+      hasLoadedOlder = hit.hasLoadedOlder;
+      contentRevision = hit.contentRevision;
+      cachedPageDigest = hit.pageDigest;
+      hasFullPage = true;
+      authoritativeEpochKnown = true;
+      seededFromReplica = false;
+      cacheDirty = false;
+      if (hit.sourceDeviceName) sourceDeviceNameSig.set(hit.sourceDeviceName);
+      historySeedShown.set(true);
+    });
+    return true;
+  };
+  hydrateFromMemoryCache(currentScope());
   let attachmentOperation = 0;
 
   function resolveBinaryPut(): SwarmBinaryPutFn | null {
@@ -459,6 +545,7 @@ export function createSwarmDesktopChat(
   };
 
   const stopSessionWatch = () => {
+    watchGeneration++;
     clearResyncTimer();
     activeWatchKey = '';
     if (stopWatch) {
@@ -469,6 +556,8 @@ export function createSwarmDesktopChat(
   };
 
   const applyLiveState = (liveState?: SwarmSessionLiveState) => {
+    sessionContext.acceptWriter(writerEpoch);
+    sessionContext.snapshot(liveState, liveState ? lastEventCut : null);
     if (!liveState) return;
     batch(() => {
       busy.set(liveState.status === 'running');
@@ -477,12 +566,12 @@ export function createSwarmDesktopChat(
     });
   };
 
-  const scheduleReopen = (delayMs = 120) => {
+  const scheduleReopen = (delayMs = 120, force = false) => {
     if (!alive || !untracked(active)) return;
     clearResyncTimer();
     resyncTimer = setTimeout(() => {
       resyncTimer = undefined;
-      void openLatest(false);
+      void openLatest(false, force);
     }, delayMs);
   };
 
@@ -497,6 +586,7 @@ export function createSwarmDesktopChat(
     if (stopWatch && activeWatchKey === watchIdentity) return;
     stopSessionWatch();
     activeWatchKey = watchIdentity;
+    const generation = watchGeneration;
     streamState.set('connecting');
     const key = `swarm-session:${++swarmChatStreamSeq}`;
     const qs = new URLSearchParams({ sid, writerEpoch: String(writerEpoch) });
@@ -508,27 +598,50 @@ export function createSwarmDesktopChat(
       key,
       path: `/api/yuri/swarm/catalog/session/watch?${qs.toString()}`,
       onData: (data, eventName) => {
-        if (!alive) return;
+        if (!alive || generation !== watchGeneration) return;
         const frame = parseSwarmSessionWatchFrame(data, eventName);
-        if (!frame) return;
+        if (!frame || (frame.event !== 'error' && frame.sid !== sid)) return;
         if (frame.event === 'ready') {
+          if (authoritativeEpochKnown && frame.writerEpoch < writerEpoch) return;
           writerEpoch = frame.writerEpoch;
+          authoritativeEpochKnown = true;
           lastEventCut = frame.eventCut;
+          sessionContext.acceptWriter(writerEpoch);
+          sessionContext.ready(frame.eventCut, frame.nextPrompt);
           streamState.set('live');
           return;
         }
         if (frame.event === 'snapshot') {
-          writerEpoch = frame.writerEpoch;
-          contentRevision = Math.max(contentRevision, frame.contentRevision);
+          if (authoritativeEpochKnown && frame.writerEpoch < writerEpoch) return;
+          const epochAdvanced = frame.writerEpoch !== writerEpoch;
+          if (epochAdvanced) {
+            const partition = buildCachePartition(currentScope());
+            if (partition) invalidateSwarmTranscriptSession(partition, frame.writerEpoch);
+            writerEpoch = frame.writerEpoch;
+            epochGeneration++;
+            hasLoadedOlder = false;
+          }
+          authoritativeEpochKnown = true;
+          contentRevision = epochAdvanced ? frame.contentRevision : Math.max(contentRevision, frame.contentRevision);
+          cachedPageDigest = undefined;
+          const nextList =
+            epochAdvanced || seededFromReplica
+              ? [...frame.messages]
+              : mergeChronologicalMessages(untracked(messages), frame.messages, false);
+          hasFullPage = true;
+          seededFromReplica = false;
           batch(() => {
-            messages.set(mergeChronologicalMessages(untracked(messages), frame.messages, false));
+            messages.set(nextList);
+            refreshTasksFromMessages(nextList);
             resolvedSig.set(true);
             streamState.set('live');
           });
+          persistFullPageToCache(currentScope());
           emitMessageCommit({ kind: 'snapshot' });
           return;
         }
         if (frame.event === 'session_event') {
+          if (frame.writerEpoch !== writerEpoch) return;
           const dedupKey = `${frame.source}:${frame.writerEpoch}:${frame.seq}`;
           if (seenEventKeys.has(dedupKey)) return;
           seenEventKeys.add(dedupKey);
@@ -546,6 +659,7 @@ export function createSwarmDesktopChat(
             created: frame.timestamp,
             sequence: frame.seq,
           };
+          sessionContext.event(runtimeEvent);
           notifySessionObservers(runtimeEvent);
           const nextBusy = eventBusy(runtimeEvent);
           if (nextBusy !== undefined) {
@@ -557,6 +671,8 @@ export function createSwarmDesktopChat(
             const prevMsg = prevList.find(m => m.id === messageID);
             const updated = applySessionContent(prevMsg, runtimeEvent);
             if (updated && updated !== prevMsg) {
+              invalidateDigestForLocalMutation(currentScope());
+              if (hasFullPage) cacheDirty = true;
               const nextList = prevMsg
                 ? prevList.map(m => (m.id === messageID ? updated : m))
                 : [...prevList, updated];
@@ -585,17 +701,27 @@ export function createSwarmDesktopChat(
             frame.type === 'message.updated'
           ) {
             streamingIDsSig.set(EMPTY_STREAMING_IDS);
-            scheduleReopen(150);
+            scheduleReopen(150, true);
           }
           return;
         }
         if (frame.event === 'tail_resync' || frame.event === 'epoch_changed') {
-          if (frame.event === 'epoch_changed' && typeof frame.currentEpoch === 'number') {
+          if (frame.event === 'epoch_changed' && typeof frame.currentEpoch === 'number' && frame.currentEpoch > writerEpoch) {
+            const partition = buildCachePartition(currentScope());
+            if (partition) invalidateSwarmTranscriptSession(partition, frame.currentEpoch);
             writerEpoch = frame.currentEpoch;
+            epochGeneration++;
+            contentRevision = 0;
+            cachedPageDigest = undefined;
+            hasFullPage = false;
+            hasLoadedOlder = false;
+            seededFromReplica = false;
+            cacheDirty = false;
+            loadSeq++;
           }
           if (frame.event === 'epoch_changed') applyLiveState(frame.liveState);
           stopSessionWatch();
-          scheduleReopen(50);
+          scheduleReopen(50, true);
           return;
         }
         if (frame.event === 'error') {
@@ -605,20 +731,20 @@ export function createSwarmDesktopChat(
         }
       },
       onReconnected: () => {
-        if (!alive) return;
-        scheduleReopen(50);
+        if (!alive || generation !== watchGeneration) return;
+        scheduleReopen(50, true);
       },
       onDisconnected: () => {
-        if (!alive) return;
+        if (!alive || generation !== watchGeneration) return;
         streamState.set('disconnected');
         if (untracked(active)) void dependencies.refreshDevices?.();
       },
     });
   };
 
-  async function openLatest(showSpinner = true): Promise<void> {
+  async function openLatest(showSpinner = true, force = false): Promise<void> {
     if (!alive) return;
-    if (openFlight) return openFlight;
+    if (openFlight && !force) return openFlight;
     const scope = currentScope();
     if (!scope) {
       messageReadError.set('scope_required');
@@ -626,24 +752,128 @@ export function createSwarmDesktopChat(
     }
     const seq = ++loadSeq;
     const req = makeRequest();
+    const requestEpoch = writerEpoch;
+    const canSendKnown =
+      hasFullPage &&
+      !seededFromReplica &&
+      typeof cachedPageDigest === 'string' &&
+      cachedPageDigest.length > 0 &&
+      Number.isSafeInteger(writerEpoch) &&
+      writerEpoch > 0;
+    const knownFields = canSendKnown
+      ? {
+          knownContentRevision: contentRevision,
+          knownWriterEpoch: writerEpoch,
+          knownPageDigest: cachedPageDigest,
+        }
+      : {};
+    const shouldRunLocalSeed =
+      !hasFullPage &&
+      !untracked(resolvedSig) &&
+      !untracked(historySeedShown) &&
+      untracked(messages).length === 0;
     const work = (async () => {
-      if (showSpinner && !untracked(resolvedSig)) loading.set(true);
+      if (showSpinner && !untracked(resolvedSig) && !untracked(historySeedShown)) loading.set(true);
+      let authoritativeSettled = false;
+      if (shouldRunLocalSeed) {
+        void openSwarmSessionPage(req, { sid, limit: 20, localOnly: true, allowReplica: true })
+          .then(seedRes => {
+            if (
+              !alive ||
+              authoritativeSettled ||
+              seq !== loadSeq ||
+              hasFullPage ||
+              untracked(resolvedSig) ||
+              untracked(messages).length > 0 ||
+              !sameRuntimeScope(currentScope(), scope)
+            ) {
+              return;
+            }
+            if (initialScopeMeta.writerEpoch && seedRes.writerEpoch !== initialScopeMeta.writerEpoch) {
+              return;
+            }
+            if (!seedRes.readOnly || seedRes.messages.length === 0) return;
+            seededFromReplica = true;
+            batch(() => {
+              const seeded = [...seedRes.messages];
+              messages.set(seeded);
+              refreshTasksFromMessages(seeded);
+              historySeedShown.set(true);
+              loading.set(false);
+            });
+            emitMessageCommit({ kind: 'snapshot' });
+          })
+          .catch(() => {
+            // Fast local-only miss/error is expected when no local replica exists; authoritative open owns final state.
+          });
+      }
       try {
         const version = selectionVersion;
-        const res = await openSwarmSessionPage(req, { sid, limit: 20 });
-        if (!alive || seq !== loadSeq) return;
+        const res = await openSwarmSessionPage(req, { sid, limit: 20, ...knownFields });
+        authoritativeSettled = true;
+        if (!alive || seq !== loadSeq || !sameRuntimeScope(currentScope(), scope)) return;
+        if (authoritativeEpochKnown && res.writerEpoch < writerEpoch) return;
         if (version === selectionVersion && res.liveState?.selection) selection.set(res.liveState.selection);
-        writerEpoch = res.writerEpoch;
-        contentRevision = Math.max(contentRevision, res.contentRevision);
+        const epochChanged = res.writerEpoch !== writerEpoch;
+        const epochAdvanced = epochChanged && (!authoritativeEpochKnown || res.writerEpoch > writerEpoch);
+        if (epochAdvanced) {
+          const partition = buildCachePartition(scope);
+          if (partition) invalidateSwarmTranscriptSession(partition, res.writerEpoch);
+          writerEpoch = res.writerEpoch;
+          epochGeneration++;
+          hasLoadedOlder = false;
+          contentRevision = res.contentRevision;
+          cachedPageDigest = undefined;
+          cacheDirty = false;
+        }
+        if (!res.readOnly) authoritativeEpochKnown = true;
+        const acceptedUnchanged =
+          res.unchanged === true &&
+          canSendKnown &&
+          hasFullPage &&
+          !epochAdvanced &&
+          !res.readOnly &&
+          res.writerEpoch === requestEpoch;
         lastEventCut = res.eventCut;
-        cursor = res.next;
-        batch(() => {
-          if (!res.unchanged) {
-            const merged = mergeChronologicalMessages(untracked(messages), res.messages, false);
-            messages.set(merged);
-            refreshTasksFromMessages(merged);
+        let nextMessages: Message[] | null = null;
+        if (acceptedUnchanged) {
+          contentRevision = Math.max(contentRevision, res.contentRevision);
+          cachedPageDigest = res.pageDigest ?? cachedPageDigest;
+          if (!hasLoadedOlder) cursor = res.next;
+          hasFullPage = true;
+          seededFromReplica = false;
+        } else if (res.readOnly) {
+          if (hasFullPage && !epochAdvanced && res.contentRevision <= contentRevision) {
+            // Keep existing rich full messages while reflecting read-only fallback; never cache replica as full page.
+          } else {
+            nextMessages = [...res.messages];
+            hasFullPage = false;
+            seededFromReplica = true;
+            cachedPageDigest = undefined;
+            hasLoadedOlder = false;
+            cursor = res.next;
+            contentRevision = Math.max(contentRevision, res.contentRevision);
           }
-          more.set(Boolean(res.next));
+        } else {
+          nextMessages =
+            epochAdvanced || seededFromReplica
+              ? [...res.messages]
+              : mergeChronologicalMessages(untracked(messages), res.messages, false);
+          if (epochAdvanced || seededFromReplica || !hasLoadedOlder) {
+            cursor = res.next;
+          }
+          if (epochAdvanced || seededFromReplica) hasLoadedOlder = false;
+          hasFullPage = true;
+          seededFromReplica = false;
+          contentRevision = epochAdvanced ? res.contentRevision : Math.max(contentRevision, res.contentRevision);
+          cachedPageDigest = res.pageDigest;
+        }
+        batch(() => {
+          if (nextMessages !== null) {
+            messages.set(nextMessages);
+            refreshTasksFromMessages(nextMessages);
+          }
+          more.set(Boolean(cursor));
           readOnlySig.set(res.readOnly);
           sourceUnavailable.set(false);
           if (res.sourceDeviceName) sourceDeviceNameSig.set(res.sourceDeviceName);
@@ -653,6 +883,9 @@ export function createSwarmDesktopChat(
           messageReadError.set('');
           historyError.set('');
         });
+        if (!res.readOnly && hasFullPage && !acceptedUnchanged) {
+          persistFullPageToCache(scope);
+        }
         emitMessageCommit({ kind: 'snapshot' });
         if (!untracked(isWriteBlocked) && untracked(active)) {
           startSessionWatch();
@@ -661,11 +894,45 @@ export function createSwarmDesktopChat(
           streamState.set('inactive');
         }
       } catch (err) {
-        if (!alive || seq !== loadSeq) return;
+        authoritativeSettled = true;
+        if (!alive || seq !== loadSeq || !sameRuntimeScope(currentScope(), scope)) return;
         const msg = err instanceof Error ? err.message : String(err ?? 'Failed to open Swarm session');
-        const unavailable = record(err).code === 'session_source_unavailable';
+        const errRec = record(err);
+        const code = text(errRec.code);
+        const status = typeof errRec.status === 'number' ? errRec.status : undefined;
+        const missing = code === 'not_found' || status === 404;
+        const denied = code === 'denied' || code === 'revoked' || code === 'unauthorized' || status === 401 || status === 403;
+        if (missing) {
+          const partition = buildCachePartition(scope);
+          if (partition) invalidateSwarmTranscriptSession(partition);
+        } else if (denied) {
+          invalidateSwarmTranscriptScope({ surface: 'desktop', accountScope, hostId: scope.hostID });
+        }
+        if (missing || denied) {
+          stopSessionWatch();
+          epochGeneration++;
+          hasFullPage = hasLoadedOlder = seededFromReplica = cacheDirty = false;
+          cachedPageDigest = undefined;
+          cursor = null;
+          batch(() => {
+            messages.set([]);
+            tasksSig.set(EMPTY_TASKS);
+            busy.set(false);
+            permissions.set([]);
+            forms.set([]);
+            inbox.set([]);
+            sessionContext.snapshot({ status: 'unknown', children: [], updatedAt: Date.now() });
+            streamingIDsSig.set(EMPTY_STREAMING_IDS);
+            streamState.set('disconnected');
+            more.set(false);
+            resolvedSig.set(false);
+            readOnlySig.set(true);
+          });
+        }
+        const unavailable = code === 'session_source_unavailable';
         batch(() => {
           if (unavailable) sourceUnavailable.set(true);
+          if (untracked(messages).length === 0) historySeedShown.set(false);
           loading.set(false);
           messageReadError.set(msg);
         });
@@ -687,6 +954,7 @@ export function createSwarmDesktopChat(
     if (!scope) return;
     const req = makeRequest();
     const before = cursor;
+    const capturedEpochGen = epochGeneration;
     const work = (async () => {
       olderLoading.set(true);
       historyError.set('');
@@ -694,13 +962,19 @@ export function createSwarmDesktopChat(
       try {
         restoreAnchor = await dependencies?.beforeOlderHistoryCommit?.();
         const res = await openSwarmSessionPage(req, { sid, before, limit: 20 });
-        if (!alive) return;
+        if (!alive || capturedEpochGen !== epochGeneration || !sameRuntimeScope(currentScope(), scope)) return;
         cursor = res.next === before ? null : res.next;
+        hasLoadedOlder = true;
+        const merged = mergeChronologicalMessages(untracked(messages), res.messages, true);
         batch(() => {
-          messages.set(mergeChronologicalMessages(untracked(messages), res.messages, true));
+          messages.set(merged);
+          refreshTasksFromMessages(merged);
           more.set(Boolean(cursor));
           olderLoading.set(false);
         });
+        if (hasFullPage && !untracked(readOnlySig)) {
+          persistFullPageToCache(scope);
+        }
         emitMessageCommit({ kind: 'snapshot' });
       } catch (err) {
         if (!alive) return;
@@ -719,7 +993,7 @@ export function createSwarmDesktopChat(
   }
 
   async function send(options: SendOptions = {}, retryPending = false): Promise<boolean> {
-    if (!alive || untracked(sending) || untracked(isWriteBlocked)) {
+    if (!alive || untracked(sending) || untracked(queueEdit) || untracked(queueBusy) || untracked(isWriteBlocked)) {
       return false;
     }
     const scope = currentScope();
@@ -743,6 +1017,8 @@ export function createSwarmDesktopChat(
             delivery: untracked(busy) && dependencies?.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer',
             uncertain: false,
             inputMode: options.inputMode ?? 'normal',
+            command: options.inputMode !== 'shell' && !options.prepare && !untracked(durable.references).length
+              ? slashCommand(textVal.replace(/^\/\u2003/, '/')) : undefined,
             ...(quotesVal.length ? { quotes: quotesVal } : {}),
           };
         })();
@@ -790,7 +1066,7 @@ export function createSwarmDesktopChat(
         await durable.flush();
         return false;
       }
-      const kind = submission.delivery === 'queue' ? 'queue' : 'prompt';
+      const kind = submission.delivery === 'queue' && submission.inputMode !== 'shell' ? 'queue' : 'prompt';
       const body: Record<string, unknown> = {
         text: submission.text,
         ...(uploadedFiles.length > 0 ? { files: uploadedFiles } : {}),
@@ -815,7 +1091,7 @@ export function createSwarmDesktopChat(
             void native('runtime.discardStagedAttachment', { uri, expectedHost: scope }).catch(() => {});
           }
         }
-        const optimisticUser = messageFrom({
+        const optimisticUser = submission.inputMode !== 'shell' && submission.delivery !== 'queue' && !submission.command && messageFrom({
           id: result.nativeInputId ?? submission.id,
           role: 'user',
           text: submission.text,
@@ -832,11 +1108,13 @@ export function createSwarmDesktopChat(
             refreshTasksFromMessages(nextList);
           }
         });
+        invalidateDigestForLocalMutation(scope);
+        if (hasFullPage && !untracked(readOnlySig)) persistFullPageToCache(scope);
         await durable.flush();
         if (submission.quotes?.length) {
           dependencies?.onQuotesAdmitted?.(submission.quotes);
         }
-        scheduleReopen(150);
+        scheduleReopen(150, true);
         return true;
       }
 
@@ -964,71 +1242,17 @@ export function createSwarmDesktopChat(
       },
     });
     if (res.status === 'admitted' || res.status === 'duplicate') {
-      scheduleReopen(150);
+      invalidateDigestForLocalMutation(scope);
+      scheduleReopen(150, true);
       return true;
     }
     if (res.errorMessage || res.errorCode) error.set(res.errorMessage || res.errorCode || 'Command failed');
     return false;
   }
 
-  async function steerInbox(inboxId: string): Promise<boolean> {
-    if (!alive || untracked(isWriteBlocked) || !inboxId) return false;
-    queueBusy.set(inboxId);
-    queueError.set('');
-    try {
-      const res = await sendSwarmSessionCommand(makeRequest(), {
-        sid,
-        commandId: generateId(),
-        writerEpoch,
-        kind: 'steer',
-        body: { inboxAction: 'update', inboxId, delivery: 'steer' },
-      });
-      if (res.status === 'admitted' || res.status === 'duplicate') {
-        inbox.update(list => list.map(item => (text(item.id) === inboxId ? { ...item, delivery: 'steer' } : item)));
-        return true;
-      }
-      queueError.set(res.errorMessage || res.errorCode || 'Failed to steer queued message');
-      return false;
-    } finally {
-      if (alive && untracked(queueBusy) === inboxId) queueBusy.set('');
-    }
-  }
-
-  async function cancelInbox(inboxId: string): Promise<boolean> {
-    if (!alive || untracked(isWriteBlocked) || !inboxId) return false;
-    queueBusy.set(inboxId);
-    queueError.set('');
-    try {
-      const res = await sendSwarmSessionCommand(makeRequest(), {
-        sid,
-        commandId: generateId(),
-        writerEpoch,
-        kind: 'cancel',
-        body: { inboxAction: 'delete', inboxId },
-      });
-      if (res.status === 'admitted' || res.status === 'duplicate') {
-        inbox.update(list => list.filter(item => text(item.id) !== inboxId));
-        return true;
-      }
-      queueError.set(res.errorMessage || res.errorCode || 'Failed to cancel queued message');
-      return false;
-    } finally {
-      if (alive && untracked(queueBusy) === inboxId) queueBusy.set('');
-    }
-  }
-
-  async function editInbox(inboxId: string): Promise<boolean> {
-    const existing = untracked(inbox).find(item => text(item.id) === inboxId);
-    const cancelled = await cancelInbox(inboxId);
-    if (!cancelled || !alive) return false;
-    if (existing) {
-      const payload = record(existing.payload);
-      const nextText = text(payload.text);
-      if (nextText) draft.set(nextText);
-      await durable.flush();
-    }
-    return true;
-  }
+  const queue = sessionContext.bindQueue(durable,
+    () => alive && !untracked(retiredSig) && !untracked(isWriteBlocked) && currentScope() ? writerEpoch : undefined,
+    input => sendSwarmSessionCommand(makeRequest(), input), () => scheduleReopen(0, true));
 
   async function recoverPendingSend(): Promise<boolean> {
     const pending = untracked(pendingSend);
@@ -1044,8 +1268,9 @@ export function createSwarmDesktopChat(
           attachments.set([]);
           error.set('');
         });
+        invalidateDigestForLocalMutation(currentScope());
         await durable.flush();
-        scheduleReopen(50);
+        scheduleReopen(50, true);
         return true;
       }
       if (checked.status === 'rejected') {
@@ -1087,21 +1312,30 @@ export function createSwarmDesktopChat(
     const disconnected = isActive && peerDown();
     untracked(() => {
       if (!alive || !isActive || !scope || !online) {
+        if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
+          persistFullPageToCache(currentScope());
+        }
         stopSessionWatch();
         if (!isActive) streamState.set('inactive');
         return;
       }
+      if (!hasFullPage && !untracked(resolvedSig) && untracked(messages).length === 0) {
+        hydrateFromMemoryCache(runtimeScopeFrom(scope));
+      }
       if (disconnected) {
         stopSessionWatch();
         streamState.set('disconnected');
-        if (resolvedSig()) return;
+        if (resolvedSig() || historySeedShown()) return;
       }
-      void openLatest(!untracked(resolvedSig));
+      void openLatest(!untracked(resolvedSig) && !untracked(historySeedShown));
     });
   });
 
   const dispose = () => {
     if (!alive) return;
+    if (cacheDirty && hasFullPage && !untracked(readOnlySig)) {
+      persistFullPageToCache(currentScope());
+    }
     alive = false;
     loadSeq++;
     stopSessionWatch();
@@ -1114,11 +1348,8 @@ export function createSwarmDesktopChat(
 
   const visibleMessages = () => messages();
   const presentedMessages = () => messages();
-  const canSend = () => !untracked(isWriteBlocked) && !sending() && Boolean(currentScope());
-  const scopedChatTarget = (destination: ChatTarget): ChatTarget =>
-    destination.kind === 'session' && target.remote
-      ? { ...destination, remote: target.remote, ...(target.remoteProject ? { remoteProject: target.remoteProject } : {}) }
-      : destination;
+  const canSend = () => !untracked(isWriteBlocked) && !sending() && !queueEdit() && !queueBusy() && Boolean(currentScope());
+  const scopedChatTarget = sessionContext.scope;
 
   const revert = Object.assign(() => revertSig(), {
     set: (next: NativeRevert | null) => revertSig.set(next),
@@ -1161,7 +1392,8 @@ export function createSwarmDesktopChat(
     syncActive,
     queueBusy,
     queueError,
-    sessionWork: () => emptySessionWork,
+    sessionWork: sessionContext.work,
+    swarmNextPrompt: sessionContext.nextPrompt,
     scopedChatTarget,
     captureOperation: () => ({
       scope: currentScope(),
@@ -1169,11 +1401,11 @@ export function createSwarmDesktopChat(
       current: isCurrent,
       request: makeRequest(),
     }),
-    initialHistoryPending: () => !resolvedSig() && loading(),
-    historyDisplayable: () => resolvedSig() || messages().length > 0,
+    initialHistoryPending: () => !resolvedSig() && !historySeedShown() && loading(),
+    historyDisplayable: () => historySeedShown() || resolvedSig() || messages().length > 0,
     historyActionStorageKey: `swarm:${connectionID}:${sid}`,
     draftRevision: durable.draftRevision,
-    compact: async () => false,
+    compact: () => runSlashCommand('compact'),
     prepareHistoryAction: async () => false,
     historyActionSnapshot: () => ({
       messages: messages(),
@@ -1193,7 +1425,7 @@ export function createSwarmDesktopChat(
     authorityRetired: () => retiredSig(),
     rebuildOperationLane: () => {
       retiredSig.set(false);
-      void openLatest(false);
+      void openLatest(false, true);
     },
     goal: {
       state: () => goalController.state(),
@@ -1252,7 +1484,7 @@ export function createSwarmDesktopChat(
     historyBusy,
     historyBoundaryMissing: () => false,
     refreshHistory: async () => {
-      await openLatest(false);
+      await openLatest(false, true);
     },
     readSessionRecord: async () => ({
       id: sid,
@@ -1260,7 +1492,8 @@ export function createSwarmDesktopChat(
       directory: target.directory,
       ...(untracked(sourceDeviceNameSig) ? { sourceDeviceName: untracked(sourceDeviceNameSig) } : {}),
     }),
-    loadCommands: async () => {},
+    loadCommands: () => sessionContext.loadCommands(() => openSwarmSessionPage(makeRequest(), { sid, commandsOnly: true, allowReplica: false }),
+      () => alive && !untracked(retiredSig) && !untracked(isWriteBlocked) && currentScope() ? writerEpoch : undefined),
     command: runSlashCommand,
     draft,
     references: durable.references,
@@ -1273,11 +1506,7 @@ export function createSwarmDesktopChat(
     attachments,
     pendingSend,
     queueEdit,
-    editInbox,
-    cancelInbox,
-    steerInbox,
-    reorderInbox: async () => false,
-    recoverQueueEdit: async () => false,
+    ...queue,
     discardQueueEdit: async () => {
       queueEdit.set(null);
       await durable.flush();
@@ -1318,5 +1547,5 @@ export function createSwarmDesktopChat(
     dispose,
   };
 
-  return Object.assign(controller as unknown as DesktopChatController, { sourceOffline: isSourceOffline, selection, saveSelection });
+  return Object.assign(controller as unknown as DesktopChatController, { swarmNextPrompt: sessionContext.nextPrompt, sourceOffline: isSourceOffline, selection, saveSelection });
 }

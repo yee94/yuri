@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { formatAbsoluteMessageTimestamp as sharedFormatAbsoluteMessageTimestamp } from '../ui/src/lib/time-format-core';
 import { formatAbsoluteMessageTimestamp, formatAssistantFooterTimestamp } from './transcript-time-core';
-import { expandDesktopWindowedTailCount, resolveDesktopWindowedStartIndex } from './history-context';
+import { createDesktopHistoryWindow, expandDesktopWindowedTailCount, resolveDesktopWindowedStartIndex } from './history-context';
 import { messageFrom } from './model';
 import { nativeBodyRows } from './transcript-body-model';
 import { nativeRowTurnPresentation } from './transcript-tools-turn-model';
@@ -177,6 +177,30 @@ describe('desktop tail windowing preserves latest turn duration after long strea
     expect(presentation.tps).toBe('69.0 tok/s');
     expect(presentation.duration).toBe('3m 1s');
     expect(presentation.startedAt).toBe(longTurnStart);
+  });
+
+  it('retains the displayed reply through the next user prompt and reasoning before the first tool', () => {
+    const all = [user('opening', 1), ...Array.from({ length: 90 }, (_, i) =>
+      step(`step-${i}`, 10 + i * 10, 11 + i * 10, 12 + i * 10, i === 89 ? 'stop' : 'tool-calls'))];
+    const windowStart = createDesktopHistoryWindow();
+    let start = windowStart(all, 6, true);
+    expect(start).toBe(0);
+    const thinking = messageFrom({ id: 'thinking', type: 'assistant', parentID: 'continue',
+      content: [{ type: 'reasoning', text: 'Thinking' }] })!;
+    for (const message of [user('continue', 1000), thinking]) {
+      all.push(message);
+      start = windowStart(all, 6, true);
+      const rows = nativeBodyRows(all.slice(start));
+      expect(rows.some(row => row.tail.id === 'step-89')).toBe(true);
+    }
+    expect(createDesktopHistoryWindow()(all, 6, true)).toBe(91);
+    all.push(user('third', 1400), step('third-reply', 1500, 1600, 1700, 'stop'));
+    expect(windowStart(all, 6, true)).toBe(0);
+    all.push(user('fourth', 1800), step('fourth-reply', 1900, 2000, 2100, 'stop'));
+    expect(windowStart(all, 6, true)).toBe(91);
+    expect(windowStart(all, all.length, true)).toBe(0);
+    expect(windowStart([], 6, true)).toBe(0);
+    expect(windowStart(all, 6, true)).toBe(91);
   });
 
   it('still aligns forward to a newer turn instead of pulling in an older huge turn', () => {

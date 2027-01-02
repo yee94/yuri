@@ -342,10 +342,10 @@ describe('Risk 2: gateway-adapter real OpenCode routes, directory/runtime header
 
     let promptStatus = 200;
     const interruptStatus = 404; // force fallback to /abort on legacy runtime
-    const messageLookupStatus: number = 404;
+    let messageLookupStatus: number = 404;
     const approvalStatus = 204;
     let inboxStatus = 200;
-    let inboxItems: Array<{ id: string; delivery: string }> = [];
+    let inboxItems: Array<{ id: string; delivery: string; type?: string; payload?: { text: string } }> = [];
 
     const makeUpstream = (runtimeLabel: string): SessionUpstreamService => ({
       apiBaseUrl: () => null,
@@ -374,6 +374,9 @@ describe('Risk 2: gateway-adapter real OpenCode routes, directory/runtime header
             return Response.json({ error: 'bad_request' }, { status: promptStatus });
           }
           return Response.json({ data: { id: body?.id ?? body?.messageID, delivery: body?.delivery } });
+        }
+        if (req.method === 'POST' && ['/api/session/ses_rt2/command','/api/session/ses_rt2/compact'].includes(url.pathname)) {
+          return Response.json({ data: { id: 'msg_cmd', sessionID: 'ses_rt2' } });
         }
         if (req.method === 'PATCH' && url.pathname === '/api/session/ses_rt2/inbox/msg_q1') {
           return new Response(null, { status: 204 });
@@ -490,13 +493,38 @@ describe('Risk 2: gateway-adapter real OpenCode routes, directory/runtime header
         sid,
         commandId: 'c-inbox-del',
         writerEpoch: 1,
-        kind: 'queue',
+        kind: 'cancel',
         body: { inboxAction: 'delete', inboxId: 'msg_q1' },
       }),
       { principal: self, signal: new AbortController().signal },
     );
     expect(inboxDel.status).toBe(200);
-    expect(captured.at(-1)).toMatchObject({ method: 'DELETE', pathname: '/api/session/ses_rt2/inbox/msg_q1' });
+    expect(captured.at(-2)).toMatchObject({ method: 'DELETE', pathname: '/api/session/ses_rt2/inbox/msg_q1' });
+    expect(captured.at(-1)).toMatchObject({ method: 'GET', pathname: '/api/session/ses_rt2/message/msg_q1' });
+    messageLookupStatus = 200;
+    const delivered = await catalog.handle(jsonReq('/api/yuri/swarm/catalog/session/command', {
+      sid, commandId: 'c-too-late', writerEpoch: 1, kind: 'cancel', body: { inboxAction: 'delete', inboxId: 'msg_q1' },
+    }), { principal: self, signal: new AbortController().signal });
+    expect(delivered.status).toBe(409);
+    messageLookupStatus = 404;
+    inboxItems = ['msg_q1', 'msg_q2'].map(id => ({ id, delivery: 'queue', payload: { text: id } }));
+    const reorder = await catalog.handle(jsonReq('/api/yuri/swarm/catalog/session/command', {
+      sid, commandId: 'c-reorder', writerEpoch: 1, kind: 'queue', body: {
+        inboxAction: 'reorder', inboxId: 'msg_q1', expected: ['msg_q1', 'msg_q2'], move: ['msg_q1'],
+      },
+    }), { principal: self, signal: new AbortController().signal });
+    expect(reorder.status).toBe(200);
+    expect(captured.slice(-4).map(x => x.method)).toEqual(['GET', 'POST', 'DELETE', 'GET']);
+    expect(captured.at(-3)?.body).toMatchObject({ text: 'msg_q1', delivery: 'queue' });
+    inboxItems = [];
+    for (const name of ['review', 'compact']) {
+      const result = await catalog.handle(jsonReq('/api/yuri/swarm/catalog/session/command', {
+        sid, commandId: `slash-${name}`, writerEpoch: 1, kind: 'prompt', body: { command: { name, args: name === 'review' ? 'diff' : '' } },
+      }), { principal: self, signal: new AbortController().signal });
+      expect(result.status).toBe(200);
+      expect(captured.at(-1)).toMatchObject({ runtime: 'rt-2', method: 'POST', pathname: `/api/session/ses_rt2/${name === 'review' ? 'command' : 'compact'}`,
+        body: name === 'review' ? { name, text: 'diff', delivery: 'steer' } : { delivery: 'steer' } });
+    }
 
     // 3. Approval hits POST /api/session/:id/permission/:pendingId/reply
     const appRes = await catalog.handle(
@@ -629,6 +657,13 @@ describe('Risk 2: gateway-adapter real OpenCode routes, directory/runtime header
     const live = await source.getLiveState?.('ses_rt2', 'rt-2');
     expect(live?.status).toBe('waiting_approval');
     expect(live?.queueDepth).toBe(1);
+    expect(live?.inbox).toEqual(inboxItems);
+    inboxItems = [{ id: 'shell-result', type: 'synthetic', delivery: 'steer' }];
+    expect(await source.getLiveState?.('ses_rt2', 'rt-2')).toMatchObject({ inbox: [], queueDepth: 0 });
+    inboxStatus = 503;
+    const partial = await source.getLiveState?.('ses_rt2', 'rt-2');
+    expect(partial?.queueDepth).toBeUndefined();
+    expect(partial?.pendingPermissions).toHaveLength(1);
     expect(approvalStatus).toBe(204);
   });
 });

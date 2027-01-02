@@ -957,4 +957,85 @@ describe('swarm-catalog-client', () => {
     }), status);
     expect(preservedSnap.complete).toBe(false);
   });
+
+  it('forwards localOnly, knownWriterEpoch, and knownPageDigest on session/open and exposes pageDigest only for full latest writer pages', async () => {
+    const payloads: Array<Record<string, unknown>> = [];
+    const digest = 'a'.repeat(64);
+
+    // 1. Full latest writer page -> parses pageDigest and forwards known* fields
+    const full = await openSwarmSessionPage(
+      async (_path, _method, body) => {
+        payloads.push((body ?? {}) as Record<string, unknown>);
+        return {
+          requestId: 'open-full',
+          data: {
+            sid: 'sid-1',
+            page: [{ id: 'm1', role: 'assistant', text: 'Full' }],
+            pageDigest: digest,
+            unchanged: false,
+            next: 'cur-1',
+            writerEpoch: 3,
+            contentRevision: 7,
+            eventCut: 12,
+            readOnly: false,
+          },
+        };
+      },
+      {
+        sid: 'sid-1',
+        limit: 20,
+        knownContentRevision: 6,
+        knownWriterEpoch: 3,
+        knownPageDigest: 'b'.repeat(64),
+      },
+    );
+    expect(payloads[0]).toEqual({
+      sid: 'sid-1',
+      limit: 20,
+      knownContentRevision: 6,
+      knownWriterEpoch: 3,
+      knownPageDigest: 'b'.repeat(64),
+    });
+    expect(full.pageDigest).toBe(digest);
+
+    // 2. Local-only replica seed -> forwards localOnly & allowReplica, NEVER exposes pageDigest
+    const localSeed = await openSwarmSessionPage(
+      async (_path, _method, body) => {
+        payloads.push((body ?? {}) as Record<string, unknown>);
+        return {
+          requestId: 'open-local',
+          data: {
+            sid: 'sid-1',
+            page: [{ id: 'm1', role: 'assistant', text: 'Plain replica' }],
+            pageDigest: digest,
+            readOnly: true,
+            writerEpoch: 3,
+            contentRevision: 7,
+            eventCut: null,
+          },
+        };
+      },
+      { sid: 'sid-1', limit: 20, localOnly: true, allowReplica: true },
+    );
+    expect(payloads[1]).toEqual({ sid: 'sid-1', limit: 20, localOnly: true, allowReplica: true });
+    expect(localSeed.readOnly).toBe(true);
+    expect(localSeed.pageDigest).toBeUndefined();
+
+    // 3. Paginated older page (`before`) -> NEVER exposes pageDigest
+    const older = await openSwarmSessionPage(
+      async () => ({
+        requestId: 'open-older',
+        data: {
+          sid: 'sid-1',
+          page: [{ id: 'm0', role: 'user', text: 'Older' }],
+          pageDigest: digest,
+          readOnly: false,
+          writerEpoch: 3,
+          contentRevision: 7,
+        },
+      }),
+      { sid: 'sid-1', before: 'cur-1', limit: 20 },
+    );
+    expect(older.pageDigest).toBeUndefined();
+  });
 });

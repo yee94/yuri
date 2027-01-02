@@ -201,6 +201,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.response.continuingAfterRestart': 'Kontynuacja po ponownym uruchomieniu',
   'chat.queuedMessage.inheritsSessionSelection': 'Podczas wykonania dziedziczy model, agenta i wariant sesji.',
   'chat.sessionRecovery.awaitingConfirmation': 'Usługa została uruchomiona ponownie. Oczekiwanie na potwierdzenie stanu zadania.',
+  'chat.btw.resume': 'Wznów',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'Generowanie odpowiedzi nie powiodło się. Spróbuj ponownie.',
   'chat.btw.description': 'Zapytaj o rozmowę, zachowując jej historię bez zmian.',

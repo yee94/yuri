@@ -4,6 +4,15 @@ import { scheduleResourceRead } from './resources-request';
 
 const session = { kind: 'session' as const, id: 'session', title: '', directory: '/work' };
 const remote = { ...session, remote: { hubId: 'hub', hostId: 'remote', instanceId: 'instance' } };
+it('binds relative and absolute swarm media to the original instance without treating wsref as a local directory', () => {
+  const target = { ...remote, directory: 'wsref_0123456789abcdef', remote: { ...remote.remote, hubId: '__yuri_swarm__' } };
+  for (const name of ['a.png', 'b.mp4']) {
+    expect(nativeMarkdownLink(`art/${name}`, target, 'hub')).toMatchObject({ kind: 'remoteMedia', target: target.remote,
+      directory: '/wsref_0123456789abcdef', path: `/wsref_0123456789abcdef/art/${name}` });
+    expect(nativeMarkdownLink(`/work/${name}`, target, 'hub')).toMatchObject({ kind: 'remoteMedia', path: `/work/${name}` });
+  }
+  expect(nativeMarkdownLink('../secret.png', target, 'hub')).toBeNull();
+});
 it('keeps Windows host links on their original drive, including file URLs and line references', () => {
   const target = { ...session, directory: 'D:\\project' };
   for (const href of ['C:/Temp/a%20b.png', 'C:\\Temp\\a b.png', 'file:///C:/Temp/a%20b.png', '/api/fs/serve/C%3A/Temp/a%20b.png']) {

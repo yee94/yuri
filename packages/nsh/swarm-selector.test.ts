@@ -65,6 +65,13 @@ describe('swarm-selector (Y1/Y3/T4 filtering, ranking, failover)', () => {
     expect(filtered.catchingUp[0]?.gaps).toEqual([{ scope: 'catalog/main', actor: 'a', from: 8, through: 8 }]);
   });
 
+  it('does not keep a failing low-latency relay ahead of a healthy alternative on cellular', () => {
+    const routes: SwarmRoute[] = ['fast', 'healthy'].map((id, i) => ({ offer: makeOffer({ id, instanceId: id }),
+      path: 'relay', rttMs: i ? 30 : 2, failureRate: i ? 0 : 0.8, observedAt: now, expiresAt: now + 30000 }));
+    expect(rankSwarmRoutes(routes, { now, affinityInstanceId: 'fast', env: { ...defaultEnv, transportType: 'cellular', lanAllowed: false } })
+      .map(r => r.offer.id)).toEqual(['healthy', 'fast']);
+  });
+
   it('ranks routes strictly by path tier (local > lan > ipv6 > udp > relay), then affinity within tier, then latency/failures/load/instanceId', () => {
     const routes: SwarmRoute[] = [
       { offer: makeOffer({ id: 'r-relay', instanceId: 'inst-relay' }), path: 'relay', rttMs: 5, observedAt: now, expiresAt: now + 30_000 },

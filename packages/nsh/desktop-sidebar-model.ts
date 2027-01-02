@@ -218,6 +218,7 @@ export type LocalProjectSourceInput = Readonly<{
 }>;
 
 export type LocalSessionSourceOptions = Readonly<{
+  fallbackDeviceName?: string | null;
   sourceDeviceName?: string | null;
   verifiedDeviceNames?: ReadonlyMap<string, string> | null;
   sourceDisplayContext?: SessionSourceDisplayContext;
@@ -234,7 +235,7 @@ export function toLocalSessionRecord(
     isRemote: false,
     verifiedDeviceNames: options?.verifiedDeviceNames,
     context: options?.sourceDisplayContext,
-  });
+  }) ?? options?.fallbackDeviceName;
   return {
     entityKey: localSessionEntityKey(session.id),
     orderId: session.id,
@@ -477,44 +478,11 @@ export function projectUnifiedActiveTasks(input: {
   const combined: Orderable[] = [];
   const seenRemote = new Set<string>();
   const activeRemotes = input.remoteTasks.filter(task => !task.pinned && !task.session.archived);
-  const localRawNames = input.localActive.map(session => {
-    const fields = readSessionSourceDeviceFields(session);
-    return resolveVerifiedSourceDeviceName({
-      sourceDeviceName: input.resolveLocalSourceDeviceName?.(session) ?? fields.sourceDeviceName,
-      sourceDeviceId: fields.sourceDeviceId,
-      verifiedDeviceNames: input.verifiedDeviceNames,
-    });
-  });
-  const effectiveContext: SessionSourceDisplayContext | undefined =
-    input.sourceDisplayContext === undefined
-      ? undefined
-      : {
-          ...input.sourceDisplayContext,
-          hasMultipleDevices:
-            input.sourceDisplayContext.hasMultipleDevices ??
-            hasMultipleSourceDevices(
-              [
-                ...localRawNames.map(sourceDeviceName => ({ sourceDeviceName, isRemote: false })),
-                ...activeRemotes.map(task => ({
-                  sourceDeviceName: resolveVerifiedSourceDeviceName({
-                    sourceDeviceName: task.sourceDeviceName ?? task.session.sourceDeviceName,
-                    remoteHostName: task.hostName,
-                    isSshHost: task.entry.host?.source === 'ssh',
-                    verifiedDeviceNames: input.verifiedDeviceNames,
-                  }),
-                  isRemote: true,
-                })),
-              ],
-              input.sourceDisplayContext.localDeviceName,
-            ),
-        };
-
-  for (let i = 0; i < input.localActive.length; i += 1) {
-    const session = input.localActive[i]!;
+  for (const session of input.localActive) {
     const rec = toLocalSessionRecord(session, {
-      sourceDeviceName: localRawNames[i],
+      sourceDeviceName: input.resolveLocalSourceDeviceName?.(session),
       verifiedDeviceNames: input.verifiedDeviceNames,
-      sourceDisplayContext: effectiveContext,
+      fallbackDeviceName: input.sourceDisplayContext?.localDeviceName,
     });
     combined.push({
       id: rec.orderId,
@@ -540,7 +508,6 @@ export function projectUnifiedActiveTasks(input: {
       identity: task.identity,
       sourceDeviceName: task.sourceDeviceName,
       verifiedDeviceNames: input.verifiedDeviceNames,
-      sourceDisplayContext: effectiveContext,
     });
     combined.push({
       id: rec.orderId,

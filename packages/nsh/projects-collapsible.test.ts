@@ -283,6 +283,7 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       './session-source-device': { resolveSessionListSourceDeviceLabel: () => undefined, resolveVerifiedSourceDeviceName: () => undefined },
       './swarm-catalog-client': { isSwarmRemoteTarget: (t: { hubId?: string } | null | undefined) => t?.hubId === '__yuri_swarm__' },
       './mobile-swarm-controller': { combineMobileRemoteLists: (legacy: unknown) => legacy, createMobileSwarmCatalogController: () => ({}) },
+      './mobile-swarm-home': { isMobileSwarmSelected: () => false },
       './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
       './session-title-actions': {},
       './text-motion': { NativeShimmerText: 'NativeShimmerText' },

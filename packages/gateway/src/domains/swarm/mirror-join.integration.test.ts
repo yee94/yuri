@@ -195,6 +195,7 @@ for (const handoff of [false, true]) it.skipIf(!sdk || !nativeLibPath || !proces
           expect(JSON.stringify(page)).not.toContain('sealed-A-');
           row = page.data.items.find((item: { sid: string }) => item.sid === sid);
           if (row?.hasReplica) break;
+          if (row) await node.local('catalog/session/open', { sid, allowReplica: true });
           await delay(50);
         } while (Date.now() < deadline);
         expect(row?.hasReplica).toBe(true);

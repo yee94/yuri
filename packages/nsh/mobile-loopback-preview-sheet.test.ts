@@ -94,6 +94,7 @@ function createSheetHarness(options: { os?: 'ios' | 'android'; clipboardReject?:
     './resource-html-native': { ResourceHTMLView: 'ResourceHTMLView' },
     './runtime': { native },
     './runtime-scope': scopeModule,
+    './wide-layout': { wideLayout: () => false },
   };
 
   const If = (props: { when: unknown; children: unknown[] }) => {
@@ -198,6 +199,7 @@ function createReactiveSheetHarness(options: { os?: 'ios' | 'android'; clipboard
     './resource-html-native': { ResourceHTMLView: 'ResourceHTMLView' },
     './runtime': { native },
     './runtime-scope': scopeModule,
+    './wide-layout': { wideLayout: () => false },
   };
 
   const If = (props: { when: unknown; children: unknown[] }) => {

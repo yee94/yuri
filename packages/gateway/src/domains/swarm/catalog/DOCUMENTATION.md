@@ -12,7 +12,11 @@
 
 ## 正文
 
-`body-pages.ts` 借助现有 `session` 服务的 `POST /open` 交换已封口正文。目录中的 `lastSettledTurn` 标识已完成的助理消息。缺少该字段时，写入端在目录就绪后检查历史尾页。正文走独立的认证请求，Folio 目录分区只同步索引。纯控制客户端不启动后台复制。
+桌面首次打开远端会话时，可在正常读取写入实例的同时，向本机请求 `POST /session/open`，传入 `{sid, localOnly: true, allowReplica: true}`。这次读取只使用本机已验证的正文页，沿已有分页游标向前补足首屏，遇到缺页立即停止。未命中时不访问写入实例、不启动补页。副本只用于展示，无法证明实时状态或替代完整消息页的校验信息。
+
+写入实例返回首页 `pageDigest`。复用完整页时传 `knownContentRevision`、`knownWriterEpoch` 和 `knownPageDigest`。三者匹配时返回 `unchanged: true` 和空 `page`，同时更新实时状态、事件位置和分页游标。流式正文变化或写入实例换代后重新返回完整页。旧客户端只传版本号时沿用原有协议。传入 `limit` 的首页在来源离线时也会拼接本机已有的前序页，避免临时展示的正文被单个增量页覆盖。节点间 `sealedOnly` 复制仍逐页校验和传输。
+
+`body-pages.ts` 借助现有 `session` 服务的 `POST /open` 交换已封口正文。目录中的 `lastSettledTurn` 标识已完成的最终助理消息（排除未完成、`tool-calls`、运行中工具及错误消息）。写入端在携带 `messageID` 的完成事件上直接推进封口并记为已核对；在省略 `messageID` 的真实完成事件（如 `session.execution.succeeded`）、上游扫描发现更新或旧库升级缺少 `catalog_seal_state` 记录时，仅对该会话执行有界尾页检查（`limit: 2`）并在封口推进时递增 `contentRevision` 发布到目录，不逐事件全扫。`catalog_seal_state` 持久化核对进度与 `dirty_seq`，避免重复扫描并处理并发续轮与重启恢复。正文走独立的认证请求，Folio 目录分区只同步索引。纯控制客户端不启动后台复制。
 
 | 方向 | 请求 | 返回 |
 | --- | --- | --- |

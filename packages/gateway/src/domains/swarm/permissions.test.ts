@@ -116,6 +116,14 @@ it('applies the local tier to every peer while keeping replication and history a
         expect((await call('session', peer, 'A', '/attachment/sample')).status).toBe(delegate ? 200 : 403);
         expect((await call('catalog', peer, 'A', '/mutate')).status).toBe(tier === 'full' ? 200 : 403);
         expect((await call('desktop', peer)).status).toBe(tier === 'full' ? 200 : 403);
+        expect((await call('workspace', peer, 'A', '/preview/channel')).status).toBe(tier === 'full' ? 200 : 403);
+        expect((await call('workspace', peer, 'A', '/api/terminal/create')).status).toBe(tier === 'full' ? 200 : 403);
+        expect((await call('workspace', peer, 'A', '/api/terminal/ws')).status).toBe(tier === 'full' ? 200 : 403);
+        for (const route of ['/api/fs/write','/api/fs/rename','/api/fs/mkdir','/api/fs/delete','/api/voice/session',
+          '/api/stt/transcribe','/api/tts/speak','/api/tts/say/speak','/api/dictation/tts/speak','/api/shell']) {
+          expect((await call('workspace', peer, 'A', route)).status).toBe(tier === 'full' ? 200 : 403);
+        }
+        expect((await call('workspace', peer, 'A', '/api/fs/raw')).status).toBe(tier === 'off' ? 403 : 200);
       }
     }
   } finally {

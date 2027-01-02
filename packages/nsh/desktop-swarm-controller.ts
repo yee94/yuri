@@ -15,6 +15,7 @@ import {
   type SwarmDesktopProjection,
 } from './swarm-catalog-client';
 import type { SwarmStatus } from './swarm-types';
+import { invalidateSwarmTranscriptScope } from './swarm-transcript-cache';
 import { canAdoptCatalogSnapshot } from './swarm-vector';
 
 export const DESKTOP_SWARM_AUTH_CHANGED_EVENT = 'desktop.swarm.authChanged';
@@ -201,6 +202,7 @@ export function createDesktopSwarmCatalogController(
   let pendingTrailingRefresh = false;
   let stopWatch: (() => void) | null = null;
   let watchScopeKey = '';
+  let lastHostId = '';
   let initialRefreshScopeKey = '';
   let watchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingPollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -243,7 +245,15 @@ export function createDesktopSwarmCatalogController(
     }
   };
 
+  const purgeDesktopSwarmTranscripts = (accountKey?: string, hostId?: string) => {
+    if (accountKey) invalidateSwarmTranscriptScope({ surface: 'desktop', accountScope: accountKey });
+    if (hostId) invalidateSwarmTranscriptScope({ surface: 'desktop', hostId });
+  };
+
   const resetState = () => {
+    const prevAccount = untracked(accountScopeKeySig);
+    const prevHostId = lastHostId;
+    lastHostId = '';
     refreshEpoch++;
     pendingTrailingRefresh = false;
     hadAuthorizedSession = false;
@@ -251,6 +261,7 @@ export function createDesktopSwarmCatalogController(
     initialRefreshScopeKey = '';
     clearPendingPollTimer();
     stopWatchStream();
+    purgeDesktopSwarmTranscripts(prevAccount, prevHostId);
     batch(() => {
       statusSig.set(INITIAL_SWARM_STATUS);
       authorizedStatusSig.set(null);
@@ -263,10 +274,13 @@ export function createDesktopSwarmCatalogController(
   };
 
   const applyRevokedState = (nextStatus?: SwarmStatus) => {
+    const prevAccount = untracked(accountScopeKeySig);
+    const prevHostId = lastHostId;
     refreshEpoch++;
     hadPendingJoin = false;
     clearPendingPollTimer();
     stopWatchStream();
+    purgeDesktopSwarmTranscripts(prevAccount, prevHostId);
     batch(() => {
       if (nextStatus) statusSig.set(nextStatus);
       else statusSig.set({ ...INITIAL_SWARM_STATUS, available: true, reason: 'revoked' });
@@ -419,6 +433,7 @@ export function createDesktopSwarmCatalogController(
       }
 
       // nextPhase === 'connected'
+      if (lane.scope?.hostID) lastHostId = lane.scope.hostID;
       hadPendingJoin = false;
       clearPendingPollTimer();
       const nextAccountKey = swarmAccountScopeKey(statusSnap.status.self);
@@ -427,6 +442,7 @@ export function createDesktopSwarmCatalogController(
       hadAuthorizedSession = true;
       if (accountChanged) {
         stopWatchStream();
+        purgeDesktopSwarmTranscripts(prevAccountKey);
       }
       batch(() => {
         statusSig.set(statusSnap.status);

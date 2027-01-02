@@ -24,6 +24,7 @@ import {
   type SwarmCatalogProjectRow,
 } from './swarm-catalog-client';
 import type { SwarmRoutesChangeEvent } from './swarm-bridge';
+import { invalidateSwarmTranscriptScope } from './swarm-transcript-cache';
 import { isSwarmError, type SwarmCatalogSessionRow, type SwarmIdentity, type SwarmRoute } from './swarm-types';
 import { canAdoptCatalogSnapshot } from './swarm-vector';
 import {
@@ -33,6 +34,7 @@ import {
   fetchMobileSwarmCatalogSnapshot,
   inspectMobileSwarmCatalogRoutes,
   mutateMobileSwarmCatalog,
+  mobileWorkspaceRequest,
   readCachedMobileSwarmCatalogSnapshot,
   subscribeMobileSwarmCatalogWatch,
   type MobileSwarmCatalogSnapshot,
@@ -469,6 +471,7 @@ export function createMobileSwarmCatalogController(
   };
 
   const purgeAuthorizedState = (purgeRouterCache = false, identityToRetire: SwarmIdentity | null = authorizedIdentity) => {
+    const retiringAccountKey = identityToRetire ? formatMobileSwarmIdentityKey(identityToRetire) : authorizedAccountKey;
     refreshEpoch++;
     stopWatchStream();
     clearRecoveryTimer(true);
@@ -476,6 +479,9 @@ export function createMobileSwarmCatalogController(
     attemptedScopeKey = '';
     authorizedAccountKey = '';
     authorizedIdentity = null;
+    invalidateSwarmTranscriptScope(
+      retiringAccountKey ? { surface: 'mobile', accountScope: retiringAccountKey } : { surface: 'mobile' },
+    );
     if (purgeRouterCache) {
       const router = currentDeps().router;
       if (identityToRetire && typeof router?.retireIdentity === 'function') {
@@ -1073,9 +1079,7 @@ export function createMobileSwarmCatalogController(
       remote: target,
       signal: typeof AbortController !== 'undefined' ? new AbortController().signal : ({ aborted: false } as AbortSignal),
       current: isCurrent,
-      request: async () => {
-        throw new Error('swarm_legacy_http_unsupported');
-      },
+      request: mobileWorkspaceRequest(target, currentDeps, isCurrent),
       transaction: async () => {
         throw new Error('swarm_legacy_http_unsupported');
       },

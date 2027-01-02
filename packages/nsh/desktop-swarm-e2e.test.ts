@@ -260,6 +260,10 @@ async function startRealTwoNodeCatalogHttpServer(options: {
   const peerDispatched: Array<{ kind: string; nativeSessionId: string; commandId: string; body: Record<string, unknown> }> = [];
 
   const peerSource: LocalSessionSource = {
+    async generate(nativeId, _runtime, prompt) {
+      if (nativeId !== 'native-peer-1' || !prompt.includes('Side question')) throw new Error('wrong side conversation');
+      return 'Side answer from writer';
+    },
     async loadTranscriptPage({ nativeSessionId }) {
       const msgs = peerMessagesByNativeId.get(nativeSessionId) ?? [];
       return { messages: msgs, next: null, contentRevision: msgs.length, eventCut: peerEventSeq };
@@ -1214,7 +1218,8 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       'expect(app.layout("id:desktop-local-project-host-proj-local").width).toBeGreaterThan(0);',
       'expect(app.shows("id:desktop-local-project-host-proj-local >> text:This device") || app.shows("id:desktop-local-project-host-proj-local >> text:本机")).toBe(true);',
       `expect(app.shows(${JSON.stringify(`${peerHeaderId} >> text:Mac Studio`)})).toBe(true);`,
-      'expect(app.shows("id:desktop-session-row-ses-local-1 >> text:MacBook Pro")).toBe(true);',
+      // The project header owns the machine label. Ordinary session rows only show title and checkout.
+      'expect(app.shows("id:desktop-session-row-ses-local-1 >> text:Local smoke session")).toBe(true);',
       'expect(app.shows("text:Legacy Ghost Repo")).toBe(false);',
       // 3. Existing local session still opens and displays original transcript
       'await app.press("id:desktop-session-row-ses-local-1");',
@@ -1233,6 +1238,16 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       'await app.waitFor("id:desktop-chat-transcript >> text:Swarm peer live reply: [clip.txt] Continue on Mac Studio");',
       // 6. Real peer catalog mutation streams via real GET /catalog/watch SSE and updates sidebar row live
       `await app.waitFor(${JSON.stringify(`${peerRowId} >> text:Peer Swarm Task Updated`)});`,
+      'await app.waitFor("id:desktop-session-title-button >> text:Peer Swarm Task Updated");',
+      'await app.setViewport(1600, 800);',
+      'await app.type("id:desktop-composer-input", "/btw Side question");',
+      'await app.press("id:desktop-composer-send");',
+      'await app.waitFor("Side answer from writer");',
+      'await app.press("id:desktop-workbench-close");',
+      'await app.waitFor("id:desktop-work-status-resume-btw");',
+      'await app.press("id:desktop-work-status-resume-btw");',
+      'await app.waitFor("Side answer from writer");',
+      'await app.press("id:desktop-workbench-close");',
       // 7. Cross-device New Session from peer project header (+): verify project picker excludes poisoned Legacy Ghost Repo and makes ZERO /api/hosts requests, then create + send on dev-peer!
       `await app.hover(${JSON.stringify(peerHeaderId)});`,
       `await app.waitFor(${JSON.stringify(peerNewBtnId)});`,
@@ -1293,6 +1308,7 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       expect(env.getStatusCountAtSignIn()).toBe(1);
       // Zero /api/hosts requests after Swarm sign-in (sidebar, chat, and new-session project picker)
       expect(env.getLegacyHostsCallCount()).toBe(env.getLegacyHostsCountAtSignIn());
+      expect(env.receivedPaths.filter(p => p.startsWith('POST /api/yuri/swarm/catalog/session/generate'))).toHaveLength(1);
       expect(
         env.receivedPaths.some(p => p.startsWith('PUT /api/yuri/swarm/catalog/session/attachment/11111111-2222-4333-8444-555555555555?')),
       ).toBe(true);

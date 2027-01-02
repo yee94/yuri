@@ -134,7 +134,7 @@ export function createReplicaBridge(input: {
   readonly replica: Replica;
   readonly store: CatalogStore;
   readonly spaceId: string;
-  readonly onChange: (notification: CatalogChangeNotification) => void;
+  readonly onChange: (notification: CatalogChangeNotification, remote?: boolean) => void;
 }) {
   const { replica, store, spaceId, onChange } = input;
   const projectScope = `catalog:${spaceId}:projects`;
@@ -322,11 +322,13 @@ export function createReplicaBridge(input: {
         (a, b) =>
           (b.writer?.epoch ?? 0) - (a.writer?.epoch ?? 0) ||
           (b.contentRevision ?? 0) - (a.contentRevision ?? 0) ||
+          Number(Boolean(b.lastSettledTurn)) - Number(Boolean(a.lastSettledTurn)) ||
           (b.updatedAt ?? 0) - (a.updatedAt ?? 0) ||
           (b.activityUpdatedAt ?? 0) - (a.activityUpdatedAt ?? 0),
       );
+      const appliedSids = new Set<string>();
       for (const s of orderedSessions) {
-        if (deletedSessionIds.has(s.sid)) continue;
+        if (deletedSessionIds.has(s.sid) || appliedSids.has(s.sid)) continue;
         const res = store.upsertSessionLink({
           sid: s.sid,
           projectId: s.projectId,
@@ -346,7 +348,10 @@ export function createReplicaBridge(input: {
           replicaRefs: s.replicaRefs,
           enforceWriterMonotonicity: true,
         });
-        if (res.accepted && res.changed) appliedAny = true;
+        if (res.accepted) {
+          appliedSids.add(s.sid);
+          if (res.changed) appliedAny = true;
+        }
       }
     }
 
@@ -392,7 +397,7 @@ export function createReplicaBridge(input: {
             revision: store.getCatalogRevision(),
             keys: changedKeys,
             vector,
-          });
+          }, true);
         }
       }
     } finally {
@@ -645,6 +650,7 @@ export async function syncLocalAuthority(input: {
   readonly onStage?: (stage: 'preparing_local' | 'uploading_local') => void;
   readonly onProjectChanged?: (project: CatalogProjectRow) => Promise<void> | void;
   readonly onSessionChanged?: (session: CatalogSessionRow, deletedAt?: number) => Promise<void> | void;
+  readonly onSealDirty?: (sid: string) => void;
 }): Promise<{
   readonly syncedProjects: number;
   readonly syncedSessions: number;
@@ -845,10 +851,28 @@ export async function syncLocalAuthority(input: {
             } else if (parentSid) {
               pendingParentMap.delete(map.sid);
             }
+            let sealMarkedDirty = false;
+            if (typeof raw.lastSettledTurn === 'string' && raw.lastSettledTurn) {
+              store.markSealChecked(upserted.session);
+            } else {
+              const sealCheck = store.getSealCheck(upserted.session.sid);
+              const needsSeal =
+                !existing ||
+                !sealCheck ||
+                sealCheck.writerEpoch !== upserted.session.writer.epoch ||
+                upserted.session.updatedAt > sealCheck.checkedUpdatedAt ||
+                (typeof raw.contentRevision === 'number' && upserted.session.contentRevision > sealCheck.checkedRevision);
+              if (needsSeal) {
+                store.markSealDirty(upserted.session.sid, upserted.session.writer.epoch);
+                sealMarkedDirty = true;
+              }
+            }
             const sessNeedsPublish =
               upserted.changed || store.getPublishedFingerprint('session', upserted.session.sid) !== sessionPublishFingerprint(upserted.session);
             if (sessNeedsPublish && wrappedSessionChanged) {
               await wrappedSessionChanged(upserted.session);
+            } else if (sealMarkedDirty) {
+              input.onSealDirty?.(upserted.session.sid);
             }
           }
         }
@@ -957,6 +981,7 @@ export async function ingestLocalSourceEvent(input: {
   readonly now: () => number;
   readonly onProjectChanged?: (project: CatalogProjectRow) => Promise<void> | void;
   readonly onSessionChanged?: (session: CatalogSessionRow, deletedAt?: number) => Promise<void> | void;
+  readonly onSealDirty?: (sid: string) => void;
 }): Promise<void> {
   const { event, store, selfInstance, deviceName, listLocalProjects, sessionSource, now, onProjectChanged, onSessionChanged } = input;
   const type = event.type.replace(/\.\d+$/, '');
@@ -1022,7 +1047,11 @@ export async function ingestLocalSourceEvent(input: {
   }
 
   // Upsert a single raw session record (from event payload or on-demand single-session get)
-  const upsertSingleRaw = async (raw: RawUpstreamSession, fallbackDir?: string) => {
+  const upsertSingleRaw = async (
+    raw: RawUpstreamSession,
+    fallbackDir?: string,
+    sealOpts?: { readonly explicitSeal?: string; readonly markSealDirty?: boolean },
+  ) => {
     if (!raw || typeof raw.id !== 'string' || !raw.id) return;
     if (!isVisibleSession(raw as unknown as Record<string, unknown>)) return;
     const rawDir = normalizeDir(raw.location?.directory ?? raw.directory ?? raw.project?.worktree ?? fallbackDir);
@@ -1071,7 +1100,10 @@ export async function ingestLocalSourceEvent(input: {
       raw.time !== undefined
         ? (typeof raw.time.archived === 'number' ? raw.time.archived : 0)
         : (existing?.archivedAt ?? 0);
-    const nextLastSettledTurn = raw.lastSettledTurn ?? existing?.lastSettledTurn;
+    const authoritativeSeal =
+      (typeof raw.lastSettledTurn === 'string' && raw.lastSettledTurn ? raw.lastSettledTurn : undefined) ??
+      sealOpts?.explicitSeal;
+    const nextLastSettledTurn = authoritativeSeal ?? existing?.lastSettledTurn;
     const nextContentRevision =
       typeof raw.contentRevision === 'number'
         ? Math.max(raw.contentRevision, existing?.contentRevision ?? 0)
@@ -1079,7 +1111,7 @@ export async function ingestLocalSourceEvent(input: {
     const nextSourceDeviceName = deviceName ?? existing?.sourceDeviceName;
 
     // Skip metadata-only session.updated churn with zero catalog-visible business diff (prevents write amplification & spurious reorder)
-    if (existing) {
+    if (existing && !sealOpts?.markSealDirty) {
       const hasBusinessDiff =
         existing.projectId !== nextProjectId ||
         existing.locationId !== nextLocationId ||
@@ -1113,8 +1145,17 @@ export async function ingestLocalSourceEvent(input: {
       updatedAt,
       archivedAt: nextArchivedAt,
     });
-    if (up.accepted && up.changed) {
-      await onSessionChanged?.(up.session);
+    if (up.accepted) {
+      if (authoritativeSeal) {
+        store.markSealChecked(up.session);
+      } else if (sealOpts?.markSealDirty) {
+        store.markSealDirty(up.session.sid, up.session.writer.epoch);
+      }
+      if (up.changed) {
+        await onSessionChanged?.(up.session);
+      } else if (sealOpts?.markSealDirty) {
+        input.onSealDirty?.(up.session.sid);
+      }
     }
   };
 
@@ -1141,10 +1182,15 @@ export async function ingestLocalSourceEvent(input: {
       return Boolean(msg && role === 'user' && msg.clientRole !== 'system');
     })();
 
+  const isTurnCompleted = type === 'turn.completed' || type === 'session.execution.succeeded';
+  const explicitMessageId =
+    isTurnCompleted && typeof props.messageID === 'string' && props.messageID.trim()
+      ? props.messageID.trim()
+      : undefined;
+
   if (
     type === 'session.execution.started' ||
-    type === 'session.execution.succeeded' ||
-    type === 'turn.completed' ||
+    isTurnCompleted ||
     type === 'session.inbox.enqueued' ||
     isUserMessage
   ) {
@@ -1152,7 +1198,12 @@ export async function ingestLocalSourceEvent(input: {
     if (!sid) {
       if (sessionSource?.getSession) {
         const fetched = await sessionSource.getSession(nativeSessionId, runtimeId).catch(() => null);
-        if (fetched) await upsertSingleRaw(fetched, event.directory);
+        if (fetched) {
+          await upsertSingleRaw(fetched, event.directory, {
+            explicitSeal: explicitMessageId,
+            markSealDirty: isTurnCompleted && !explicitMessageId,
+          });
+        }
       }
       return;
     }
@@ -1169,18 +1220,28 @@ export async function ingestLocalSourceEvent(input: {
       sourceDeviceName: existing.sourceDeviceName,
       writer: existing.writer,
       contentRevision:
-        type === 'turn.completed' || type === 'session.execution.succeeded' || isUserMessage
+        isTurnCompleted || isUserMessage
           ? existing.contentRevision + 1
           : existing.contentRevision,
-      lastSettledTurn: (type === 'turn.completed' || type === 'session.execution.succeeded') && typeof props.messageID === 'string'
-        ? props.messageID : existing.lastSettledTurn,
+      lastSettledTurn: explicitMessageId ?? existing.lastSettledTurn,
       activityUpdatedAt: at,
       createdAt: existing.createdAt,
       updatedAt: Math.max(existing.updatedAt, at),
       archivedAt: existing.archivedAt,
     });
-    if (up.accepted && up.changed) {
-      await onSessionChanged?.(up.session);
+    if (up.accepted) {
+      if (isTurnCompleted) {
+        if (explicitMessageId) {
+          store.markSealChecked(up.session);
+        } else {
+          store.markSealDirty(up.session.sid, up.session.writer.epoch);
+        }
+      }
+      if (up.changed) {
+        await onSessionChanged?.(up.session);
+      } else if (isTurnCompleted && !explicitMessageId) {
+        input.onSealDirty?.(up.session.sid);
+      }
     }
   }
 }

@@ -199,6 +199,7 @@ export const dict = {
   'chat.response.continuingAfterRestart': 'Continuing after restart',
   'chat.queuedMessage.inheritsSessionSelection': 'Inherits the session model, agent, and variant at execution.',
   'chat.sessionRecovery.awaitingConfirmation': 'Service restarted. Waiting to confirm task status.',
+  'chat.btw.resume': 'Resume',
   'chat.btw.title': 'BTW',
   'chat.btw.failed': 'Answer generation failed. Please retry.',
   'chat.btw.description': 'Ask about the conversation while keeping its history unchanged.',

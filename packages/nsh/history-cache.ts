@@ -572,6 +572,26 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
       }, 300));
     },
     invalidate(key: string | null): Promise<void> { if (!key) return Promise.resolve(); const rev = ++nextRevision; revisions.set(key, rev); memory.delete(key); return serialize(async () => { await dropFromIndex(e => e.key === key); }).finally(() => { if (revisions.get(key) === rev) revisions.delete(key); }); },
+    invalidateMatching(predicate: (key: string) => boolean): Promise<void> {
+      const bumped = new Map<string, number>();
+      const keys = new Set<string>([...memory.keys(), ...revisions.keys(), ...durableGates.keys(), ...turnChanges.keys()]);
+      for (const k of keys) {
+        if (!predicate(k)) continue;
+        const rev = ++nextRevision;
+        revisions.set(k, rev);
+        bumped.set(k, rev);
+        memory.delete(k);
+        dropTurnChanges(k);
+        durableGates.get(k)?.(false);
+      }
+      return serialize(async () => {
+        await dropFromIndex(e => predicate(e.key));
+      }).finally(() => {
+        for (const [k, rev] of bumped) {
+          if (revisions.get(k) === rev) revisions.delete(k);
+        }
+      });
+    },
     retireAuthorization(connectionID: string, authorizationID: string): Promise<void> {
       if (typeof connectionID !== 'string' || !connectionID || typeof authorizationID !== 'string' || !authorizationID) return Promise.reject(Error('invalid-history-cache-authorization'));
       const pair = JSON.stringify([connectionID, authorizationID]); retired.add(pair);

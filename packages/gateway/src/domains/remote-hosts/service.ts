@@ -4,6 +4,7 @@ import type { GatewayConfigData } from '../../core/config.ts';
 import { isSessionGenerateRequest, type GatewayRouter, type GatewayWebSocket, type RouteContext } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
+import type { SwarmPreview } from '../swarm/preview.ts';
 import { body, fail, isRecord, json, required, route, text, type Body } from '../workspace/http.ts';
 import {
   AGENT_HOST_ACCESS_VALUES,
@@ -164,6 +165,8 @@ export function isAllowedRemoteRoute(pathname: string, method: string): boolean 
 }
 
 export function createRemoteHostsService(deps: RemoteHostsDeps) {
+  let swarmPreview: SwarmPreview | undefined;
+  const swarmScoped = (ctx: RouteContext) => ctx.headers.get('x-yuri-target-scope-generation')?.startsWith('swarm:');
   const { config, db } = deps;
   const adapter = config.remoteHostsAdapter;
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -966,6 +969,10 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const prefix = `/api/hosts/${encodeURIComponent(hostId)}`;
     const raw = ctx.url.pathname.startsWith(`${prefix}/`) ? ctx.url.pathname.slice(prefix.length) : ctx.url.pathname.replace(/^\/api\/hosts\/[^/]+/, '');
     if (!isAllowedRemoteRoute(raw, method)) throw unavailable('validation_error', 403);
+    if (swarmScoped(ctx)) {
+      if (!swarmPreview || !await deps.isOwner?.(ctx)) throw unavailable('host_unavailable', 403);
+      return swarmPreview.read(ctx, raw);
+    }
     const targetInstance = ctx.headers.get('x-yuri-target-instance') ?? undefined;
     const connection = await connect(hostId, targetInstance);
 
@@ -1533,8 +1540,13 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
 
     const activeBridgeEntries = new Map<() => void, { clientId: string | undefined; teardown: (code?: number, reason?: string) => void }>();
     const registerRemoteWsBridge = (pattern: string, buildUpstreamPath: (ctx: RouteContext) => string) => {
+      const swarmSocket = pattern.endsWith('/gui-network/ws') || pattern.endsWith('/terminal/ws');
       router.ws(pattern, {
         authorize: async (ctx) => {
+          if (swarmScoped(ctx)) {
+            return swarmSocket && isAuthorizedWsClient(ctx) && swarmPreview?.available(ctx) && await swarmPreview.authorizeSocket(ctx)
+              ? null : { status: 403, reason: 'Forbidden' };
+          }
           const resolved = await resolveRemoteWsTarget(ctx);
           return 'connection' in resolved ? null : resolved;
         },
@@ -1572,6 +1584,23 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
           activeWsBridges.add(stopBridge);
           activeBridgeEntries.set(stopBridge, { clientId: bridge.clientId, teardown: bridge.teardown });
           ws.data.remoteWsBridge = bridge;
+
+          if (swarmScoped(ctx)) {
+            try {
+              if (!swarmPreview || !swarmSocket) return bridge.teardown(1008, 'stale_host');
+              bridge.upstream = swarmPreview.dial(ctx, {
+                open() {
+                  bridge.opened = true;
+                  for (const frame of bridge.pendingFrames) bridge.upstream?.send(frame);
+                  bridge.pendingFrames = [];
+                  bridge.pendingBytes = 0;
+                },
+                message(data) { if (!bridge.closed) ws.send(data); },
+                close: bridge.teardown,
+              });
+            } catch { bridge.teardown(1011, 'preview_unavailable'); }
+            return;
+          }
 
           void (async () => {
             const resolved = await resolveRemoteWsTarget(ctx);
@@ -1785,6 +1814,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     hubId,
     supported: Boolean(adapter),
     store: { hubId },
+    setSwarmPreview(value?: SwarmPreview) { swarmPreview = value; },
     list,
     listRemoteProjects,
     registerProject,

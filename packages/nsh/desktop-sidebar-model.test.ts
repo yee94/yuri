@@ -802,12 +802,11 @@ describe('unified rows, structural sharing and drag scopes', () => {
       expect(remoteExplicit.sourceDeviceName).toBe('GPU Box');
     });
 
-    it('suppresses local device name on single-machine task/pinned lists and shows names when multiple devices are present', () => {
+    it('keeps task machine names even when only one machine is visible', () => {
       const localA = Object.assign(makeLocalSession('l1', 'Local 1', 1000), { sourceDeviceName: 'MacBook Pro' });
       const localB = Object.assign(makeLocalSession('l2', 'Local 2', 900), { sourceDeviceName: 'MacBook Pro' });
       const otherDev = Object.assign(makeLocalSession('l3', 'Studio chat', 800), { sourceDeviceName: 'Mac Studio' });
 
-      // Single-machine list -> local device name suppressed (no noise).
       const singleTasks = projectUnifiedActiveTasks({
         localActive: [localA, localB],
         remoteTasks: [],
@@ -815,7 +814,7 @@ describe('unified rows, structural sharing and drag scopes', () => {
         sessionOrder: null,
         sourceDisplayContext: { localDeviceName: 'MacBook Pro' },
       });
-      expect(singleTasks.map(item => item.sourceDeviceName)).toEqual([undefined, undefined]);
+      expect(singleTasks.map(item => item.sourceDeviceName)).toEqual(['MacBook Pro', 'MacBook Pro']);
 
       // Multi-device Swarm list -> both computers labeled cleanly.
       const multiTasks = projectUnifiedActiveTasks({

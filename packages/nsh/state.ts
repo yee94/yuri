@@ -28,6 +28,7 @@ import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
 import { clearDesktopImageCache } from './desktop-image-cache';
+import { clearSwarmTranscriptCache } from './swarm-transcript-cache';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
@@ -131,6 +132,7 @@ export type ActiveHostRuntime = Readonly<{
   projectSortOrder?: Accessor<ProjectSortOrder | undefined>;
   activeProjectId: Accessor<string | null>;
   sessions: Accessor<Session[]>;
+  adoptSessionTitle?: (scope: RuntimeScope, target: Pick<ChatTarget, 'id' | 'directory' | 'title'>, title: string, updated: number) => void;
   bots: Accessor<Row[]>;
   botsEnabled: Accessor<boolean>;
   tasks: Accessor<Row[]>;
@@ -460,7 +462,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); if (typeof clearSwarmTranscriptCache === 'function') clearSwarmTranscriptCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -478,7 +480,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       rootErrorActions.retire();
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
-        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear();
+        historyCache.clearMemory(); clearSessionPrefetchCache(); if (typeof clearSwarmTranscriptCache === 'function') clearSwarmTranscriptCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear();
         if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
@@ -1183,14 +1185,14 @@ export type SendOptions = {
 
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, { sessions: 40, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
-export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); clearSessionPrefetchCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
+export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); clearSessionPrefetchCache(); clearSwarmTranscriptCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise<void> => {
   const key = nativeHistoryCacheKey(app.connection(), target);
   historyCache.invalidateValidation(key);
   await historyCache.invalidate(key).catch(() => {});
 };
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID), remoteProjectCatalogCache.retireAuthorization(connectionID, authorizationID, Storage)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); clearSwarmTranscriptCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID), remoteProjectCatalogCache.retireAuthorization(connectionID, authorizationID, Storage)]); };
 
 type PrefetchedSessionFlight = {
   session: Promise<Row>;
@@ -1317,6 +1319,12 @@ export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Pr
 
 const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required', 'remote_hub_mismatch']);
 const remoteSessionActivityListeners = new Set<(target: RemoteRuntimeTarget) => void>();
+type RemoteTitleListener = (scope: RuntimeScope, remote: RemoteRuntimeTarget, directory: string, id: string, title: string, updated: number) => void;
+const remoteTitleListeners = new Set<RemoteTitleListener>();
+export function subscribeRemoteSessionTitle(listener: RemoteTitleListener): () => void {
+  remoteTitleListeners.add(listener);
+  return () => { remoteTitleListeners.delete(listener); };
+}
 export function subscribeRemoteSessionActivity(listener: (target: RemoteRuntimeTarget) => void): () => void {
   remoteSessionActivityListeners.add(listener);
   return () => { remoteSessionActivityListeners.delete(listener); };
@@ -1422,7 +1430,18 @@ export function createChat(target: ChatTarget, dependencies: {
     if (typeof value !== 'string' || !value.trim()) return;
     const clock = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : titleClock, previous = pub.title();
     if (clock < titleClock || clock === titleClock && value === previous) return;
-    titleClock = clock; if (live) titleEventRevision++; if (previous !== value) pub.title.set(value);
+    titleClock = clock;
+    if (live) titleEventRevision++;
+    if (previous === value) return;
+    pub.title.set(value);
+    const scope = operationLane.scope;
+    if (scope && !remote && isSession) {
+      boundRuntime?.adoptSessionTitle?.(scope, target, value, clock);
+    } else if (remote && scope && target.directory) {
+      for (const listener of remoteTitleListeners) {
+        try { listener(scope, remote, target.directory, target.id, value, clock); } catch { /* A sidebar cannot interrupt chat sync. */ }
+      }
+    }
   }
 
   const cacheKey = nativeHistoryCacheKey(chatConnection(), target);
@@ -3169,7 +3188,9 @@ export function createChat(target: ChatTarget, dependencies: {
     const titleUpdate = isSession ? sessionTitleUpdate(event) : undefined;
     if (!(isAssistant ? text(event.body.assistantID) === target.id || event.type === 'yuri:assistants-changed' : (titleUpdate?.id || eventSessionID(event)) === target.id)) return;
     if (event.id) { if (seenEvents.has(event.id)) return; boundedAdd(seenEvents, event.id, 4096); }
-    if (isSession && event.key === 'chat' && (event.created === undefined || event.created >= latestStatusClock)) notifySessionObservers(event);
+    // A whole-window Relay connection can receive the Host tip independently of the directory stream.
+    const relayPrompt = event.key === 'global' && event.type === 'yuri:session-next-prompt-changed' && localRelaySession();
+    if (isSession && (event.key === 'chat' || relayPrompt) && (event.created === undefined || event.created >= latestStatusClock)) notifySessionObservers(event);
     if (titleUpdate) { adoptTitle(titleUpdate.title, titleUpdate.timestamp, true); return; }
     if (isSession && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
     if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {

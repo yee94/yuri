@@ -40,6 +40,7 @@ import { openDesktopSessionLink } from './desktop-session-link';
 import { deepLinkSettingsPage, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
 import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
+import { getGlobalSpeech } from './global-speech';
 import { language, setWindowLanguageReader, t } from './i18n';
 import {
   createActive,
@@ -2412,6 +2413,7 @@ function YuriDesktopShell(props: {
                                         swarmOffline={() => swarmCatalog.offline()}
                                         sourceOffline={() => sourceOffline(initialEntry.target)}
                                         refreshDevices={swarmCatalog.refreshDevices}
+                                        showPlayer={() => isEntryVisible() && primaryConversationVisible()}
                                         animateEntrance={animateEntrance}
                                         transitionToken={() => (isEntryActive() ? sessionTransitionToken() : 0)}
                                         onTitleChange={title => {
@@ -2529,7 +2531,9 @@ function YuriDesktopShell(props: {
                     </ResizablePanel>
                   </ResizablePanelGroup>
                   {platform.os === 'windows' && workspaceHeader()}
-                  <NativeDesktopTtsMediaPlayer windowId={props.windowId} />
+                  <If when={!primaryConversationVisible() || !activeChatMountKey()}>
+                    <NativeDesktopTtsMediaPlayer floating />
+                  </If>
                 </View>
               </View>
             </ResizablePanel>
@@ -2914,6 +2918,8 @@ export function YuriDesktopApp() {
     );
   }
 
+  // Keep player signals and native event subscriptions alive across window and chat switches.
+  getGlobalSpeech();
   return (
     <View style={{ flex: 1, width: '100%', height: '100%' }}>
       <If when={primaryDesktopWindowOpen()}>

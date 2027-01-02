@@ -139,23 +139,17 @@ export function createGuiNetworkService(deps: GuiNetworkServiceDeps) {
     return null;
   };
 
-  const register = (router: GatewayRouter) => {
-    router.ws(GUI_NETWORK_WS_PATH, {
-      authorize,
-      open(ws, ctx) {
+  const channel = {
+      open(ws: GatewayWebSocket, clientId?: string) {
         if (stopped || connections.size >= maxConnections) {
           ws.close(1013, 'capacity_exceeded');
-          return;
-        }
-        if (!isAuthorizedGuiNetworkAuth(ctx.auth, deps.isPasswordAuthEnabled())) {
-          ws.close(4001, 'authentication_required');
           return;
         }
 
         const streams = new Map<number, TcpStream>();
         const conn: ActiveGuiNetworkConnection = {
           ws,
-          clientId: ctx.auth?.clientId,
+          clientId,
           streams,
           lastSeen: Date.now(),
           closed: false,
@@ -252,7 +246,7 @@ export function createGuiNetworkService(deps: GuiNetworkServiceDeps) {
         conn.sendJson(ready);
       },
 
-      message(ws, data) {
+      message(ws: GatewayWebSocket, data: string | Uint8Array) {
         const conn = ws.data.guiNetworkConn as ActiveGuiNetworkConnection | undefined;
         if (!conn || conn.closed) return;
         conn.lastSeen = Date.now();
@@ -316,6 +310,7 @@ export function createGuiNetworkService(deps: GuiNetworkServiceDeps) {
             conn.streams.has(id) ||
             conn.streams.size >= GUI_NETWORK_MAX_STREAMS ||
             typeof hostname !== 'string' ||
+            (ws.data.swarmPreview === true && (!['localhost', '127.0.0.1', '::1'].includes(hostname) || port === deps.getLocalPort())) ||
             hostname.length === 0 ||
             hostname.length > 253 ||
             /[\s/\\@\0]/.test(hostname) ||
@@ -394,9 +389,17 @@ export function createGuiNetworkService(deps: GuiNetworkServiceDeps) {
         conn.invalid();
       },
 
-      close(ws) {
+      close(ws: GatewayWebSocket) {
         const conn = ws.data.guiNetworkConn as ActiveGuiNetworkConnection | undefined;
         conn?.cleanup();
+      },
+  };
+  const register = (router: GatewayRouter) => {
+    router.ws(GUI_NETWORK_WS_PATH, {
+      ...channel, authorize,
+      open(ws, ctx) {
+        if (!isAuthorizedGuiNetworkAuth(ctx.auth, deps.isPasswordAuthEnabled())) return ws.close(4001, 'authentication_required');
+        channel.open(ws, ctx.auth?.clientId);
       },
     });
   };
@@ -431,6 +434,7 @@ export function createGuiNetworkService(deps: GuiNetworkServiceDeps) {
   };
 
   return {
+    channel,
     register,
     disconnectClient,
     stop,

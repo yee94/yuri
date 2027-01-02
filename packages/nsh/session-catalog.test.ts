@@ -237,6 +237,20 @@ describe('applySessionLiveEvent', () => {
     });
   });
 
+  it('preserves an indexed fork workspace on light updates and accepts reassignment and removal', () => {
+    const original: Session[] = [{ ...prior('fork', '/wt'), fork: { sessionID: 'source' }, metadata: { yuri: { workspaceId: 'a' } } }];
+    const light = applySessionLiveEvent(original, { key: 'global', type: 'session.updated', directory: '/wt',
+      body: { info: { id: 'fork', title: 'New title', metadata: {} } } });
+    expect(light[0]?.metadata).toEqual(original[0]?.metadata);
+    const update = (sessions: readonly Session[], workspaceId: string | null) => applySessionLiveEvent(sessions, {
+      key: 'global', type: 'yuri:session-metadata', directory: '/wt', body: { sessionID: 'fork', metadata: { yuri: { workspaceId } } },
+    });
+    const moved = update(light, 'b');
+    expect(moved[0]?.metadata).toEqual({ yuri: { workspaceId: 'b' } });
+    expect(update(moved, null)[0]?.metadata).toEqual({ yuri: { workspaceId: null } });
+    expect(sessionCatalogFrom(snapshot([{ directory: '/wt', sessions: [row('fork')] }]), moved).sessions[0]?.metadata).toBeUndefined();
+  });
+
   it('applies session.renamed and session.updated titles and metadata without regressing updated timestamps', () => {
     const base: Session[] = [{ id: 's1', title: 'Old', directory: '/repo', updated: 500 }];
     const renamed = applySessionLiveEvent(base, {

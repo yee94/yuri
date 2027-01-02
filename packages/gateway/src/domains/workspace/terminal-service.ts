@@ -97,6 +97,7 @@ interface WsConnectionState {
 }
 
 interface TerminalSession {
+  readonly owner?: string;
   readonly id: string;
   readonly pty: PtyHandle;
   readonly cwd: string;
@@ -762,7 +763,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     return candidate;
   };
 
-  const spawnSession = async (input: { cwd: string; cols: number; rows: number }): Promise<TerminalSession> => {
+  const spawnSession = async (input: { cwd: string; cols: number; rows: number; owner?: string }): Promise<TerminalSession> => {
     if (sessions.size >= maxSessions) {
       throw fail(429, 'terminal_session_limit', 'Maximum terminal sessions reached');
     }
@@ -790,6 +791,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     });
 
     const session: TerminalSession = {
+      owner: input.owner,
       id,
       pty,
       cwd: input.cwd,
@@ -847,7 +849,11 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     return rawText;
   };
 
-  const register = (router: GatewayRouter) => {
+  const register = (router: GatewayRouter, ownerOf?: (ctx: RouteContext) => string) => {
+    const lookup = (ctx: RouteContext, id = ctx.params.sessionId!) => {
+      const session = sessions.get(id);
+      return session?.owner === ownerOf?.(ctx) ? session : undefined;
+    };
     router.post(
       '/api/terminal/create',
       route(async (ctx) => {
@@ -856,7 +862,11 @@ export function createTerminalService(deps: TerminalServiceDeps) {
         const cwd = await resolveWorkingDirectory(input.cwd, queryDir);
         const cols = clampInt(input.cols, 80, MIN_COLS, MAX_COLS);
         const rows = clampInt(input.rows, 24, MIN_ROWS, MAX_ROWS);
-        const session = await spawnSession({ cwd, cols, rows });
+        const session = await spawnSession({ cwd, cols, rows, owner: ownerOf?.(ctx) });
+        if (session.owner && ctx.request.signal.aborted) {
+          destroySession(session, 'kill');
+          throw fail(403, 'access_revoked', 'Terminal request retired');
+        }
         return json({
           sessionId: session.id,
           cols: session.cols,
@@ -869,7 +879,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     router.get(
       '/api/terminal/:sessionId/stream',
       route(async (ctx) => {
-        const session = sessions.get(ctx.params.sessionId!);
+        const session = lookup(ctx);
         if (!session) throw fail(404, 'terminal_session_not_found', 'Terminal session not found');
 
         const encoder = new TextEncoder();
@@ -959,7 +969,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     router.post(
       '/api/terminal/:sessionId/input',
       route(async (ctx) => {
-        const session = sessions.get(ctx.params.sessionId!);
+        const session = lookup(ctx);
         if (!session) throw fail(404, 'terminal_session_not_found', 'Terminal session not found');
         const data = await readInputPayload(ctx);
         if (data.length > 0) {
@@ -973,7 +983,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     router.post(
       '/api/terminal/:sessionId/resize',
       route(async (ctx) => {
-        const session = sessions.get(ctx.params.sessionId!);
+        const session = lookup(ctx);
         if (!session) throw fail(404, 'terminal_session_not_found', 'Terminal session not found');
         const input = await body(ctx);
         const rawCols = Number(input.cols);
@@ -994,7 +1004,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     router.delete(
       '/api/terminal/:sessionId',
       route(async (ctx) => {
-        const session = sessions.get(ctx.params.sessionId!);
+        const session = lookup(ctx);
         if (!session) throw fail(404, 'terminal_session_not_found', 'Terminal session not found');
         destroySession(session, 'term');
         return json({ success: true });
@@ -1004,7 +1014,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     router.post(
       '/api/terminal/:sessionId/restart',
       route(async (ctx) => {
-        const existing = sessions.get(ctx.params.sessionId!);
+        const existing = lookup(ctx);
         const input = await body(ctx);
         const cwd = await resolveWorkingDirectory(input.cwd, existing?.cwd);
         const cols = clampInt(input.cols, existing?.cols ?? 80, MIN_COLS, MAX_COLS);
@@ -1012,7 +1022,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
         if (existing) {
           destroySession(existing, 'term');
         }
-        const next = await spawnSession({ cwd, cols, rows });
+        const next = await spawnSession({ cwd, cols, rows, owner: ownerOf?.(ctx) });
         return json({
           sessionId: next.id,
           cols: next.cols,
@@ -1031,20 +1041,21 @@ export function createTerminalService(deps: TerminalServiceDeps) {
         let killedCount = 0;
 
         if (sessionId) {
-          const s = sessions.get(sessionId);
+          const s = lookup(ctx, sessionId);
           if (s) {
             destroySession(s, 'kill');
             killedCount = 1;
           }
         } else if (targetCwd) {
           for (const s of [...sessions.values()]) {
-            if (s.cwd === targetCwd) {
+            if (s.owner === ownerOf?.(ctx) && s.cwd === targetCwd) {
               destroySession(s, 'kill');
               killedCount += 1;
             }
           }
         } else {
           for (const s of [...sessions.values()]) {
+            if (s.owner !== ownerOf?.(ctx)) continue;
             destroySession(s, 'kill');
             killedCount += 1;
           }
@@ -1096,7 +1107,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
       route(async (ctx) => {
         const input = await body(ctx);
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-        const session = sessionId ? sessions.get(sessionId) : undefined;
+        const session = sessionId ? lookup(ctx, sessionId) : undefined;
         const osc7Dir = await isExistingDir(typeof input.osc7Cwd === 'string' ? input.osc7Cwd : undefined);
         const explicitCwd = await isExistingDir(typeof input.cwd === 'string' ? input.cwd : undefined);
         const workspaceDir = await isExistingDir(
@@ -1230,7 +1241,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
 
           const nextSessionId = control.s.trim();
           const target = sessions.get(nextSessionId);
-          if (!target) {
+          if (!target || target.owner !== ws.data.terminalOwner) {
             unbindConnection(conn);
             sendControl(conn, { t: 'e', c: 'SESSION_NOT_FOUND', f: false });
             return;
@@ -1328,5 +1339,8 @@ export function createTerminalService(deps: TerminalServiceDeps) {
     register,
     close,
     sessionCount: () => sessions.size,
+    retireScoped() {
+      for (const session of sessions.values()) if (session.owner) destroySession(session, 'kill');
+    },
   };
 }

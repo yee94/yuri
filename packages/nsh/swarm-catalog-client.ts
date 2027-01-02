@@ -115,17 +115,24 @@ export const EMPTY_SWARM_CATALOG_SNAPSHOT: SwarmCatalogSnapshot = Object.freeze(
 });
 
 export type SwarmSessionLiveState = Readonly<{
+  title?: string;
+  nextPrompt?: string;
+  children?: readonly Row[];
+  shells?: readonly Row[];
   selection?: Row;
   status: 'idle' | 'running' | 'waiting_input' | 'waiting_approval' | 'queued' | 'error' | 'unknown';
   pendingPermissions?: readonly Row[];
   pendingQuestions?: readonly Row[];
   queueDepth?: number;
+  inbox?: readonly Row[];
   updatedAt?: number;
 }>;
 
 export type SwarmSessionOpenResult = Readonly<{
+  commands?: readonly Row[];
   sid: string;
   messages: readonly Message[];
+  pageDigest?: string;
   unchanged: boolean;
   next: string | null;
   writerEpoch: number;
@@ -171,7 +178,7 @@ export type SwarmCatalogWatchFrame =
   | Readonly<{ event: 'resync_required'; reason: string; sinceRevision?: number; currentRevision?: number }>;
 
 export type SwarmSessionWatchFrame =
-  | Readonly<{ event: 'ready'; sid: string; writerEpoch: number; eventCut: number }>
+  | Readonly<{ event: 'ready'; sid: string; writerEpoch: number; eventCut: number; nextPrompt?: string }>
   | Readonly<{ event: 'snapshot'; sid: string; writerEpoch: number; messages: readonly Message[]; contentRevision: number }>
   | Readonly<{
       event: 'session_event';
@@ -1114,7 +1121,7 @@ export function projectSwarmCatalogForDesktop(input: {
   };
 }
 
-function parseLiveState(raw: unknown): SwarmSessionLiveState | undefined {
+export function parseLiveState(raw: unknown): SwarmSessionLiveState | undefined {
   const r = record(raw);
   const st = text(r.status);
   if (
@@ -1130,6 +1137,11 @@ function parseLiveState(raw: unknown): SwarmSessionLiveState | undefined {
   }
   return {
     status: st,
+    ...(typeof r.title === 'string' ? { title: r.title } : {}),
+    ...(Array.isArray(r.inbox) && r.inbox.every(item => text(record(item).id)) ? { inbox: r.inbox.map(record) } : {}),
+    ...(typeof r.nextPrompt === 'string' ? { nextPrompt: r.nextPrompt } : {}),
+    ...(Array.isArray(r.children) ? { children: r.children.map(record) } : {}),
+    ...(Array.isArray(r.shells) ? { shells: r.shells.map(record) } : {}),
     ...(r.selection && typeof r.selection === 'object' ? { selection: record(r.selection) } : {}),
     ...(Array.isArray(r.pendingPermissions) ? { pendingPermissions: r.pendingPermissions.map(record) } : {}),
     ...(Array.isArray(r.pendingQuestions) ? { pendingQuestions: r.pendingQuestions.map(record) } : {}),
@@ -1177,39 +1189,53 @@ export function parseSwarmTranscriptMessages(rawPage: unknown): Message[] {
 export async function openSwarmSessionPage(
   request: GatewayRequestFn,
   input: {
+    commandsOnly?: boolean;
     sid: string;
     before?: string;
     limit?: number;
     knownContentRevision?: number;
+    knownWriterEpoch?: number;
+    knownPageDigest?: string;
+    localOnly?: boolean;
     allowReplica?: boolean;
   },
 ): Promise<SwarmSessionOpenResult> {
   const payload: Record<string, unknown> = {
     sid: input.sid,
+    ...(input.commandsOnly && { commandsOnly: true }),
     ...(input.before ? { before: input.before } : {}),
     ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
     ...(typeof input.knownContentRevision === 'number' ? { knownContentRevision: input.knownContentRevision } : {}),
+    ...(typeof input.knownWriterEpoch === 'number' ? { knownWriterEpoch: input.knownWriterEpoch } : {}),
+    ...(typeof input.knownPageDigest === 'string' && input.knownPageDigest ? { knownPageDigest: input.knownPageDigest } : {}),
+    ...(input.localOnly === true ? { localOnly: true } : {}),
     ...(typeof input.allowReplica === 'boolean' ? { allowReplica: input.allowReplica } : {}),
   };
   const envelope = record(await request('/api/yuri/swarm/catalog/session/open', 'POST', payload));
   const data = record(envelope.data);
   const sid = text(data.sid).trim() || input.sid;
-  if ((data.readOnly === true && sid !== input.sid) || envelope.error) throw new Error(text(record(envelope.error).code) || 'session_source_unavailable');
+  if (sid !== input.sid || envelope.error) {
+    const code = text(record(envelope.error).code) || 'session_source_unavailable';
+    throw Object.assign(new Error(code), { code });
+  }
   const writerEpoch = Math.max(1, Math.floor(finiteNumber(data.writerEpoch, 1)));
   const coverage = record(data.bodyCoverage);
   const readOnly = data.readOnly === true || data.executionAvailable === false;
   const messages = parseSwarmTranscriptMessages(data.page);
   const nextRaw = text(data.next).trim();
   const sourceDeviceName = normalizeSourceDeviceName(text(data.sourceDeviceName) || undefined);
+  const pageDigest = !readOnly && !input.before && typeof data.pageDigest === 'string' ? data.pageDigest.trim() : '';
   return {
     sid,
     messages,
+    ...(pageDigest ? { pageDigest } : {}),
     unchanged: data.unchanged === true,
     next: nextRaw || null,
     writerEpoch,
     contentRevision: finiteNumber(data.contentRevision),
     eventCut: !readOnly && typeof data.eventCut === 'number' && Number.isFinite(data.eventCut) ? data.eventCut : null,
     liveState: readOnly ? undefined : parseLiveState(data.liveState),
+    ...(!readOnly && Array.isArray(data.commands) && { commands: data.commands.map(record) }),
     readOnly,
     executionAvailable: !readOnly,
     ...(coverage.writerEpoch === writerEpoch && { bodyCoverage: {
@@ -1906,6 +1932,7 @@ export function parseSwarmSessionWatchFrame(rawData: string, explicitEvent?: str
   if (kind === 'ready' || (sid && typeof parsed.eventCut === 'number')) {
     return {
       event: 'ready',
+      ...(typeof parsed.nextPrompt === 'string' ? { nextPrompt: parsed.nextPrompt } : {}),
       sid,
       writerEpoch: Math.max(1, Math.floor(finiteNumber(parsed.writerEpoch, 1))),
       eventCut: finiteNumber(parsed.eventCut),

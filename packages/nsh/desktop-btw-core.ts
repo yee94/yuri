@@ -4,6 +4,7 @@ import { t } from './i18n';
 import type { ChatTarget } from './model';
 import { bindRemoteRequest, bindRequest, type RemoteRuntimeTarget } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { isSwarmRemoteTarget, parseSwarmScopeGeneration } from './swarm-catalog-client';
 import { app, resolveActiveHostRuntime } from './state';
 import {
   desktopOpenContextTab,
@@ -28,6 +29,7 @@ export type DesktopBtwEntry = {
   request: ReturnType<typeof bindRequest>;
   owner: BtwOwner;
   revision: Signal<number>;
+  hasTurns: Signal<boolean>;
   model: Signal<DesktopBtwModelBadge | undefined>;
   focusNonce: Signal<number>;
   alive: boolean;
@@ -41,7 +43,19 @@ function resolveWindowId(explicit?: string): string {
 }
 
 export function desktopBtwTabId(sessionId: string, remote?: RemoteRuntimeTarget): string {
-  return desktopScopedTabId(`btw:${sessionId.trim()}`, remote);
+  const scope = isSwarmRemoteTarget(remote) ? `${remote?.scopeGeneration ?? ''}:` : '';
+  return desktopScopedTabId(`btw:${scope}${sessionId.trim()}`, remote);
+}
+
+function btwRequest(runtime: RuntimeScope, sessionId: string, remote?: RemoteRuntimeTarget): ReturnType<typeof bindRequest> {
+  if (!remote) return bindRequest(runtime);
+  if (!isSwarmRemoteTarget(remote)) return bindRemoteRequest(runtime, remote);
+  const request = bindRequest(runtime);
+  const { accountScope, writerEpoch } = parseSwarmScopeGeneration(remote.scopeGeneration);
+  return (_path, _method, body) => request('/api/yuri/swarm/catalog/session/generate', 'POST', {
+    sid: sessionId, accountScope, writerEpoch, deviceId: remote.hostId, gatewayId: remote.instanceId,
+    prompt: (body as { prompt: string }).prompt,
+  });
 }
 
 function getWindowEntries(windowId: string): Map<string, DesktopBtwEntry> {
@@ -74,7 +88,7 @@ export function getOrCreateDesktopBtwEntry(options: {
     if (options.remote && existing.remote?.scopeGeneration !== options.remote.scopeGeneration) {
       // A reconnect to the same instance keeps the draft and history, never the old request.
       existing.remote = options.remote;
-      existing.request = bindRemoteRequest(options.runtime, options.remote);
+      existing.request = btwRequest(options.runtime, sessionId, options.remote);
       if (existing.owner.snapshot().turns.at(-1)?.status === 'pending') existing.owner.cancel();
     }
     if (options.model) existing.model.set(options.model);
@@ -87,6 +101,7 @@ export function getOrCreateDesktopBtwEntry(options: {
 
   let serial = 0;
   const revision = signal(0);
+  const hasTurns = signal(false);
   const model = signal<DesktopBtwModelBadge | undefined>(options.model);
   const focusNonce = signal(0);
   const scope = { runtime: options.runtime, sessionID: sessionId, directory: options.directory };
@@ -96,7 +111,10 @@ export function getOrCreateDesktopBtwEntry(options: {
     scope,
     createBtwGenerate(scope, (path, method, body) => created.request(path, method, body)),
     current,
-    () => revision.set(++serial),
+    () => {
+      if (created.alive && !untracked(hasTurns) && created.owner.snapshot().turns.length) hasTurns.set(true);
+      revision.set(++serial);
+    },
   );
   const created: DesktopBtwEntry = {
     windowId: options.windowId,
@@ -104,9 +122,10 @@ export function getOrCreateDesktopBtwEntry(options: {
     directory: options.directory,
     runtime: options.runtime,
     remote: options.remote,
-    request: options.remote ? bindRemoteRequest(options.runtime, options.remote) : bindRequest(options.runtime),
+    request: btwRequest(options.runtime, sessionId, options.remote),
     owner,
     revision,
+    hasTurns,
     model,
     focusNonce,
     alive: true,
@@ -184,12 +203,16 @@ export function desktopOpenBtw(options: {
   return true;
 }
 
-/** Closes and clears the BTW side conversation when its context tab is closed. */
+/** Keep submitted conversations available for the sidebar until host reset or window disposal. */
 function desktopCloseBtwForTab(tabId: string, windowId?: string): void {
   const id = resolveWindowId(windowId);
   const map = entriesByWindow.get(id);
   const entry = map?.get(tabId);
   if (!entry) return;
+  if (untracked(entry.hasTurns)) {
+    if (entry.owner.snapshot().turns.at(-1)?.status === 'pending') entry.owner.cancel();
+    return;
+  }
   map!.delete(tabId);
   retireEntry(entry);
   registryRevision.set(untracked(registryRevision) + 1);

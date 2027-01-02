@@ -147,6 +147,7 @@ vi.mock('./state', () => ({
 }));
 
 import { createMobileSwarmChat, createMobileSwarmPageOperations } from './mobile-swarm-chat';
+import { clearSwarmTranscriptCache } from './swarm-transcript-cache';
 
 function makeSessionRoute(deviceId = 'dev-mac', instanceId = 'gw-mac'): SwarmRoute {
   return {
@@ -184,11 +185,24 @@ function makeSwarmTarget(sid = 'sid-mac-1'): Extract<ChatTarget, { kind: 'sessio
 
 describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
   beforeEach(() => {
+    clearSwarmTranscriptCache();
     while (nshState.cleanups.length) nshState.cleanups.pop()?.();
     nshState.storage.clear();
     nshState.lifecycle.set('active');
     nshState.router = null;
     nshState.nativeTransport = null;
+    nshState.swarmStatusSig.set({
+      available: true,
+      connected: true,
+      accountState: 'active',
+      self: mobileIdentity,
+      membershipEpoch: 1,
+      devices: [
+        { deviceId: 'dev-phone', name: 'iPhone', online: true, services: [] },
+        { deviceId: 'dev-mac', name: 'Mac Studio', online: true, services: ['catalog', 'session'] },
+      ],
+      vpnFree: true,
+    });
   });
 
   it('opens transcript single-hop, loads older page, streams watch deltas, sends prompt/stop/permission without legacy connection', async () => {
@@ -199,8 +213,13 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
     const transport: SwarmRouterTransport = {
       identity: () => mobileIdentity,
       networkEnvironment: () => onlineEnv,
-      listRoutes: service => (service === 'session' ? [route] : []),
+      listRoutes: service => service === 'workspace' ? [{ ...route, offer: { ...route.offer, service } }] : service === 'session' ? [route] : [],
       async request<T>(_route: SwarmRoute, req: SwarmServiceRequest) {
+        if (req.service === 'workspace') {
+          expect(req.headers?.['x-yuri-target-instance']).toBe('gw-mac');
+          expect(req.headers?.['x-yuri-target-scope-generation']).toBe('swarm:default:e2@loc-mac#iss-1%3Aacc-1%3Anet-1');
+          return { status: 200, headers: {}, body: { data: [{ id: 'sh_test' }] } as T };
+        }
         const body = (req.body ?? {}) as Record<string, unknown>;
         if (req.path === '/open') {
           if (body.before === 'cur-1') {
@@ -238,7 +257,9 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
                 writerEpoch: 2,
                 contentRevision: 2,
                 eventCut: 5,
-                liveState: { status: 'idle', pendingPermissions: [{ id: 'perm-1', tool: 'bash' }] },
+                liveState: { status: 'idle', pendingPermissions: [{ id: 'perm-1', tool: 'bash' }], nextPrompt: 'Check results',
+                  children: [{ nativeId: 'ses_child', sid: 'sid_child', epoch: 3, running: true }],
+                  inbox: [{ id: 'msg_queue', sessionID: 'ses_mac', delivery: 'queue', text: 'Later' }] },
                 readOnly: false,
                 sourceDeviceName: 'Mac Studio',
               },
@@ -276,6 +297,16 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
 
     expect(chat.messagesResolved()).toBe(true);
     expect(chat.messages().map(m => m.text)).toEqual(['Hello from Mac', 'Ready to help']);
+    expect(chat.swarmNextPrompt()).toBe('Check results');
+    await expect(chat.captureOperation().request('/api/shell')).resolves.toEqual({ data: [{ id: 'sh_test' }] });
+    await expect(chat.captureOperation().request('/api/session/test')).rejects.toThrow('swarm_legacy_http_unsupported');
+    const other = makeSwarmTarget();
+    const ops = createMobileSwarmPageOperations(() => true, undefined, { ...other, remote: {
+      ...other.remote!, scopeGeneration: encodeSwarmScopeGeneration('default', 2, 'loc-mac', 'iss-1:other:net-1'),
+    } });
+    await expect(ops.operation()!.request('/api/shell')).rejects.toThrow('stale_host');
+    expect(chat.sessionWork().running.has('ses_child')).toBe(true);
+    expect(chat.inbox()).toMatchObject([{ id: 'msg_queue', sessionID: 'sid-mac-1', payload: { text: 'Later' } }]);
     expect(chat.more()).toBe(true);
     expect(chat.permissions()).toHaveLength(1);
     expect(chat.canSend()).toBe(true);
@@ -289,6 +320,9 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
     streamCallbacks?.onReady(route);
     streamCallbacks?.onEvent({ type: 'ready', data: { sid: 'sid-mac-1', writerEpoch: 2, eventCut: 5 } });
     expect(chat.streamState()).toBe('live');
+    streamCallbacks?.onEvent({ type: 'session_event', data: { sid: 'sid-mac-1', writerEpoch: 2, seq: 7,
+      type: 'session.renamed', properties: { sessionID: 'ses_native', title: 'Renamed on writer' } } });
+    expect(chat.title()).toBe('Renamed on writer');
 
     const deltaFrame = {
       type: 'session_event',
@@ -588,5 +622,265 @@ describe('mobile-swarm-chat (pure Swarm without legacy app.connection)', () => {
     const block = match![0];
     expect(block).toContain('key: swarmHistoryKey ??');
     expect(block).toContain('storageKey: swarmHistoryKey ? encodeURIComponent(swarmHistoryKey)');
+  });
+
+  it('hydrates mobile A->B->A immediately from SWR cache without caching liveState, preserves pagination on unchanged revalidation, and purges on revocation or lease/account switch', async () => {
+    const route = makeSessionRoute('dev-mac', 'gw-mac');
+    const digest = 'a'.repeat(64);
+    const openBodies: Array<Record<string, unknown>> = [];
+    let releaseReopen: (() => void) | null = null;
+    let mode: 'initial' | 'unchanged' | 'fail' = 'initial';
+
+    const transport: SwarmRouterTransport = {
+      identity: () => mobileIdentity,
+      networkEnvironment: () => onlineEnv,
+      listRoutes: service => (service === 'session' ? [route] : []),
+      async request<T>(_route: SwarmRoute, req: SwarmServiceRequest) {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        if (req.path !== '/open') return { status: 404, headers: {}, body: {} as T };
+        openBodies.push(body);
+        if (body.before === 'cur-1') {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: 'older',
+              servingInstance: 'gw-mac',
+              data: {
+                sid: 'sid-swr-mob',
+                page: [{ id: 'm0', role: 'user', text: 'Earlier turn' }],
+                next: null,
+                writerEpoch: 2,
+                contentRevision: 5,
+                eventCut: 7,
+                readOnly: false,
+              },
+            } as T,
+          };
+        }
+        if (mode === 'fail') {
+          return {
+            status: 503,
+            headers: {},
+            body: { error: { code: 'session_source_unavailable', message: 'Writer offline' } } as T,
+          };
+        }
+        if (mode === 'unchanged') {
+          await new Promise<void>(resolve => { releaseReopen = resolve; });
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: 'reopen-unchanged',
+              servingInstance: 'gw-mac',
+              data: {
+                sid: 'sid-swr-mob',
+                page: [],
+                pageDigest: digest,
+                unchanged: true,
+                next: 'cur-1',
+                writerEpoch: 2,
+                contentRevision: 5,
+                eventCut: 9,
+                liveState: { status: 'idle', pendingPermissions: [] },
+                readOnly: false,
+                sourceDeviceName: 'Mac Studio',
+              },
+            } as T,
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            requestId: 'init-open',
+            servingInstance: 'gw-mac',
+            data: {
+              sid: 'sid-swr-mob',
+              page: [
+                { id: 'm1', role: 'user', text: 'Prompt A' },
+                { id: 'm2', role: 'assistant', text: 'Reply A' },
+              ],
+              pageDigest: digest,
+              next: 'cur-1',
+              writerEpoch: 2,
+              contentRevision: 5,
+              eventCut: 7,
+              liveState: { status: 'running', pendingPermissions: [{ id: 'p1', tool: 'bash' }] },
+              readOnly: false,
+              sourceDeviceName: 'Mac Studio',
+            },
+          } as T,
+        };
+      },
+      openStream: () => ({ close: vi.fn() }),
+      verifyAuthority: async () => ({ valid: true }),
+    };
+
+    nshState.router = createSwarmServiceRouter({ transport });
+    nshState.nativeTransport = { transport, startWatch: vi.fn(async () => {}) };
+
+    const target = makeSwarmTarget('sid-swr-mob');
+    const c1 = createMobileSwarmChat(target);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await c1.loadOlder();
+    expect(c1.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    expect(c1.more()).toBe(false);
+    expect(c1.busy()).toBe(true);
+    expect(c1.permissions()).toHaveLength(1);
+    c1.dispose();
+
+    // 1. Reopen A -> immediate SWR display, NO loading/connecting, NO stale cached liveState
+    mode = 'unchanged';
+    openBodies.length = 0;
+    const c2 = createMobileSwarmChat(target);
+    expect(c2.historySeedShown()).toBe(true);
+    expect(c2.historyDisplayable()).toBe(true);
+    expect(c2.initialHistoryPending()).toBe(false);
+    expect(c2.loading()).toBe(false);
+    expect(c2.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    expect(c2.more()).toBe(false);
+    expect(c2.busy()).toBe(false);
+    expect(c2.permissions()).toEqual([]);
+
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(openBodies[0]).toEqual({
+      sid: 'sid-swr-mob',
+      limit: 20,
+      knownContentRevision: 5,
+      knownWriterEpoch: 2,
+      knownPageDigest: digest,
+      allowReplica: false,
+    });
+
+    releaseReopen?.();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(c2.messagesResolved()).toBe(true);
+    expect(c2.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    expect(c2.more()).toBe(false);
+    c2.dispose();
+
+    // 2. Reopen while writer fails -> preserves cached messages and surfaces real error
+    mode = 'fail';
+    const c3 = createMobileSwarmChat(target);
+    expect(c3.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(c3.messages().map(m => m.id)).toEqual(['m0', 'm1', 'm2']);
+    expect(c3.messageReadError()).toContain('Writer offline');
+
+    // 3. Revocation immediately purges active state AND shared SWR cache
+    nshState.swarmStatusSig.set({
+      available: true,
+      connected: false,
+      accountState: 'revoked',
+      devices: [],
+      reason: 'revoked',
+      vpnFree: true,
+    });
+    expect(c3.messages()).toEqual([]);
+    c3.dispose();
+
+    // Re-authenticating even with the same identity after revocation must NOT resurrect purged cache
+    nshState.swarmStatusSig.set({
+      available: true,
+      connected: true,
+      accountState: 'active',
+      self: mobileIdentity,
+      membershipEpoch: 1,
+      devices: [{ deviceId: 'dev-mac', name: 'Mac Studio', online: true, services: ['session'] }],
+      vpnFree: true,
+    });
+    const c4 = createMobileSwarmChat(target);
+    expect(c4.messages()).toEqual([]);
+    expect(c4.historySeedShown()).toBe(false);
+    c4.dispose();
+  });
+
+  it('isolates mobile SWR cache across membershipEpoch and different issuers and falls back to full validation when pageDigest is absent', async () => {
+    const route = makeSessionRoute('dev-mac', 'gw-mac');
+    const openBodies: Array<Record<string, unknown>> = [];
+    let callCount = 0;
+
+    const makeTransport = (id: SwarmIdentity): SwarmRouterTransport => ({
+      identity: () => id,
+      networkEnvironment: () => onlineEnv,
+      listRoutes: service => (service === 'session' ? [route] : []),
+      async request<T>(_route: SwarmRoute, req: SwarmServiceRequest) {
+        openBodies.push((req.body ?? {}) as Record<string, unknown>);
+        callCount++;
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            requestId: `open-${callCount}`,
+            servingInstance: 'gw-mac',
+            data: {
+              sid: 'sid-iso-mob',
+              // Deliberately omit pageDigest to verify full validation without known* short-circuit
+              page: [{ id: `m-${callCount}`, role: 'assistant', text: `Msg ${callCount}` }],
+              next: null,
+              writerEpoch: 2,
+              contentRevision: 3,
+              eventCut: 4,
+              readOnly: false,
+            },
+          } as T,
+        };
+      },
+      openStream: () => ({ close: vi.fn() }),
+      verifyAuthority: async () => ({ valid: true }),
+    });
+
+    const tA = makeTransport(mobileIdentity);
+    nshState.router = createSwarmServiceRouter({ transport: tA });
+    nshState.nativeTransport = { transport: tA, startWatch: vi.fn(async () => {}) };
+
+    const target = makeSwarmTarget('sid-iso-mob');
+    const c1 = createMobileSwarmChat(target);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(c1.messages().map(m => m.text)).toEqual(['Msg 1']);
+    c1.dispose();
+
+    // Same account + same membershipEpoch -> instant SWR hit, full revalidation (no knownPageDigest)
+    const c2 = createMobileSwarmChat(target);
+    expect(c2.messages().map(m => m.text)).toEqual(['Msg 1']);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(openBodies[1]).toEqual({ sid: 'sid-iso-mob', limit: 20, allowReplica: false });
+    expect(c2.messages().map(m => m.text)).toEqual(['Msg 1', 'Msg 2']);
+    c2.dispose();
+
+    // Membership epoch rotated -> cache miss (no stale lease reuse)
+    nshState.swarmStatusSig.set({
+      available: true,
+      connected: true,
+      accountState: 'active',
+      self: mobileIdentity,
+      membershipEpoch: 2,
+      devices: [{ deviceId: 'dev-mac', name: 'Mac Studio', online: true, services: ['session'] }],
+      vpnFree: true,
+    });
+    const cNewLease = createMobileSwarmChat(target);
+    expect(cNewLease.messages()).toEqual([]);
+    expect(cNewLease.historySeedShown()).toBe(false);
+    cNewLease.dispose();
+
+    // Different issuer with same accountId/networkId/sid/writer -> cache miss (zero cross-account leak)
+    const identityB: SwarmIdentity = { ...mobileIdentity, issuerId: 'iss-2' };
+    const tB = makeTransport(identityB);
+    nshState.router = createSwarmServiceRouter({ transport: tB });
+    nshState.nativeTransport = { transport: tB, startWatch: vi.fn(async () => {}) };
+    nshState.swarmStatusSig.set({
+      available: true,
+      connected: true,
+      accountState: 'active',
+      self: identityB,
+      membershipEpoch: 1,
+      devices: [{ deviceId: 'dev-mac', name: 'Mac Studio', online: true, services: ['session'] }],
+      vpnFree: true,
+    });
+    const cOtherIssuer = createMobileSwarmChat(target);
+    expect(cOtherIssuer.messages()).toEqual([]);
+    expect(cOtherIssuer.historySeedShown()).toBe(false);
+    cOtherIssuer.dispose();
   });
 });

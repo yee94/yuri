@@ -12,7 +12,7 @@ export interface HostAccess {
 }
 
 // The transport authenticates membership. Only operations that control the receiving host require a higher tier.
-function requiredAccess(service: string, request: Request): AgentHostAccess | undefined {
+export function requiredAccess(service: string, request: Request): AgentHostAccess | undefined {
   switch (service) {
     case 'fleet': {
       const op = parseFleetOperation(request.url);
@@ -24,7 +24,14 @@ function requiredAccess(service: string, request: Request): AgentHostAccess | un
       return ['/open', '/watch', '/receipt'].includes(new URL(request.url).pathname) ? 'off' : 'delegate';
     case 'knowledge': return request.method === 'GET' ? 'off' : 'full';
     case 'folio': case 'usage': case 'config': case 'config-secret-grant': return 'off';
-    case 'workspace': return 'read-only';
+    case 'workspace': {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/shell' || path.startsWith('/api/shell/')) return 'full';
+      if (path.startsWith('/api/stt/') || path.startsWith('/api/tts/') || path.startsWith('/api/dictation/')) return 'full';
+      if (path === '/preview/channel' || path.startsWith('/api/terminal/') || path.startsWith('/api/voice/') && path !== '/api/voice/settings') return 'full';
+      if (path.startsWith('/api/fs/') && !['stat','raw','read','list','find'].includes(path.slice('/api/fs/'.length))) return 'full';
+      return 'read-only';
+    }
     case 'worker': case 'provider': case 'models': return 'delegate';
     case 'plugin': case 'desktop': case 'clipboard': case 'node-update': return 'full';
     default: return undefined;

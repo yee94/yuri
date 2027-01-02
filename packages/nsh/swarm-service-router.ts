@@ -261,6 +261,7 @@ export function createSwarmServiceRouter(options: {
   let latestEnv: SwarmNetworkEnvironment | null = null;
 
   type LiveSessionEntry = {
+    generation: number;
     target: SwarmSessionStreamTarget;
     callbacks: { onEvent: (frame: { type: string; data: Record<string, unknown> }) => void; onClosed?: (reason?: string) => void };
     state: 'connecting' | 'live' | 'suspended' | 'closed' | 'revoked';
@@ -391,6 +392,7 @@ export function createSwarmServiceRouter(options: {
 
   function closeAllSessions(reason: string, nextState: 'suspended' | 'closed' | 'revoked') {
     for (const entry of activeSessions) {
+      entry.generation++;
       entry.handle?.close();
       entry.handle = null;
       entry.state = nextState;
@@ -414,8 +416,8 @@ export function createSwarmServiceRouter(options: {
         targetDeviceId: entry.target.targetDeviceId,
       },
     );
-    const readyIds = new Set(filtered.ready.map(o => o.id));
-    const candidateRoutes = routes.filter(r => readyIds.has(r.offer.id));
+    const readyOffers = new Set(filtered.ready);
+    const candidateRoutes = routes.filter(r => readyOffers.has(r.offer));
     const ranked = rankSwarmRoutes(candidateRoutes, {
       now: now(),
       env: currentEnv(),
@@ -427,6 +429,7 @@ export function createSwarmServiceRouter(options: {
       return false;
     }
     entry.state = 'connecting';
+    const generation = ++entry.generation;
     const handle = transport.openStream(
       chosen,
       {
@@ -436,14 +439,12 @@ export function createSwarmServiceRouter(options: {
       },
       {
         onReady() {
-          if (entry.state === 'closed' || entry.state === 'revoked') {
-            handle.close();
-            return;
-          }
+          if (entry.generation !== generation) return;
           entry.state = 'live';
         },
         onEvent(frame) {
-          if (entry.state === 'closed' || entry.state === 'revoked') return;
+          if (entry.generation !== generation || (frame.data.sid && frame.data.sid !== entry.target.sid)) return;
+          if (frame.type !== 'epoch_changed' && typeof frame.data.writerEpoch === 'number' && frame.data.writerEpoch !== entry.target.writerEpoch) return;
           const seq = frame.data.seq;
           if (typeof seq === 'number' && Number.isSafeInteger(seq) && seq > entry.lastEventSeq) {
             entry.lastEventSeq = seq;
@@ -451,7 +452,8 @@ export function createSwarmServiceRouter(options: {
           entry.callbacks.onEvent(frame);
         },
         onClosed(reason) {
-          if (entry.state === 'closed' || entry.state === 'revoked') return;
+          if (entry.generation !== generation) return;
+          entry.generation++;
           if (reason === 'revoked' || reason === 'denied') {
             entry.state = 'revoked';
             entry.handle = null;
@@ -464,6 +466,7 @@ export function createSwarmServiceRouter(options: {
         },
       },
     );
+    if (entry.generation !== generation) { handle.close(); return false; }
     entry.handle = handle;
     return true;
   }
@@ -485,9 +488,9 @@ export function createSwarmServiceRouter(options: {
         minimumCoverage: Object.keys(minCoverage).length > 0 ? minCoverage : undefined,
       },
     );
-    const readyIds = new Set(filtered.ready.map(o => o.id));
+    const readyOffers = new Set(filtered.ready);
     const readyRoutes = rankSwarmRoutes(
-      routes.filter(r => readyIds.has(r.offer.id)),
+      routes.filter(r => readyOffers.has(r.offer)),
       {
         now: now(),
         env: currentEnv(),
@@ -672,13 +675,14 @@ export function createSwarmServiceRouter(options: {
     };
   }
 
-  async function queryCatalogPage(req: SwarmCatalogPageRequest): Promise<SwarmCatalogQueryResult<SwarmCatalogSessionRow>> {
+  async function queryCatalogPage(req: SwarmCatalogPageRequest, switchFrom?: string): Promise<SwarmCatalogQueryResult<SwarmCatalogSessionRow>> {
     const startIdentity = await ensureAccountContext();
     const startKey = startIdentity ? accountStorageKey(startIdentity) : null;
     const collection = req.collection;
     const cached = cachedPages.get(collection) ?? { items: [], updatedAt: 0 };
     const requiredCoverage = req.minimumCoverage ? mergeScopeVectors(seenCoverage, req.minimumCoverage) : seenCoverage;
     const { readyRoutes, catchingUp } = selectCatalogRoutes(collection, requiredCoverage);
+    const retainCurrent = !!switchFrom && connected && readyRoutes.some(route => route.offer.instanceId === switchFrom);
 
     if (readyRoutes.length === 0) {
       const seenScopeKeys = Object.keys(requiredCoverage);
@@ -707,9 +711,11 @@ export function createSwarmServiceRouter(options: {
         ...(req.limit !== undefined ? { limit: req.limit } : {}),
         ...(Object.keys(requiredCoverage).length > 0 ? { minimumCoverage: requiredCoverage } : {}),
       };
-      const attempt = await requestCatalogPageFromRoutes(readyRoutes, reqBody, requiredCoverage);
+      const candidates = switchFrom ? readyRoutes.filter(route => route.offer.instanceId !== switchFrom) : readyRoutes;
+      const attempt = await requestCatalogPageFromRoutes(candidates, reqBody, requiredCoverage);
       if (!attempt.ok) {
-        return buildPreservedCacheResult(collection, cached, attempt);
+        return buildPreservedCacheResult(collection, cached, retainCurrent && attempt.offline
+          ? { ...attempt, offline: false, missingScopes: [] } : attempt);
       }
 
       // Guard against identity change / retirement while request was in flight.
@@ -741,6 +747,9 @@ export function createSwarmServiceRouter(options: {
       const updatedAt = now();
 
       const servedBy = normalizeServingInstance(attempt.payload.servingInstance, attempt.route.offer.instanceId);
+      if (switchFrom && servedBy === switchFrom) {
+        return buildPreservedCacheResult(collection, cached, { offline: !retainCurrent, reason: 'no_alternative', missingScopes: [] });
+      }
       seenCoverage = mergeScopeVectors(seenCoverage, attempt.payload.coverage);
       activeCatalogInstances.set(collection, servedBy);
       cachedPages.set(collection, {
@@ -777,9 +786,9 @@ export function createSwarmServiceRouter(options: {
         throw error;
       }
       return buildPreservedCacheResult(collection, cached, {
-        offline: true,
+        offline: !retainCurrent,
         reason: isSwarmError(error) ? error.code : (error instanceof Error ? error.message : 'unavailable'),
-        missingScopes: Object.keys(requiredCoverage),
+        missingScopes: retainCurrent ? [] : Object.keys(requiredCoverage),
       });
     }
   }
@@ -943,7 +952,10 @@ export function createSwarmServiceRouter(options: {
   async function switchCatalogNode(options?: { collection?: SwarmCatalogCollection; scope?: string }): Promise<SwarmCatalogSwitchResult> {
     await ensureAccountContext();
     const collection = options?.collection ?? 'sessions';
-    const { readyRoutes, catchingUp } = selectCatalogRoutes(collection, seenCoverage);
+    const previous = activeCatalogInstances.get(collection);
+    const eligible = selectCatalogRoutes(collection, seenCoverage);
+    const readyRoutes = eligible.readyRoutes.filter(route => route.offer.instanceId !== previous);
+    const catchingUp = eligible.catchingUp.filter(item => item.offer.instanceId !== previous);
 
     if (readyRoutes.length === 0) {
       if (catchingUp.length > 0) {
@@ -965,6 +977,8 @@ export function createSwarmServiceRouter(options: {
           gaps: best.gaps,
         };
       }
+      if (eligible.readyRoutes.length) return { switched: false, preserved: true, servingInstance: previous ?? null,
+        reason: 'no_alternative', missingScopes: [], gaps: [] };
       connected = false;
       offline = true;
       lastError = 'unavailable';
@@ -980,7 +994,7 @@ export function createSwarmServiceRouter(options: {
       };
     }
 
-    const page = await queryCatalogPage({ collection, minimumCoverage: seenCoverage });
+    const page = await queryCatalogPage({ collection, minimumCoverage: seenCoverage }, previous);
     if (page.fromCache || !page.servedBy) {
       return {
         switched: false,
@@ -1006,6 +1020,7 @@ export function createSwarmServiceRouter(options: {
     callbacks: { onEvent: (frame: { type: string; data: Record<string, unknown> }) => void; onClosed?: (reason?: string) => void },
   ): SwarmSessionStreamHandle {
     const entry: LiveSessionEntry = {
+      generation: 0,
       target: Object.freeze({ ...target }),
       callbacks,
       state: 'connecting',
@@ -1023,6 +1038,7 @@ export function createSwarmServiceRouter(options: {
       close() {
         if (entry.state === 'closed') return;
         entry.state = 'closed';
+        entry.generation++;
         entry.handle?.close();
         entry.handle = null;
         activeSessions.delete(entry);
@@ -1076,8 +1092,8 @@ export function createSwarmServiceRouter(options: {
       targetDeviceId: input.targetDeviceId,
       allowReadOnlyReplica: false,
     });
-    const readyIds = new Set(filtered.ready.map(o => o.id));
-    const ranked = rankSwarmRoutes(routes.filter(r => readyIds.has(r.offer.id)), {
+    const readyOffers = new Set(filtered.ready);
+    const ranked = rankSwarmRoutes(routes.filter(r => readyOffers.has(r.offer)), {
       now: now(),
       env: currentEnv(),
       affinityInstanceId: input.targetInstanceId,
@@ -1158,8 +1174,8 @@ export function createSwarmServiceRouter(options: {
         targetInstanceId: receipt.targetInstanceId,
         targetDeviceId: receipt.targetDeviceId,
       });
-      const readyIds = new Set(filtered.ready.map(o => o.id));
-      const ranked = rankSwarmRoutes(routes.filter(r => readyIds.has(r.offer.id)), {
+      const readyOffers = new Set(filtered.ready);
+      const ranked = rankSwarmRoutes(routes.filter(r => readyOffers.has(r.offer)), {
         now: now(),
         env: currentEnv(),
         affinityInstanceId: receipt.targetInstanceId,

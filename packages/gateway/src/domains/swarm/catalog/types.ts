@@ -44,6 +44,8 @@ export const DEFAULT_PEER_OPERATIONS: readonly CatalogOperation[] = [
   'session.approve',
   'workspace.search',
   'workspace.read',
+  // The receiving host must independently allow full access. Explicit grants replace this list.
+  'workspace.full',
 ] as const;
 
 export interface DelegationHop {
@@ -182,13 +184,19 @@ export interface CommandReceiptRecord {
 }
 
 export interface SessionLiveState {
+  readonly nextPrompt?: string;
+  readonly children?: readonly SessionChild[];
+  readonly shells?: readonly Record<string, unknown>[];
   readonly selection?: { agent?: string; model?: { providerID: string; id: string; variant?: string } };
   readonly status: 'idle' | 'running' | 'waiting_input' | 'waiting_approval' | 'queued' | 'error' | 'unknown';
   readonly pendingPermissions?: readonly Record<string, unknown>[];
   readonly pendingQuestions?: readonly Record<string, unknown>[];
   readonly queueDepth?: number;
+  readonly inbox?: readonly Record<string, unknown>[];
   readonly updatedAt: number;
 }
+
+export type SessionChild = { nativeId: string; sid: string; title: string; epoch: number; running?: boolean };
 
 export interface SourceSessionEvent {
   readonly seq: number;
@@ -292,6 +300,8 @@ export type RenameNativeSessionResult =
     };
 
 export interface LocalSessionSource {
+  readonly generate?: (nativeSessionId: string, runtimeId: string, prompt: string, signal: AbortSignal) => Promise<string>;
+  readonly listCommands?: (runtimeId: string, directory: string, signal: AbortSignal) => Promise<readonly Record<string, unknown>[]>;
   readonly listSessionsPage?: (input: {
     readonly runtimeId?: string;
     readonly directory?: string;
@@ -318,8 +328,10 @@ export interface LocalSessionSource {
     readonly contentRevision?: number;
     readonly eventCut?: number;
   }>;
-  readonly getLiveState?: (nativeSessionId: string, runtimeId?: string) => Promise<SessionLiveState | null>;
+  readonly nextPrompt?: (nativeSessionId: string) => string;
+  readonly getLiveState?: (nativeSessionId: string, runtimeId?: string, children?: readonly SessionChild[], directory?: string) => Promise<SessionLiveState | null>;
   readonly subscribeSessionEvents?: (input: {
+    readonly child?: (nativeId: string) => SessionChild | undefined;
     readonly nativeSessionId: string;
     readonly runtimeId?: string;
     readonly afterSeq?: number;
@@ -471,6 +483,7 @@ export interface CatalogFeature extends Feature {
   readonly selfInstance: InstanceRef;
   isMirrorReady(): boolean;
   getJoinProgress(): MirrorJoinProgress;
+  localPreviewRoot(locationId: string, principal: Identity, full: boolean): Promise<string | undefined>;
   getInitialJoinProgress(): MirrorJoinProgress | null;
   retryInitialJoin(): boolean;
   ready(): Promise<void>;

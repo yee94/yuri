@@ -153,11 +153,7 @@ import {
 import { NativeShimmerText } from './text-motion';
 import { createSessionTitleGeneratingSignal as createTitleGeneratingSignal } from './session-title-generation';
 import { requestSmartSessionTitle } from './session-title-actions';
-import {
-  readSessionSourceDeviceFields,
-  resolveSessionListSourceDeviceLabel,
-  type SessionSourceDisplayContext,
-} from './session-source-device';
+import type { SessionSourceDisplayContext } from './session-source-device';
 import {
   buildSwarmProjectDraftTarget,
   buildSwarmSessionChatTarget,
@@ -4315,17 +4311,7 @@ export function DesktopSidebar(props: {
     const project = computed(() => resolveProjectForSession(rowProps.session()));
     const projectLabel = computed(() => resolveProjectLabelForSession(rowProps.session(), project()));
     const activityAt = computed(() => sessionActivityAt(rowProps.session()));
-    const settledSourceDevice = computed(() => {
-      const s = rowProps.session();
-      const fields = readSessionSourceDeviceFields(s);
-      return resolveSessionListSourceDeviceLabel({
-        sourceDeviceName: effectiveResolveSourceDeviceName(s) ?? fields.sourceDeviceName,
-        sourceDeviceId: fields.sourceDeviceId,
-        isRemote: false,
-        verifiedDeviceNames: effectiveVerifiedDeviceNames(),
-        context: effectiveSourceDeviceContext(),
-      });
-    });
+    const settledSourceDevice = () => t('settings.swarm.devices.thisDevice');
     const showHoverActions = () => hovered() && !isRenaming() && !desktopModHintsVisible();
     const hoverDisabled = () =>
       isRenaming() || sidebarDrag.dragging() || desktopModHintsVisible() || !desktopState.sidebarOpen();

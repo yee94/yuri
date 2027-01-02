@@ -32,6 +32,34 @@ export function resolveDesktopWindowedStartIndex(all: readonly Message[], limit:
   return start;
 }
 
+/** Cold opens may skip large turns. Live appends must not evict the last displayed turns. */
+export function createDesktopHistoryWindow() {
+  let start = 0, headID: string | undefined;
+  let boundaryID: string | undefined, tailID: string | undefined;
+  return (all: readonly Message[], limit: number, session: boolean) => {
+    const candidate = resolveDesktopWindowedStartIndex(all, limit, session);
+    const boundary = all[candidate]?.id;
+    if (session && candidate > start && headID && all[start]?.id === headID) {
+      // A streaming text delta cannot advance the window while both boundaries stay put.
+      if (boundary && boundary === boundaryID && all.at(-1)?.id === tailID) return start;
+      // Keep up to three authored turns already in the window, even when one has many tool steps.
+      let turns = 0;
+      for (let i = all.length - 1; i >= start; i--) {
+        if (isAuthoredUser(all[i]!) && ++turns === 3) {
+          start = Math.min(candidate, i);
+          break;
+        }
+      }
+    } else {
+      start = candidate;
+    }
+    headID = all[start]?.id;
+    boundaryID = boundary;
+    tailID = all.at(-1)?.id;
+    return start;
+  };
+}
+
 /**
  * Expand the desktop transcript's local tail window when the user loads older history.
  * Guarantees forward progress across long tool-heavy turns: if a fixed step lands inside

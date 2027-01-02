@@ -43,7 +43,6 @@ import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScrol
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { buildSessionReorderMutation, orderScopedSessions, remoteOrderScopeKey } from './session-order';
 import {
-  resolveSessionListSourceDeviceLabel,
   resolveVerifiedSourceDeviceName,
 } from './session-source-device';
 import { isSwarmRemoteTarget } from './swarm-catalog-client';
@@ -825,19 +824,6 @@ export function RemoteProjectCard(props: {
               const row = () => node().row!, title = () => row().title.trim() || t('mobile.sessions.untitled'), folder = () => node().folder!;
               const titleGenerating = createSessionTitleGeneratingSignal(() => node().row?.metadata);
               const branch = computed(() => { state(); const w = props.list.worktree(props.entry.key, node().directory); return w ? formatWorktreeFooterLabel({ ...w, label: '' }) : null; });
-              const rowSourceDevice = computed(() => {
-                const r = node().row;
-                if (!r) return undefined;
-                const isSshHost = props.entry.host?.source === 'ssh';
-                const containerHostName = resolveVerifiedSourceDeviceName({ remoteHostName: hostLabel(), isSshHost });
-                return resolveSessionListSourceDeviceLabel({
-                  sourceDeviceName: r.sourceDeviceName,
-                  remoteHostName: hostLabel(),
-                  isRemote: true,
-                  isSshHost,
-                  context: { containerHostName },
-                });
-              });
               const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true, inset = () => (sidebarMode() ? 22 : dimensions().headerInset) + 12 * Math.min(6, node().depth);
               const rowActive = () => !ui.selection() && (wideSelected(row()) || isCurrentSession(row()));
               return <SessionListAnimatedRow controller={treeMotion} itemKey={() => animated().key} exiting={() => animated().exiting}>
@@ -850,21 +836,15 @@ export function RemoteProjectCard(props: {
                         <If when={sidebarMode()} else={
                           <View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale }}>
                             <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount || rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, flexShrink: 1, color: token('foreground') }} current={props.list.current} />
-                            <If when={!branch() ? rowSourceDevice() : undefined}>
-                              {device => <View class="flex-row items-center min-w-0" style={{ gap: 2 * nativeDensity().scale, flexShrink: 1, maxWidth: '38%' }}><Icon name="computer" size={10 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} /><Text testID={`projects-remote-session-source-device-${project().id}-${row().id}`} class="min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.sessionMeta, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text></View>}
-                            </If>
                           </View>
                         }>
                           <View class="flex-row items-center min-w-0" style={{ gap: 6 }}>
                             <If when={!running(row().id) && !!unread(row().id)?.unreadCount}><ProjectsSidebarUnreadDot sessionID={row().id} /></If>
                             <If when={!running(row().id) && pinned().has(row().id)}><Icon name="pushpin" size={12} color={muted()} /></If>
                             <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ fontSize: 13, lineHeight: 17, numberOfLines: 1, flexShrink: 1, color: token('foreground') }} current={props.list.current} />
-                            <If when={!branch() ? rowSourceDevice() : undefined}>
-                              {device => <View class="flex-row items-center min-w-0" style={{ gap: 2, flexShrink: 1, maxWidth: '38%' }}><Icon name="computer" size={10} color={muted()} style={{ flexShrink: 0 }} /><Text testID={`projects-remote-session-source-device-${project().id}-${row().id}`} class="min-w-0 text-muted-foreground" style={{ fontSize: 10, lineHeight: 14, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text></View>}
-                            </If>
                           </View>
                         </If>
-                        <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text><If when={rowSourceDevice()}>{device => <View class="flex-row items-center min-w-0" style={{ gap: 2 * nativeDensity().scale, flexShrink: 1, maxWidth: '42%' }}><Icon name="computer" size={10 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} /><Text testID={`projects-remote-session-source-device-${project().id}-${row().id}`} class="min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{device()}</Text></View>}</If></View></If>
+                        <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text></View></If>
                       </View>
                       <If when={sidebarMode()} else={<If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>}><ProjectsSidebarTrailingStatus sessionID={row().id} active={props.list.current()} time={row().updated > 0 ? formatRelativeShort(row().updated) : ''} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} /></If>
                     </Button>

@@ -678,9 +678,28 @@ describe('desktop selection & btw alignment', () => {
     expect(entry.owner.snapshot().turns.at(-1)?.answer).toBe('Answer from renewed');
     expect(hoisted.requests).toHaveLength(2);
     desktopCloseContextTab(desktopBtwTabId(target.id, renewed));
-    expect(entry.owner.isCurrent()).toBe(false);
+    expect(entry.hasTurns()).toBe(true);
+    expect(desktopOpenBtw({ target: { ...target, remote: renewed } })).toBe(true);
+    expect(getDesktopBtwEntry(target.id, 'main', renewed)).toBe(entry);
+    expect(entry.owner.snapshot().turns.at(-1)?.answer).toBe('Answer from renewed');
+    expect(hoisted.requests).toHaveLength(2);
     expect(getDesktopBtwEntry(target.id, 'main')?.owner.snapshot().quotes).toEqual(['Local']);
     expect(getDesktopBtwEntry(target.id, 'main', second)?.owner.snapshot().quotes).toEqual(['Other instance']);
+    desktopResetForHostSwitch();
+    expect(entry.owner.isCurrent()).toBe(false);
+    expect(getDesktopBtwEntry(target.id, 'main', renewed)).toBeNull();
+  });
+
+  it('resumes a swarm side conversation only for the same account and writer', async () => {
+    const remote = { hubId: '__yuri_swarm__', hostId: 'peer', instanceId: 'writer', scopeGeneration: 'swarm:default:e3@loc#i%3Aa%3An' };
+    const target = { ...desktopState.activeChat()!, id: 'sid_swarm', remote };
+    desktopOpenBtw({ target, question: 'Question' });
+    await Promise.resolve(); await Promise.resolve();
+    expect(hoisted.requests.at(-1)).toMatchObject({ path: '/api/yuri/swarm/catalog/session/generate', method: 'POST',
+      body: { sid: 'sid_swarm', accountScope: 'i:a:n', deviceId: 'peer', gatewayId: 'writer', writerEpoch: 3 } });
+    desktopCloseContextTab(desktopBtwTabId(target.id, remote));
+    expect(getDesktopBtwEntry(target.id, 'main', remote)?.hasTurns()).toBe(true);
+    expect(getDesktopBtwEntry(target.id, 'main', { ...remote, scopeGeneration: 'swarm:default:e3@loc#other' })).toBeNull();
   });
 
   it('opens desktop BTW tab with quotes and retires it when tab closes or host resets', () => {
@@ -702,6 +721,7 @@ describe('desktop selection & btw alignment', () => {
 
     const entry = getDesktopBtwEntry('ses_1', 'main');
     expect(entry).not.toBeNull();
+    expect(entry!.hasTurns()).toBe(false);
     expect(entry!.owner.snapshot().quotes).toEqual(['`app.ts:1-2`\n```ts\nconst a = 1;\n```']);
     expect(entry!.model()?.label).toBe('Claude 4');
 

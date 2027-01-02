@@ -19,7 +19,7 @@ export function createRemoteChatStream(target: ChatTarget, send: Send, options: 
   };
   function start() {
     if (closed || revoked || !connected || offline || !current() || pending || lease) return;
-    const cap = activation; pending = true; options.state('connecting');
+    const cap = activation, generation = hostGeneration; pending = true; options.state('connecting');
     void send('/subscriptions', 'POST', { directory: target.directory, sessionId: target.id }).then(res => {
       const v = record(res), id = text(v.id), channelId = text(v.channelId);
       if (!id || id.length > 512) throw new Error('Invalid remote chat subscription');
@@ -29,6 +29,12 @@ export function createRemoteChatStream(target: ChatTarget, send: Send, options: 
       lease = { id, channelId };
       const earlyValue = early.get(id); early.clear();
       if (earlyValue) admit(earlyValue);
+      // The Hub confirms readiness in both the response and the live feed. Only
+      // bind a response to the same known Host generation that opened the lease.
+      const readyGeneration = text(v.readyGeneration);
+      if (!ready && generation && generation === hostGeneration && readyGeneration) {
+        admit({ id, channelId, generation, readyGeneration });
+      }
     }).catch(err => { if (!closed && current() && cap === activation) { options.state('disconnected'); options.failed(err); } })
       .finally(() => { pending = false; if (cap !== activation) start(); });
   }

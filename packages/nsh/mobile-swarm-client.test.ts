@@ -699,4 +699,109 @@ describe('mobile-swarm-client (Y3 single-hop named services)', () => {
     expect(offlineSnap.projects).toHaveLength(118);
     expect(offlineSnap.sessions).toHaveLength(620);
   });
+
+  it('sends knownWriterEpoch and knownPageDigest only to writer route, strips them on replica fallback, and parses pageDigest only for full latest writer pages', async () => {
+    const macRoute = makeRoute('session', 'dev-mac', 'gw-mac', 'lan');
+    const replicaRoute = makeRoute('session', 'dev-linux', 'gw-linux', 'relay');
+    let writerDown = false;
+    const seenBodies: Array<{ deviceId: string; body: Record<string, unknown> }> = [];
+    const digest = 'c'.repeat(64);
+
+    const transport: SwarmRouterTransport = {
+      identity: () => mobileIdentity,
+      networkEnvironment: () => onlineEnv,
+      listRoutes: service => (service === 'session' ? (writerDown ? [replicaRoute] : [macRoute, replicaRoute]) : []),
+      async request<T>(route: SwarmRoute, req: SwarmServiceRequest) {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        seenBodies.push({ deviceId: route.offer.deviceId, body });
+        if (route.offer.deviceId === 'dev-mac') {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              requestId: 'open-w',
+              servingInstance: { deviceId: 'dev-mac', gatewayId: 'gw-mac', runtimeId: 'default' },
+              data: {
+                sid: 'sid-mac-1',
+                page: [],
+                pageDigest: digest,
+                unchanged: true,
+                next: null,
+                writerEpoch: 2,
+                contentRevision: 5,
+                eventCut: 9,
+                liveState: { status: 'idle' },
+                readOnly: false,
+              },
+            } as T,
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            requestId: 'open-r',
+            servingInstance: { deviceId: 'dev-linux', gatewayId: 'gw-linux', runtimeId: 'default' },
+            data: {
+              sid: 'sid-mac-1',
+              page: [{ id: 'r1', role: 'assistant', text: 'Replica' }],
+              pageDigest: digest,
+              next: null,
+              writerEpoch: 2,
+              contentRevision: 5,
+              eventCut: null,
+              readOnly: true,
+            },
+          } as T,
+        };
+      },
+      openStream: () => ({ close: () => {} }),
+      verifyAuthority: async () => ({ valid: true }),
+    };
+
+    const router = createSwarmServiceRouter({ transport });
+    const deps = { router, transport, startWatch: vi.fn(async () => {}), status: makeStatus() };
+    const target = { deviceId: 'dev-mac', instanceId: 'gw-mac' };
+
+    const writerRes = await openMobileSwarmSessionPage(deps, target, {
+      sid: 'sid-mac-1',
+      limit: 20,
+      knownContentRevision: 5,
+      knownWriterEpoch: 2,
+      knownPageDigest: digest,
+    });
+    expect(seenBodies[0]).toEqual({
+      deviceId: 'dev-mac',
+      body: {
+        sid: 'sid-mac-1',
+        limit: 20,
+        knownContentRevision: 5,
+        knownWriterEpoch: 2,
+        knownPageDigest: digest,
+        allowReplica: false,
+      },
+    });
+    expect(writerRes.unchanged).toBe(true);
+    expect(writerRes.pageDigest).toBe(digest);
+
+    // Writer offline -> replica fallback must NOT receive known* version short-circuit fields and must NOT expose pageDigest
+    writerDown = true;
+    const replicaRes = await openMobileSwarmSessionPage(deps, target, {
+      sid: 'sid-mac-1',
+      limit: 20,
+      knownContentRevision: 5,
+      knownWriterEpoch: 2,
+      knownPageDigest: digest,
+    });
+    expect(seenBodies[1]).toEqual({
+      deviceId: 'dev-linux',
+      body: {
+        sid: 'sid-mac-1',
+        limit: 20,
+        allowReplica: true,
+      },
+    });
+    expect(replicaRes.readOnly).toBe(true);
+    expect(replicaRes.pageDigest).toBeUndefined();
+  });
 });
