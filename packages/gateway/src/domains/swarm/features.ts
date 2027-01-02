@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createFleet, type SwarmFleet, type SwarmFleetOptions } from './fleet/index.ts';
 import { openSqliteDb } from '../../core/sqlite.ts';
 import { createMonitor } from './monitor/index.ts';
+import { MonitorStore } from './monitor/store.ts';
 import { swarmRollout } from './rollout.ts';
 import type { NetworkService } from './network/index.ts';
 import { createDesktop } from './desktop/index.ts';
@@ -100,17 +101,25 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
         scope === `${tasksPrefix}catalog` || scope === `${tasksPrefix}knowledge` || scope === `${tasksPrefix}node-update` ||
         scope === `config:${network.self.accountId}:${network.self.appId}` || scope === `swarm.automation.schedule.${network.self.networkId}`;
     };
+    // Tandem snapshots endpoints at publish time. An in-flight first publication
+    // cannot be refreshed by a later policy change until its lease is registered.
+    const store = accounts && await MonitorStore.open(dataDir);
+    if (store && accounts) {
+      resources.push(() => store.close());
+      signal.throwIfAborted();
+      await accounts.setRelayTransit(store.loadPolicy(Date.now()).allowRelayTransit);
+      signal.throwIfAborted();
+    }
     const { multiSource } = swarmRollout(process.env);
     const replica = await createReplica({ network, dataDir, multiSource, paused: !!accounts, discoveryScope: `${catalogPrefix}projects`,
       authorizePeer: (peer, scope) => canSyncScope(peer.deviceId, scope) });
     resources.push(() => replica.close());
     const isMirrorReady = () => hasLocalMirror(network, catalog.isMirrorReady());
-    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts, isMirrorReady, canSyncScope });
+    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts, isMirrorReady, canSyncScope }, { store });
     if (monitor && accounts) {
       resources.push(() => monitor.close());
       const policy = monitor.getPolicy();
       signal.throwIfAborted();
-      await accounts.setRelayTransit(policy.allowRelayTransit);
       if (replica.onDiagnostic) resources.push(replica.onDiagnostic(event => {
         if (!signal.aborted) monitor.recordReplicaProgress(event);
       }));

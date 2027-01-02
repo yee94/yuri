@@ -1,5 +1,7 @@
 # Swarm diagnostics
 
+Workspace startup opens the monitor store and applies its local relay policy before publishing Folio. The workspace owns the shared store through shutdown. Standalone monitors open and close their own store. An explicit opt-out remains effective from the first publication.
+
 Sync status uses the replica scope policy for joined devices, including offline members, and includes enabled hosted targets. A known denial excludes a local-only partition from progress without discarding its data or queued writes. Unknown membership preserves the previous diagnostic evidence. A successful source takes precedence over a failed peer for the same partition, with any reported gaps retained. Failed peer attempts remain in traffic history. Routine sync status and traffic do not create task center entries or invalidate task lists.
 
 `createMonitor` consumes existing network observations. The workspace owner attaches `replica.onDiagnostic` to `monitor.recordReplicaProgress` and disposes the subscription with the workspace. `ReplicaProgressInput` uses temporary, workspace-unique references and monotonic run-relative milliseconds. `completed`, `failed` and `cancelled` end the run. A failed source attempt reports `waiting` with a reason so its replacement can continue the same work.

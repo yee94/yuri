@@ -12,6 +12,51 @@ import { deriveSpaceId } from './catalog/index.ts';
 const sdk = process.env.YURI_TANDEM_SDK_PATH;
 const nativeLibPath = process.env.YURI_TANDEM_NATIVE_LIB;
 
+it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process.env.YURI_FOLIO_SDK_PATH)(
+  'YR01 publishes Folio with the loaded workspace policy on a relay-only cold start', async () => {
+    const { TandemDirectoryServer } = await import(pathToFileURL(sdk!).href);
+    const server = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath, allowSelfRegistration: true });
+    const root = await mkdtemp(join(tmpdir(), 'folio-relay-'));
+    const open = (name: string) => createNetworkService({ dataDir: join(root, name), appId: 'yuri', deviceName: name,
+      sdkModulePath: sdk, nativeLibraryPath: nativeLibPath, policy: { allowRelay: false },
+      profile: { directoryUrl: server.directoryUrl, issuerId: server.issuerId, enableDirectListen: false } });
+    const a = open('a'), b = open('b');
+    const cleanup: Array<() => void | Promise<void>> = [];
+    const published: boolean[] = [];
+    try {
+      const accountId = 'relay-start';
+      const { networkId } = await a.account.register({ accountId });
+      await b.account.signIn({ accountId, networkId, requestId: 'join-b' });
+      await a.account.approve({ joinRequestId: 'join-b', expectedEpoch: (await a.status()).membershipEpoch! });
+      await b.account.claimDecision({ joinRequestId: 'join-b' });
+      for (const [accounts, name] of [[a, 'a'], [b, 'b']] as const) {
+        const net = accounts.requireNetwork();
+        const dir = join(root, name);
+        const policies = await openDevicePolicies(dir, net);
+        cleanup.push(() => policies.close());
+        const signal = new AbortController().signal;
+        const features = await startFeatures({ ...policies.network, publish(service, metadata, handler) {
+          if (service === 'folio') published.push(accounts.getRelayTransit());
+          return policies.network.publish(service, metadata, handler);
+        } }, dir, signal, policies, { accounts });
+        cleanup.push(() => features.close());
+        await net.flushPublications();
+        if (accounts === b) {
+          await net.syncService('folio');
+          const result = await features.handle(new Request('http://local/api/yuri/swarm/sync/trigger', { method: 'POST', body: '{}' }), { principal: net.self, signal });
+          expect(await result.json()).toMatchObject({ peersAttempted: 1, peersSucceeded: 1 });
+        }
+      }
+      expect(published).toEqual([true, true]);
+    } finally {
+      for (const close of cleanup.reverse()) await close();
+      await Promise.all([a.close(), b.close()]);
+      await server.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30000,
+);
+
 for (const handoff of [false, true]) it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process.env.YURI_FOLIO_SDK_PATH)(
   handoff ? 'admits the designated successor of a revoked provisioning device only after full exchange' :
     'YR03 YR07 merges history before serving a mirror and relays a sealed offline turn to a new member', async () => {

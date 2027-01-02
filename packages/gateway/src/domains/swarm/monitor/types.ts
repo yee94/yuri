@@ -382,6 +382,8 @@ export interface CreateMonitorContext {
 }
 
 export interface MonitorOptions {
+  /** Workspace-owned store opened before the first service publication. */
+  readonly store?: import('./store.ts').MonitorStore;
   /** Known service names to query in addition to defaults and observed/status services. */
   readonly services?: readonly string[];
   /** Optional F6 hosted Folio v2 configuration or custom adapter. */

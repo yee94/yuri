@@ -263,7 +263,7 @@ export async function createMonitor(
 
   const now = options.now ?? Date.now;
   const hostedSyncDebounceMs = Math.max(0, options.hostedSyncDebounceMs ?? DEFAULT_HOSTED_SYNC_DEBOUNCE_MS);
-  const store = await MonitorStore.open(dataDir);
+  const store = options.store ?? await MonitorStore.open(dataDir);
   let policy: SwarmSyncPolicySnapshot = store.loadPolicy(now());
   let lastSyncedAt: number | undefined = store.loadLastSyncedAt();
   const scopeRecords = store.loadScopeRecords();
@@ -2275,7 +2275,7 @@ export async function createMonitor(
     activeSyncTokens.clear();
     await policyMutationQueue.catch(() => {});
     await hostedOpQueue.catch(() => {});
-    store.close();
+    if (!options.store) store.close();
   }
 
   // If hosted was already explicitly enabled & confirmed before restart (and not paused), schedule initial sync.
