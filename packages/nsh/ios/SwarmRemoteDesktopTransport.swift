@@ -9,6 +9,7 @@ struct SwarmRemoteDesktopCredential {
     let directoryUrl: String
     let allowLan: Bool
     let allowRelay: Bool
+    var transit: TandemTransit.Route? = nil
 }
 
 struct SwarmRemoteDesktopEndpoint: Equatable {
@@ -520,7 +521,8 @@ enum SwarmRemoteDesktopTransport {
             method: method,
             requestPath: requestPath,
             headers: headers,
-            body: body
+            body: body,
+            transit: route.path == "relay" ? cred.transit : nil
         )
     }
 

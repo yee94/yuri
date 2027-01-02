@@ -1255,12 +1255,12 @@ export async function stageSwarmSdks({
  */
 export async function verifyStagedSwarmSdks(
   gatewayDistDir,
-  { target = parseSwarmTarget(process.env), allTargets = false, required = false } = {},
+  { target = parseSwarmTarget(process.env), allTargets = false, required = false, releaseLock } = {},
 ) {
   const root = path.resolve(gatewayDistDir);
   const manifestPath = path.join(root, SWARM_SDKS_MANIFEST_REL_PATH);
   if (!(await fileExists(manifestPath))) {
-    if (required) {
+    if (required || releaseLock) {
       throw new Error(`[swarm-sdks] Missing required staged manifest at ${manifestPath}`);
     }
     return { present: false, manifest: null };
@@ -1298,6 +1298,17 @@ export async function verifyStagedSwarmSdks(
     }
     if (entry.contract !== spec.contract || entry.abiMajor !== spec.abiMajor) {
       throw new Error(`[swarm-sdks] Staged manifest sdks.${sdkId} contract/ABI mismatch`);
+    }
+
+    if (releaseLock) {
+      const locked = releaseLock.sdks[sdkId];
+      const hashes = entry.releaseHashes;
+      if (entry.source !== 'release-locked' || locked.releaseStatus !== 'locked' || entry.version !== locked.version ||
+          hashes?.bundleArchiveSha256 !== locked.bundle.sha256 || expectedTargets.length === 0 ||
+          expectedTargets.some(({ key }) => !locked.native[key] || locked.native[key].sha256 !==
+            (isMultiManifest ? hashes.nativeArchiveSha256ByTarget?.[key] : hashes.nativeArchiveSha256))) {
+        throw new Error(`[swarm-sdks] ${sdkId} release mismatch against SDK lock`);
+      }
     }
 
     const expectedBundleRel = spec.bundleRelPath;

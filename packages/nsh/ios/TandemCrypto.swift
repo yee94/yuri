@@ -6,6 +6,9 @@ import CTandem
 /// All Ed25519, X25519, crypto_box_seal_open, crypto_kx, and TDL1/TDP2 XChaCha20-Poly1305
 /// operations execute inside `libtandem_sdk` (`CTandem`); zero custom protocol crypto in Swift.
 enum TandemCrypto {
+    // ABI 1.0 is the required floor even when built with the 1.1 header.
+    private static let baseCapabilities: UInt64 = 0x3f
+    private static let adaptiveRouting: UInt64 = 0x40
     static let tdp2Data: UInt8 = 2
     static let tdp2Fin: UInt8 = 3
     static let tdp2Reset: UInt8 = 4
@@ -95,7 +98,7 @@ enum TandemCrypto {
                 let caps = tandem_capabilities()
                 if major != UInt32(TANDEM_ABI_MAJOR) {
                     error = CryptoError.unsupportedAbi("Tandem ABI major mismatch: expected \(TANDEM_ABI_MAJOR), got \(major)")
-                } else if (caps & UInt64(TANDEM_CAP_ALL)) != UInt64(TANDEM_CAP_ALL) {
+                } else if caps & baseCapabilities != baseCapabilities {
                     error = CryptoError.unsupportedAbi("Tandem SDK capabilities mismatch: 0x\(String(caps, radix: 16))")
                 }
             }
@@ -154,10 +157,65 @@ enum TandemCrypto {
             let major = tandem_abi_major()
             let caps = tandem_capabilities()
             guard major == UInt32(TANDEM_ABI_MAJOR),
-                  (caps & UInt64(TANDEM_CAP_ALL)) == UInt64(TANDEM_CAP_ALL) else {
+                  caps & baseCapabilities == baseCapabilities else {
                 throw CryptoError.unsupportedAbi("Incompatible libtandem_sdk ABI \(major) caps=\(caps)")
             }
         }
+    }
+
+    private static let capabilities = (try? RuntimeWorker.shared.exec { tandem_capabilities() }) ?? 0
+    static let supportsNativeSelection = capabilities & adaptiveRouting != 0
+    static let supportsTransit = capabilities & 0x80 != 0
+
+    static func controller(_ principal: [String: Any], seed: Data, lan: Bool) -> TandemTransit? {
+        TandemTransit(capabilities: capabilities, principal: principal, lan: lan, ipv6: true,
+            sign: { try signHex(seed: seed, message: $0) }, verify: { verifyHex(pkHex: $0, message: $1, sigHex: $2) },
+            seal: { peer, message in
+                let result = try cryptoOp(["op": "seal", "pkHex": peer, "message": message])
+                guard let hex = result["cipherHex"] as? String, let box = fromHex(hex) else {
+                    throw CryptoError.cryptoOpFailed("Tandem service encryption failed")
+                }
+                return box
+            })
+    }
+
+    // A snapshot owns its selector. No sockets, samples or handles survive a network change.
+    static func selectRoutes(config: [String: Any], eligible: [[String: Any]]) throws -> [[String: Any]] {
+        let cfg = try JSONSerialization.data(withJSONObject: config)
+        let request = try JSONSerialization.data(withJSONObject: ["op": "select", "eligible": eligible,
+            "preferDirect": true, "nowMs": Int(Date().timeIntervalSince1970 * 1000)])
+        let data: Data = try RuntimeWorker.shared.exec {
+            var handle: UInt64 = 0
+            let status = cfg.withUnsafeBytes { tandem_network_open($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &handle) }
+            try checkTrap("tandem_network_open")
+            guard status == 0, handle != 0 else { throw CryptoError.nativeStatus(status, "network_open") }
+            defer { _ = tandem_network_close(handle) }
+            var needed: UInt64 = 0
+            var bytes = Data(count: 4096)
+            func select() throws -> Int32 {
+                let rc = request.withUnsafeBytes { input in
+                    bytes.withUnsafeMutableBytes { output in
+                        tandem_network_op(handle, input.bindMemory(to: UInt8.self).baseAddress, input.count,
+                                          output.bindMemory(to: UInt8.self).baseAddress, output.count, &needed)
+                    }
+                }
+                try checkTrap("tandem_network_op")
+                return rc
+            }
+            var rc = try select()
+            if rc == TANDEM_ERR_BUFFER_TOO_SMALL, let size = Int(exactly: needed) {
+                bytes = Data(count: size)
+                rc = try select()
+            }
+            guard rc == 0, needed <= bytes.count else { throw CryptoError.nativeStatus(rc, "select") }
+            return bytes.prefix(Int(needed))
+        }
+        guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              result["ok"] as? Bool == true || result["error"] as? String == "unavailable",
+              let routes = result["routes"] as? [[String: Any]] else {
+            throw CryptoError.unsupportedAbi("Invalid Tandem selection")
+        }
+        return routes
     }
 
     private static func checkTrap(_ context: String) throws {

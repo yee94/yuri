@@ -4,7 +4,12 @@ import {
   type PolicyInvalidationEvent,
   type ReplicaAuthController,
 } from './auth.ts';
-import { normalizeVector } from './folio-loader.ts';
+import { normalizeVector, opsEquivalent, vectorsEqual } from './folio-loader.ts';
+import type { ReplicaDiagnostics } from './diagnostics.ts';
+import type { OpenPlanner } from './planner-contract.ts';
+import { PullRound, type PullPeer, type PullReceipt } from './pull-round.ts';
+import { PART_READ, type CheckpointParts } from './checkpoint-parts.ts';
+import { recoverCheckpoints, serveCheckpoint } from './checkpoint-sync.ts';
 import type { ReplicaStore } from './store.ts';
 import {
   FOLIO_CONTRACT_ID,
@@ -15,6 +20,7 @@ import {
   type CatchUpScopeStatus,
   type CatchUpSummary,
   type FolioDeltaCandidate,
+  type FolioCheckpointManifest,
   type FolioOp,
   type FolioRange,
   type FolioVector,
@@ -29,6 +35,12 @@ const DEFAULT_MAX_BATCH_BYTES = 262_144;
 const PROTOCOL_VERSION = 1;
 
 export interface SyncHostPort {
+  readonly checkpointParts?: CheckpointParts;
+  readonly installRecovery?: (manifest: FolioCheckpointManifest, parts: ReadonlyMap<string, Uint8Array>, guard: () => void) => Promise<unknown>;
+  readonly diagnostics?: ReplicaDiagnostics;
+  readonly openPlanner?: OpenPlanner;
+  readonly multiSource?: boolean;
+  readonly monotonicNow?: () => number;
   readonly network: Network;
   readonly discoveryScope?: string;
   readonly store: ReplicaStore;
@@ -50,6 +62,7 @@ export interface SyncHostPort {
 }
 
 interface InFlightSyncEntry {
+  pendingReceipt?: PullReceipt;
   readonly controller: AbortController;
   readonly deviceId: string;
   readonly instanceId: string;
@@ -269,6 +282,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isVector(v: unknown): v is FolioVector {
+  return isRecord(v) && Object.entries(v).every(([actor, n]) =>
+    actor.length > 0 && typeof n === 'number' && Number.isSafeInteger(n) && n >= 0);
+}
+
 function isValidRange(v: unknown): v is FolioRange {
   if (!isRecord(v)) return false;
   return (
@@ -313,9 +331,14 @@ export class FolioSyncTransport {
   private unpublish: (() => void) | null = null;
   private closed = false;
   private batchCounter = 0;
+  private multiSource: boolean;
+  private readonly rounds = new Set<PullRound>();
+  private readonly clock: () => number;
 
   constructor(host: SyncHostPort) {
     this.host = host;
+    this.multiSource = host.multiSource ?? true;
+    this.clock = host.monotonicNow ?? (() => Math.floor(performance.now()));
     this.unsubscribeInvalidation = this.host.auth.onInvalidation((ev) => {
       this.abortInFlight(ev);
     });
@@ -323,6 +346,11 @@ export class FolioSyncTransport {
 
   hasActiveSync(): boolean {
     return this.activePeerRuns.size > 0;
+  }
+
+  setMultiSourceEnabled(enabled: boolean): void {
+    this.multiSource = enabled;
+    if (!enabled) for (const round of this.rounds) round.rollback();
   }
 
   publish(): void {
@@ -343,6 +371,9 @@ export class FolioSyncTransport {
         deviceId: this.host.network.self.deviceId,
         maxBatchOps: this.host.maxBatchOps,
         maxBatchBytes: this.host.maxBatchBytes,
+        pullAck: 1,
+        inlineSync: 1,
+        ...(this.host.checkpointParts ? { partRead: PART_READ } : {}),
       },
       handler,
     );
@@ -497,6 +528,11 @@ export class FolioSyncTransport {
       }
 
       switch (pathname) {
+        case '/v1/manifest':
+        case '/v1/wantPart':
+          return serveCheckpoint(this.host, principal, pathname, body);
+        case '/v1/applied':
+          return this.recordPullReceipt(principal, body) ?? jsonResponse({ type: 'ok' });
         case '/v1/hello':
           return this.handleHello(body, principal);
         case '/v1/coverage':
@@ -504,6 +540,10 @@ export class FolioSyncTransport {
         case '/v1/want':
           return this.handleWant(body, principal);
         case '/v1/ops':
+          if (body.pullReceipt !== undefined) {
+            const error = this.recordPullReceipt(principal, body.pullReceipt);
+            if (error) return error;
+          }
           return await this.handleOps(body, principal, entry);
         default:
           return jsonResponse(
@@ -514,6 +554,27 @@ export class FolioSyncTransport {
     } finally {
       release();
     }
+  }
+
+  private recordPullReceipt(principal: Identity, body: unknown): Response | undefined {
+    if (!isRecord(body)) return jsonResponse({ type: 'error', code: 'invalid_applied' }, 400);
+    const { scope, vector, batchId } = body;
+    if (typeof scope !== 'string' || typeof batchId !== 'string' || !isVector(vector) ||
+        !this.host.auth.canPeerAccess(principal, scope, 'read', 'inbound')) {
+      return jsonResponse({ type: 'error', code: 'invalid_applied' }, 403);
+    }
+    if (body.checkpointId !== undefined) {
+      const manifest = typeof body.checkpointId === 'string' && typeof body.manifestDigest === 'string' &&
+        this.host.auth.canPeerAccess(principal, scope, 'checkpoint', 'inbound') &&
+        this.host.store.checkpointManifest(scope, body.checkpointId, body.manifestDigest);
+      if (!manifest || manifest.policyEpoch !== this.host.auth.policyEpoch || !vectorsEqual(manifest.cut, vector)) {
+        return jsonResponse({ type: 'error', code: 'invalid_applied' }, 403);
+      }
+    }
+    if (computeVectorDiff(vector, this.host.getScopeVector(scope)).length) {
+      return jsonResponse({ type: 'error', code: 'invalid_applied' }, 400);
+    }
+    this.host.store.recordPeerAck(principal.instanceId, scope, vector, this.host.now());
   }
 
   private handleHello(body: Record<string, unknown>, principal: Identity): Response {
@@ -552,42 +613,35 @@ export class FolioSyncTransport {
   }
 
   private handleCoverage(body: Record<string, unknown>, principal: Identity): Response {
+    const inline = body.identity !== undefined && this.host.auth.mode === 'tandem-peer-pinning';
+    if (inline) {
+      const check = this.host.auth.verifyAndPinHelloIdentity(principal, body.identity);
+      if (!check.valid) return jsonResponse({ type: 'error', code: check.code ?? 'unauthorized' }, 403);
+    }
+    const coverage = (scope: string): ScopeCoverage => {
+      const applied = this.host.getScopeVector(scope);
+      const available = this.host.store.availableRanges(scope);
+      const needsBaseline = body.partRead === PART_READ && this.host.checkpointParts &&
+        Object.keys(applied).some(actor => !available.some(r => r.actor === actor && r.fromInclusive === 1 && r.throughInclusive >= applied[actor]!));
+      const ref = needsBaseline && this.host.auth.canPeerAccess(principal, scope, 'checkpoint', 'inbound')
+        ? this.host.store.checkpointRef(scope) : undefined;
+      return { scope, formatEpoch: 1, applied, available, ...ref };
+    };
     const explicitScopes = Array.isArray(body.scopes)
       ? body.scopes.filter((s): s is string => typeof s === 'string' && s.length > 0)
       : null;
 
-    if (explicitScopes && explicitScopes.length > 0) {
-      const authorizedRequested = explicitScopes.filter((s) =>
-        this.host.auth.canPeerAccess(principal, s, 'read', 'inbound'),
-      );
-      if (authorizedRequested.length === 0) {
-        return jsonResponse(
-          { type: 'error', code: 'unauthorized', retryable: false, error: 'No requested scopes authorized for read' },
-          403,
-        );
-      }
-      const coverages: ScopeCoverage[] = authorizedRequested.map((scope) => ({
-        scope,
-        formatEpoch: 1,
-        applied: this.host.getScopeVector(scope),
-        available: this.host.store.availableRanges(scope),
-      }));
-      return jsonResponse({ type: 'coverage', version: PROTOCOL_VERSION, scopes: coverages });
-    }
-
-    const readableScopes = this.host
-      .listScopes()
+    const readableScopes = (explicitScopes?.length ? explicitScopes : this.host.listScopes())
       .filter((s) => this.host.auth.canPeerAccess(principal, s, 'read', 'inbound'));
-    const coverages: ScopeCoverage[] = readableScopes.map((scope) => ({
-      scope,
-      formatEpoch: 1,
-      applied: this.host.getScopeVector(scope),
-      available: this.host.store.availableRanges(scope),
-    }));
+    if (explicitScopes?.length && !readableScopes.length) {
+      return jsonResponse({ type: 'error', code: 'unauthorized', retryable: false, error: 'No requested scopes authorized for read' }, 403);
+    }
+    const coverages = readableScopes.map(coverage);
     return jsonResponse({
       type: 'coverage',
       version: PROTOCOL_VERSION,
       scopes: coverages,
+      ...(inline ? { identity: this.host.auth.buildHelloIdentity(principal.deviceId) } : {}),
     });
   }
 
@@ -834,6 +888,7 @@ export class FolioSyncTransport {
     pathname: string,
     payload: unknown,
     signal: AbortSignal,
+    onStream?: (id: string) => void,
   ): Promise<{ status: number; data: T }> {
     if (signal.aborted) {
       throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'sync aborted before request dispatch');
@@ -844,11 +899,22 @@ export class FolioSyncTransport {
       body: JSON.stringify(payload),
       signal,
     });
-    const res = await this.host.network.request([offer], req);
-    if (signal.aborted) {
-      throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'sync aborted while awaiting peer response');
-    }
-    const text = await res.text();
+    // A transport may complete after cancellation. Never hold the peer slot until a late response arrives.
+    let abort!: () => void;
+    const stopped = new Promise<never>((_, reject) => {
+      abort = () => reject(new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'sync aborted while awaiting peer response'));
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    const read = this.host.network.request([offer], req, onStream ? (_transport, streamId?: string) => {
+      if (streamId && !signal.aborted) onStream(streamId);
+    } : undefined).then(async res => {
+      if (signal.aborted) {
+        await res.body?.cancel();
+        throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'late response');
+      }
+      return { res, text: await res.text() };
+    });
+    const { res, text } = await Promise.race([read, stopped]).finally(() => signal.removeEventListener('abort', abort));
     if (signal.aborted) {
       throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'sync aborted while reading peer response');
     }
@@ -975,7 +1041,7 @@ export class FolioSyncTransport {
     }
   }
 
-  async syncWithOffer(offer: Offer, targetScopes?: readonly string[]): Promise<PeerSyncResult> {
+  async syncWithOffer(offer: Offer, targetScopes?: readonly string[], round?: PullRound): Promise<PeerSyncResult> {
     const peerKey = offer.instanceId;
     const maxAttempts = 6;
     let lastResult: PeerSyncResult | null = null;
@@ -1147,6 +1213,7 @@ export class FolioSyncTransport {
         effectiveTargetScopes,
         effectivePlan,
         run,
+        attempt === 0 ? round : undefined,
       ).finally(() => {
         if (this.activePeerRuns.get(peerKey) === run) {
           this.activePeerRuns.delete(peerKey);
@@ -1177,6 +1244,7 @@ export class FolioSyncTransport {
     targetScopes: readonly string[] | undefined,
     initialPlan: OutboundAuthPlan,
     run: ActivePeerSyncRun,
+    round?: PullRound,
   ): Promise<PeerSyncResult> {
     let pulledOps = 0;
     let pushedOps = 0;
@@ -1185,8 +1253,12 @@ export class FolioSyncTransport {
 
     const { entry, release } = this.trackInFlight(initialPlan.peerPrincipal);
     const signal = entry.controller.signal;
+    const participant = round?.join(entry.controller);
+    let pinnedCoverage: ScopeCoverage[] | undefined;
+    let planned: ReadonlyMap<string, string | undefined> | undefined;
 
     try {
+      if (participant) await participant.ready;
       for (let helloPass = 0; helloPass < 2; helloPass += 1) {
         const forceHello = helloPass > 0;
         let authPlan = initialPlan;
@@ -1214,24 +1286,39 @@ export class FolioSyncTransport {
         const { peerPrincipal, scopePlan, allowedForRequest, isDynamicDiscovery } = authPlan;
         let skippedHello = false;
 
+        // Only mention scopes that this peer is explicitly authorized for — NEVER leak unauthorized scope names!
+        const coveragePayload = {
+          ...(targetScopes?.length || (!scopePlan.hasWildcard && !isDynamicDiscovery) ? { scopes: allowedForRequest } : {}),
+          ...(this.host.checkpointParts && offer.metadata.partRead === PART_READ ? { partRead: PART_READ } : {}),
+        };
+        // Discovery with no named scopes can share the handshake. Never disclose an
+        // explicit scope list until the peer identity has been verified.
+        const inline = participant && !coveragePayload.scopes && offer.metadata.inlineSync === 1;
+
         // Exchange and pin Ed25519 peer public keys & attestations over mutually authenticated Tandem channel.
         // Skip redundant /v1/hello when this exact (instanceId, offer, policyEpoch, pinnedKeysVersion) is already pinned.
         if (this.host.auth.mode === 'tandem-peer-pinning') {
           if (!forceHello && this.hasValidHelloSession(offer)) {
             skippedHello = true;
           } else {
+            const withCoverage = inline && !pinnedCoverage;
+            // A concurrent hello may pin other authors after we build the outgoing identity.
+            // Only the peer's own new pin can be counted as already known to it.
+            const sentPinVersion = this.host.auth.pinnedKeysVersion + (this.host.auth.hasPinnedDeviceKey(offer.deviceId) ? 0 : 1);
             const helloRes = await this.postJson<{
               type?: string;
               identity?: unknown;
+              scopes?: ScopeCoverage[];
               code?: string;
               error?: string;
             }>(
               offer,
-              '/v1/hello',
+              withCoverage ? '/v1/coverage' : '/v1/hello',
               {
+                ...(withCoverage ? coveragePayload : {}),
                 version: PROTOCOL_VERSION,
                 contract: FOLIO_CONTRACT_ID,
-                identity: this.host.auth.buildHelloIdentity(),
+                identity: this.host.auth.buildHelloIdentity(inline ? offer.deviceId : undefined),
               },
               signal,
             );
@@ -1270,20 +1357,16 @@ export class FolioSyncTransport {
               localPolicyEpoch: this.host.auth.policyEpoch,
               remotePolicyEpoch:
                 typeof offer.metadata.policyEpoch === 'number' ? offer.metadata.policyEpoch : undefined,
-              localPinVersion: this.host.auth.pinnedKeysVersion,
+              localPinVersion: inline ? sentPinVersion : this.host.auth.pinnedKeysVersion,
             });
+            if (withCoverage) {
+              if (helloRes.data.type !== 'coverage' || !Array.isArray(helloRes.data.scopes)) throw new Error('invalid_coverage');
+              pinnedCoverage = helloRes.data.scopes;
+            }
           }
         }
 
-        // Only mention scopes that this peer is explicitly authorized for — NEVER leak unauthorized scope names!
-        const coveragePayload =
-          targetScopes && targetScopes.length > 0
-            ? { scopes: allowedForRequest }
-            : scopePlan.hasWildcard || isDynamicDiscovery
-              ? {}
-              : { scopes: allowedForRequest };
-
-        const covRes = await this.postJson<{
+        const covRes = pinnedCoverage ? { status: 200, data: { scopes: pinnedCoverage } } : await this.postJson<{
           type?: string;
           scopes?: ScopeCoverage[];
           code?: string;
@@ -1309,9 +1392,11 @@ export class FolioSyncTransport {
 
         const remoteCoverageMap = new Map<string, ScopeCoverage>();
         for (const cov of covRes.data.scopes) {
-          if (cov && typeof cov.scope === 'string') {
-            remoteCoverageMap.set(cov.scope, cov);
+          if (!cov || typeof cov.scope !== 'string' || !cov.scope || cov.formatEpoch !== 1 || !isVector(cov.applied) ||
+              (cov.available !== undefined && (!Array.isArray(cov.available) || !cov.available.every(isValidRange)))) {
+            throw new Error('invalid_coverage');
           }
+          remoteCoverageMap.set(cov.scope, cov);
         }
 
         const scopeSet = new Set<string>();
@@ -1323,8 +1408,29 @@ export class FolioSyncTransport {
         const scopeErrors: string[] = [];
         gaps = [];
         let needsHelloRetry = false;
+        if ((participant && !participant.arrived) || (!participant && coveragePayload.partRead && [...remoteCoverageMap.values()].some(c => c.checkpointId))) {
+          const peer: PullPeer = { offer, peerPrincipal, signal, coverage: [...remoteCoverageMap.values()].filter(cov =>
+            scopeSet.has(cov.scope) && (this.host.auth.canPeerAccess(peerPrincipal, cov.scope, 'write', 'outbound') ||
+              this.host.auth.canPeerAccess(peerPrincipal, cov.scope, 'forward', 'outbound'))), pulled: 0 };
+          if (inline) peer.attachReceipt = receipt => {
+            if (entry.pendingReceipt || peer.coverage.some(c => computeVectorDiff(c.applied, this.host.getScopeVector(c.scope)).length)) return false;
+            for (const scope of scopeSet) {
+              if (!this.host.auth.canPeerAccess(peerPrincipal, scope, 'read', 'outbound')) continue;
+              if (computeVectorDiff(this.host.getScopeVector(scope), remoteCoverageMap.get(scope)?.applied ?? {}).length) {
+                entry.pendingReceipt = receipt;
+                return () => this.takeReceipt(entry, peerPrincipal) === receipt;
+              }
+            }
+            return false;
+          };
+          if (participant) planned = await participant.arrive(peer);
+          else await recoverCheckpoints(this.host, [peer], (p, path, body, s) => this.postJson(p.offer, path, body, s));
+          pulledOps += peer.pulled;
+        }
+        if (signal.aborted) throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'sync aborted');
 
         for (const scope of [...scopeSet].sort()) {
+          if (pinnedCoverage && scopesSyncedSet.has(scope)) continue;
           if (this.closed || signal.aborted) {
             throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'sync aborted');
           }
@@ -1343,7 +1449,12 @@ export class FolioSyncTransport {
 
           let pullOk = true;
           if (canPull && remoteCov) {
-            const pullOutcome = await this.pullScopeFromOffer(offer, peerPrincipal, scope, remoteApplied, entry);
+            const pull = () => this.pullScopeFromOffer(offer, peerPrincipal, scope, remoteApplied, entry);
+            const missing = remoteCov.available && planned?.has(scope)
+              ? computeVectorDiff(remoteApplied, this.host.getScopeVector(scope)) : undefined;
+            const pullOutcome = missing
+              ? { ok: !missing.length, pulled: 0, missing, error: missing.length ? planned?.get(scope) : undefined }
+              : round ? await round.singleSource(pull) : await pull();
             pulledOps += pullOutcome.pulled;
             pullOk = pullOutcome.ok;
             if (pullOutcome.missing.length > 0) {
@@ -1361,7 +1472,8 @@ export class FolioSyncTransport {
           let pushOk = true;
           let pushSyncedVersion: number | undefined;
           if (canPush) {
-            const pushOutcome = await this.pushScopeToOffer(offer, peerPrincipal, scope, remoteApplied, entry);
+            const push = () => this.pushScopeToOffer(offer, peerPrincipal, scope, remoteApplied, entry);
+            const pushOutcome = round ? await round.limit(push) : await push();
             pushedOps += pushOutcome.pushed;
             pushOk = pushOutcome.ok;
             pushSyncedVersion = pushOutcome.syncedVersion;
@@ -1369,7 +1481,10 @@ export class FolioSyncTransport {
               gaps.push({ scope, missing: pushOutcome.missing });
             }
             if (pushOutcome.error) {
-              if (skippedHello && pushOutcome.error === 'untrusted_issuer' && helloPass === 0) {
+              if ((skippedHello || participant) && pushOutcome.error === 'untrusted_issuer' && helloPass === 0) {
+                // Concurrent hellos can precede a new author's pin. Refresh only the attestation;
+                // this peer explicitly rejected the batch, and its verified cut is still usable.
+                pinnedCoverage = covRes.data.scopes;
                 needsHelloRetry = true;
                 break;
               }
@@ -1390,7 +1505,7 @@ export class FolioSyncTransport {
           continue;
         }
 
-        const ok = scopeErrors.length === 0;
+        const ok = scopeErrors.length === 0 && gaps.length === 0;
         if (!ok) {
           this.helloSessions.delete(offer.instanceId);
         }
@@ -1431,6 +1546,12 @@ export class FolioSyncTransport {
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
+      const pending = this.takeReceipt(entry, initialPlan.peerPrincipal);
+      if (pending) {
+        // An intervening policy or journal change can eliminate the expected push.
+        await this.postJson(offer, '/v1/applied', pending, signal).catch(() => {});
+      }
+      participant?.leave();
       release();
     }
   }
@@ -1445,7 +1566,7 @@ export class FolioSyncTransport {
     const signal = entry.controller.signal;
     let pulled = 0;
     const collectedEnvelopes: SignedEnvelope[] = [];
-    const seenOpKeys = new Set<string>();
+    const seenOpKeys = new Map<string, FolioOp>();
     const unfulfilledMissing: FolioRange[] = [];
 
     let pendingRanges = computeVectorDiff(remoteApplied, this.host.getScopeVector(scope));
@@ -1456,6 +1577,11 @@ export class FolioSyncTransport {
     for (let page = 0; page < 64 && pendingRanges.length > 0; page += 1) {
       if (signal.aborted) {
         throw new FolioError(FOLIO_STATUS.ERR_CANCELLED, 'pull aborted');
+      }
+      if (offer.expiresAt <= this.host.now() ||
+          (!this.host.auth.canPeerAccess(peerPrincipal, scope, 'write', 'outbound') &&
+           !this.host.auth.canPeerAccess(peerPrincipal, scope, 'forward', 'outbound'))) {
+        return { ok: false, pulled, missing: [], error: 'peer_unauthorized' };
       }
 
       const wantRes = await this.postJson<{
@@ -1519,8 +1645,15 @@ export class FolioSyncTransport {
           };
         }
         const k = `${rawEnv.op.actor.length}:${rawEnv.op.actor}:${rawEnv.op.seq}`;
-        if (!seenOpKeys.has(k)) {
-          seenOpKeys.add(k);
+        const prior = seenOpKeys.get(k);
+        if (prior && !opsEquivalent(prior, rawEnv.op)) {
+          return { ok: false, pulled, missing: [], error: 'conflicting_duplicate' };
+        }
+        if (!prior) {
+          if (!pendingRanges.some(r => r.actor === rawEnv.op.actor && r.fromInclusive <= rawEnv.op.seq && rawEnv.op.seq <= r.throughInclusive)) {
+            return { ok: false, pulled, missing: pendingRanges, error: 'out_of_range' };
+          }
+          seenOpKeys.set(k, rawEnv.op);
           collectedEnvelopes.push(rawEnv);
         }
       }
@@ -1551,7 +1684,8 @@ export class FolioSyncTransport {
     }
 
     if (collectedEnvelopes.length === 0) {
-      return { ok: unfulfilledMissing.length === 0, pulled: 0, missing: mergeRanges(unfulfilledMissing) };
+      const missing = computeVectorDiff(remoteApplied, this.host.getScopeVector(scope));
+      return { ok: missing.length === 0, pulled: 0, missing };
     }
 
     const ordered = orderEnvelopesCausally(collectedEnvelopes, this.host.getScopeVector(scope));
@@ -1592,7 +1726,17 @@ export class FolioSyncTransport {
       }
     }
 
-    return { ok: unfulfilledMissing.length === 0, pulled, missing: mergeRanges(unfulfilledMissing) };
+    const missing = computeVectorDiff(remoteApplied, this.host.getScopeVector(scope));
+    return { ok: missing.length === 0, pulled, missing };
+  }
+
+  private takeReceipt(entry: InFlightSyncEntry, peer: Identity): PullReceipt | undefined {
+    const receipt = entry.pendingReceipt;
+    if (!receipt) return;
+    entry.pendingReceipt = undefined;
+    if (entry.controller.signal.aborted || this.host.auth.policyEpoch !== entry.policyEpoch || this.host.isPaused()) return;
+    if (this.host.auth.canPeerAccess(peer, receipt.scope, 'write', 'outbound') ||
+        this.host.auth.canPeerAccess(peer, receipt.scope, 'forward', 'outbound')) return receipt;
   }
 
   private async pushScopeToOffer(
@@ -1637,9 +1781,12 @@ export class FolioSyncTransport {
       const ordered = orderEnvelopesCausally(read.envelopes, currentRemote);
       this.batchCounter += 1;
       const batchId = `push:${this.host.network.self.instanceId}:${this.batchCounter}`;
+      const pullReceipt = this.takeReceipt(entry, peerPrincipal);
 
       const res = await this.postJson<{
         type?: string;
+        batchId?: string;
+        scope?: string;
         code?: string;
         vector?: FolioVector;
         acceptedCount?: number;
@@ -1654,18 +1801,20 @@ export class FolioSyncTransport {
           batchId,
           envelopes: ordered,
           senderVector: localVector,
+          ...(pullReceipt ? { pullReceipt } : {}),
         },
         signal,
       );
 
       if (res.status === 200 && res.data.type === 'applied') {
-        pushed += typeof res.data.acceptedCount === 'number' ? res.data.acceptedCount : ordered.length;
-        if (res.data.vector) {
-          currentRemote = normalizeVector(res.data.vector);
-          this.host.store.recordPeerAck(offer.instanceId, scope, currentRemote, this.host.now());
-        } else {
-          break;
+        const ack = res.data.vector;
+        if (res.data.batchId !== batchId || res.data.scope !== scope || !isVector(ack) ||
+            ordered.some(({ op }) => !Object.hasOwn(ack, op.actor) || ack[op.actor]! < op.seq)) {
+          return { ok: false, pushed, missing: [], error: 'invalid_applied' };
         }
+        currentRemote = normalizeVector(ack);
+        this.host.store.recordPeerAck(offer.instanceId, scope, currentRemote, this.host.now());
+        pushed += res.data.acceptedCount === undefined ? ordered.length : res.data.acceptedCount;
         if (!read.more) {
           const versionBeforeRemaining = this.host.getMutationVersion([scope]);
           const remaining = computeVectorDiff(this.host.getScopeVector(scope), currentRemote);
@@ -1691,7 +1840,8 @@ export class FolioSyncTransport {
       }
     }
 
-    return { ok: true, pushed, missing: [] };
+    const missing = computeVectorDiff(this.host.getScopeVector(scope), currentRemote);
+    return { ok: missing.length === 0, pushed, missing };
   }
 
   async syncAllPeers(options?: {
@@ -1715,18 +1865,36 @@ export class FolioSyncTransport {
       instanceId: options?.instanceId,
     });
     const resultsByPeer = new Map<string, PeerSyncResult>();
+    const open = this.multiSource && offers.length > 1 ? this.host.openPlanner : undefined;
+    const report = this.host.diagnostics?.start(open ? 'planner' : 'legacy', this.clock);
+    report?.({ phase: 'planning' });
 
     for (let pass = 0; pass < 2; pass += 1) {
       let anyProgress = false;
       let anyGaps = false;
 
-      for (const offer of offers) {
+      const round = open && this.multiSource && pass === 0 ? new PullRound(this.host, open, this.clock,
+        (peer, path, payload, signal, onStream) => this.postJson(peer.offer, path, payload, signal, onStream), report) : undefined;
+      let parallel: PeerSyncResult[] | undefined;
+      if (round) {
+        this.rounds.add(round);
+        try {
+          parallel = await Promise.all(offers.map(offer => this.syncWithOffer(offer, options?.scopes, round)));
+        } finally {
+          this.rounds.delete(round);
+        }
+      }
+      for (const [index, offer] of offers.entries()) {
         if (this.closed) break;
         const prev = resultsByPeer.get(offer.instanceId);
         if (pass > 0 && prev && (prev.skipped || prev.aborted || (prev.gaps.length === 0 && !anyProgress))) {
           continue;
         }
-        const res = await this.syncWithOffer(offer, options?.scopes);
+        let res = parallel?.[index] ?? await this.syncWithOffer(offer, options?.scopes);
+        if (round?.rolledBack && res.aborted && !this.host.isPaused() && !this.closed) {
+          const retry = await this.syncWithOffer(offer, options?.scopes);
+          res = { ...retry, pulledOps: res.pulledOps + retry.pulledOps, pushedOps: res.pushedOps + retry.pushedOps };
+        }
         if (res.pulledOps > 0 || res.pushedOps > 0) anyProgress = true;
         if (res.gaps.length > 0) anyGaps = true;
 
@@ -1742,7 +1910,7 @@ export class FolioSyncTransport {
         }
       }
 
-      if (!anyGaps || !anyProgress) break;
+      if (round || !anyGaps || !anyProgress) break;
     }
 
     const results = [...resultsByPeer.values()];
@@ -1756,6 +1924,9 @@ export class FolioSyncTransport {
       pushedOps: results.reduce((acc, r) => acc + r.pushedOps, 0),
       results,
     };
+    const cancelled = this.closed || this.host.isPaused() || results.some(r => r.aborted);
+    report?.({ phase: cancelled ? 'cancelled' : summary.peersSucceeded > 0 && summary.peersSucceeded === peersAttempted ? 'complete' : 'failed',
+      ...(!peersAttempted ? { waitReason: 'no_source' as const } : {}) });
     this.host.onSyncCompleted?.(summary);
     return summary;
   }

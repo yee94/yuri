@@ -12,6 +12,7 @@ import { createRemoteDelegationService } from '../../remote-delegation/index.ts'
 import type { LocalOpenCodeClientLike, RemoteDelegationRecord } from '../../remote-delegation/types.ts';
 import type { Caller, Handler, Identity, Network, Offer } from '../contracts.ts';
 import { openDevicePolicies } from '../permissions.ts';
+import { testAccess } from '../test-policies.ts';
 import { createFleet, type FleetLocalSelfProfile } from './index.ts';
 
 function makeIdentity(deviceId: string, overrides: Partial<Identity> = {}): Identity {
@@ -163,14 +164,12 @@ describe('swarm fleet clean architecture', () => {
     const idB = makeIdentity('dev-b', { instanceId: 'inst-b-1' });
     const idC = makeIdentity('dev-c', { instanceId: 'inst-c-1' });
 
-    let accessB: AgentHostAccess = 'read-only';
-    const policyA = await openDevicePolicies(dirA, mesh.connect(idA), async () => 'full');
-    const policyB = await openDevicePolicies(dirB, mesh.connect(idB), async () => accessB);
-    const policyC = await openDevicePolicies(dirC, mesh.connect(idC), async () => 'full');
+    const accessB = testAccess('read-only');
+    const policyA = await openDevicePolicies(dirA, mesh.connect(idA), testAccess('full'));
+    const policyB = await openDevicePolicies(dirB, mesh.connect(idB), accessB);
+    const policyC = await openDevicePolicies(dirC, mesh.connect(idC), testAccess('off'));
     cleanups.push(() => policyA.close(), () => policyB.close(), () => policyC.close());
 
-    // B grants A read-only; C grants A nothing
-    policyB.update({ deviceId: 'dev-a', access: 'read-only', allowedServices: [], expectedRevision: 0 });
 
     const fleetA = createFleet(policyA.network, {
       getSelfProfile: () => makeSelfProfile('MacBook-A', 'full'),
@@ -180,18 +179,18 @@ describe('swarm fleet clean architecture', () => {
     const fleetB = createFleet(policyB.network, {
       deviceProfile: policyB.deviceProfile,
       getSelfProfile: () =>
-        makeSelfProfile('Linux-GPU-B', accessB, {
+        makeSelfProfile('Linux-GPU-B', accessB.read(), {
           annotations: {
             alias: 'gpu-b',
             tags: ['gpu', 'cuda'],
             description: 'GPU Worker B',
-            agentAccess: accessB,
+            agentAccess: accessB.read(),
             defaultModel: 'openai/gpt-5',
             updatedAt: 1,
           },
           projects: [{ id: 'proj-b', path: '/srv/app', label: 'App' }],
         }),
-      getSelfAccess: () => accessB,
+      getSelfAccess: accessB.read,
       listLocalModels: async () => ['openai/gpt-5', 'anthropic/claude-4'],
     });
     const fleetC = createFleet(policyC.network, {
@@ -301,7 +300,7 @@ describe('swarm fleet clean architecture', () => {
     expect(await fleetB.formatFleetContext()).toContain('Local GPU');
 
     // 7. Tightening B self access to 'off' immediately hides B
-    accessB = 'off';
+    accessB.set('off');
     const listedAfterOff = (await fleetA.listFleet()) as { hosts: FleetHostNode[] };
     expect(listedAfterOff.hosts).toEqual([]);
 
@@ -330,11 +329,10 @@ describe('swarm fleet clean architecture', () => {
 
     const idA = makeIdentity('dev-a', { instanceId: 'inst-a-1' });
     const idB = makeIdentity('dev-b', { instanceId: 'inst-b-1' });
-    const policyA = await openDevicePolicies(dirA, mesh.connect(idA), async () => 'full');
-    const policyB = await openDevicePolicies(dirB, mesh.connect(idB), async () => 'read-only');
+    const policyA = await openDevicePolicies(dirA, mesh.connect(idA), testAccess('full'));
+    const policyB = await openDevicePolicies(dirB, mesh.connect(idB), testAccess('read-only'));
     cleanups.push(() => policyA.close(), () => policyB.close());
 
-    policyB.update({ deviceId: 'dev-a', access: 'read-only', allowedServices: [], expectedRevision: 0 });
 
     let selfAccessA: AgentHostAccess = 'full';
     const localSessions = new Map<string, { messages: Array<Record<string, unknown>> }>();
@@ -499,13 +497,12 @@ describe('swarm fleet clean architecture', () => {
     const dirB = await mkDir('yuri-yf-ops-b-');
     const dirC = await mkDir('yuri-yf-ops-c-');
 
-    let hostAccessB: AgentHostAccess = 'full';
-    const policyA = await openDevicePolicies(dirA, mesh.connect(makeIdentity('dev-a')), async () => 'full');
-    const policyB = await openDevicePolicies(dirB, mesh.connect(makeIdentity('dev-b', { instanceId: 'inst-b-live' })), async () => hostAccessB);
-    const policyC = await openDevicePolicies(dirC, mesh.connect(makeIdentity('dev-c', { instanceId: 'inst-c-live' })), async () => 'read-only');
+    const hostAccessB = testAccess();
+    const policyA = await openDevicePolicies(dirA, mesh.connect(makeIdentity('dev-a')), testAccess('full'));
+    const policyB = await openDevicePolicies(dirB, mesh.connect(makeIdentity('dev-b', { instanceId: 'inst-b-live' })), hostAccessB);
+    const policyC = await openDevicePolicies(dirC, mesh.connect(makeIdentity('dev-c', { instanceId: 'inst-c-live' })), testAccess('read-only'));
     cleanups.push(() => policyA.close(), () => policyB.close(), () => policyC.close());
 
-    policyC.update({ deviceId: 'dev-a', access: 'read-only', allowedServices: [], expectedRevision: 0 });
 
     const fleetA = createFleet(policyA.network, {
       getSelfProfile: () => makeSelfProfile('Hub-A', 'full'),
@@ -514,17 +511,17 @@ describe('swarm fleet clean architecture', () => {
     });
     const fleetB = createFleet(policyB.network, {
       getSelfProfile: () =>
-        makeSelfProfile('SharedWorker', hostAccessB, {
+        makeSelfProfile('SharedWorker', hostAccessB.read(), {
           annotations: {
             alias: 'worker-b',
             tags: ['linux'],
             description: 'Worker B',
-            agentAccess: hostAccessB,
+            agentAccess: hostAccessB.read(),
             defaultWorkdir: dirB,
             updatedAt: 1,
           },
         }),
-      getSelfAccess: () => hostAccessB,
+      getSelfAccess: hostAccessB.read,
     });
     const fleetC = createFleet(policyC.network, {
       getSelfProfile: () => makeSelfProfile('SharedWorker', 'read-only'),
@@ -545,8 +542,7 @@ describe('swarm fleet clean architecture', () => {
 
     const caller: FleetSkillCaller = { parentKind: 'session', parentId: 'ses-a1' };
 
-    // 1. Device policy = delegate, host = full -> intersection is delegate -> file & exec denied
-    policyB.update({ deviceId: 'dev-a', access: 'delegate', allowedServices: [], expectedRevision: 0 });
+    hostAccessB.set('delegate');
     const listed = (await fleetA.listFleet()) as { hosts: FleetHostNode[] };
     expect(listed.hosts.map((h) => h.id).sort()).toEqual(['swarm:dev-b', 'swarm:dev-c']);
     await expect(fleetA.listFleet({ host: 'SharedWorker' })).rejects.toMatchObject({
@@ -562,9 +558,8 @@ describe('swarm fleet clean architecture', () => {
     ).rejects.toMatchObject({ status: 403, code: 'host_access_denied' });
     expect(existsSync(path.join(dirB, 'blocked.txt'))).toBe(false);
 
-    // 2. Device policy = full, host = delegate -> intersection is delegate -> denied with suggestedOperation='delegate'
-    policyB.update({ deviceId: 'dev-a', access: 'full', allowedServices: [], expectedRevision: 1 });
-    hostAccessB = 'delegate';
+    // Read-only also denies writes and commands.
+    hostAccessB.set('read-only');
     await expect(
       fleetA.fileOnHost('write', { host: 'inst-b-live', path: 'blocked2.txt', content: 'nope' }, caller),
     ).rejects.toMatchObject({ status: 403, code: 'host_access_denied' });
@@ -574,7 +569,7 @@ describe('swarm fleet clean architecture', () => {
     expect(existsSync(path.join(dirB, 'blocked2.txt'))).toBe(false);
 
     // 3. Both full -> write, edit, grep, read, exec succeed on real dirB (targeting by alias, deviceId, instanceId) without touching dirA
-    hostAccessB = 'full';
+    hostAccessB.set('full');
     policyA.updateProfile({ deviceId: 'dev-b', name: 'GPU & 编译机', description: 'CUDA <12>', expectedRevision: 0 });
     expect(await fleetA.listFleet({ host: 'GPU & 编译机' })).toMatchObject({ host: {
       id: 'swarm:dev-b', name: 'GPU & 编译机', annotations: { description: 'CUDA <12>', alias: 'worker-b' },
@@ -599,7 +594,7 @@ describe('swarm fleet clean architecture', () => {
     // 4. Live policy downgrade aborts running exec and returns 403
     const slowExec = fleetA.execOnHost({ host: 'worker-b', command: 'sleep 5', cwd: dirB }, caller);
     await new Promise((resolve) => setTimeout(resolve, 60));
-    policyB.update({ deviceId: 'dev-a', access: 'delegate', allowedServices: [], expectedRevision: 2 });
+    hostAccessB.set('delegate');
     await expect(slowExec).rejects.toMatchObject({ status: 403, code: 'host_access_denied' });
   });
 
@@ -619,15 +614,12 @@ describe('swarm fleet clean architecture', () => {
         if (new URL(req.url).pathname === '/api/yuri/host/delegate') delegateRequestsFromA += 1;
       },
     });
-    const policyA = await openDevicePolicies(dirA, netA, async () => 'full');
-    const policyB = await openDevicePolicies(dirB, mesh.connect(makeIdentity('dev-b', { instanceId: 'inst-b-1' })), async () => 'delegate');
-    const policyC = await openDevicePolicies(dirC, mesh.connect(makeIdentity('dev-c', { instanceId: 'inst-c-1' })), async () => 'delegate');
+    const delegationAccess = testAccess('read-only');
+    const policyA = await openDevicePolicies(dirA, netA, testAccess('full'));
+    const policyB = await openDevicePolicies(dirB, mesh.connect(makeIdentity('dev-b', { instanceId: 'inst-b-1' })), delegationAccess);
+    const policyC = await openDevicePolicies(dirC, mesh.connect(makeIdentity('dev-c', { instanceId: 'inst-c-1' })), testAccess('delegate'));
     cleanups.push(() => policyA.close(), () => policyB.close(), () => policyC.close());
 
-    // Start B with read-only for A; also allow C to delegate to B later
-    policyB.update({ deviceId: 'dev-a', access: 'read-only', allowedServices: [], expectedRevision: 0 });
-    policyB.update({ deviceId: 'dev-c', access: 'delegate', allowedServices: [], expectedRevision: 0 });
-    policyC.update({ deviceId: 'dev-a', access: 'delegate', allowedServices: [], expectedRevision: 0 });
 
     let sessionSeq = 0;
     const sessions = new Map<string, {
@@ -759,7 +751,7 @@ describe('swarm fleet clean architecture', () => {
     ).rejects.toMatchObject({ status: 403, code: 'host_access_denied' });
 
     // 2. Grant delegate -> sync delegation completes & stamps delegatedFrom
-    policyB.update({ deviceId: 'dev-a', access: 'delegate', allowedServices: [], expectedRevision: 1 });
+    delegationAccess.set('delegate');
     const dlg = (await fleetA.delegate(
       { host: 'worker-b', task: 'compute 2+2', wait: 'sync', launchKey: 'k-sync-1', model: 'openai/gpt-5' },
       caller,
@@ -915,14 +907,11 @@ describe('swarm fleet clean architecture', () => {
     const idB = makeIdentity('dev-b');
     const idC = makeIdentity('dev-c');
 
-    const policyA = await openDevicePolicies(dirA, mesh.connect(idA), async () => 'full');
-    const policyB = await openDevicePolicies(dirB, mesh.connect(idB), async () => 'full');
-    const policyC = await openDevicePolicies(dirC, mesh.connect(idC), async () => 'full');
+    const policyA = await openDevicePolicies(dirA, mesh.connect(idA), testAccess('full'));
+    const policyB = await openDevicePolicies(dirB, mesh.connect(idB), testAccess('full'));
+    const policyC = await openDevicePolicies(dirC, mesh.connect(idC), testAccess('full'));
     cleanups.push(() => policyA.close(), () => policyB.close(), () => policyC.close());
 
-    policyB.update({ deviceId: 'dev-a', access: 'full', allowedServices: [], expectedRevision: 0 });
-    policyB.update({ deviceId: 'dev-c', access: 'full', allowedServices: [], expectedRevision: 0 });
-    policyC.update({ deviceId: 'dev-b', access: 'full', allowedServices: [], expectedRevision: 0 });
 
     const bSessions = new Map<string, { id: string; metadata: Record<string, unknown>; messages: Array<Record<string, unknown>> }>();
     let bSessionSeq = 0;
@@ -1208,7 +1197,7 @@ describe('swarm fleet clean architecture', () => {
     policyA.updateProfile({ deviceId: 'dev-b', name: 'GPU Station', description: 'CUDA & Docker', expectedRevision: 0 });
     const listRes = await callSkill('fleet-list', {});
     expect(listRes.status).toBe(200);
-    expect(await listRes.json()).toMatchObject({ hosts: [{ id: 'swarm:dev-b', name: 'GPU Station', annotations: { description: 'CUDA & Docker' } }] });
+    expect(await listRes.json()).toMatchObject({ hosts: [{ id: 'swarm:dev-b', name: 'GPU Station', annotations: { description: 'CUDA & Docker' } }, { id: 'swarm:dev-c' }] });
     expect(await fleetA.formatFleetContext()).toContain('name="GPU Station"');
 
     const writeRes = await callSkill('host-write', { host: 'host-b', path: 'hello.txt', content: 'from-skill\n' });

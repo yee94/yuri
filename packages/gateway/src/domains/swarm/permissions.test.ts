@@ -2,7 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
+import { openSqliteDb } from '../../core/sqlite.ts';
 import { openDevicePolicies } from './permissions.ts';
+import { testAccess } from './test-policies.ts';
 import type { Handler, Network } from './contracts.ts';
 
 function channel() {
@@ -35,7 +37,7 @@ it('persists device profiles separately from grants and rejects invalid or stale
     store.close();
     store = await openDevicePolicies(root, network);
     expect(store.deviceProfile('node')).toEqual({ name: 'GPU Lab', description: 'CUDA\nDocker', revision: 1 });
-    expect(store.read('node')).toEqual({ access: 'off', allowedServices: ['catalog', 'folio'], policyRevision: 0 });
+    expect(store.read()).toBe('full');
     expect(() => store.updateProfile(input)).toThrow();
     expect(store.updateProfile({ ...input, name: '', description: '', expectedRevision: 1 })).toEqual({ name: '', description: '', revision: 2 });
   } finally {
@@ -67,127 +69,83 @@ it('preserves on-demand service discovery through the device policy boundary', a
   }
 });
 
-it('checks the fleet operation against both device and host policy, independently of catalog access', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'yuri-fleet-'));
+it('ignores obsolete peer grants across restarts and retains the saved host tier', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'yuri-legacy-grants-'));
   const { network, call } = channel();
-  let ceiling: 'full' | 'read-only' = 'full';
-  const policy = await openDevicePolicies(root, network, async () => ceiling);
+  const db = await openSqliteDb(path.join(root, 'permissions.sqlite'));
+  db.exec(`CREATE TABLE grants(device_id TEXT PRIMARY KEY, access TEXT, services TEXT, revision INTEGER);
+    INSERT INTO grants VALUES ('phone','off','[]',1),('laptop','full','["desktop"]',1)`);
+  db.close();
   try {
-    policy.network.publish('fleet', {}, async () => new Response('allowed'));
-    const invoke = async (op: string) => (await call('fleet', 'phone', 'A', `/api/yuri/host/${op}`)).status;
-    expect(await invoke('profile')).toBe(403);
-    const grant = { deviceId: 'phone', allowedServices: [] };
-    policy.update({ ...grant, access: 'delegate', expectedRevision: 0 });
-    expect(await invoke('profile')).toBe(200);
-    expect(await invoke('delegate')).toBe(200);
-    expect(await invoke('exec')).toBe(403);
-    expect(await invoke('read')).toBe(403);
-    policy.update({ ...grant, access: 'full', expectedRevision: 1 });
-    expect(await invoke('exec')).toBe(200);
-    expect(await invoke('unexpected')).toBe(403);
-    ceiling = 'read-only';
-    expect(await invoke('delegate')).toBe(403);
-    expect(await invoke('profile')).toBe(200);
+    for (const tier of ['full', 'off'] as const) {
+      const policy = await openDevicePolicies(root, network, testAccess(tier));
+      try {
+        for (const service of ['desktop', 'folio']) policy.network.publish(service, {}, async () => new Response());
+        for (const id of ['phone', 'laptop']) {
+          expect((await call('folio', id)).status).toBe(200);
+          expect((await call('desktop', id)).status).toBe(tier === 'full' ? 200 : 403);
+        }
+      } finally { policy.close(); }
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('applies the local tier to every peer while keeping replication and history available', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'yuri-local-access-'));
+  const { network, call } = channel();
+  const access = testAccess();
+  const policy = await openDevicePolicies(root, network, access);
+  try {
+    const services = ['catalog', 'folio', 'usage', 'knowledge', 'config', 'session', 'workspace', 'plugin', 'provider', 'worker', 'desktop', 'clipboard', 'node-update'];
+    for (const name of [...services, 'fleet', 'unknown']) policy.network.publish(name, {}, async () => new Response('ok'));
+    for (const name of services) expect((await call(name, 'phone')).status).toBe(200);
+    expect((await call('unknown', 'phone')).status).toBe(403);
+    expect((await call('folio', 'phone', 'B')).status).toBe(403);
+    for (const tier of ['full', 'off', 'read-only', 'delegate', 'full'] as const) {
+      access.set(tier);
+      for (const peer of ['phone', 'other']) {
+        const invoke = async (op: string) => (await call('fleet', peer, 'A', `/api/yuri/host/${op}`)).status;
+        for (const name of ['catalog', 'folio', 'config', 'knowledge', 'usage']) expect((await call(name, peer, 'A', '/page')).status).toBe(200);
+        expect((await call('session', peer, 'A', '/open')).status).toBe(200);
+        for (const op of ['read', 'grep', 'profile']) expect(await invoke(op)).toBe(tier === 'off' ? 403 : 200);
+        for (const op of ['write', 'edit', 'exec']) expect(await invoke(op)).toBe(tier === 'full' ? 200 : 403);
+        expect(await invoke('unexpected')).toBe(403);
+        const delegate = tier === 'delegate' || tier === 'full';
+        expect(await invoke('delegate')).toBe(delegate ? 200 : 403);
+        expect((await call('session', peer, 'A', '/command')).status).toBe(delegate ? 200 : 403);
+        expect((await call('session', peer, 'A', '/attachment/sample')).status).toBe(delegate ? 200 : 403);
+        expect((await call('catalog', peer, 'A', '/mutate')).status).toBe(tier === 'full' ? 200 : 403);
+        expect((await call('desktop', peer)).status).toBe(tier === 'full' ? 200 : 403);
+      }
+    }
   } finally {
     policy.close();
     await rm(root, { recursive: true, force: true });
   }
 });
 
-it('enforces receiver-owned grants on published services and persists only explicitly approved changes', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'yuri-device-policy-'));
-  const { network, call } = channel();
-  const policy = await openDevicePolicies(root, network);
-  try {
-    const serve = async () => new Response('available');
-    policy.network.publish('catalog', {}, serve);
-    policy.network.publish('provider', {}, serve);
-    policy.network.publish('folio', {}, serve);
-    policy.network.publish('session', {}, serve);
-    expect((await call('catalog', 'phone', 'A', '/page')).status).toBe(200);
-    expect((await call('catalog', 'phone', 'A', '/tasks')).status).toBe(200);
-    expect((await call('catalog', 'phone', 'A', '/tasks/command')).status).toBe(403);
-    expect((await call('catalog', 'phone', 'A', '/mutate')).status).toBe(403);
-    expect((await call('folio', 'phone')).status).toBe(200);
-    expect((await call('session', 'phone')).status).toBe(403);
-    policy.update({ deviceId: 'blocked', expectedRevision: 0, access: 'off', allowedServices: [] });
-    expect((await call('catalog', 'phone', 'B')).status).toBe(403);
-    expect((await call('provider', 'phone')).status).toBe(403);
-    const grant = { deviceId: 'phone', expectedRevision: 0, access: 'off', allowedServices: ['catalog', 'provider'] };
-    const changes: string[] = [];
-    const unsubscribe = policy.onChange((id, previous, next) => changes.push(`${id}:${previous.policyRevision}:${next.policyRevision}`));
-    expect(policy.update(grant)).toMatchObject({ policyRevision: 1 });
-    expect((await call('provider', 'phone')).status).toBe(200);
-    expect((await call('provider', 'other')).status).toBe(403);
-    expect(() => policy.update(grant)).toThrow();
-    expect(changes).toEqual(['phone:0:1']);
-    unsubscribe();
-    policy.close();
-    const restored = await openDevicePolicies(root, network);
-    try {
-      expect(restored.read('phone')).toEqual({ access: 'off', allowedServices: ['catalog', 'provider'], policyRevision: 1 });
-      expect(restored.read('blocked').allowedServices).toEqual([]);
-      expect(() => restored.update({ ...grant, expectedRevision: 1, allowedServices: ['arbitrary'] })).toThrow();
-      expect(() => restored.update({ ...grant, expectedRevision: 1, allowedServices: ['clipboard'] })).toThrow();
-      restored.update({ ...grant, expectedRevision: 1, allowedServices: ['desktop', 'clipboard'] });
-      restored.update({ ...grant, expectedRevision: 2, allowedServices: [] });
-      expect(restored.update({ ...grant, expectedRevision: 3, allowedServices: ['desktop'] }).allowedServices).toEqual(['desktop']);
-    } finally { restored.close(); }
-  } finally {
-    policy.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('interrupts running calls on a downgrade and rejects the late result without affecting other devices', async () => {
+it('revokes remote desktop streams on all peers without interrupting active synchronization', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'yuri-revoke-'));
   const { network, call } = channel();
-  const policy = await openDevicePolicies(root, network);
+  const access = testAccess();
+  const policy = await openDevicePolicies(root, network, access);
   try {
     let release!: () => void;
     const block = new Promise<void>(resolve => { release = resolve; });
-    const calls = new Map<string, AbortSignal>();
-    policy.network.publish('catalog', {}, async (request, { principal }) => {
-      calls.set(principal.deviceId, request.signal);
-      await block;
-      return new Response('private');
+    const calls: AbortSignal[] = [];
+    policy.network.publish('folio', {}, async request => { calls.push(request.signal); await block; return new Response('data'); });
+    policy.network.publish('desktop', {}, async request => {
+      calls.push(request.signal);
+      return new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1])); } }));
     });
-    for (const deviceId of ['phone', 'other']) {
-      policy.update({ deviceId, expectedRevision: 0, access: 'off', allowedServices: ['catalog'] });
-    }
-    const phone = call('catalog', 'phone');
-    const other = call('catalog', 'other');
-    policy.update({ deviceId: 'phone', expectedRevision: 1, access: 'off', allowedServices: [] });
+    const sync = call('folio', 'phone');
+    const readers = await Promise.all(['phone', 'other'].map(async id => (await call('desktop', id)).body!.getReader()));
+    for (const reader of readers) await reader.read();
+    access.set('off');
     release();
-    expect(calls.get('phone')?.aborted).toBe(true);
-    expect(calls.get('other')?.aborted).toBe(false);
-    expect((await phone).status).toBe(403);
-    expect((await other).status).toBe(200);
-  } finally {
-    policy.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it('cancels an already open body only when its service grant is removed', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'yuri-stream-'));
-  const { network, call } = channel();
-  const policy = await openDevicePolicies(root, network);
-  try {
-    let cancelled = false;
-    policy.network.publish('session', {}, async () => new Response(new ReadableStream({
-      start(controller) { controller.enqueue(new Uint8Array([1])); },
-      cancel() { cancelled = true; },
-    })));
-    const grant = { deviceId: 'phone', access: 'off', allowedServices: ['session'] };
-    policy.update({ ...grant, expectedRevision: 0 });
-    const reader = (await call('session', 'phone')).body!.getReader();
-    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
-    policy.update({ ...grant, expectedRevision: 1, access: 'full' });
-    expect(cancelled).toBe(false);
-    policy.update({ ...grant, expectedRevision: 2, allowedServices: [] });
-    expect(cancelled).toBe(true);
-    await expect(reader.read()).rejects.toThrow();
+    expect(calls.map(signal => signal.aborted)).toEqual([false, true, true]);
+    for (const reader of readers) await expect(reader.read()).rejects.toThrow();
+    expect(await (await sync).text()).toBe('data');
   } finally {
     policy.close();
     await rm(root, { recursive: true, force: true });

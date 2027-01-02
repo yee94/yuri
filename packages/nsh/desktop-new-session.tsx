@@ -1502,7 +1502,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         return result;
       };
 
-      const nextCatalog = createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, !!remoteDraft());
+      const remote = remoteDraft()?.remote;
+      const nextCatalog = createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, !!remote && !isSwarmRemoteTarget(remote));
       activeSelectionCatalog.set(nextCatalog);
 
       const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;

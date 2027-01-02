@@ -287,6 +287,7 @@ describe('Y1 identity, space isolation, authorization and revocation', () => {
     };
     const catalog = createCatalog(ctx, {
       deviceName: 'DevBox B',
+      isFirstDevice: () => true,
       getFleetAccess: () => fleetAccess,
     });
     cleanups.push(() => catalog.close());
@@ -911,7 +912,7 @@ describe('Y2 org state, partition stability, Folio replica delta sync, catalog.w
     const netC = new InMemoryBusNetwork(idC, peers);
     const netM = new InMemoryBusNetwork(idM, peers);
 
-    const catC = createCatalog({ network: netC, replica: replicaC, dataDir: makeTempDir() }, { deviceName: 'Node C' });
+    const catC = createCatalog({ network: netC, replica: replicaC, dataDir: makeTempDir() }, { deviceName: 'Node C', isFirstDevice: () => true });
     const catM = createCatalog({ network: netM, replica: replicaM, dataDir: makeTempDir() }, { deviceName: 'Mobile M', publishServices: false });
     cleanups.push(() => catC.close(), () => catM.close());
     await Promise.all([catC.ready(), catM.ready()]);
@@ -990,6 +991,79 @@ describe('Y2 org state, partition stability, Folio replica delta sync, catalog.w
 });
 
 describe('Y2 session.open, verified read-only replicas, and session.watch replay/dedup/revocation', () => {
+  it('YR07 seals the completed assistant message and excludes an in-flight next turn and a revoked reader', async () => {
+    const peers: InMemoryBusNetwork[] = [], a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+    const network = new InMemoryBusNetwork(a, peers), client = new InMemoryBusNetwork(b, peers);
+    let unblock!: () => void, notify!: () => void;
+    const hold = new Promise<void>(resolve => { unblock = resolve; });
+    const received = new Promise<void>(resolve => { notify = resolve; });
+    let slow = false;
+    const writer = createCatalog({ network, replica: new InMemoryReplica('a'), dataDir: makeTempDir() }, {
+      isFirstDevice: () => true,
+      sessionSource: { async loadTranscriptPage() {
+        if (slow) { notify(); await hold; }
+        return { messages: [{ id: 'done', role: 'assistant', finish: 'stop', text: 'settled' },
+          { id: 'later', role: 'user', text: 'private draft' }, { id: 'working', role: 'assistant', text: 'partial' }], next: null };
+      } },
+    });
+    cleanups.push(() => writer.close());
+    const caller = { principal: a, signal: new AbortController().signal };
+    const { data: { session: { sid } } } = await (await writer.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'registerSession', workspaceRef: '/a', nativeSessionId: 's',
+    }), caller)).json();
+    await writer.ingestSourceEvent({ type: 'turn.completed', sessionId: 's', timestamp: 100, properties: { messageID: 'done' } });
+    const copy = () => client.request(client.list('session'), jsonPost('/open', { sid, sealedOnly: true, writerEpoch: 1, seal: 'done' }));
+    const safe = await copy();
+    expect(safe.status).toBe(200);
+    expect((await safe.json()).data.page).toEqual([{ id: 'done', role: 'assistant', text: 'settled' }]);
+    slow = true;
+    const inFlight = copy();
+    await received;
+    await writer.handle(jsonPost('/api/yuri/swarm/catalog/policy', { action: 'revokeDevice', deviceId: b.deviceId }), caller);
+    unblock();
+    expect((await inFlight).status).toBe(403);
+    expect((await copy()).status).toBe(403);
+  });
+  it('YR07 keeps a verified prefix through restart, rejects stale epochs and waits for the missing seal', async () => {
+    const peers: InMemoryBusNetwork[] = [];
+    const replica = new InMemoryReplica('a');
+    const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+    const dir = makeTempDir();
+    const start = () => {
+      const node = createCatalog({ network: new InMemoryBusNetwork(b, peers), replica, dataDir: dir }, { isFirstDevice: () => true });
+      cleanups.push(() => node.close());
+      return node;
+    };
+    const writer = createCatalog({ network: new InMemoryBusNetwork(a, peers), replica, dataDir: makeTempDir() });
+    cleanups.push(() => writer.close());
+    let mirror = start();
+    await mirror.ready();
+    const caller = { principal: b, signal: new AbortController().signal };
+    const { data: { session: { sid } } } = await (await writer.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'registerSession', workspaceRef: '/a', nativeSessionId: 's', contentRevision: 6, lastSettledTurn: 'turn6',
+    }), { ...caller, principal: a })).json();
+    const store = (writerEpoch: number, coveredRevision: number) => mirror.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'storeReplica', sid, writerEpoch, coveredRevision, coveredThroughTurn: `turn${coveredRevision}`,
+      chunks: [{ id: `m${coveredRevision}`, role: 'assistant', text: 'settled' }],
+    }), caller);
+    expect(mirror.isMirrorReady()).toBe(true);
+    expect((await store(1, 4)).status).toBe(200);
+    await writer.close();
+    await mirror.close();
+    mirror = start();
+    await mirror.ready();
+    expect((await store(1, 3)).status).toBe(400);
+    expect((await store(2, 6)).status).toBe(400);
+    const open = async () => (await mirror.handle(jsonPost('/api/yuri/swarm/catalog/session/open', { sid, allowReplica: true }), caller)).json();
+    const result = await open();
+    expect(result.data).toMatchObject({ readOnly: true, executionAvailable: false, page: [{ id: 'm4' }],
+      bodyCoverage: { writerEpoch: 1, coveredThroughTurn: 'turn4', targetTurn: 'turn6', complete: false, waiting: true } });
+    expect(result.data.liveState).toBeUndefined();
+    expect((await store(1, 6)).status).toBe(200);
+    expect((await open()).data.bodyCoverage.complete).toBe(true);
+    await mirror.handle(jsonPost('/api/yuri/swarm/catalog/policy', { action: 'revokeDevice', deviceId: a.deviceId }), caller);
+    expect((await open()).data).toBeUndefined();
+  });
   it('opens session with page, writerEpoch, eventCut and liveState, and enforces verified read-only replica semantics', async () => {
     const idB = makeIdentity({ deviceId: 'dev-b', instanceId: 'inst-b' });
     const idC = makeIdentity({ deviceId: 'dev-c', instanceId: 'inst-c' });
@@ -1225,6 +1299,50 @@ describe('Y2 session.open, verified read-only replicas, and session.watch replay
 });
 
 describe('Y2 session.command idempotency, conflict, single-winner approval, crash recovery, and single-writer takeover (S05)', () => {
+  it('YR09 pins the writer across lost delivery, restart and relay replacement; only queries the original receipt', async () => {
+    const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+    const peers: InMemoryBusNetwork[] = [];
+    const replica = new InMemoryReplica('a'), net = new InMemoryBusNetwork(b, peers), dataDir = makeTempDir();
+    const executed: string[] = [], transfers: string[] = [];
+    const writer = createCatalog({ network: new InMemoryBusNetwork(a, peers), replica, dataDir: makeTempDir() }, {
+      sessionSource: { async dispatchCommand({ commandId }) { executed.push(commandId); return { status: 'completed' }; } },
+    });
+    cleanups.push(() => writer.close());
+    const start = () => {
+      const node = createCatalog({ network: net, replica, dataDir });
+      cleanups.push(() => node.close());
+      return node;
+    };
+    let client = start();
+    await client.ready();
+    const caller = { principal: b, signal: new AbortController().signal };
+    const { data: { session: { sid } } } = await (await writer.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'registerSession', workspaceRef: '/a', nativeSessionId: 's',
+    }), { ...caller, principal: a })).json();
+    const send = net.request.bind(net);
+    let route = 'relay1';
+    net.request = async (offers, request) => {
+      transfers.push(`${route}/${offers[0]!.deviceId}${new URL(request.url).pathname}`);
+      const result = await send(offers, request);
+      if (route === 'relay1') throw new Error('delivery_unknown');
+      return result;
+    };
+    const key = { sid, commandId: 'once' };
+    const command = async () => (await client.handle(jsonPost('/api/yuri/swarm/catalog/session/command', {
+      ...key, writerEpoch: 1, kind: 'prompt', body: { text: 'one' },
+    }), caller)).json();
+    expect((await command()).data.status).toBe('pending');
+    expect(executed).toEqual(['once']);
+    await client.close();
+    route = 'relay2';
+    client = start();
+    await client.ready();
+    expect((await command()).data.status).toBe('pending');
+    const receipt = await client.handle(jsonPost('/api/yuri/swarm/catalog/session/receipt', key), caller);
+    expect((await receipt.json()).data).toMatchObject({ status: 'completed', receipt: { commandId: 'once', resourceId: sid } });
+    expect(transfers).toEqual(['relay1/dev-a/command', 'relay2/dev-a/receipt']);
+    expect(executed).toEqual(['once']);
+  });
   it('serializes commands per sid, deduplicates retries, rejects digest conflicts, and enforces single-winner approval', async () => {
     const idB = makeIdentity({ deviceId: 'dev-b', instanceId: 'inst-b' });
     const idM1 = makeIdentity({ deviceId: 'dev-m1', instanceId: 'inst-m1' });
@@ -1377,7 +1495,7 @@ describe('Y2 session.command idempotency, conflict, single-winner approval, cras
     expect(unknownRes.data.status).toBe('unknown');
   });
 
-  it('recovers pending receipts across restart via native input reconciliation without blind retry (S05)', async () => {
+  it('YR09 recovers pending receipts across restart via native input reconciliation without blind retry (S05)', async () => {
     const idB = makeIdentity({ deviceId: 'dev-b', instanceId: 'inst-b' });
     const dataDir = makeTempDir();
     let dispatchCalls = 0;
@@ -1422,6 +1540,11 @@ describe('Y2 session.command idempotency, conflict, single-winner approval, cras
     expect(c1Res.status).toBe(202);
     const c1Body = (await c1Res.json()) as { data: { status: string; nativeInputId: string } };
     expect(c1Body.data.status).toBe('pending');
+    const uncertain = await cat1.handle(jsonPost('/api/yuri/swarm/catalog/session/command', {
+      sid, commandId: 'cmd-drop-confirmed', writerEpoch: 1, kind: 'prompt', body: { text: 'will reconcile completed' },
+    }), { principal: idB, signal: new AbortController().signal });
+    expect((await uncertain.json()).data.status).toBe('pending');
+    expect(dispatchCalls).toBe(1);
 
     const c2Res = await cat1.handle(
       jsonPost('/api/yuri/swarm/catalog/session/command', {
@@ -1907,11 +2030,12 @@ describe('Y2 workspace.search cross-node merge & real Gateway adapter integratio
     const netB = new InMemoryBusNetwork(idB, peers);
     const netM = new InMemoryBusNetwork(idM, peers);
 
-    const catA = createCatalog({ network: netA, replica: new InMemoryReplica('a'), dataDir: makeTempDir() }, { deviceName: 'A' });
+    const catA = createCatalog({ network: netA, replica: new InMemoryReplica('a'), dataDir: makeTempDir() }, { deviceName: 'A', isFirstDevice: () => true });
     const catB = createCatalog(
       { network: netB, replica: sharedReplica, dataDir: makeTempDir() },
       {
         deviceName: 'B',
+        isFirstDevice: () => true,
         authorize(check) {
           if (check.operation === 'catalog.read' && check.caller.deviceId === 'dev-m') {
             bCatalogCalls += 1;

@@ -9,6 +9,7 @@ import { startGatewayServer } from '../../../server.ts';
 import { createRemoteDesktopService, REMOTE_DESKTOP_HTTP_PATH } from '../../ops/remote-desktop.ts';
 import { createNetworkService } from '../network/index.ts';
 import { openDevicePolicies } from '../permissions.ts';
+import { testAccess } from '../test-policies.ts';
 import {
   createDesktop,
   createDesktopClient,
@@ -202,7 +203,8 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         const netOther = svcOtherApp.requireNetwork();
 
         // Wire real openDevicePolicies + createDesktop(policies.network, remoteDesktop)
-        policies = await openDevicePolicies(policyDir, netHost);
+        const access = testAccess('off');
+        policies = await openDevicePolicies(policyDir, netHost, access);
         desktopHost = createDesktop(policies.network, remoteDesktop, { reattachGraceMs: 2_500 });
 
         // Publish a concurrent bulk 'folio' service to simulate S17 large partition sync alongside desktop
@@ -233,18 +235,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         });
 
         // 3) Grant 'desktop' + 'folio' to Desktop A and Mobile M
-        policies.update({
-          deviceId: netDesktop.self.deviceId,
-          access: 'off',
-          allowedServices: ['desktop', 'folio'],
-          expectedRevision: 0,
-        });
-        policies.update({
-          deviceId: netMobile.self.deviceId,
-          access: 'off',
-          allowedServices: ['desktop', 'folio'],
-          expectedRevision: 0,
-        });
+        access.set('full');
 
         const folioOffers = await netDesktop.syncService('folio');
         expect(folioOffers).toHaveLength(1);
@@ -343,12 +334,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         const releasesBeforeRevoke = handled.filter((m) => (m as { type?: string }).type === 'release').length;
 
         const revokeStart = Date.now();
-        policies.update({
-          deviceId: netDesktop.self.deviceId,
-          access: 'off',
-          allowedServices: ['folio'],
-          expectedRevision: 1,
-        });
+        access.set('off');
         await waitFor(() => !remoteDesktop.hasActiveSession() && sessionClose.mock.calls.length === 1, 1_000);
         // Must tear down immediately (< 500ms), NOT wait for 2,500ms reattachGraceMs!
         expect(Date.now() - revokeStart).toBeLessThan(1_000);
@@ -356,6 +342,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         await clientA.close();
 
         // 5) Mobile-to-Desktop (M -> B, Encrypted Relay, split mode, separate clipboard permission!)
+        access.set('full');
         desktopHost.setClipboardPermission(netMobile.self.deviceId, true);
         const mobileOffers = await netMobile.syncService(DESKTOP_SERVICE);
         expect(mobileOffers).toHaveLength(1);
@@ -608,8 +595,10 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         const netDirect = svcDirectHost.requireNetwork();
         const netRelay = svcRelayHost.requireNetwork();
 
-        policyDirect = await openDevicePolicies(policyDirectDir, netDirect);
-        policyRelay = await openDevicePolicies(policyRelayDir, netRelay);
+        const directAccess = testAccess('off');
+        const relayAccess = testAccess('off');
+        policyDirect = await openDevicePolicies(policyDirectDir, netDirect, directAccess);
+        policyRelay = await openDevicePolicies(policyRelayDir, netRelay, relayAccess);
 
         viewerDesktop = createDesktop(netViewer, viewerRemoteDesktop, { selfName: 'Viewer-Mac' });
         directDesktop = createDesktop(policyDirect.network, directRemoteDesktop, { selfName: 'Studio-Direct-Host' });
@@ -646,18 +635,8 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         expect(unauthCap.status).toBe(403);
 
         // 3) Grant 'desktop' on both hosts and verify Direct TCP + Encrypted Relay end-to-end via local proxy!
-        policyDirect.update({
-          deviceId: netViewer.self.deviceId,
-          access: 'off',
-          allowedServices: ['desktop'],
-          expectedRevision: 0,
-        });
-        policyRelay.update({
-          deviceId: netViewer.self.deviceId,
-          access: 'off',
-          allowedServices: ['desktop'],
-          expectedRevision: 0,
-        });
+        directAccess.set('full');
+        relayAccess.set('full');
 
         // 3a) Direct TCP host session through local Gateway proxy
         const directCap = await viewerDesktop.handle(
@@ -755,12 +734,7 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK S17/Y3 remote desktop int
         await waitFor(() => relayHandled.some((m) => (m as { type?: string }).type === 'pointer'));
 
         // Revoke permission on Relay Host -> tears down immediately
-        policyRelay.update({
-          deviceId: netViewer.self.deviceId,
-          access: 'off',
-          allowedServices: [],
-          expectedRevision: 1,
-        });
+        relayAccess.set('off');
         await waitFor(() => relayClose.mock.calls.length === 1, 1_500);
         await relayReader.cancel().catch(() => {});
       } finally {

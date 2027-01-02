@@ -413,26 +413,9 @@ export function createHost() {
         device.fleetProfile = { name: body.name, description: body.description, revision: body.expectedRevision + 1 };
         return { status: 200, body: device.fleetProfile };
       }
-      if (path === '/api/yuri/swarm/permissions' && method === 'PATCH') {
-        const target = devices.find(d => d.deviceId === body?.deviceId);
-        if (!target) return { status: 404, body: { error: 'Device not found' } };
-        if (body.expectedRevision !== target.policyRevision) {
-          return { status: 409, body: { error: 'Revision conflict' } };
-        }
-        if (Array.isArray(body.allowedServices) && body.allowedServices.includes('clipboard') && !body.allowedServices.includes('desktop')) {
-          return { status: 400, body: { code: 'invalid_policy', error: 'clipboard requires desktop' } };
-        }
-        target.access = body.access;
-        target.allowedServices = [...body.allowedServices];
-        target.policyRevision += 1;
-        return {
-          status: 200,
-          body: {
-            access: target.access,
-            allowedServices: target.allowedServices,
-            policyRevision: target.policyRevision,
-          },
-        };
+      if (path === '/api/hosts/self/metadata' && method === 'PATCH') {
+        devices[0].access = body.agentAccess;
+        return { status: 200, body: { hostId: 'self', annotations: { agentAccess: body.agentAccess } } };
       }
 
       if (path === '/api/yuri/swarm/services' && method === 'GET') {
@@ -459,15 +442,30 @@ export function createHost() {
         ticks++;
         return { status: 200, body: { epoch: 'fixture', at: ticks * 1000, sent: 4096 + ticks * 2048, received: 8192 + ticks * 5120, active: 1 } };
       }
-      if (path === '/api/yuri/swarm/traffic' && method === 'GET') {
+      if (path === '/api/yuri/swarm/traffic?export=1' && method === 'GET') {
+        return { status: 200, body: { schema: 'yuri.swarm.diagnostics/1', timeline: [{ run: 1, work: 1, state: 'waiting', elapsedMs: 350, scopeClass: 'body', gaps: 2 }], entries: [] } };
+      }
+      if (path === '/api/yuri/swarm/traffic?local=1' && method === 'GET') {
         return {
           status: 200,
           body: {
             summary: { activeStreams: 1, bytesSent: 4096, bytesReceived: 8192, retransmits: 0 },
+            timeline: [
+              { run: 1, work: 1, state: 'waiting', elapsedMs: 110, scopeClass: 'body', waitReason: 'upstream_ack' },
+              { run: 2, work: 2, state: 'completed', elapsedMs: 180, scopeClass: 'catalog' },
+              { run: 1, work: 1, state: 'waiting', elapsedMs: 150, scopeClass: 'body', waitReason: 'private_wait' },
+              { run: 1, work: 1, attempt: 1, source: 1, state: 'waiting', elapsedMs: 220, scopeClass: 'body', waitReason: 'source_lost', gaps: 3 },
+              { run: 1, work: 1, attempt: 2, source: 2, sourceChanged: true, state: 'waiting', elapsedMs: 350, scopeClass: 'body', waitReason: 'storage', gaps: 2, stagedBytes: 4096 },
+            ],
             entries: [
               {
                 callId: 'call-1',
                 operation: 'provider.open',
+                routes: [{ segment: 1, attempt: 1, transport: 'relay', relayCount: 2, confidence: 'stale', rttMs: 62 },
+                  { segment: 2, attempt: 1, transport: 'direct', decision: 'switched', rttMs: 31, confidence: 'high', reason: 'lower_rtt' },
+                  { segment: 3, transport: 'relay', decision: 'rejected', reason: 'no_exit' },
+                  { segment: 4, transport: 'relay', decision: 'retained', reason: 'hold_down' },
+                  { segment: 5, transport: 'relay', decision: 'private_decision', reason: 'private_reason', confidence: 'private_confidence' }],
                 sourceDevice: 'MacBook Pro',
                 targetDevice: 'Studio Desktop',
                 transport: 'direct',

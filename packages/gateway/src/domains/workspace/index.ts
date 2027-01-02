@@ -86,6 +86,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     fetchImpl,
     version: options.config?.version,
     authorize: options.authorizeRemoteHosts,
+    isOwner: options.ops?.isOwner,
     publishEvent: options.publishRemoteHostEvent,
     listLocalProjects: async () => {
       const saved = await settings.read().catch(() => ({}));

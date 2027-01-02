@@ -5,10 +5,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Handler, Identity, Mutation, Network, Offer, Replica } from '../contracts.ts';
 import type { PeerSyncResult, SyncSummary } from '../replica/types.ts';
-import { createCatalog } from './index.ts';
+import { compareVectors, createCatalog } from './index.ts';
 import type { CatalogReplicaSync } from './types.ts';
 
 const cleanups: Array<() => void | Promise<void>> = [];
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { resolve, promise };
+}
 
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) {
@@ -56,6 +62,7 @@ async function waitUntil(predicate: () => boolean | Promise<boolean>, timeoutMs 
  * metadata passed to `publish()` is copied at publish time and cannot be mutated in place.
  */
 class SnapshotBusNetwork implements Network {
+  estimate?: Network['estimate'];
   private nextToken = 1;
   private readonly published = new Map<number, { service: string; offer: Offer; handler: Handler }>();
   online = true;
@@ -134,6 +141,7 @@ class SyncableReplica implements Replica, CatalogReplicaSync {
   allowedScopePredicate: (scope: string) => boolean = () => true;
   syncCalls = 0;
   scans = 0;
+  hintReads = 0;
 
   constructor(
     readonly actorId: string,
@@ -148,6 +156,7 @@ class SyncableReplica implements Replica, CatalogReplicaSync {
   }
 
   get(scope: string, key: string): readonly (string | null)[] {
+    if (scope.endsWith(':body')) this.hintReads++;
     return this.store.get(scope)?.get(key) ?? [];
   }
 
@@ -207,6 +216,7 @@ class SyncableReplica implements Replica, CatalogReplicaSync {
       this.store.set(scope, dstBucket);
     }
     const dstVec = this.vectors.get(scope) ?? {};
+    if (compareVectors(dstVec, srcVec) === 'dominates') return 0;
     let ops = 0;
     const changedKeys: string[] = [];
 
@@ -322,7 +332,511 @@ class SyncableReplica implements Replica, CatalogReplicaSync {
   }
 }
 
+function bodyMesh() {
+  const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
+  const drain = () => new Promise<void>(resolve => setImmediate(resolve));
+  async function start(name: string, load?: NonNullable<import('./types.ts').LocalSessionSource['loadTranscriptPage']>) {
+    const id = makeIdentity({ deviceId: name, instanceId: `gw-${name}` });
+    const network = new SnapshotBusNetwork(id, peers), replica = new SyncableReplica(name, id, mesh);
+    const dataDir = makeTempDir();
+    const open = () => createCatalog({ network, replica, dataDir }, {
+      isFirstDevice: () => true, sessionSource: { loadTranscriptPage: load },
+    });
+    let node = open();
+    async function restart() { await node.close(); node = open(); await node.ready(); await drain(); }
+    cleanups.push(() => node.close());
+    await node.ready();
+    const local = async (route: string, payload: object) => (await node.handle(jsonPost(`/api/yuri/swarm/catalog/${route}`, payload),
+      { principal: id, signal: new AbortController().signal })).json();
+    const publish = async (nativeSessionId: string, seal = nativeSessionId) => {
+      const result = await local('mutate', { action: 'registerSession', workspaceRef: `/${name}`, nativeSessionId, lastSettledTurn: seal });
+      return result.data.session.sid as string;
+    };
+    const requests: string[] = [];
+    const send = network.request.bind(network);
+    network.request = async (offers, request) => {
+      const { seal, before } = await request.clone().json();
+      requests.push(`${offers[0]!.deviceId}/${seal}/${before ?? 'head'}`);
+      return send(offers, request);
+    };
+    async function sync() { await replica.sync(); await drain(); }
+    return { network, replica, node, publish, requests, local, sync, restart };
+  }
+  return { start, drain };
+}
+
+const answer = (id: string) => ({ id, role: 'assistant', text: id, finish: 'stop' });
+
 describe('Catalog mirror initial join & admission coordinator', () => {
+  it('YR07 drains queued work once per session instead of repeatedly waking an entire busy writer queue', async () => {
+    const { start, drain } = bodyMesh();
+    const release = gate();
+    const writer = await start('a', async ({ nativeSessionId }) => {
+      await release.promise;
+      await drain();
+      return { messages: [answer(nativeSessionId)], next: null };
+    });
+    const count = 24;
+    for (let i = 0; i < count; i++) await writer.publish(`s${i}`);
+    await start('unrelated');
+    const reader = await start('b');
+    await reader.sync();
+    expect(reader.requests).toHaveLength(1);
+    release.resolve();
+    for (let step = 0; step <= count; step++) await drain();
+    expect(reader.requests).toHaveLength(count);
+    expect(reader.replica.hintReads).toBeLessThanOrEqual(count * 2);
+  });
+  it('YR07 a new unrelated device does no per-session work; returning writer wakes only its own gaps', async () => {
+    const { start } = bodyMesh();
+    const load = async ({ nativeSessionId }: { nativeSessionId: string }) => ({ messages: [answer(nativeSessionId)], next: null });
+    const first = await start('a', load);
+    const second = await start('c', load);
+    for (let i = 0; i < 50; i++) await first.publish(`m${i}`);
+    await second.publish('other');
+    first.network.online = second.network.online = false;
+    const reader = await start('b');
+    await reader.sync();
+    expect(reader.requests).toHaveLength(0);
+    const baseline = reader.replica.hintReads;
+    await start('unrelated');
+    await reader.sync();
+    expect(reader.replica.hintReads).toBe(baseline);
+    expect(reader.requests).toHaveLength(0);
+    second.network.online = true;
+    await reader.sync();
+    expect(reader.requests).toEqual(['c/other/head']);
+    expect(reader.replica.hintReads - baseline).toBeLessThan(4);
+  });
+  it('YR07 resumes a partial base at the original gap when the previous seal falls exactly between pages', async () => {
+    const { start } = bodyMesh();
+    let newest = 4, lost = true;
+    const writer = await start('a', async ({ before }) => {
+      if (before === '2' && lost) throw new Error('disconnected');
+      const end = before ? Number(before) : newest;
+      return { messages: [answer(`m${end - 1}`), answer(`m${end}`)], next: end > 2 ? String(end - 2) : null };
+    });
+    const sid = await writer.publish('s', 'm4');
+    const reader = await start('b');
+    const transferred: string[] = [];
+    const send = reader.network.request.bind(reader.network);
+    reader.network.request = async (offers, request) => {
+      const result = await send(offers, request);
+      transferred.push(...(await result.clone().json()).data.page.map((m: { id: string }) => m.id));
+      return result;
+    };
+    await reader.sync();
+    expect(transferred).toEqual(['m3', 'm4']);
+    newest = 6;
+    await writer.publish('s', 'm6');
+    await reader.sync();
+    expect(transferred).toEqual(['m3', 'm4', 'm5', 'm6']);
+    const read = async (before?: string) => (await reader.local('session/open', { sid, before, allowReplica: true })).data;
+    expect((await read()).bodyCoverage).toMatchObject({ complete: false, missingBefore: '2' });
+    lost = false;
+    await reader.restart();
+    expect(transferred).toEqual(['m3', 'm4', 'm5', 'm6', 'm1', 'm2']);
+    writer.network.online = false;
+    const head = await read(), middle = await read(head.next), oldest = await read(middle.next);
+    expect([head, middle, oldest].flatMap(p => p.page.map((m: { id: string }) => m.id))).toEqual(['m5', 'm6', 'm3', 'm4', 'm1', 'm2']);
+    expect(head.bodyCoverage.complete).toBe(true);
+  });
+  it('YR07 transfers only the new turn across shifted page boundaries and serves the entire linked history after restart', async () => {
+    const { start } = bodyMesh();
+    let newest = 4;
+    const writer = await start('a', async ({ before }) => {
+      const end = before ? Number(before) : newest;
+      return { messages: [end - 1, end].filter(n => n > 0).map(n => answer(`m${n}`)), next: end > 2 ? String(end - 2) : null };
+    });
+    const sid = await writer.publish('s', 'm4');
+    const reader = await start('b');
+    const sent: string[][] = [];
+    const send = reader.network.request.bind(reader.network);
+    reader.network.request = async (offers, request) => {
+      const result = await send(offers, request);
+      sent.push((await result.clone().json()).data.page.map((m: { id: string }) => m.id));
+      return result;
+    };
+    await reader.sync();
+    expect(sent).toEqual([['m3', 'm4'], ['m1', 'm2']]);
+    newest = 5;
+    await writer.publish('s', 'm5');
+    await reader.sync();
+    expect(sent.slice(2)).toEqual([['m5']]);
+    writer.network.online = false;
+    await reader.restart();
+    const readAll = async (node: typeof reader) => {
+      const ids: string[] = [];
+      let before;
+      do {
+        const { data } = await node.local('session/open', { sid, before, allowReplica: true });
+        expect(data.bodyCoverage).toMatchObject({ complete: true, coveredThroughTurn: 'm5' });
+        ids.unshift(...data.page.map((m: { id: string }) => m.id));
+        before = data.next;
+      } while (before && ids.length < 10);
+      expect(ids).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+    };
+    await readAll(reader);
+    expect(sent).toHaveLength(3);
+    const joiner = await start('c');
+    await joiner.sync();
+    reader.network.online = false;
+    await readAll(joiner);
+  });
+  it('YR07 saturating one writer leaves a slot for unrelated sessions and limits background transfers to two', async () => {
+    const { start, drain } = bodyMesh();
+    const release = gate();
+    const a = await start('a', async ({ nativeSessionId }) => {
+      await release.promise;
+      return { messages: [answer(nativeSessionId)], next: null };
+    });
+    await a.publish('one');
+    await a.publish('two');
+    const c = await start('c', async () => ({ messages: [answer('three')], next: null }));
+    const sid = await c.publish('three');
+    const reader = await start('b');
+    let active = 0, peak = 0;
+    const send = reader.network.request.bind(reader.network);
+    reader.network.request = async (offers, req) => {
+      peak = Math.max(peak, ++active);
+      try { return await send(offers, req); } finally { active--; }
+    };
+    await reader.sync();
+    const snapshot = async () => (await reader.local('page', { collection: 'sessions' })).data.items;
+    try {
+      expect(reader.requests).toEqual(['a/one/head', 'c/three/head']);
+      expect(await snapshot()).toContainEqual(expect.objectContaining({ sid, hasReplica: true }));
+      expect(active).toBe(1);
+      expect(peak).toBe(2);
+    } finally { release.resolve(); await drain(); }
+    expect(active).toBe(0);
+    expect(reader.requests).toEqual(['a/one/head', 'c/three/head', 'a/two/head']);
+    expect((await snapshot()).filter((row: { hasReplica: boolean }) => row.hasReplica)).toHaveLength(3);
+  });
+  it('YR07 ranks evidence-backed sources by receive estimate and excludes a cheaper device without this seal', async () => {
+    const { start } = bodyMesh();
+    const writer = await start('a', async () => ({ messages: [answer('last')], next: null }));
+    await writer.publish('s', 'last');
+    const donor = await start('c');
+    await donor.sync();
+    await start('unrelated');
+    const reader = await start('b');
+    const estimated: string[][] = [];
+    reader.network.estimate = (offers, intent) => {
+      estimated.push([intent.direction, intent.goal, ...offers.map(o => o.deviceId).sort()]);
+      return offers.map(o => ({ instanceId: o.instanceId, rttMs: o.deviceId === 'a' ? 100 : o.deviceId === 'c' ? 10 : 1 }));
+    };
+    await reader.sync();
+    expect(reader.requests).toEqual(['c/last/head']);
+    expect(estimated).toEqual([['receive', 'bulk', 'a', 'c']]);
+  });
+  it('YR07 ignores unrelated pulls, metadata changes and sources without the missing page; wakes for the exact replica', async () => {
+    const { start } = bodyMesh();
+    const writer = await start('a', async ({ before }) => ({ messages: [answer(before || 'seal')], next: before ? null : 'old' }));
+    const sid = await writer.publish('session', 'seal');
+    const reader = await start('b');
+    const send = reader.network.request.bind(reader.network);
+    reader.network.request = async (offers, req) => {
+      const { before } = await req.clone().json();
+      const result = await send(offers, req);
+      if (offers[0]!.deviceId === 'a' && before) throw new Error('lost page');
+      return result;
+    };
+    await reader.sync();
+    expect(reader.requests).toEqual(['a/seal/head', 'a/seal/old']);
+    const scans = reader.replica.scans;
+    await writer.replica.write('usage', [{ key: 'unrelated', value: '1' }]);
+    await reader.sync();
+    expect(reader.requests).toHaveLength(2);
+    const donor = await start('c');
+    await writer.local('mutate', { action: 'renameSession', sid, title: 'new name' });
+    await reader.sync();
+    expect(reader.requests).toHaveLength(2);
+    expect(reader.replica.scans).toBe(scans);
+    await donor.sync();
+    await reader.sync();
+    expect(reader.requests).toEqual(['a/seal/head', 'a/seal/old', 'c/seal/old']);
+    expect((await reader.local('session/open', { sid, allowReplica: true })).data.bodyCoverage.complete).toBe(true);
+    await reader.sync();
+    expect(reader.requests).toHaveLength(3);
+  });
+  it('YR07 skips legacy session offers and cannot request sealed pages with a read-only grant', async () => {
+    const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
+    const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+    const netA = new SnapshotBusNetwork(a, peers), netB = new SnapshotBusNetwork(b, peers);
+    const writer = createCatalog({ network: netA, replica: new SyncableReplica('a', a, mesh), dataDir: makeTempDir() }, { isFirstDevice: () => true });
+    cleanups.push(() => writer.close());
+    const caller = { principal: a, signal: new AbortController().signal };
+    const { data: { session: { sid } } } = await (await writer.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'registerSession', workspaceRef: '/a', nativeSessionId: 's', lastSettledTurn: 'seal',
+    }), caller)).json();
+    await writer.handle(jsonPost('/api/yuri/swarm/catalog/policy', {
+      action: 'setGrant', deviceId: b.deviceId, operations: ['session.read', 'catalog.read'],
+    }), caller);
+    const denied = await netB.request(netB.list('session'), jsonPost('/open', { sid, sealedOnly: true, writerEpoch: 1, seal: 'seal' }));
+    expect(denied.status).toBe(403);
+    const list = netB.list.bind(netB);
+    netB.list = service => list(service).map(o => service === 'session' ? { ...o, metadata: { ...o.metadata, bodyReplica: undefined } } : o);
+    let requests = 0;
+    netB.request = async () => { requests++; throw new Error('old session service'); };
+    const reader = createCatalog({ network: netB, replica: new SyncableReplica('b', b, mesh), dataDir: makeTempDir() });
+    cleanups.push(() => reader.close());
+    await waitUntil(() => reader.isMirrorReady());
+    const result = await reader.handle(jsonPost('/api/yuri/swarm/catalog/session/open', { sid, allowReplica: true }), { ...caller, principal: b });
+    expect(result.status).toBe(503);
+    expect((await result.json()).error.details.bodyCoverage.waiting).toBe(true);
+    expect(requests).toBe(0);
+  });
+  it('YR03 never treats a ready advertisement missing its declared partition vector as an empty baseline', async () => {
+    const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
+    const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+    const origin = new SnapshotBusNetwork(a, peers), network = new SnapshotBusNetwork(b, peers);
+    new SyncableReplica('a', a, mesh);
+    const started = gate(), release = gate();
+    const node = createCatalog({ network, replica: new SyncableReplica('b', b, mesh), dataDir: makeTempDir() }, {
+      listLocalProjects: async () => { started.resolve(); await release.promise; return []; },
+    });
+    cleanups.push(() => node.close());
+    await started.promise;
+    const metadata = { spaceId: node.spaceId, mirrorReady: true, scopes: [`catalog:${node.spaceId}:projects`], coverage: {} };
+    const withdraw = origin.publish('catalog', metadata, async () => new Response());
+    release.resolve();
+    await waitUntil(() => node.isMirrorReady() || !!node.getJoinProgress().lastError);
+    expect(node.isMirrorReady()).toBe(false);
+    withdraw();
+  });
+  const seedCount = process.env.YURI_SWARM_NIGHTLY === '1' ? 1000 : 32;
+  for (let seed = 0; seed < seedCount; seed++) {
+    const collection = ['projects', 'sessions', 'tasks', 'archives'][seed & 3]!;
+    const disconnectFirst = Boolean(seed & 4), sameTick = Boolean(seed & 8), ahead = Boolean(seed & 16);
+    const position = seed === 0 ? 6 : 1 + (seed * 7919) % 65537;
+    const lagging = seed === 0 ? 4 : Math.max(0, position - 1 - seed % 13);
+    const caughtUp = ahead ? position + 1 : position;
+    it(`YR08 seed ${seed} ${collection} ${disconnectFirst ? 'disconnect' : 'lag'} first, ${sameTick ? 'same' : 'next'} tick, ${position} → ${lagging} → ${caughtUp}`, async () => {
+      const peers: SnapshotBusNetwork[] = [];
+      const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+      const phone = new SnapshotBusNetwork(makeIdentity({ deviceId: 'phone', instanceId: 'phone' }), peers);
+      let tick = 0, loads = 0;
+      async function start(self: Identity, position: number) {
+        const network = new SnapshotBusNetwork(self, peers);
+        const node = createCatalog({ network, replica: new SyncableReplica(self.deviceId, self, []), dataDir: makeTempDir() }, {
+          isFirstDevice: () => true, now: () => tick,
+          sessionSource: { async loadTranscriptPage() { loads++; return { messages: [], next: null }; } },
+        });
+        cleanups.push(() => node.close());
+        const scope = `catalog:${node.spaceId}:projects`;
+        const advance = async (seq: number) => node.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+          action: 'setPartitionCoverage', scope, vector: { writer: seq },
+        }), { principal: self, signal: new AbortController().signal });
+        await advance(position);
+        const read = async (minimumCoverage?: unknown) => {
+          const offer = phone.list('catalog').find(o => o.deviceId === self.deviceId && o.metadata.mirrorReady === true)!;
+          return (await phone.request([offer], jsonPost('/page', { collection, minimumCoverage }))).json();
+        };
+        return { network, advance, read, scope };
+      }
+      const original = await start(a, position), candidate = await start(b, lagging);
+      const view = await original.read();
+      expect(view.coverage[original.scope]).toEqual({ writer: position });
+      tick = 1;
+      if (disconnectFirst) original.network.online = false;
+      const stale = await candidate.read(view.coverage);
+      expect(stale.complete).toBe(false);
+      expect(stale.data.preserved).toBe(true);
+      expect(stale.missingScopes).toContain(original.scope);
+      expect(stale.coverage[original.scope].writer).toBe(lagging);
+      if (!sameTick) tick++;
+      original.network.online = false;
+      await candidate.advance(caughtUp);
+      const next = await candidate.read(view.coverage);
+      expect(next.complete).toBe(true);
+      expect(next.servingInstance.deviceId).toBe('b');
+      expect(next.coverage[original.scope].writer).toBe(caughtUp);
+      expect(loads).toBe(0);
+    });
+  }
+  it('YR07 discovers a historical seal after admission from completed messages when the engine omits lastSettledTurn', async () => {
+    const self = makeIdentity(), network = new SnapshotBusNetwork(self, []);
+    const loaded = gate();
+    let reads = 0;
+    const node = createCatalog({ network, replica: new SyncableReplica('a', self, []), dataDir: makeTempDir() }, {
+      isFirstDevice: () => true, autoSyncOnStart: false,
+      sessionSource: {
+        async listSessionsPage() { return { items: [{ id: 's', directory: '/a', title: 'history' }], nextCursor: null }; },
+        async loadTranscriptPage() {
+          reads++;
+          await loaded.promise;
+          return { messages: [{ info: { id: 'answer', role: 'assistant', finish: 'stop' }, parts: [{ type: 'text', text: 'sealed' }] }], next: null };
+        },
+      },
+    });
+    cleanups.push(() => node.close());
+    await node.syncFromLocal();
+    expect(node.isMirrorReady()).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reads).toBe(1);
+    loaded.resolve();
+    const page = async () => (await (await node.handle(jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions' }),
+      { principal: self, signal: new AbortController().signal })).json()).data;
+    await waitUntil(async () => (await page()).items[0]?.lastSettledTurn === 'answer');
+    expect(JSON.stringify(await page())).not.toContain('sealed');
+    expect(reads).toBe(1);
+  });
+  it('YR03 refuses a complete page with an unresolved parent and retries the same link on the next full scan', async () => {
+    const self = makeIdentity(), network = new SnapshotBusNetwork(self, []);
+    let parentReady = false;
+    const node = createCatalog({ network, replica: new SyncableReplica('a', self, []), dataDir: makeTempDir() }, {
+      isFirstDevice: () => true, autoSyncOnStart: false,
+      sessionSource: { async listSessionsPage() {
+        return { items: [{ id: 'child', directory: '/a', parentID: 'parent' }, ...(parentReady ? [{ id: 'parent', directory: '/a' }] : [])], nextCursor: null };
+      } },
+    });
+    cleanups.push(() => node.close());
+    expect((await node.syncFromLocal()).complete).toBe(false);
+    expect(network.list('catalog')).toHaveLength(0);
+    parentReady = true;
+    expect((await node.syncFromLocal()).complete).toBe(true);
+    expect(node.isMirrorReady()).toBe(true);
+  });
+  it('YR07 copies sealed text in the background, restarts offline and fills only the missing page from another replica', async () => {
+    const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
+    const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' }), c = makeIdentity({ deviceId: 'c', instanceId: 'c' });
+    const netA = new SnapshotBusNetwork(a, peers), netB = new SnapshotBusNetwork(b, peers), netC = new SnapshotBusNetwork(c, peers);
+    const repA = new SyncableReplica('a', a, mesh), repB = new SyncableReplica('b', b, mesh), repC = new SyncableReplica('c', c, mesh);
+    const writer = createCatalog({ network: netA, replica: repA, dataDir: makeTempDir() }, {
+      isFirstDevice: () => true,
+      sessionSource: { async loadTranscriptPage({ before }) {
+        const id = before ? 'first' : 'last';
+        return { messages: [{ info: { id, role: 'assistant', finish: 'stop' }, parts: [
+          { type: 'text', text: id }, { type: 'tool', output: 'private-tool' }, { type: 'file', url: 'private-file' },
+        ] }], next: before ? null : 'older' };
+      } },
+    });
+    cleanups.push(() => writer.close());
+    const caller = { principal: b, signal: new AbortController().signal };
+    const { data: { session: { sid } } } = await (await writer.handle(jsonPost('/api/yuri/swarm/catalog/mutate', {
+      action: 'registerSession', workspaceRef: '/a', nativeSessionId: 's', contentRevision: 6, lastSettledTurn: 'last',
+    }), { ...caller, principal: a })).json();
+    const dir = makeTempDir();
+    const start = () => {
+      const node = createCatalog({ network: netB, replica: repB, dataDir: dir });
+      cleanups.push(() => node.close());
+      return node;
+    };
+    const requests: string[] = [];
+    const send = netB.request.bind(netB);
+    let offline = false;
+    netB.request = async (offers, request) => {
+      const { before } = await request.clone().json();
+      requests.push(`${offers[0]!.deviceId}/${before ?? 'head'}`);
+      if (offline || before && offers[0]!.deviceId === a.deviceId) throw new Error('lost');
+      return send(offers, request);
+    };
+    let node = start();
+    await node.ready();
+    await waitUntil(() => node.isMirrorReady());
+    const open = async (before?: string) => node.handle(jsonPost('/api/yuri/swarm/catalog/session/open', { sid, before, allowReplica: true }), caller);
+    expect(requests).toEqual(['dev-a/head', 'dev-a/older']);
+    offline = true;
+    await node.close();
+    const donor = createCatalog({ network: netC, replica: repC, dataDir: makeTempDir() });
+    cleanups.push(() => donor.close());
+    await donor.ready();
+    await waitUntil(() => donor.isMirrorReady());
+    await writer.close();
+    netA.online = netC.online = false;
+    node = start();
+    await node.ready();
+    const head = await (await open()).json();
+    expect(head.data).toMatchObject({ page: [{ id: 'last', text: 'last' }], next: 'older', readOnly: true,
+      executionAvailable: false, bodyCoverage: { complete: false, missingBefore: 'older' } });
+    expect(JSON.stringify(head)).not.toContain('private-');
+    expect((await open('older')).status).toBe(503);
+    expect(node.isMirrorReady()).toBe(true);
+    offline = false;
+    netC.online = true;
+    const older = await (await open('older')).json();
+    expect(older.data).toMatchObject({ page: [{ id: 'first' }], next: null, bodyCoverage: { complete: true } });
+    expect(requests).toEqual(['dev-a/head', 'dev-a/older', 'c/older']);
+    netC.online = false;
+    expect((await (await open('older')).json()).data.page[0].id).toBe('first');
+  });
+  it('YR03 waits for the last page and peer receipt of the scan tail including unseen deletes and renames', async () => {
+    const peers: SnapshotBusNetwork[] = [], mesh: SyncableReplica[] = [];
+    const a = makeIdentity(), b = makeIdentity({ deviceId: 'b', instanceId: 'b' });
+    const netA = new SnapshotBusNetwork(a, peers), netB = new SnapshotBusNetwork(b, peers);
+    const repA = new SyncableReplica('a', a, mesh), repB = new SyncableReplica('b', b, mesh);
+    const first = createCatalog({ network: netA, replica: repA, dataDir: makeTempDir() }, { isFirstDevice: () => true });
+    cleanups.push(() => first.close());
+    await first.ready();
+    const last = gate(), scanned = gate();
+    const sent = gate(), ack = gate();
+    const raw = (id: string) => ({ id, title: id, directory: '/b', time: { created: 1, updated: 2 } });
+    const second = createCatalog({ network: netB, replica: repB, dataDir: makeTempDir() }, {
+      mirrorRetryBaseMs: 10,
+      sessionSource: { async listSessionsPage({ cursor }) {
+        if (!cursor) return { items: [{ ...raw('child'), parentID: 'parent' }], nextCursor: 'last' };
+        scanned.resolve();
+        await last.promise;
+        return { items: [raw('parent'), raw('deleted')], nextCursor: null };
+      } },
+      replicaSync: { actorId: 'b', scopes: () => repB.scopes(), async sync() {
+        const result = await repB.sync();
+        sent.resolve();
+        await ack.promise;
+        return result;
+      } },
+    });
+    cleanups.push(() => second.close());
+    await scanned.promise;
+    await second.ingestSourceEvent({ type: 'session.deleted', sessionId: 'deleted', timestamp: 3 });
+    await second.ingestSourceEvent({ type: 'session.renamed', sessionId: 'parent', properties: { title: 'renamed' }, timestamp: 3 });
+    await second.ingestSourceEvent({ type: 'session.created', properties: { info: raw('added') }, timestamp: 4 });
+    expect(netA.list('catalog').map(o => o.deviceId)).toEqual([a.deviceId]);
+    last.resolve();
+    await sent.promise;
+    expect(second.isMirrorReady()).toBe(false);
+    const rows = async (node: typeof first) => {
+      const result = await node.handle(jsonPost('/api/yuri/swarm/catalog/page', { collection: 'sessions', filter: { includeChildren: true } }),
+        { principal: node === first ? a : b, signal: new AbortController().signal });
+      return (await result.json()).data.items as { title: string; sid: string; parentSid?: string }[];
+    };
+    const before = await rows(second);
+    expect(before.map(row => row.title).sort()).toEqual(['added', 'child', 'renamed']);
+    expect(before.find(row => row.title === 'child')?.parentSid).toBe(before.find(row => row.title === 'renamed')!.sid);
+    await second.ingestSourceEvent({ type: 'session.renamed', sessionId: 'parent', properties: { title: 'tail' }, timestamp: 5 });
+    ack.resolve();
+    await waitUntil(() => second.isMirrorReady());
+    expect((await rows(first)).map(row => row.title).sort()).toEqual(['added', 'child', 'tail']);
+    expect((await rows(first)).map(row => row.sid).sort()).toEqual(before.map(row => row.sid).sort());
+  });
+  for (const scenario of ['discovery_failed', 'no_peers', 'no_ready_mirror', 'first_device'] as const) {
+    it(`YR04 ${scenario} requires affirmative bootstrap evidence and preserves local history`, async () => {
+      const id = makeIdentity();
+      const net = new SnapshotBusNetwork(id, []);
+      const mesh: SyncableReplica[] = [];
+      const replica = new SyncableReplica('a', id, mesh);
+      if (scenario === 'discovery_failed') net.syncService = async () => { throw new Error('timeout'); };
+      if (scenario === 'no_ready_mirror') new SyncableReplica('b', makeIdentity({ deviceId: 'b', instanceId: 'b' }), mesh);
+      const settled = gate();
+      const catalog = createCatalog({ network: net, replica, dataDir: makeTempDir() }, {
+        ...(scenario === 'no_peers' ? {} : { isFirstDevice: () => scenario === 'first_device' }),
+        listLocalProjects: async () => [{ id: 'local', path: '/local', label: 'Local' }],
+        onJoinProgress(progress) {
+          if (progress.mirrorReady || progress.phase === 'waiting_peers' ||
+              (progress.phase === 'verifying_integrity' && !progress.lastError)) settled.resolve();
+        },
+      });
+      cleanups.push(() => catalog.close());
+      await catalog.ready();
+      await settled.promise;
+      const page = await catalog.handle(jsonPost('/api/yuri/swarm/catalog/page', { collection: 'projects' }), { principal: id, signal: new AbortController().signal });
+      expect((await page.json()).data.items.map((item: { name: string }) => item.name)).toEqual(['Local']);
+      expect(catalog.isMirrorReady()).toBe(scenario === 'first_device');
+      expect(net.list('catalog')).toHaveLength(scenario === 'first_device' ? 1 : 0);
+      expect(catalog.getJoinProgress().lastError).toBe(scenario === 'first_device' ? undefined : scenario);
+    });
+  }
   it('blocks catalog publication and returns 503 to remote reads until real initial scan completes (with failure retry), while keeping local UI and session/workspace unblocked', async () => {
     const idA = makeIdentity({ deviceId: 'dev-a', instanceId: 'inst-a' });
     const idPeer = makeIdentity({ deviceId: 'dev-peer', instanceId: 'inst-peer' });

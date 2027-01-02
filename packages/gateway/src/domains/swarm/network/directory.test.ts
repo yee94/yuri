@@ -39,6 +39,21 @@ function makeOffer(overrides: Omit<Partial<TandemOffer>, 'key'> & { key?: Partia
 }
 
 describe('OfferDirectory (T3 directory protocol invariants)', () => {
+  it('YR12 resolves the 20 eligible sources with linear identity reads even on a warm catalog', () => {
+    let reads = 0;
+    const directory = createOfferDirectory(SELF, { now: () => 1000 });
+    const items = Array.from({ length: 20 }, (_, i) => {
+      const item = makeOffer({ key: { deviceId: `node-${i}`, instanceId: `instance-${i}` } });
+      return { ...item, get key() { reads++; return item.key; } };
+    });
+    directory.applyEvent('catalog', { type: 'snapshot', items, snapshotId: 'costs', next: null, cursor: 'c1' });
+    const offers = directory.list('catalog');
+    expect(offers).toHaveLength(20);
+    reads = 0;
+    for (const offer of offers) expect(directory.resolveEligibleOffer(offer).ok).toBe(true);
+    expect(reads).toBeLessThanOrEqual(offers.length * 6);
+  });
+
   it('swaps paginated snapshots atomically and preserves prior view when a paginated snapshot is interrupted', () => {
     const clock = 1_000;
     const dir = createOfferDirectory(SELF, { now: () => clock });

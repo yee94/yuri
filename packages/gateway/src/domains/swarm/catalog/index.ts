@@ -13,7 +13,8 @@ import {
   filterOffers,
   runExternalPolicyCheck,
 } from './policy.ts';
-import { createMirrorJoinCoordinator } from './mirror-join.ts';
+import { createMirrorJoinCoordinator, resolveReplicaSync } from './mirror-join.ts';
+import { createBodyPages } from './body-pages.ts';
 import {
   handleSessionAttachmentUpload,
   handleSessionCommand,
@@ -266,8 +267,10 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
   let ownedDb: SqliteDb | null = null;
   let store: CatalogStore | null = null;
   let replicaBridge: ReplicaBridge | null = null;
+  let bodyPages: ReturnType<typeof createBodyPages> | undefined;
   let unsubscribeSourceEvents: (() => void) | null = null;
   let inBatchSync = 0;
+  const scanChanges = new Map<string, string | null>();
   let eventQueue: Promise<void> = Promise.resolve();
   let closed = false;
   const activeWatchControllers = new Map<string, Set<AbortController>>();
@@ -287,6 +290,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     hasLocalSources,
     autoSyncOnStart: options.autoSyncOnStart !== false,
     isFirstDevice: options.isFirstDevice,
+    handoffPeers: options.handoffPeers,
     now,
     retryBaseMs: options.mirrorRetryBaseMs,
     retryMaxMs: options.mirrorRetryMaxMs,
@@ -312,7 +316,10 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         },
       });
     },
-    onJoinProgress: options.onJoinProgress,
+    onJoinProgress(progress) {
+      if (progress.mirrorReady) bodyPages?.resume();
+      options.onJoinProgress?.(progress);
+    },
   });
 
   const refreshPublishedMetadata = (_s: CatalogStore): void => {
@@ -320,8 +327,11 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     mirrorJoin.refreshPublishedMetadata();
   };
 
-  const emitCatalogChange = (notification: CatalogChangeNotification): void => {
+  const emitCatalogChange = (notification: CatalogChangeNotification, fromBody = false): void => {
     if (store) refreshPublishedMetadata(store);
+    if (!fromBody && bodyPages && mirrorJoin.isMirrorReady()) {
+      for (const key of notification.keys) if (key.startsWith('session/')) bodyPages.enqueue(key.slice(8));
+    }
     options.onCatalogChanged?.(notification);
     for (const listener of catalogWatchListeners) {
       try {
@@ -345,6 +355,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     inBatchSync += 1;
     try {
       const res = await syncLocalAuthority({
+        scanChanges,
         store: s,
         isClosed: () => closed,
         selfInstance,
@@ -363,11 +374,12 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
           if (closed) return;
           await replicaBridge?.publishProject(project);
         },
-        onSessionChanged: async (session) => {
+        onSessionChanged: async (session, deletedAt) => {
           if (closed) return;
-          await replicaBridge?.publishSession(session);
+          await replicaBridge?.publishSession(session, deletedAt);
         },
       });
+      await eventQueue;
       const fullScan = !input?.directories?.length && input?.includeChildren !== false && input?.includeArchived !== false &&
         (!input?.runtimeId || input.runtimeId === selfInstance.runtimeId);
       if (!closed && res.complete && fullScan) {
@@ -391,6 +403,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       return res;
     } finally {
       inBatchSync = Math.max(0, inBatchSync - 1);
+      if (!inBatchSync) scanChanges.clear();
       if (!closed) refreshPublishedMetadata(s);
     }
   };
@@ -450,6 +463,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         if (closed) return;
         await ingestLocalSourceEvent({
           event,
+          scanChanges: inBatchSync ? scanChanges : undefined,
           store: s,
           selfInstance,
           deviceName,
@@ -529,6 +543,17 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       onChange: emitCatalogChange,
     });
     mirrorJoin.initialize(s, replicaBridge);
+    if (options.publishServices !== false && !closed) {
+      bodyPages = createBodyPages(s, context.network, selfInstance, now, context.replica, resolveReplicaSync(context.replica, options.replicaSync), async session => {
+        const resource = { sid: session.sid, projectId: session.projectId, locationId: session.locationId };
+        return (await authorizeCaller(s, self, 'session.read', {}, resource)).allowed &&
+          (await authorizeCaller(s, self, 'session.replicate', {}, resource)).allowed;
+      }, options.sessionSource, session => replicaBridge!.publishSession(session), session => {
+        const scope = session.partitionScope;
+        emitCatalogChange({ scope, revision: s.getCatalogRevision(), keys: [`session/${session.sid}`], vector: context.replica.vector(scope) }, true);
+      });
+      if (mirrorJoin.isMirrorReady()) queueMicrotask(() => bodyPages?.resume());
+    }
     // Start incremental event ingestion and non-blocking initial project/session sync WITHOUT blocking ready()!
     void startIncrementalEventSubscription(s).then(() => {
       mirrorJoin.onEventSubscriptionReady();
@@ -981,35 +1006,24 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
           if (remoteRes.ok) {
             const remoteBody = (await remoteRes.json()) as CatalogEnvelope<Record<string, unknown>>;
             const remoteCovCheck = coverageSatisfies(remoteBody.coverage, minimumCoverage);
-            if (remoteCovCheck.ok) {
+            if (remoteCovCheck.ok && remoteBody.complete === true && !remoteBody.missingScopes?.length &&
+                remoteBody.data?.preserved !== true) {
               return Response.json(remoteBody, { status: 200 });
             }
           }
         }
+      }
 
-        if (!localCheck.ok) {
-          // Candidate lagging or incomparable -> preserve local cached page, NEVER regress!
-          const cached =
-            collection === 'projects'
-              ? s.queryProjectsPage({ afterAnchor, limit })
-              : s.querySessionsPage({
-                  collection,
-                  projectId,
-                  afterAnchor,
-                  limit,
-                });
-          return envelope(requestId, selfInstance, {
-            revision: s.getCatalogRevision(),
-            coverage,
-            complete: false,
-            missingScopes: [...new Set([...allMissing, ...localCheck.missingScopes])],
-            data: {
-              ...cached,
-              preserved: true,
-              requiredCoverage: minimumCoverage,
-            },
-          });
-        }
+      if (!localCheck.ok) {
+        // Candidate lagging or incomparable -> preserve local cached page, NEVER regress!
+        const cached = !allowRemoteRouting ? { items: [] } : collection === 'projects'
+          ? s.queryProjectsPage({ afterAnchor, limit })
+          : s.querySessionsPage({ collection, projectId, afterAnchor, limit });
+        return envelope(requestId, selfInstance, {
+          revision: s.getCatalogRevision(), coverage, complete: false,
+          missingScopes: [...new Set([...allMissing, ...localCheck.missingScopes])],
+          data: { ...cached, preserved: true, requiredCoverage: minimumCoverage },
+        });
       }
 
       if (collection === 'projects') {
@@ -1551,12 +1565,27 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
     // ---- Session open ----
     if (routePath === '/session/open') {
       const sid = String(payload.sid ?? '');
-      const denied = await checkAuth('session.read', sid ? { sid } : undefined);
+      const session = s.getSession(sid);
+      const resource = { sid, projectId: session?.projectId, locationId: session?.locationId };
+      const denied = await checkAuth('session.read', resource);
       if (denied) return denied;
+      if (payload.sealedOnly === true) {
+        const blocked = await checkAuth('session.replicate', resource);
+        if (blocked) return blocked;
+        if (!session?.lastSettledTurn || payload.seal !== session.lastSettledTurn || payload.writerEpoch !== session.writer.epoch) {
+          return envelope(requestId, selfInstance, { error: { code: 'seal_unavailable', message: 'Seal unavailable' } }, 409);
+        }
+      }
       if (!sid) {
         return envelope(requestId, selfInstance, { error: { code: 'validation_error', message: 'sid required' } }, 400);
       }
+      const read = new AbortController();
+      const unregister = registerWatchController(caller.principal.deviceId, read);
+      const signal = AbortSignal.any([caller.signal, read.signal]);
       const res = await handleSessionOpen(sessionOpsDeps, {
+        bodyPages,
+        sealedOnly: payload.sealedOnly === true,
+        after: typeof payload.after === 'string' ? payload.after : undefined,
         requestId,
         sid,
         before: typeof payload.before === 'string' ? payload.before : undefined,
@@ -1564,8 +1593,18 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
         knownContentRevision: typeof payload.knownContentRevision === 'number' ? payload.knownContentRevision : undefined,
         allowReplica: typeof payload.allowReplica === 'boolean' ? payload.allowReplica : undefined,
         isRemoteForward: isRemoteSessionForward,
-        caller,
-      });
+        caller: { ...caller, signal },
+      }).finally(unregister);
+      if (closed || signal.aborted) return new Response(null, { status: 403 });
+      if (res.status === 200 && session && (s.getSession(sid)?.writer.epoch !== session.writer.epoch ||
+          s.getPolicyState().revokedDevices.has(session.writer.deviceId))) {
+        return new Response(null, { status: 403 });
+      }
+      if (res.status === 200 && !isSelfCaller) {
+        const revoked = await checkAuth('session.read', resource) ??
+          (payload.sealedOnly === true ? await checkAuth('session.replicate', resource) : null);
+        if (revoked) return revoked;
+      }
       return Response.json(res.body, { status: res.status });
     }
 
@@ -1864,7 +1903,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       deviceName,
     };
     unpublishFns.push(
-      context.network.publish('session', { ...sessionMeta }, (req, caller) => handleRequest(req, caller, 'session')),
+      context.network.publish('session', { ...sessionMeta, bodyReplica: 1, bodyHints: 1 }, (req, caller) => handleRequest(req, caller, 'session')),
       context.network.publish('workspace', { ...sessionMeta }, (req, caller) => handleRequest(req, caller, 'workspace')),
     );
   }
@@ -1931,6 +1970,7 @@ export function createCatalog(context: Context, options: CatalogOptions = {}): C
       if (closed) return;
       closed = true;
       mirrorJoin.close();
+      bodyPages?.close();
       unsubscribeSourceEvents?.();
       unsubscribeSourceEvents = null;
       abortDeviceWatches();

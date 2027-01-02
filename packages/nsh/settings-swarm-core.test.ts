@@ -13,6 +13,7 @@ import {
   isSwarmLoginTicketExpired,
   isSwarmMirrorJoining,
   mergeSwarmTrafficSnapshots,
+  nativeTrafficEntries,
   parseJsoncObject,
   parseSwarmConfigProviders,
   parseSwarmConfigSecrets,
@@ -31,7 +32,6 @@ import {
   SWARM_AUTHORIZABLE_SERVICES,
   swarmDeviceIcon,
   swarmTabForTarget,
-  toggleAllowedServicePreservingExisting,
   type SwarmRequest,
 } from './settings-swarm-core';
 
@@ -53,6 +53,21 @@ function httpError(status: number, message = `HTTP ${status}`) {
 }
 
 describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', () => {
+  it('YR10 keeps known diagnostic codes in their own field and discards unknown labels before rendering', () => {
+    const parsed = parseSwarmTraffic({
+      timeline: ['dependency', 'upstream_ack', 'private_wait', 'constructor', 'high'].map(waitReason =>
+        ({ run: 1, work: 1, state: 'waiting', elapsedMs: 0, scopeClass: 'body', waitReason })),
+      entries: [{ callId: 's', operation: 'folio', routes: [
+        { segment: 1, reason: 'over_quota', decision: 'rejected', confidence: 'low' },
+        { segment: 2, reason: 'private_reason', decision: 'private_value', confidence: '__proto__' },
+        { segment: 3, reason: 'high', decision: 'paused', confidence: 'policy_denied' },
+      ] }],
+    });
+    expect(parsed.timeline?.map(step => step.waitReason)).toEqual(['dependency', 'upstream_ack', undefined, undefined, undefined]);
+    expect(parsed.entries[0]?.routes?.map(row => [row.reason, row.decision, row.confidence])).toEqual([
+      ['over_quota', 'rejected', 'low'], [undefined, undefined, undefined], [undefined, undefined, undefined],
+    ]);
+  });
   it('parses real /api/yuri/swarm/status with membershipEpoch, workspaceReady, and 11 services including usage/config/knowledge without dropping unknown saved services', () => {
     const parsed = parseSwarmStatus({
       available: true,
@@ -95,8 +110,6 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
     expect(parsed.self?.deviceId).toBe('dev-mac');
     expect(parsed.devices[0]).toMatchObject({
       access: 'full',
-      allowedServices: ['catalog', 'folio', 'usage', 'config', 'knowledge', 'future-service'],
-      policyRevision: 4,
     });
     expect(SWARM_AUTHORIZABLE_SERVICES).toEqual([
       'catalog',
@@ -114,22 +127,6 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
       'node-update',
     ]);
 
-    // Toggling one service must never drop existing or future saved services
-    const added = toggleAllowedServicePreservingExisting(['folio', 'future-service'], 'config');
-    expect(added).toEqual(['folio', 'future-service', 'config']);
-    const removed = toggleAllowedServicePreservingExisting(added, 'folio');
-    expect(removed).toEqual(['future-service', 'config']);
-
-    // clipboard requires desktop: cannot enable alone, allowed with desktop, removed when desktop is turned off
-    expect(toggleAllowedServicePreservingExisting(['folio', 'future-service'], 'clipboard')).toEqual([
-      'folio',
-      'future-service',
-    ]);
-    const withDesktop = toggleAllowedServicePreservingExisting(['folio', 'future-service'], 'desktop');
-    const withClipboard = toggleAllowedServicePreservingExisting(withDesktop, 'clipboard');
-    expect(withClipboard).toEqual(['folio', 'future-service', 'desktop', 'clipboard']);
-    const withoutDesktop = toggleAllowedServicePreservingExisting(withClipboard, 'desktop');
-    expect(withoutDesktop).toEqual(['folio', 'future-service']);
   });
 
   it('parses GET /api/yuri/swarm/account/pending requests', () => {
@@ -311,6 +308,79 @@ describe('settings-swarm-core real YN / YQ / permissions parsers and helpers', (
 });
 
 describe('createSwarmSettingsController real YN / YQ / permissions flows', () => {
+  it('YR10 copies only portable fields from gateway and native-only traffic, with no implicit upload', async () => {
+    const entries = nativeTrafficEntries({ events: [{ service: 'private-label', atMs: 900, durationMs: 30,
+      path: 'lan', reason: 'http_200', appBytesRx: 80, peerAlias: 'private-alias' }] });
+    const calls: string[] = [];
+    const controller = createSwarmSettingsController({ current: () => true, request: async path => {
+      calls.push(path);
+      return { schema: 'yuri.swarm.diagnostics/1', entries: entries.map(entry => ({ ...entry, targetDevice: 'private-target',
+        routes: [{ segment: 1, transport: 'direct', attempt: 1, rttMs: 22, reason: 'private', secret: 'private', confidence: 'no_exit' },
+          { segment: 2, transport: 'relay', decision: 'rejected', reason: 'over_quota', confidence: 'medium' }] })),
+        timeline: [{ run: 1, work: 1, scopeClass: 'body', state: 'waiting', elapsedMs: 2, vector: { private: 5 } }] };
+    } });
+    let clipboard = '';
+    const write = async (text: string) => { clipboard = text; };
+    await controller.copyDiagnostics(write);
+    expect(clipboard).not.toMatch(/private|vector|targetDevice|callId|startedAt/);
+    expect(JSON.parse(clipboard).entries[0].routes[0]).toMatchObject({ attempt: 1, rttMs: 22 });
+    expect(clipboard).not.toContain('no_exit');
+    expect(JSON.parse(clipboard).entries[0].routes[1]).toMatchObject({ decision: 'rejected', reason: 'over_quota', confidence: 'medium' });
+    await controller.refreshTraffic();
+    calls.length = 0;
+    await controller.copyDiagnostics(write, true);
+    expect(calls).toEqual([]);
+    expect(JSON.parse(clipboard).entries[0]).toMatchObject({ bytesReceived: 80, transport: 'direct' });
+  });
+  it('YR10 clears revoked traffic and refuses stale or legacy exports before writing the clipboard', async () => {
+    const write = vi.fn(async (_text: string) => {});
+    let revoked = false, slow = false;
+    let release!: () => void;
+    const controller = createSwarmSettingsController({ current: () => true, request: async path => {
+      if (slow) {
+        await new Promise<void>(resolve => { release = resolve; });
+        return { schema: 'yuri.swarm.diagnostics/1', timeline: [], entries: [] };
+      }
+      if (revoked && !path.includes('provider')) throw httpError(403);
+      return { entries: [{ callId: 'owner-only', operation: 'folio.stream' }] };
+    } });
+    await controller.refreshTraffic();
+    expect(controller.state().traffic?.entries[0]?.callId).toBe('owner-only');
+    await expect(controller.copyDiagnostics(write)).rejects.toThrow('diagnostics_unavailable');
+    revoked = true;
+    await controller.refreshTraffic(true);
+    expect(controller.state().traffic).toBeNull();
+    slow = true;
+    const exporting = controller.copyDiagnostics(write);
+    controller.replaceLane(null);
+    release();
+    await exporting.catch(() => {});
+    expect(write).not.toHaveBeenCalled();
+  });
+  it('YR12 opens the diagnostic panel 32 times with only existing local history reads and no additional timer', async () => {
+    const calls: string[] = [];
+    const controller = createSwarmSettingsController({ current: () => true, request: async path => {
+      calls.push(path);
+      if (path.endsWith('/status')) return { available: true, connected: true, devices: [{ deviceId: 'd', name: 'Office', services: ['folio'] }] };
+      if (path.endsWith('/provider/traffic')) return { records: [{ requestId: 'p', providerId: 'work' }] };
+      return { entries: [{ callId: 'a', operation: 'folio.stream', targetDevice: 'd', routes: [
+        { segment: 1, attempt: 1, transport: 'relay', relayCount: 2, candidateCount: 3, confidence: 'stale', decision: 'retained', rttMs: 5 },
+      ] }], timeline: [{ run: 1, work: 1, attempt: 2, elapsedMs: 42, scopeClass: 'body', state: 'waiting', sourceChanged: true, gaps: 3, waitReason: 'storage' }] };
+    } });
+    await controller.refreshAll();
+    calls.length = 0;
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 32; i++) await controller.refreshSection('services');
+      expect(vi.getTimerCount()).toBe(0);
+      expect([...new Set(calls)]).toEqual(['/api/yuri/swarm/traffic?local=1', '/api/yuri/swarm/provider/traffic']);
+      expect(calls).toHaveLength(64);
+      expect(controller.state().traffic).toMatchObject({
+        entries: [{ targetDevice: 'Office', routes: [{ segment: 1, relayCount: 2, confidence: 'stale', rttMs: 5 }] }, { callId: 'p' }],
+        timeline: [{ attempt: 2, gaps: 3, waitReason: 'storage', sourceChanged: true }],
+      });
+    } finally { vi.useRealTimers(); controller.dispose(); }
+  });
   it('retains failed traffic sources and ignores older responses after a newer refresh', async () => {
     let round = 0;
     let release!: () => void;
@@ -492,11 +562,9 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
     });
   });
 
-  it('uses real YQ /api/yuri/swarm/config routes, sync/trigger fallback, and PATCH permissions with usage/config/knowledge preserving existing grants', async () => {
+  it('uses real YQ /api/yuri/swarm/config routes, sync/trigger fallback, and updates only the local host access', async () => {
     const calls: Array<{ path: string; method: string; body?: unknown }> = [];
-    let storedAllowed = ['folio', 'usage', 'future-cap'];
     let storedAccess = 'read-only';
-    let storedRev = 0;
 
     const request: SwarmRequest = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
       calls.push({ path, method, body });
@@ -509,24 +577,19 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
           self: { issuerId: 'iss', accountId: 'alice', networkId: 'net-a', appId: 'yuri', deviceId: 'dev-1', instanceId: 'inst-1' },
           devices: [
             {
-              deviceId: 'dev-2',
+              deviceId: 'dev-1',
               name: 'Desk',
               online: true,
               services: ['folio', 'usage', 'config'],
               access: storedAccess,
-              allowedServices: storedAllowed,
-              policyRevision: storedRev,
             },
           ],
         };
       }
       if (path === '/api/yuri/swarm/account/pending') return { requests: [] };
-      if (path === '/api/yuri/swarm/permissions' && method === 'PATCH') {
-        const req = body as { access: string; allowedServices: string[]; expectedRevision: number };
-        storedAccess = req.access;
-        storedAllowed = [...req.allowedServices];
-        storedRev = req.expectedRevision + 1;
-        return { access: storedAccess, allowedServices: storedAllowed, policyRevision: storedRev };
+      if (path === '/api/hosts/self/metadata' && method === 'PATCH') {
+        storedAccess = (body as { agentAccess: string }).agentAccess;
+        return { hostId: 'self', annotations: { agentAccess: storedAccess } };
       }
       if (path === '/api/yuri/swarm/sync/trigger' && method === 'POST') {
         return { state: 'synced', peersAttempted: 1, peersSucceeded: 1, peersSkippedUnauthorized: 0, pushedOps: 2, pulledOps: 1, gaps: 0 };
@@ -626,21 +689,10 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
     expect(controller.state().servicesPhase).toBe('ready');
     expect(controller.state().services.map(s => s.service)).toEqual(['folio', 'usage', 'config']);
 
-    // Update permission including config + knowledge while preserving existing usage & unknown saved grant
-    const nextAllowed = toggleAllowedServicePreservingExisting(
-      toggleAllowedServicePreservingExisting(controller.state().status!.devices[0]!.allowedServices, 'config'),
-      'knowledge',
-    );
-    await controller.updateDevicePermission('dev-2', {
-      access: 'delegate',
-      allowedServices: nextAllowed,
-    });
-    expect(calls.find(c => c.path === '/api/yuri/swarm/permissions')?.body).toEqual({
-      deviceId: 'dev-2',
-      expectedRevision: 0,
-      access: 'delegate',
-      allowedServices: ['folio', 'usage', 'future-cap', 'config', 'knowledge'],
-    });
+    await controller.updateLocalAccess('delegate');
+    expect(calls.find(c => c.path === '/api/hosts/self/metadata')?.body).toEqual({ agentAccess: 'delegate' });
+    expect(controller.state().status!.devices[0]!.access).toBe('delegate');
+    expect(calls.some(c => c.path.endsWith('/permissions'))).toBe(false);
 
     // Trigger sync even when /sync/status returns 404
     const syncRes = await controller.triggerSync();
@@ -869,7 +921,9 @@ describe('createSwarmSettingsController real YN / YQ / permissions flows', () =>
     expect(formatSwarmLoginRemaining(66_000, 1000)).toBe('1:05');
 
     expect(classifySwarmLoginError({ code: 'already_signed_in', status: 409 })).toBe('already_signed_in');
-    expect(classifySwarmLoginError({ code: 'issuer_mismatch', status: 403 })).toBe('invalid');
+    expect(classifySwarmLoginError({ code: 'issuer_mismatch', status: 403 })).toBe('directory');
+    expect(classifySwarmLoginError({ error: { code: 'invalid_profile' }, status: 400 })).toBe('directory');
+    expect(classifySwarmLoginError({ code: 'ticket_expired', status: 410 })).toBe('linkExpired');
     expect(classifySwarmLoginError({ status: 400 })).toBe('invalid');
     expect(classifySwarmLoginError({ status: 503 })).toBe('unavailable');
     expect(sanitizeSwarmLoginErrorMessage(new Error(`Rejected ${link} (${ticket})`))).toBe('Rejected [redacted] ([redacted])');

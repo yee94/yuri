@@ -3,7 +3,30 @@ import type {
   SwarmServiceHealth,
   SwarmServiceTransport,
   SwarmTrafficTransport,
+  SwarmTrafficResponse,
 } from './types.ts';
+
+/** Never serialize the owner view wholesale. Only the anonymous projected steps and segments are portable. */
+export function diagnosticExport(snapshot: SwarmTrafficResponse) {
+  return {
+    schema: 'yuri.swarm.diagnostics/1',
+    summary: snapshot.summary,
+    timeline: snapshot.timeline ?? [],
+    entries: snapshot.entries.map(entry => ({
+      transport: entry.transport, status: entry.status, durationMs: entry.durationMs,
+      bytesSent: entry.bytesSent, bytesReceived: entry.bytesReceived, retransmits: entry.retransmits,
+      firstByteMs: entry.firstByteMs, routes: entry.routes,
+      wireBytesSent: finiteMeasurement(entry.detail?.wireBytesSent),
+      wireBytesReceived: finiteMeasurement(entry.detail?.wireBytesReceived),
+      // Endpoints cannot report unseen hops.
+      ...(entry.transport === 'relay' ? { wireIncomplete: true } : {}),
+    })),
+  };
+}
+
+function finiteMeasurement(value: unknown) {
+  return typeof value === 'number' && value >= 0 && Number.isFinite(value) ? value : undefined;
+}
 
 const SENSITIVE_DETAIL_KEY = /(token|secret|password|passwd|auth|credential|api[_-]?key|prompt|body|content|url|uri|path|cookie|header|grant|private[_-]?key)/i;
 

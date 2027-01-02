@@ -369,6 +369,7 @@ async function startRealTwoNodeCatalogHttpServer(options: {
   ]);
 
   const catalogPeer = createCatalog(ctxPeer, {
+    isFirstDevice: () => true,
     deviceName: 'Mac Studio',
     sessionSource: peerSource,
     resolveDeviceName: id => deviceNames.get(id),
@@ -376,6 +377,7 @@ async function startRealTwoNodeCatalogHttpServer(options: {
     autoSyncOnStart: false,
   });
   const catalogLocal = createCatalog(ctxLocal, {
+    isFirstDevice: () => false,
     deviceName: 'MacBook Pro',
     sessionSource: localSource,
     resolveDeviceName: id => deviceNames.get(id),
@@ -408,6 +410,14 @@ async function startRealTwoNodeCatalogHttpServer(options: {
   const peerSid = peerReg.data.session.sid;
   const peerProjectId = peerReg.data.project.projectId;
   const peerLocationId = peerReg.data.location.locationId;
+  expect(ctxLocal.network.list('catalog')).toContainEqual(expect.objectContaining({
+    deviceId: idPeer.deviceId, instanceId: idPeer.instanceId, metadata: expect.objectContaining({ mirrorReady: true }),
+  }));
+  const deviceStatus = (id: Identity) => {
+    const services = ['catalog', 'session', 'workspace'].filter(service => ctxLocal.network.list(service)
+      .some(offer => offer.instanceId === id.instanceId && offer.deviceId === id.deviceId));
+    return { deviceId: id.deviceId, name: deviceNames.get(id.deviceId), online: true, services, mirrorReady: services.includes('catalog') };
+  };
 
   const CORS_HEADERS: Record<string, string> = {
     'access-control-allow-origin': '*',
@@ -479,10 +489,10 @@ async function startRealTwoNodeCatalogHttpServer(options: {
                 available: true,
                 connected: true,
                 self: idLocal,
-                devices: [
-                  { deviceId: 'dev-local', name: 'MacBook Pro', online: true, services: ['catalog', 'session'] },
-                  { deviceId: 'dev-peer', name: 'Mac Studio', online: true, services: ['catalog', 'session'] },
-                ],
+                workspaceReady: true,
+                mirrorReady: catalogLocal.isMirrorReady(),
+                membershipEpoch: 2,
+                devices: [deviceStatus(idLocal), deviceStatus(idPeer)],
               }
             : {
                 available: true,
@@ -499,7 +509,7 @@ async function startRealTwoNodeCatalogHttpServer(options: {
       if (legacyHostsCountAtSignIn === null) legacyHostsCountAtSignIn = legacyHostsCallCount;
       signedIn = true;
       res.writeHead(200, { 'content-type': 'application/json', ...CORS_HEADERS });
-      res.end(JSON.stringify({ state: 'active', self: idLocal, membershipEpoch: 1 }));
+      res.end(JSON.stringify({ state: 'active', self: idLocal, membershipEpoch: 2 }));
       return;
     }
     if (url.pathname === '/api/yuri/swarm/account/signOut' && req.method === 'POST') {
@@ -695,6 +705,9 @@ describe('Desktop NSH Swarm end-to-end integration', () => {
       // 1. Real /api/yuri/swarm/status + /api/yuri/swarm/catalog/page + desktop projection
       const statusSnap = await readGatewaySwarmStatus(httpRequest);
       expect(statusSnap.status.connected).toBe(true);
+      expect(statusSnap.status.mirrorReady).toBe(false);
+      expect(statusSnap.status.devices.find(device => device.deviceId === 'dev-local')?.services).not.toContain('catalog');
+      expect(statusSnap.status.devices.find(device => device.deviceId === 'dev-peer')?.mirrorReady).toBe(true);
       expect(statusSnap.verifiedDeviceNames.get('dev-peer')).toBe('Mac Studio');
 
       const catalogSnap = await fetchSwarmCatalogSnapshot(

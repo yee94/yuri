@@ -129,7 +129,7 @@ export function DesktopLoginRedeemDialog(props: {
     } catch (error) {
       const kind = classifySwarmLoginError(error);
       if (kind === 'already_signed_in') setSt('error', t('settings.swarm.login.alreadySignedIn'));
-      else if (kind === 'invalid') setSt('error', t('settings.swarm.login.invalid'));
+      else if (kind === 'invalid' || kind === 'directory' || kind === 'linkExpired') setSt('error', t(`settings.swarm.login.${kind}`));
       else setSt('error', sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
     }
   }

@@ -1,6 +1,6 @@
 import type { Handler, Identity, Network, Offer, Publication, Replica } from '../contracts.ts';
 import type { PeerSyncResult, SyncSummary } from '../replica/types.ts';
-import { compareVectors, coverageSatisfies } from './policy.ts';
+import { compareVectors, coverageSatisfies, filterOffers, mergeVectors } from './policy.ts';
 import type { CatalogStore } from './store.ts';
 import type { ReplicaBridge } from './sync.ts';
 import {
@@ -21,12 +21,13 @@ export interface PersistedMirrorJoinState {
   readonly version: 1;
   readonly status: 'pending' | 'ready';
   readonly legacyPreExisting: boolean;
-  readonly mode?: 'first_device' | 'peer_merged' | 'legacy_upgraded';
+  readonly mode?: 'first_device' | 'peer_merged' | 'legacy_upgraded' | 'provisioned';
   readonly lastPhase?: MirrorJoinPhase;
   readonly completedAt?: number;
   readonly peerDeviceId?: string;
   readonly peerInstanceId?: string;
   readonly coverage?: Record<string, VectorClock>;
+  readonly joinTarget?: Record<string, VectorClock>;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -44,6 +45,7 @@ export interface MirrorJoinCoordinatorOptions {
   readonly hasLocalSources: boolean;
   readonly autoSyncOnStart: boolean;
   readonly isFirstDevice?: () => boolean;
+  readonly handoffPeers?: () => Promise<readonly string[] | null>;
   readonly now: () => number;
   readonly retryBaseMs?: number;
   readonly retryMaxMs?: number;
@@ -219,7 +221,7 @@ function extractOfferCoverage(
   if (!isRecord(raw)) return {};
   const out: Record<string, VectorClock> = {};
   for (const [scope, vecRaw] of Object.entries(raw)) {
-    if (!scope.startsWith(catalogPrefix) || !isRecord(vecRaw)) continue;
+    if (!scope.startsWith(catalogPrefix) || scope === `${catalogPrefix}body` || !isRecord(vecRaw)) continue;
     const vec: Record<string, number> = {};
     for (const [actor, seq] of Object.entries(vecRaw)) {
       if (typeof seq === 'number' && Number.isFinite(seq) && seq > 0) {
@@ -253,6 +255,7 @@ export function createMirrorJoinCoordinator(
   } = options;
 
   const catalogPrefix = `catalog:${spaceId}:`;
+  const isDirectoryScope = (scope: string) => scope.startsWith(catalogPrefix) && scope !== `${catalogPrefix}body`;
   const retryBaseMs = Math.max(5, options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS);
   const retryMaxMs = Math.max(retryBaseMs, options.retryMaxMs ?? DEFAULT_RETRY_MAX_MS);
   const replicaSync = resolveReplicaSync(replica, options.replicaSync);
@@ -283,7 +286,7 @@ export function createMirrorJoinCoordinator(
   let mergeRetryAttempt = 0;
 
   const safeIsFirstDevice = (): boolean => {
-    if (!options.isFirstDevice) return true;
+    if (!options.isFirstDevice || isPureControlClient) return false;
     try {
       return options.isFirstDevice() === true;
     } catch {
@@ -353,14 +356,14 @@ export function createMirrorJoinCoordinator(
     if (!store || !replicaBridge || closed) return;
     const scopeSet = new Set<string>();
     for (const sc of store.getPartitionCoverage().scopes) {
-      if (sc.startsWith(catalogPrefix)) scopeSet.add(sc);
+      if (isDirectoryScope(sc)) scopeSet.add(sc);
     }
     for (const sc of listReplicaScopes(replica, replicaSync)) {
-      if (sc.startsWith(catalogPrefix)) scopeSet.add(sc);
+      if (isDirectoryScope(sc)) scopeSet.add(sc);
     }
     if (hintScopes) {
       for (const sc of hintScopes) {
-        if (sc.startsWith(catalogPrefix)) scopeSet.add(sc);
+        if (isDirectoryScope(sc)) scopeSet.add(sc);
       }
     }
 
@@ -389,11 +392,11 @@ export function createMirrorJoinCoordinator(
 
     const allScopes = new Set<string>(Object.keys(merged));
     for (const sc of listReplicaScopes(replica, replicaSync)) {
-      if (sc.startsWith(catalogPrefix)) allScopes.add(sc);
+      if (isDirectoryScope(sc)) allScopes.add(sc);
     }
 
     for (const scope of [...allScopes].sort()) {
-      if (!scope.startsWith(catalogPrefix)) continue;
+      if (!isDirectoryScope(scope)) continue;
       const repVec = cloneVector(replica.vector(scope));
       if (hasNonEmptyVector(repVec)) {
         nonEmptyReplicaCatalogScopes.push(scope);
@@ -452,7 +455,7 @@ export function createMirrorJoinCoordinator(
   };
 
   const markMirrorReady = (
-    mode: 'first_device' | 'peer_merged' | 'legacy_upgraded',
+    mode: NonNullable<PersistedMirrorJoinState['mode']>,
     peer?: { readonly peerDeviceId: string; readonly peerInstanceId: string },
   ): void => {
     if (closed || !store) return;
@@ -478,19 +481,34 @@ export function createMirrorJoinCoordinator(
     setPhase('ready', undefined, false);
   };
 
-  const findReadyCatalogOfferForPeer = (peerDeviceId: string, peerInstanceId: string): Offer | null => {
-    const nowMs = now();
-    const offers = network.list('catalog');
-    for (const offer of offers) {
-      if (offer.expiresAt <= nowMs) continue;
-      if (offer.deviceId !== peerDeviceId) continue;
-      const offerGatewayId = typeof offer.metadata.gatewayId === 'string' ? offer.metadata.gatewayId : undefined;
-      if (offer.instanceId !== peerInstanceId && offerGatewayId !== peerInstanceId) continue;
-      if (typeof offer.metadata.spaceId === 'string' && offer.metadata.spaceId !== spaceId) continue;
-      if (offer.metadata.mirrorReady !== true) continue;
-      return offer;
+  const readyOffers = () => filterOffers({
+    offers: network.list('catalog'), spaceId, now: now(), excludeDeviceIds: store?.getPolicyState().revokedDevices,
+  }).filter(o => {
+    const { scopes, coverage, mirrorReady: ready } = o.metadata;
+    if (o.metadata.spaceId !== spaceId || ready !== true || !isRecord(coverage) || !Array.isArray(scopes)) return false;
+    return scopes.every(scope => typeof scope === 'string' && scope.startsWith(catalogPrefix) && isRecord(coverage[scope])) &&
+      Object.entries(coverage).every(([scope, vector]) => scope.startsWith(catalogPrefix) && isRecord(vector) &&
+        Object.values(vector).every(seq => typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0));
+  });
+
+  const findReadyCatalogOfferForPeer = (device: string, instance: string) => readyOffers().find(o =>
+    o.deviceId === device && (o.instanceId === instance || o.metadata.gatewayId === instance));
+
+  // Retain all observed branches across retries, even if a source disconnects during the exchange.
+  const captureJoinTarget = () => {
+    if (!persistedState || persistedState.status === 'ready') return;
+    const target = { ...persistedState.joinTarget };
+    let advanced = false;
+    for (const offer of readyOffers()) {
+      for (const [scope, vector] of Object.entries(extractOfferCoverage(offer, catalogPrefix))) {
+        const current = target[scope] ?? {};
+        if (Object.entries(vector).some(([actor, seq]) => seq > (current[actor] ?? 0))) {
+          target[scope] = mergeVectors(current, vector);
+          advanced = true;
+        }
+      }
     }
-    return null;
+    if (advanced) saveState({ ...persistedState, joinTarget: target, updatedAt: now() });
   };
 
   const isPeerResultQualifying = async (
@@ -504,7 +522,7 @@ export function createMirrorJoinCoordinator(
     if (!r.ok || r.skipped === true || r.aborted === true) {
       return { ok: false };
     }
-    if (r.gaps.length > 0) {
+    if (r.gaps.some(gap => isDirectoryScope(gap.scope))) {
       return { ok: false };
     }
 
@@ -530,21 +548,25 @@ export function createMirrorJoinCoordinator(
     let peerOffer = findReadyCatalogOfferForPeer(r.peerDeviceId, r.peerInstanceId);
     if (!peerOffer && !refreshedCatalogOffers.done && typeof network.syncService === 'function') {
       refreshedCatalogOffers.done = true;
-      await network.syncService('catalog').catch(() => {});
+      await network.syncService('catalog');
+      if (closed || replicaSync?.paused) return { ok: false };
       peerOffer = findReadyCatalogOfferForPeer(r.peerDeviceId, r.peerInstanceId);
     }
 
     if (peerOffer) {
+      captureJoinTarget();
       const peerCoverage = extractOfferCoverage(peerOffer, catalogPrefix);
-      const peerScopes = Object.keys(peerCoverage);
-      if (peerScopes.length > 0) {
-        syncReplicaIntoStore(peerScopes);
-        // Verify directly against hydrated SQLite store coverage (not just replica vectors) so
-        // every remote page, partition, and tombstone is proven applied to local query state.
-        const hydratedStoreCoverage = store.getPartitionCoverage().coverage;
-        if (!coverageSatisfies(hydratedStoreCoverage, peerCoverage).ok) {
-          return { ok: false };
-        }
+      const target = persistedState?.joinTarget;
+      syncReplicaIntoStore(Object.keys(target ?? {}));
+      // Verify directly against hydrated SQLite store coverage (not just replica vectors) so
+      // every remote page, partition, and tombstone is proven applied to local query state.
+      const hydrated = store.getPartitionCoverage();
+      if (hydrated.incompleteScopes.length || !coverageSatisfies(hydrated.coverage, target).ok) return { ok: false };
+      // A synced scope can be pull-only. Require the peer's durable vector for our own writes.
+      const actor = resolveReplicaActorId(replica, replicaSync);
+      for (const [scope, vector] of Object.entries(hydrated.coverage)) {
+        if (actor ? (peerCoverage[scope]?.[actor] ?? 0) < (vector[actor] ?? 0)
+          : !coverageSatisfies(peerCoverage, { [scope]: vector }).ok) return { ok: false };
       }
       return { ok: true, mode: 'peer_merged' };
     }
@@ -552,8 +574,8 @@ export function createMirrorJoinCoordinator(
     // Legacy upgraded device tie-breaker: if this node already had pre-existing catalog data before
     // mirror_join_state_v1 existed, allow breaking symmetry with another upgraded peer once a real
     // catalog-scope bidirectional exchange brings remote catalog evidence (never from an empty new node).
-    if (persistedState?.legacyPreExisting === true) {
-      const syncedCatalogScope = r.scopesSynced.some((sc) => sc.startsWith(catalogPrefix));
+    if (persistedState?.legacyPreExisting === true && !persistedState.joinTarget) {
+      const syncedCatalogScope = r.scopesSynced.some(isDirectoryScope);
       if (!syncedCatalogScope) {
         return { ok: false };
       }
@@ -566,18 +588,39 @@ export function createMirrorJoinCoordinator(
     return { ok: false };
   };
 
+  // Provisioning created no catalog. A designated successor still needs every other
+  // member's bidirectional exchange, including scopes learned during this pass.
+  const tryHandoff = async (summary: SyncSummary): Promise<boolean> => {
+    if (!options.handoffPeers || !hasLocalSources || !publishServices || summary.peersSkippedUnauthorized) return false;
+    const peers = await options.handoffPeers();
+    if (!peers?.length || closed || mirrorReady || !store || replicaSync?.paused) return false;
+    if (summary.peersAttempted !== peers.length || summary.peersSucceeded !== peers.length ||
+        summary.results.length !== peers.length || summary.results.some(r => !r.ok || r.skipped || r.aborted ||
+          r.gaps.some(gap => gap.scope !== `${catalogPrefix}body`))) return false;
+    syncReplicaIntoStore(summary.results.flatMap(r => r.scopesSynced));
+    const { coverage, nonEmptyReplicaCatalogScopes } = readEffectiveLocalCoverage();
+    const local = store.getPartitionCoverage();
+    if (store.listPartialDirectories().length || local.incompleteScopes.length || !coverageSatisfies(local.coverage, coverage).ok) return false;
+    for (const id of peers) {
+      const result = summary.results.find(r => r.peerDeviceId === id && r.peerInstanceId !== selfIdentity.instanceId);
+      if (!result || !result.scopesSynced.some(isDirectoryScope) ||
+          !nonEmptyReplicaCatalogScopes.every(sc => result.scopesSynced.includes(sc))) return false;
+    }
+    markMirrorReady('provisioned');
+    return true;
+  };
+
   const evaluateSyncSummary = async (summary: SyncSummary): Promise<boolean> => {
     if (closed || mirrorReady || !localInitialScanComplete || !store) return mirrorReady;
 
-    if (summary.peersAttempted <= 0 || summary.peersSucceeded <= 0 || summary.results.length === 0) {
-      return false;
-    }
+    if (summary.peersAttempted === 0) return tryHandoff(summary);
+    if (summary.peersSucceeded <= 0 || summary.results.length === 0) return false;
 
     const refreshedCatalogOffers = { done: false };
     for (const r of summary.results) {
       if (closed || mirrorReady) return mirrorReady;
       const decision = await isPeerResultQualifying(r, refreshedCatalogOffers);
-      if (decision.ok) {
+      if (decision.ok && !closed && !replicaSync?.paused) {
         markMirrorReady(decision.mode, {
           peerDeviceId: r.peerDeviceId,
           peerInstanceId: r.peerInstanceId,
@@ -585,7 +628,7 @@ export function createMirrorJoinCoordinator(
         return true;
       }
     }
-    return false;
+    return tryHandoff(summary);
   };
 
   const scheduleMergeRetry = (): void => {
@@ -651,20 +694,33 @@ export function createMirrorJoinCoordinator(
       }
       setPhase('receiving_remote', undefined, true);
       if (typeof network.syncService === 'function') {
-        await Promise.allSettled([
-          network.syncService('folio').catch(() => {}),
-          network.syncService('catalog').catch(() => {}),
-        ]);
+        const discovered = await Promise.allSettled([network.syncService('folio'), network.syncService('catalog')]);
+        if (discovered.some(result => result.status === 'rejected')) {
+          setPhase('waiting_peers', 'discovery_failed', true);
+          scheduleMergeRetry();
+          return;
+        }
       }
       if (closed || mirrorReady) return;
+      captureJoinTarget();
       const summary = await replicaSync.sync();
       if (closed || mirrorReady) return;
+      if (replicaSync.paused) {
+        setPhase('waiting_peers', 'sync_paused', true);
+        scheduleMergeRetry();
+        return;
+      }
       // Only our full post-scan exchange can admit a new mirror. Background
       // notifications may describe a single scope or a pre-scan sync.
       const admitted = await evaluateSyncSummary(summary);
 
       if (!admitted && !closed && !mirrorReady) {
-        setPhase(summary.peersSucceeded <= 0 ? 'waiting_peers' : 'verifying_integrity', undefined, true);
+        const reason = summary.peersSkippedUnauthorized ? 'peer_denied'
+          : !summary.peersAttempted ? 'no_peers'
+          : !summary.peersSucceeded ? 'sync_failed'
+          : summary.results.some(r => findReadyCatalogOfferForPeer(r.peerDeviceId, r.peerInstanceId))
+            ? 'coverage_pending' : 'no_ready_mirror';
+        setPhase(reason === 'coverage_pending' ? 'verifying_integrity' : 'waiting_peers', reason, true);
         scheduleMergeRetry();
       }
     } catch (error) {
@@ -746,12 +802,13 @@ export function createMirrorJoinCoordinator(
       nextReplicaBridge.reconcile();
 
       if (
-        persistedState?.status === 'ready' &&
+        !isPureControlClient && persistedState?.status === 'ready' &&
         nextStore.listPartialDirectories().length === 0 &&
         nextStore.getPartitionCoverage().incompleteScopes.length === 0 &&
         coverageSatisfies(nextStore.getPartitionCoverage().coverage, persistedState.coverage).ok
       ) {
         mirrorReady = true;
+        localInitialScanComplete = true;
         currentPhase = 'ready';
         phaseUpdatedAt = now();
         publishOrRefreshCatalog();

@@ -1,5 +1,7 @@
 package com.yee94.yuri.nsh;
 
+import dev.yee94.tandem.TandemTransit;
+
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -44,6 +46,7 @@ public final class SwarmRemoteDesktopTransport {
     private SwarmRemoteDesktopTransport() {}
 
     public static final class Credential {
+        TandemTransit.Route transit;
         public final SwarmStreamTransport.Principal caller;
         public final byte[] deviceSeed;
         public final String callerGrant;
@@ -407,7 +410,7 @@ public final class SwarmRemoteDesktopTransport {
                 "desktop",
                 target.offerId
         );
-        return new SwarmStreamTransport.ServiceRequestSpec(
+        var spec = new SwarmStreamTransport.ServiceRequestSpec(
                 cred.caller,
                 cred.deviceSeed,
                 cred.callerGrant,
@@ -421,6 +424,8 @@ public final class SwarmRemoteDesktopTransport {
                 headers,
                 body
         );
+        if ("relay".equals(route.path)) spec.transit = cred.transit;
+        return spec;
     }
 
     private static Map<String, Object> parseJsonObject(byte[] data) {

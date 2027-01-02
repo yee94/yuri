@@ -7,12 +7,14 @@ import { expect, it } from 'vitest';
 import { createNetworkService } from './network/index.ts';
 import { openDevicePolicies } from './permissions.ts';
 import { startFeatures } from './features.ts';
+import { deriveSpaceId } from './catalog/index.ts';
 
 const sdk = process.env.YURI_TANDEM_SDK_PATH;
 const nativeLibPath = process.env.YURI_TANDEM_NATIVE_LIB;
 
-it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process.env.YURI_FOLIO_SDK_PATH)(
-  'merges history before serving a mirror and relays an offline author to a new member', async () => {
+for (const handoff of [false, true]) it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process.env.YURI_FOLIO_SDK_PATH)(
+  handoff ? 'admits the designated successor of a revoked provisioning device only after full exchange' :
+    'YR03 YR07 merges history before serving a mirror and relays a sealed offline turn to a new member', async () => {
     const { TandemDirectoryServer } = await import(pathToFileURL(sdk!).href);
     const server = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath, allowSelfRegistration: true });
     const root = await mkdtemp(join(tmpdir(), 'mirror-join-'));
@@ -44,6 +46,9 @@ it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process
         sessionSource: { async listSessionsPage() {
           await gate;
           return { items: [{ id: 'ses_same_native_id', directory: `/repo/${name}`, title: name, time: { created: 10, updated: 20 } }], nextCursor: null };
+        }, async loadTranscriptPage({ nativeSessionId }) {
+          return { messages: [{ info: { id: `turn-${name}`, role: 'assistant', finish: 'stop' },
+            parts: [{ type: 'text', text: `sealed-${name}-${nativeSessionId}` }, { type: 'file', url: 'excluded' }] }], next: null };
         } },
       } });
       const close = async () => {
@@ -59,8 +64,39 @@ it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process
     }
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
+    const previous = process.env.YURI_MIRROR_HANDOFF;
     try {
       const a = open('A');
+      if (handoff) {
+        const provisioner = open('bootstrap');
+        await provisioner.account.register({ accountId });
+        await admit(provisioner, a, 'approve-a');
+        await a.account.revoke({ targetDeviceId: provisioner.getNetwork()!.self.deviceId, expectedEpoch: 2 });
+        const b = open('B');
+        await admit(a, b, 'approve-b');
+        const self = a.getNetwork()!.self;
+        const key = `${deriveSpaceId(self)}:${self.deviceId}:${self.instanceId}`;
+        process.env.YURI_MIRROR_HANDOFF = `${key}:3`;
+        const stale = await serve(a, 'A');
+        const second = await serve(b, 'B');
+        await second.net.flushPublications();
+        await stale.net.flushPublications();
+        await stale.local('sync/trigger', {});
+        expect(stale.net.list('catalog')).toHaveLength(0);
+        await stale.close();
+        process.env.YURI_MIRROR_HANDOFF = `${key}:4`;
+        const first = await serve(a, 'A', gate);
+        expect(first.net.list('catalog')).toHaveLength(0);
+        release();
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline && (await second.net.syncService('catalog')).length < 2) await delay(150);
+        for (const node of [first, second]) {
+          expect(await (await node.local('sync/status', {})).json()).toMatchObject({ mirrorReady: true });
+          const page = await (await node.local('catalog/page', { collection: 'sessions' })).json();
+          expect(page.data.items.map((item: { title: string }) => item.title).sort()).toEqual(['A', 'B']);
+        }
+        return;
+      }
       await a.account.register({ accountId });
       const first = await serve(a, 'A');
       const phone = open('phone');
@@ -102,13 +138,32 @@ it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process
       expect(await (await second.local('sync/status', {})).json()).toMatchObject({ state: 'syncing', mirrorReady: false });
       const added = await first.local('catalog/mutate', {
         action: 'registerSession', projectId: 'during-join', workspaceRef: '/repo/during-join',
-        nativeSessionId: 'ses_during_join', title: 'D', projectName: 'D', activityUpdatedAt: 30,
+        nativeSessionId: 'ses_during_join', title: 'D', projectName: 'D', activityUpdatedAt: 30, lastSettledTurn: 'turn-A',
       });
       expect(added.ok).toBe(true);
+      const sid = (await added.json()).data.session.sid;
+      async function expectReplica(node: typeof first) {
+        const deadline = Date.now() + 5000;
+        let row;
+        do {
+          const page = await (await node.local('catalog/page', { collection: 'sessions' })).json();
+          expect(JSON.stringify(page)).not.toContain('sealed-A-');
+          row = page.data.items.find((item: { sid: string }) => item.sid === sid);
+          if (row?.hasReplica) break;
+          await delay(50);
+        } while (Date.now() < deadline);
+        expect(row?.hasReplica).toBe(true);
+        const data = (await (await node.local('catalog/session/open', { sid, allowReplica: true })).json()).data;
+        expect(data).toMatchObject({ readOnly: true, executionAvailable: false, bodyCoverage: { complete: true, coveredThroughTurn: 'turn-A' },
+          page: [{ id: 'turn-A', text: 'sealed-A-ses_during_join' }] });
+        expect(data.liveState).toBeUndefined();
+        expect(JSON.stringify(data)).not.toContain('excluded');
+      }
       release();
       await waitForPage(second, ['A', 'B', 'D'], true);
       expect(await (await second.local('sync/status', {})).json()).toMatchObject({ mirrorReady: true });
       await waitForPage(first, ['A', 'B', 'D']);
+      await expectReplica(second);
       const deadline = Date.now() + 5000;
       let refreshed;
       do {
@@ -120,6 +175,7 @@ it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process
       expect(refreshed?.revision).not.toBe(firstOffer.revision);
       await first.close();
       await a.close();
+      await expectReplica(second);
       const c = open('C');
       await admit(b, c, 'join-c');
       await second.close();
@@ -133,7 +189,11 @@ it.skipIf(!sdk || !nativeLibPath || !process.env.YURI_FOLIO_LIB_PATH || !process
       const restarted = await serve(restored, 'B');
       await waitForPage(third, ['A', 'B', 'C', 'D'], true);
       await waitForPage(restarted, ['A', 'B', 'C', 'D']);
+      await expectReplica(restarted);
+      await expectReplica(third);
     } finally {
+      if (previous === undefined) delete process.env.YURI_MIRROR_HANDOFF;
+      else process.env.YURI_MIRROR_HANDOFF = previous;
       release();
       for (const close of cleanup.reverse()) await close();
       await server.close();

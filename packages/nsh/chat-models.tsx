@@ -7,6 +7,7 @@ import { NativeToast } from './error-notice';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheetSearch } from './sheet-search';
 import { createNewSessionCatalog } from './new-session-selection';
+import { isSwarmRemoteTarget } from './swarm-catalog-client';
 import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { effectiveLocale, t } from './i18n';
 import { app, captureHostOperation, captureHostRequest, epoch, resolveActiveHostRuntime } from './state';
@@ -454,7 +455,7 @@ export type ControlledModelPickerSource = {
 };
 
 type ModelPickerSource =
-  | { target: ChatTarget; draft?: never; controlled?: never; sessionSelection?: { value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose?: (ref: ModelRef) => void; onSaved?: (body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) => void; catalogScope?: string }; active?: () => boolean }
+  | { target: ChatTarget; draft?: never; controlled?: never; sessionSelection?: { value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; save?: (choice: Row) => Promise<void>; choose?: (ref: ModelRef) => void; onSaved?: (body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) => void; catalogScope?: string }; active?: () => boolean }
   | { target?: never; controlled?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean }
   | { target?: never; draft?: never; sessionSelection?: never; controlled: ControlledModelPickerSource; active?: () => boolean };
 
@@ -470,7 +471,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const rowLayout = compact
     ? { minHeight: 48, minHeightWithProvider: 60, estimatedHeight: 58, paddingVertical: 6, title: { fontSize: 13, lineHeight: 19 }, meta: { fontSize: 11.5, lineHeight: 15 }, providerLineHeight: 14, logoSize: 13, checkSize: 15, capabilitySize: 11, capabilityBox: 14, dividerHeight: 10, chevronSize: 13, starSize: 15 }
     : { minHeight: 52, minHeightWithProvider: 66, estimatedHeight: 64, paddingVertical: 8, title: { fontSize: 14, lineHeight: 20 }, meta: { fontSize: 12, lineHeight: 16 }, providerLineHeight: 15, logoSize: 14, checkSize: 16, capabilitySize: 12, capabilityBox: 15, dividerHeight: 11, chevronSize: 14, starSize: 16 };
-  const draft = props.draft, target = props.target, remote = draft?.remoteProject?.remote ?? target?.remote, directory = controlled ? (controlled.directory ?? '') : (draft?.directory ?? target!.directory);
+  const draft = props.draft, target = props.target, owner = draft?.remoteProject?.remote ?? target?.remote, directory = controlled ? (controlled.directory ?? '') : (draft?.directory ?? target!.directory);
+  const remote = owner && !isSwarmRemoteTarget(owner) ? owner : undefined;
   const captured = readEpoch();
   let alive = true, attempt = 0; cleanup(() => { alive = false; attempt++; });
   const baseRequest = controlled?.request ?? (remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest());
@@ -632,7 +634,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         }
         await selecting;
       } else if (target?.kind === 'session') {
-        await request(`${sessionPath(target.id, body.model ? 'model' : 'agent')}?${query(directory)}`, 'POST', body);
+        if (sessionSelection?.save) await sessionSelection.save(body);
+        else await request(`${sessionPath(target.id, body.model ? 'model' : 'agent')}?${query(directory)}`, 'POST', body);
       } else if (target) {
         const v = record(selection()), bot = typeof v.revision === 'number' ? v : (host ? host.bots() : app.bots()).find(i => i.id === target.id);
         if (!bot || typeof bot.revision !== 'number') throw new Error(t('assistants.composer.selectionSaveFailed'));
@@ -642,7 +645,10 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       if (body.model) rememberRecent(body.model);
       sessionSelection?.onSaved?.(body);
       props.onDone();
-    } catch (c) { if (current()) { error.set(errMsg(c)); await load(true); } }
+    } catch (c) {
+      if (draft && c instanceof Error && c.message === 'new-session-selection-frozen') return;
+      if (current()) { error.set(errMsg(c)); await load(true); }
+    }
     finally { if (current()) pending.set(false); }
   }
   const retry = async () => { if (current() && !pending() && !loading()) await load(false, true); };

@@ -67,6 +67,7 @@ export interface RemoteHostsDeps {
   readonly dialImpl?: DialUpstreamSocket;
   /** Returns the owning client id, or null to reject. Defaults to requiring an identified, authenticated client. */
   readonly authorize?: (ctx: RouteContext) => string | null;
+  readonly isOwner?: (ctx: RouteContext) => boolean | Promise<boolean>;
   readonly publishEvent?: (event: {
     readonly type: string;
     readonly targetHostId: string;
@@ -861,6 +862,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     return mergeHostAnnotations(readAnnotations(hostId), machine, hostId);
   };
 
+  const accessListeners = new Set<(access: AgentHostAccess) => void>();
   const updateAnnotations = async (hostId: string, input: unknown): Promise<HostAnnotations> => {
     const patch = normalizeHostAnnotationsPatch(input);
     if (hostId !== 'self' && !(await listHosts()).some((host) => host.id === hostId)) throw fail(404, 'host_not_found', 'Host not found');
@@ -883,6 +885,9 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       description=excluded.description, agent_access=excluded.agent_access, default_workdir=excluded.default_workdir,
       default_model=excluded.default_model, updated_at=excluded.updated_at`)
       .run(hostId, alias ?? null, JSON.stringify(next.tags), next.description, next.agentAccess, defaultWorkdir ?? null, defaultModel ?? null, Date.now());
+    if (hostId === 'self' && current.agentAccess !== next.agentAccess) {
+      for (const listener of accessListeners) listener(next.agentAccess);
+    }
     const annotations = await getAnnotations(hostId);
     notify();
     deps.publishEvent?.({
@@ -1039,7 +1044,11 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     router.patch('/api/hosts/:hostId/metadata', route(async (ctx) => {
       requireUi(ctx);
       const hostId = ctx.params.hostId!;
-      const annotations = await updateAnnotations(hostId, await body(ctx, 64 * 1024));
+      const patch = await body(ctx, 64 * 1024);
+      if (hostId === 'self' && patch.agentAccess !== undefined && deps.isOwner && !await deps.isOwner(ctx)) {
+        throw fail(403, 'owner_required', 'Only the host owner can change local access');
+      }
+      const annotations = await updateAnnotations(hostId, patch);
       return json({ hostId, annotations });
     }), tier);
     router.post('/api/hosts/:hostId/probe', route(async (ctx) => {
@@ -1791,6 +1800,13 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     getFleet,
     getLocalFleetProfile,
     getAnnotations,
+    selfAccess: {
+      read: () => (readAnnotations('self') ?? defaultHostAnnotations('self')).agentAccess,
+      subscribe(listener: (access: AgentHostAccess) => void) {
+        accessListeners.add(listener);
+        return () => accessListeners.delete(listener);
+      },
+    },
     updateAnnotations,
     probeHost,
     getSelfProfile,

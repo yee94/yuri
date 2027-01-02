@@ -21,6 +21,7 @@ import {
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_PROFILE_TIMEOUT_MS,
   FLEET_HOST_BASE_URL,
+  FLEET_OPERATION_ACCESS,
   FLEET_SERVICE,
   hasControlChar,
   isValidId,
@@ -390,7 +391,7 @@ export function createFleet(network: Network, bindings: SwarmFleetOptions = {}):
     }
     const target = await resolveHostTarget(input.host, signal);
     if (target.kind === 'self') {
-      assertHostAccess(target.node.annotations.agentAccess, 'full', target.node.annotations.alias ?? target.node.name, tool);
+      assertHostAccess(target.node.annotations.agentAccess, FLEET_OPERATION_ACCESS.get(tool)!, target.node.annotations.alias ?? target.node.name, tool);
       const payload: HostFileInput = {
         ...input,
         host: 'self',

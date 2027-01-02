@@ -2639,6 +2639,11 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   const refreshSessionMeta = async (): Promise<boolean> => {
+    if (swarmChat) {
+      const choice = untracked(swarmChat.selection);
+      if (choice.agent || choice.model) applySavedSessionSelection(choice);
+      return true;
+    }
     forceSessionMetaRead = true;
     const result = await sessionMetaQuery.refetch(true);
     return result !== undefined;
@@ -2688,6 +2693,11 @@ export function DesktopChat(props: DesktopChatProps) {
     }));
   }
 
+  if (swarmChat) effect(() => {
+    const choice = swarmChat.selection();
+    if (choice.agent || choice.model) untracked(() => applySavedSessionSelection(choice));
+  });
+
   const desktopSessionSelectionRow = computed<Row>(() => {
     const info = meta.modelInfo();
     const base = meta.sessionRow();
@@ -2714,7 +2724,7 @@ export function DesktopChat(props: DesktopChatProps) {
       applySavedSessionSelection({ agent: nextAgent });
     },
     mutationFn: (nextAgent, { request }) =>
-      request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', {
+      swarmChat ? swarmChat.saveSelection({ agent: nextAgent }) : request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', {
         agent: nextAgent,
       }),
     onSuccess: () => {
@@ -2735,7 +2745,7 @@ export function DesktopChat(props: DesktopChatProps) {
       });
     },
     mutationFn: ({ providerId, modelId, next }, { request }) =>
-      request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', {
+      swarmChat ? swarmChat.saveSelection({model:{providerID:providerId,id:modelId,...(next ? {variant:next} : {})}}) : request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', {
         model: { providerID: providerId, id: modelId, ...(next ? { variant: next } : {}) },
       }),
     onSuccess: (_result, { seq }) => {
@@ -2788,7 +2798,7 @@ export function DesktopChat(props: DesktopChatProps) {
       applySavedSessionSelection({ model: wireModelOf(ref) });
     },
     mutationFn: (ref, { request }) =>
-      request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', { model: wireModelOf(ref) }),
+      swarmChat ? swarmChat.saveSelection({model:wireModelOf(ref)}) : request(`${sessionPath(props.target.id, 'model')}?${query(props.target.directory)}`, 'POST', { model: wireModelOf(ref) }),
     onSuccess: () => {
       void refreshSessionMeta();
     },
@@ -4233,7 +4243,8 @@ export function DesktopChat(props: DesktopChatProps) {
               embedded
               sessionSelection={{
                 value: desktopSessionSelectionRow,
-                ready: () => sessionMetaQuery.isReady() || !!meta.modelInfo().modelId,
+                ready: () => !!swarmChat || sessionMetaQuery.isReady() || !!meta.modelInfo().modelId,
+                save: swarmChat?.saveSelection,
                 loading: () => sessionMetaQuery.isLoading(),
                 reload: refreshSessionMeta,
                 onSaved: applySavedSessionSelection,

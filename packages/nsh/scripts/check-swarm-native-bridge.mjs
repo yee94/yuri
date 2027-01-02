@@ -10,11 +10,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveTandemHostSdk } from './tandem-host-test-sdk.mjs';
+import { resolveTandemBridgeSdks } from './tandem-host-test-sdk.mjs';
+import { resolveTandemNativeSdk } from './tandem-native-sdk.mjs';
+import { hops, joinRelays, transitDirectory } from './swarm-transit-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const hostSdk = await resolveTandemHostSdk();
-const nativeLibPath = hostSdk.nativeLibPath;
+const { client: hostSdk, peer } = await resolveTandemBridgeSdks();
+const bindingsDir = process.env.YURI_TANDEM_BINDINGS_DIR || path.join(await resolveTandemNativeSdk('ios'), 'bindings');
+const nativeLibPath = peer.nativeLibPath;
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'yuri-nsh-swarm-ios-real-'));
 
 function run(command, args) {
@@ -33,6 +36,7 @@ const forbiddenPatterns = [
   /\bNETunnelProviderManager\b/,
   /\btd_tun_/,
   /\bVpnService\b/,
+  /\b(?:NEVPNConnection|NEProxySettings|NEDNSSettingsManager|SCPreferencesCommitChanges|SCNetworkProtocolSetConfiguration)\b/,
 ];
 
 for (const rel of ['ios/TandemCrypto.swift', 'ios/SwarmStreamTransport.swift', 'ios/SwarmNetworkBridge.swift', 'ios/main.swift']) {
@@ -46,13 +50,16 @@ for (const rel of ['ios/TandemCrypto.swift', 'ios/SwarmStreamTransport.swift', '
 }
 
 // 1. Start REAL TandemDirectoryServer (official libtandem_sdk.dylib) + REAL Gateway-framed publisher node A
-const serverModulePath = String(process.env.YURI_TANDEM_SERVER_MODULE ?? '').trim() || hostSdk.serverModulePath;
-const networkModulePath = String(process.env.YURI_TANDEM_NETWORK_MODULE ?? '').trim() || hostSdk.networkModulePath;
+const serverModulePath = String(process.env.YURI_TANDEM_SERVER_MODULE ?? '').trim() || peer.serverModulePath;
+const networkModulePath = String(process.env.YURI_TANDEM_NETWORK_MODULE ?? '').trim() || peer.networkModulePath;
 const { TandemDirectoryServer } = await import(serverModulePath);
 const { Tandem } = await import(networkModulePath);
 const { handleServerHttpOverStream } = await import(path.join(root, '../gateway/src/domains/swarm/network/framing.ts'));
 
+let authorityClockReads = 0;
 const authority = await TandemDirectoryServer.start({
+  ...transitDirectory,
+  now: () => { authorityClockReads++; return Date.now(); },
   host: '127.0.0.1',
   port: 0,
   dataDir: path.join(temporary, 'authority'),
@@ -79,10 +86,10 @@ const hostA = await Tandem.open(
     displayName: 'Mac Studio A',
     nativeLibPath,
     directListenHost: '127.0.0.1',
-    enableDirectListen: true,
+    enableDirectListen: !hops,
   },
   memKeyStore(),
-  { allowLocal: true, allowLan: true, allowRelay: true },
+  { allowLocal: true, allowLan: true },
 );
 
 const accountId = `ios-real-${Date.now()}`;
@@ -92,8 +99,7 @@ const registered = await hostA.account.register({
   displayName: 'Mac Studio A',
 });
 
-let encryptedRequestsHandled = 0;
-let lastCallerDeviceId = '';
+const receivedPaths = [];
 const lease = await hostA.publish(
   'catalog',
   1,
@@ -104,8 +110,8 @@ const lease = await hostA.publish(
     coverage: { 'catalog/main': { 'gateway-host-a': 12 } },
   },
   async (stream, caller) => {
-    encryptedRequestsHandled += 1;
-    lastCallerDeviceId = caller.principal.deviceId;
+    if (!caller.principal.deviceId) throw new Error('Missing authenticated caller');
+    receivedPaths.push(hops ? `${stream.route.path}/${stream.route.relayCount}` : stream.route.path);
     await handleServerHttpOverStream(stream, caller.principal, async req => {
       const url = new URL(req.url, 'http://swarm.local');
       if (url.pathname === '/page' && req.method === 'POST') {
@@ -148,7 +154,8 @@ const lease = await hostA.publish(
   },
 );
 
-let currentEpoch = registered.membership.membershipEpoch;
+const relays = await joinRelays(Tandem, hostA, authority, memKeyStore, nativeLibPath, registered.membership.membershipEpoch);
+let currentEpoch = relays.epoch;
 // Helper HTTP control endpoint ONLY to drive hostA approve / revoke from the Swift test binary
 const controlServer = Bun.serve({
   hostname: '127.0.0.1',
@@ -156,6 +163,7 @@ const controlServer = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     const body = await req.json().catch(() => ({}));
+    if (url.pathname === '/activity') return Response.json({ authorityClockReads });
     if (url.pathname === '/create-ticket') {
       const out = authority.handleOp({
         op: 'create_login_ticket',
@@ -238,7 +246,27 @@ import Foundation
     public var handlers: [String: (Any?) async throws -> Any?] = [:]
     public var events: [(String, [String: Any])] = []
     public func handle(_ name: String, _ handler: @escaping @MainActor (Any?) async throws -> Any?) { handlers[name] = handler }
-    public func send(_ name: String, _ data: Any? = nil) { events.append((name, data as? [String: Any] ?? [:])) }
+    private var listener: ((String, [String: Any]) -> Void)?
+    public func send(_ name: String, _ data: Any? = nil) {
+        let value = data as? [String: Any] ?? [:]
+        events.append((name, value))
+        listener?(name, value)
+    }
+    public func waitFor(_ name: String, key: String, value: String) async {
+        if events.contains(where: { $0.0 == name && $0.1[key] as? String == value }) { return }
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            fatalError("Missing expected event " + name)
+        }
+        defer { timeout.cancel() }
+        await withCheckedContinuation { done in
+            listener = { [weak self] event, payload in
+                guard name == event, payload[key] as? String == value else { return }
+                self?.listener = nil
+                done.resume()
+            }
+        }
+    }
 }
 `);
   await run('xcrun', [
@@ -251,6 +279,7 @@ import Foundation
   await writeFile(path.join(temporary, 'CheckSwarm.swift'), `
 import Foundation
 import NativeShell
+import CTandem
 
 @main struct CheckSwarm {
     static func fail(_ msg: String) -> Never {
@@ -356,6 +385,9 @@ import NativeShell
         let refusedPort = CommandLine.arguments[6]
 
         try TandemCrypto.verifyNativeSdk()
+        let caps = tandem_capabilities()
+        let nativeSelection = caps & 0x40 != 0
+        print("YR12 Swift SDK ABI \\(tandem_abi_major()).\\(tandem_abi_minor()) caps=0x\\(String(caps, radix: 16))")
         verifyDeepLinkInbox(expectedIssuerId)
 
         let app = NshAppView()
@@ -607,7 +639,14 @@ import NativeShell
         guard let beforeRevokeTicket = beforeRevokeTicketRes?["ticket"] as? String, isLowerHex64(beforeRevokeTicket) else {
             fail("Expected ticket before revoke")
         }
+        ticketJoinBridge.setForeground(false)
         try await postControl("\\(controlBase)/revoke", ["targetDeviceId": ticketJoinDeviceId])
+        ticketJoinBridge.setForeground(true)
+        let revoked = try await ticketJoinApp.handlers["swarm.status"]?(nil) as? [String: Any]
+        guard revoked?["accountState"] as? String == "revoked", ticketJoinBridge.lastPersistedBytesForTesting == nil else {
+            fail("YR12 missed revocation after resume: \\(revoked?["accountState"] ?? "unknown")")
+        }
+        print("YR12 iOS revoked while suspended / resume")
         await expectThrows("revoked-issuer ticket rejected", contains: "denied", forbidSecret: beforeRevokeTicket) {
             try await replayApp.handlers["swarm.account.redeemLoginTicket"]?([
                 "ticket": beforeRevokeTicket,
@@ -651,6 +690,10 @@ import NativeShell
         }
 
         // 2. Real signIn -> pending approval
+        let startDisabled = ProcessInfo.processInfo.environment["YURI_TANDEM_TEST_REENABLE"] == "1"
+        if startDisabled {
+            _ = try await app.handlers["swarm.configure"]?(["directoryUrl": directoryUrl, "issuerId": expectedIssuerId, "allowRelay": false])
+        }
         let signInRes = try await app.handlers["swarm.account.signIn"]?([
             "accountId": accountId,
             "networkId": networkId,
@@ -681,31 +724,79 @@ import NativeShell
         }
 
         // 5. Real service discovery via /v1/directory/op snapshot
+        let profile: [String: Any] = ["directoryUrl": directoryUrl, "issuerId": expectedIssuerId]
+        if startDisabled {
+            let off = try await app.handlers["swarm.network.state"]?(nil) as? [String: Any]
+            guard off?["relayAllowed"] as? Bool == false else { fail("YR02 sign-in reopened relay") }
+            _ = try await app.handlers["swarm.configure"]?(profile.merging(["allowRelay": true]) { _, new in new })
+        }
+        let damagedApp = NshAppView()
+        let damaged = SwarmNetworkBridge(app: damagedApp, persistedSessionForTesting: Data([0]))
+        damaged.setForeground(true)
+        _ = try await damagedApp.handlers["swarm.configure"]?(profile)
+        let damagedPolicy = try await damagedApp.handlers["swarm.network.state"]?(nil) as? [String: Any]
+        guard damagedPolicy?["relayAllowed"] as? Bool == false else { fail("YR12 unreadable policy enabled relay") }
+        damaged.shutdown()
+        let initial = try await app.handlers["swarm.network.state"]?(nil) as? [String: Any]
+        guard initial?["relayAllowed"] as? Bool == true else { fail("YR12 default relay disabled") }
         let watchRes = try await app.handlers["swarm.watch"]?(["service": "catalog", "major": 1]) as? [String: Any]
         guard let routes = watchRes?["routes"] as? [[String: Any]], !routes.isEmpty else {
             fail("Expected discovered catalog routes from TandemDirectoryServer: \\(String(describing: watchRes))")
         }
-        guard let localRoute = routes.first(where: { ($0["path"] as? String) == "local" }),
-              let relayRoute = routes.first(where: { ($0["path"] as? String) == "relay" }),
-              let offer = localRoute["offer"] as? [String: Any],
+        let localRoute = routes.first(where: { ($0["path"] as? String) == "local" })
+        guard (localRoute == nil) == nativeSelection else { fail("YR12 unexpected cross-device loopback eligibility") }
+        guard let relayRoute = routes.first(where: { ($0["path"] as? String) == "relay" }),
+              let offer = relayRoute["offer"] as? [String: Any],
               let offerId = offer["id"] as? String,
               let targetInst = offer["instanceId"] as? String,
               let targetDev = offer["deviceId"] as? String else {
-            fail("Missing local or relay route in discovered offers: \\(routes)")
+            fail("Missing relay route in discovered offers")
         }
 
+        if CommandLine.arguments[8] != "0" {
+            let probe: [String: Any] = ["service": "catalog", "instanceId": targetInst, "deviceId": targetDev,
+                "offerId": offerId, "path": "relay", "requestPath": "/page", "method": "POST", "body": ["probe": "yr01-swift"]]
+            do {
+                let response = try await app.handlers["swarm.request"]?(probe) as? [String: Any]
+                guard response?["status"] as? Int == 200, (response?["body"] as? [String: Any])?["echo"] as? String == "yr01-swift"
+                    else { fail("YR01 incorrect device relay response") }
+            } catch { fail("YR01 link=false expected authenticated delivery, got \\(error.localizedDescription)") }
+            bridge.updateNetworkPolicyForTesting(online: true, transportType: "cellular", lanAllowed: false, externalVpnActive: true)
+            await expectThrows("YR12 stale relay after LAN denial", contains: "transportFailedBeforeDispatch") {
+                try await app.handlers["swarm.request"]?(probe)
+            }
+            bridge.setForeground(false)
+            bridge.updateNetworkPolicyForTesting(online: true, transportType: "wifi", lanAllowed: true, externalVpnActive: true)
+            bridge.setForeground(true)
+            _ = try await app.handlers["swarm.watch"]?(["service": "catalog"])
+            _ = try await app.handlers["swarm.stream.open"]?(["service": "catalog", "instanceId": targetInst,
+                "deviceId": targetDev, "offerId": offerId, "path": "relay", "requestPath": "/watch", "streamId": "resumed"])
+            await app.waitFor("swarm.stream.event", key: "type", value: "changed")
+            bridge.shutdown()
+            return
+        }
         // 6. Real encrypted service-v1 request over Direct TCP (local)
-        let directRes = try await app.handlers["swarm.request"]?([
-            "service": "catalog",
-            "instanceId": targetInst,
-            "deviceId": targetDev,
-            "offerId": offerId,
-            "path": "local",
-            "endpoint": localRoute["endpoint"] as? String ?? "",
-            "method": "POST",
-            "requestPath": "/page",
-            "body": ["collection": "sessions"],
-        ]) as? [String: Any]
+        let directRes: [String: Any]?
+        if let localRoute {
+            directRes = try await app.handlers["swarm.request"]?([
+                "service": "catalog", "instanceId": targetInst, "deviceId": targetDev, "offerId": offerId,
+                "path": "local", "endpoint": localRoute["endpoint"] as? String ?? "", "method": "POST",
+                "requestPath": "/page", "body": ["collection": "sessions"],
+            ]) as? [String: Any]
+        } else {
+            // Both peers run on this test machine. Exercise TCP below discovery without granting remote loopback to the app.
+            guard let bytes = bridge.lastPersistedBytesForTesting,
+                  let fixture = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let seed = TandemCrypto.fromHex(fixture["deviceSeedHex"] as? String ?? ""),
+                  let grant = fixture["appGrant"] as? String, let instance = fixture["instanceId"] as? String else { fail("Missing test caller") }
+            let raw = try await SwarmStreamTransport.performServiceRequest(.init(
+                caller: .init(issuerId: expectedIssuerId, accountId: accountId, networkId: networkId, appId: "yuri", deviceId: mobileDeviceId, instanceId: instance),
+                deviceSeed: seed, callerGrant: grant,
+                offerKey: .init(issuerId: expectedIssuerId, accountId: accountId, networkId: networkId, appId: "yuri", deviceId: targetDev, instanceId: targetInst, service: "catalog", offerId: offerId),
+                generation: offer["generation"] as! Int, revision: offer["revision"] as! String, routePath: "local",
+                endpoint: CommandLine.arguments[7], method: "POST", requestPath: "/page", headers: [:], body: Data("{}".utf8)))
+            directRes = ["status": raw.status, "body": try JSONSerialization.jsonObject(with: raw.bodyData)]
+        }
         guard (directRes?["status"] as? Int) == 200,
               let directBody = directRes?["body"] as? [String: Any],
               (directBody["requestId"] as? String) == "gw-req-ios-1" else {
@@ -714,6 +805,21 @@ import NativeShell
 
         // 7. Real encrypted service-v1 request over Tandem TCP relay (with LAN disabled!)
         bridge.updateNetworkPolicyForTesting(online: true, transportType: "cellular", lanAllowed: false, externalVpnActive: true)
+        let pathEvents = app.events.count
+        for _ in 0..<50 {
+            bridge.updateNetworkPolicyForTesting(online: true, transportType: "cellular", lanAllowed: false, externalVpnActive: true)
+        }
+        guard !app.events.dropFirst(pathEvents).contains(where: { $0.0 == "swarm.network.changed" }) else { fail("YR12 unchanged path woke observers") }
+        let network = try await app.handlers["swarm.network.state"]?(nil) as? [String: Any]
+        guard network?["externalVpnActive"] as? Bool == true, network?["lanAllowed"] as? Bool == false,
+              network?["relayAllowed"] as? Bool == true else { fail("YR12 VPN policy lost") }
+        for path in nativeSelection ? ["lan", "local"] : ["lan"] {
+            await expectThrows("YR12 rejected path", contains: "transportFailedBeforeDispatch") {
+                try await app.handlers["swarm.request"]?(["service": "catalog", "instanceId": targetInst, "deviceId": targetDev,
+                    "offerId": offerId, "path": path, "requestPath": "/page", "endpoint": CommandLine.arguments[7]])
+            }
+        }
+        print("YR12 iOS injected VPN / LAN denied / duplicate path x50")
         let probe = String(repeating: "a跨帧", count: 75000)
         let relayRes = try await app.handlers["swarm.request"]?([
             "service": "catalog",
@@ -733,6 +839,24 @@ import NativeShell
             fail("Encrypted Tandem TCP relay fragmented response mismatch")
         }
 
+        let request: [String: Any] = ["service": "catalog", "instanceId": targetInst, "deviceId": targetDev,
+            "offerId": offerId, "path": "relay", "requestPath": "/page", "method": "POST", "body": ["collection": "sessions"]]
+        _ = try await app.handlers["swarm.configure"]?(profile.merging(["allowRelay": false]) { _, new in new })
+        _ = try await app.handlers["swarm.configure"]?(profile)
+        let restricted = try await app.handlers["swarm.network.state"]?(nil) as? [String: Any]
+        guard restricted?["relayAllowed"] as? Bool == false else { fail("YR12 reconfigure reopened disabled relay") }
+        guard let saved = bridge.lastPersistedBytesForTesting else { fail("YR12 missing persisted policy") }
+        let restoredApp = NshAppView()
+        let restored = SwarmNetworkBridge(app: restoredApp, persistedSessionForTesting: saved)
+        let restoredPolicy = try await restoredApp.handlers["swarm.network.state"]?(nil) as? [String: Any]
+        guard restoredPolicy?["relayAllowed"] as? Bool == false else { fail("YR12 restart reopened relay") }
+        restored.shutdown()
+        await expectThrows("YR12 cached route after opt-out", contains: "transportFailedBeforeDispatch") {
+            try await app.handlers["swarm.request"]?(request)
+        }
+        _ = try await app.handlers["swarm.configure"]?(profile.merging(["allowRelay": true]) { _, new in new })
+        print("YR12 iOS default / legacy opt-out / explicit re-enable")
+
         // 8. Real encrypted SSE stream (/watch) over Tandem TCP relay + background suspend cleanup
         _ = try await app.handlers["swarm.stream.open"]?([
             "streamId": "ios-sse-real-1",
@@ -744,10 +868,7 @@ import NativeShell
             "endpoint": relayRoute["endpoint"] as? String ?? "",
             "requestPath": "/watch",
         ])
-        for _ in 0..<40 {
-            if app.events.contains(where: { $0.0 == "swarm.stream.event" && ($0.1["type"] as? String) == "changed" }) { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
+        await app.waitFor("swarm.stream.event", key: "type", value: "changed")
         guard app.events.contains(where: {
             $0.0 == "swarm.stream.event" &&
             ($0.1["type"] as? String) == "changed" &&
@@ -760,7 +881,35 @@ import NativeShell
         guard app.events.contains(where: { $0.0 == "swarm.stream.closed" && ($0.1["reason"] as? String) == "suspended" }) else {
             fail("Expected suspended close on background")
         }
+        let before = try await postControlJson("\\(controlBase)/activity", [:])["authorityClockReads"] as? Int
+        let networkEvents = app.events.filter { $0.0 == "swarm.network.changed" }.count
+        bridge.updateNetworkPolicyForTesting(online: true, transportType: "wifi", lanAllowed: false, externalVpnActive: true)
+        guard app.events.filter({ $0.0 == "swarm.network.changed" }).count == networkEvents else { fail("YR12 background network wake") }
+        await expectThrows("YR12 suspended request", contains: "cancelled") {
+            try await app.handlers["swarm.request"]?(request)
+        }
+        await expectThrows("YR12 suspended watch", contains: "cancelled") {
+            try await app.handlers["swarm.watch"]?(["service": "catalog"])
+        }
+        await expectThrows("YR12 suspended stream", contains: "cancelled") {
+            try await app.handlers["swarm.stream.open"]?(request.merging(["streamId": "ios-sse-real-1"]) { _, new in new })
+        }
+        for _ in 0..<50 {
+            _ = try await app.handlers["swarm.observe"]?(nil)
+            let idle = try await app.handlers["swarm.observe"]?(["sample": true]) as? [String: Any]
+            guard idle?["active"] as? Int == 0 else { fail("YR12 background stream retained") }
+        }
+        let after = try await postControlJson("\\(controlBase)/activity", [:])["authorityClockReads"] as? Int
+        guard let before, before > 0, after == before else { fail("YR12 directory activity while suspended") }
         bridge.setForeground(true)
+        let changes = app.events.filter { $0.0 == "swarm.network.changed" }
+        guard changes.count == networkEvents + 1, changes.last?.1["transportType"] as? String == "wifi",
+              changes.last?.1["externalVpnActive"] as? Bool == true else { fail("YR12 missing resumed network state") }
+        let resumed = try await app.handlers["swarm.request"]?(request) as? [String: Any]
+        guard resumed?["status"] as? Int == 200,
+              app.events.filter({ $0.0 == "swarm.stream.closed" && $0.1["streamId"] as? String == "ios-sse-real-1" }).count == 1
+              else { fail("YR12 resume failed or duplicate SSE terminal") }
+        print("YR12 iOS suspend / observe x50 / directory clock delta 0 / resume")
 
         // 9. Refused TCP endpoint -> transportFailedBeforeDispatch
         do {
@@ -804,15 +953,15 @@ import NativeShell
         }
         // 11. Real revocation: Host A revokes mobile device -> target rejects open with revoked!
         try await postControl("\\(controlBase)/revoke", ["targetDeviceId": mobileDeviceId])
-        try await Task.sleep(nanoseconds: 150_000_000)
+        await app.waitFor("swarm.status.changed", key: "reason", value: "revoked")
         do {
             _ = try await app.handlers["swarm.request"]?([
                 "service": "catalog",
                 "instanceId": targetInst,
                 "deviceId": targetDev,
                 "offerId": offerId,
-                "path": "local",
-                "endpoint": localRoute["endpoint"] as? String ?? "",
+                "path": nativeSelection ? "relay" : "local",
+                "endpoint": localRoute?["endpoint"] as? String ?? directoryUrl,
                 "method": "POST",
                 "requestPath": "/page",
             ])
@@ -824,7 +973,7 @@ import NativeShell
         }
 
         bridge.shutdown()
-        print("OK: iOS real Tandem E2E verified (login, approval, sealedGrant unseal, discovery, encrypted TCP + Tandem TCP relay + SSE, revocation, zero-VPN)")
+        print("OK: Swift host Tandem E2E (login, approval, discovery, TCP, relay, SSE, revocation)")
     }
 }
 `);
@@ -837,6 +986,7 @@ import NativeShell
     '-Xlinker', '-rpath', '-Xlinker', temporary,
     '-Xlinker', '-rpath', '-Xlinker', hostSdk.nativeLibDir,
     path.join(root, 'ios/DeepLinkInbox.swift'),
+    path.resolve(bindingsDir, 'swift/Sources/Tandem/TandemTransit.swift'),
     path.join(root, 'ios/TandemCrypto.swift'),
     path.join(root, 'ios/SwarmStreamTransport.swift'),
     path.join(root, 'ios/SwarmNetworkBridge.swift'),
@@ -851,14 +1001,18 @@ import NativeShell
     registered.networkId,
     `http://127.0.0.1:${controlServer.port}`,
     String(refusedPort),
+    hostA.getDirectEndpoints?.().find(ep => ep.path === 'local')?.address ?? '',
+    String(hops),
   ]);
 
-  if (encryptedRequestsHandled < 3 || !lastCallerDeviceId) {
-    throw new Error(`Expected >=3 real encrypted Tandem streams handled on Host A, got ${encryptedRequestsHandled}`);
+  relays.verify(receivedPaths);
+  if (!hops && receivedPaths.join(',') !== 'local,relay,relay,relay') {
+    throw new Error(`YR12 unexpected streams on Host A: ${receivedPaths.join(',')}`);
   }
-  console.log(`iOS native Swarm bridge E2E verified: ${encryptedRequestsHandled} real encrypted Tandem streams handled by Host A (caller=${lastCallerDeviceId.slice(0, 12)}…)`);
+  console.log(`YR12 Swift authenticated paths on Host A: ${receivedPaths.join(',')}`);
 } finally {
   controlServer.stop(true);
+  await relays.close();
   await lease.withdraw().catch(() => {});
   await hostA.close().catch(() => {});
   await authority.close().catch(() => {});

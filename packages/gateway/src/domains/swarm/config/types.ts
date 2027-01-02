@@ -427,6 +427,8 @@ export type PluginArtifactLoader = (
 ) => Promise<PluginArtifactCheckResult> | PluginArtifactCheckResult;
 
 export interface SwarmConfigOptions {
+  readonly pluginInventory?: () => Promise<unknown>;
+  readonly publishesModels?: (spec: string) => boolean;
   readonly role?: DeviceRole;
   readonly scope?: string;
   readonly configPath?: string;

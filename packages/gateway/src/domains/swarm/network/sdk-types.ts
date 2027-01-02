@@ -9,6 +9,9 @@ export const TANDEM_CAP_BITS = {
   observe: 1n << 3n,
   media: 1n << 4n,
   offlineDirect: 1n << 5n,
+  adaptiveRouting: 1n << 6n,
+  relaySet: 1n << 7n,
+  relayChain: 1n << 8n,
 } as const;
 
 export type TandemCapability = keyof typeof TANDEM_CAP_BITS;
@@ -79,6 +82,24 @@ export type TandemRoutePathKind =
   | 'direct_udp'
   | 'relay';
 
+export interface RouteIntent {
+  readonly goal: 'bulk' | 'interactive' | 'realtime' | 'directFirst';
+  readonly direction: 'send' | 'receive' | 'duplex';
+  readonly maxRelays?: 0 | 1 | 2;
+}
+
+export interface TandemRouteEstimate {
+  readonly offerKey: TandemOfferKey;
+  readonly sharedBudgetRef?: string;
+  readonly path: string;
+  readonly relayCount: 0 | 1 | 2;
+  readonly setupMs?: number;
+  readonly rttMs?: number;
+  readonly goodputBps?: number;
+  readonly queueMs?: number;
+  readonly confidence: number;
+}
+
 export interface TandemRoute {
   readonly offerKey: TandemOfferKey;
   readonly generation: number;
@@ -124,6 +145,7 @@ export type TandemWatchEvent =
     };
 
 export type TandemObserveEventKind =
+  | 'route_evaluated'
   | 'selected'
   | 'ready'
   | 'route_changed'
@@ -132,7 +154,22 @@ export type TandemObserveEventKind =
   | 'revoked'
   | 'stale';
 
-export interface TandemObserveEvent {
+export interface RouteEvidence {
+  readonly attemptRef?: string;
+  readonly routeRef?: string;
+  readonly goal?: string;
+  readonly decision?: string;
+  readonly confidence?: string;
+  readonly relayCount?: number;
+  readonly candidateCount?: number;
+  readonly sampleAgeMs?: number;
+  readonly rttMs?: number;
+  readonly goodputBps?: number;
+  readonly queueMs?: number;
+}
+
+export interface TandemObserveEvent extends Omit<RouteEvidence, 'confidence'> {
+  readonly confidence?: string | number;
   readonly streamId: string;
   readonly kind: TandemObserveEventKind | string;
   readonly timestamp?: number;
@@ -312,6 +349,7 @@ export interface TandemSdkProfile {
 }
 
 export interface TandemSdkPolicy {
+  readonly routingMode?: 'off' | 'observe' | 'adaptive';
   readonly allowLocal?: boolean;
   readonly allowLan?: boolean;
   readonly allowIpv6?: boolean;
@@ -329,7 +367,20 @@ export type TandemInboundHandler = (
   caller: { readonly principal: TandemPrincipal; readonly purpose: string; readonly openId: string },
 ) => void | Promise<void>;
 
+export interface TandemRelayStatus {
+  readonly allowRelay: boolean;
+  readonly serveRelay: boolean;
+  readonly available: boolean;
+  readonly reason?: string;
+  readonly activeFlows: number;
+  readonly wireBytesTx: number;
+  readonly wireBytesRx: number;
+}
+
 export interface TandemNetworkHandle {
+  relayStatus?(): TandemRelayStatus;
+  readonly capabilities?: bigint;
+  estimate?(offers: readonly TandemOffer[], intent: RouteIntent): readonly TandemRouteEstimate[];
   readonly account: TandemAccountClient;
   readonly currentAppGrant?: string;
   join(networkId: string, appInstanceGrant?: string, appIdOverride?: string): Promise<TandemMembership>;
@@ -352,7 +403,7 @@ export interface TandemNetworkHandle {
   getCachedOffers?(service: string): readonly TandemOffer[];
   select(
     eligibleOffers: readonly TandemOffer[],
-    options?: { readonly preferLocal?: boolean; readonly preferDirect?: boolean; readonly affinity?: string },
+    options?: { readonly preferLocal?: boolean; readonly preferDirect?: boolean; readonly affinity?: string; readonly intent?: RouteIntent },
   ): readonly TandemRoute[];
   open(
     route: TandemRoute,

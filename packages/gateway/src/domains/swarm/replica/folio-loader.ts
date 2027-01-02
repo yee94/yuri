@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { PlannerConfig, FolioPlanner, OpenPlanner } from './planner-contract.ts';
+import { nativeCheckpointParts, type CheckpointParts, type Recovery, type RecoveryOptions } from './checkpoint-parts.ts';
 import {
   FOLIO_ABI_MAJOR,
   FOLIO_ABI_MINOR,
@@ -487,6 +489,18 @@ async function openRawNativeLib(libPath: string): Promise<RawNativeLib> {
       );
     }
 
+    if ((caps & FOLIO_CAPS.PLANNER) !== 0n) {
+      try {
+        const planner = ffi.dlopen(resolved, {
+          folio_planner_open: baseSymbolDefs.folio_open,
+          folio_planner_submit: { args: [FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+          folio_planner_read: baseSymbolDefs.folio_read_result,
+          folio_planner_close: baseSymbolDefs.folio_close,
+        });
+        openedHandles.push(planner);
+        Object.assign(mergedSymbols, planner.symbols);
+      } catch { /* Optional planner/1 binding. Required replication/1 symbols were checked above. */ }
+    }
     const ready: RawNativeLib = {
       path: resolved,
       abiMajor: major,
@@ -510,6 +524,47 @@ async function openRawNativeLib(libPath: string): Promise<RawNativeLib> {
     }
     throw err;
   }
+}
+
+/** Packaged gateways ship the C library without the optional Bun SDK module. */
+function bindNativePlanner(lib: RawNativeLib): OpenPlanner | undefined {
+  const { ffi, symbols } = lib;
+  if (!symbols.folio_planner_open) return;
+  function invoke(name: string, ...args: unknown[]) {
+    const status = Number(symbols[name]!(...args));
+    checkTrap(lib, name);
+    if (status !== FOLIO_STATUS.OK) throw new FolioError(status, statusMessage(status, name));
+  }
+  return config => {
+    const out = new BigUint64Array(1);
+    const bytes = encoder.encode(JSON.stringify(config));
+    invoke('folio_planner_open', ffi.ptr(bytes), bytes.length, ffi.ptr(out));
+    const handle = out[0]!;
+    let closed = false;
+    function command<T>(input: object): T {
+      if (closed) throw new FolioError(FOLIO_STATUS.ERR_INVALID_HANDLE, 'planner closed');
+      const payload = encoder.encode(JSON.stringify(input));
+      const total = new BigUint64Array(1);
+      invoke('folio_planner_submit', handle, ffi.ptr(payload), payload.length, ffi.ptr(total));
+      if (!total[0]) return undefined as T;
+      const buf = new Uint8Array(u64ToSafeNumber(total[0], 'planner output'));
+      const written = new BigUint64Array(1);
+      invoke('folio_planner_read', handle, 0n, ffi.ptr(buf), buf.length, ffi.ptr(written), ffi.ptr(total));
+      return JSON.parse(decoder.decode(buf.subarray(0, u64ToSafeNumber(written[0]!, 'planner written'))));
+    }
+    return {
+      update: (sources, now) => command<void>({ kind: 'update', sources, now }),
+      next: now => command({ kind: 'next', now }),
+      report: (event, now) => command<void>({ kind: 'report', event, now }),
+      progress: () => command({ kind: 'progress' }),
+      cancel: () => command<void>({ kind: 'cancel' }),
+      close() {
+        if (closed) return;
+        closed = true;
+        invoke('folio_planner_close', handle);
+      },
+    };
+  };
 }
 
 function createNativeAuth(lib: RawNativeLib): FolioNativeAuth {
@@ -941,6 +996,7 @@ class NativeFolioScopeHandle implements FolioScopeHandle {
 }
 
 interface UpstreamFolioLibHandle {
+  hasCapability?(bit: bigint): boolean;
   readonly path: string;
   readonly abiMajor: number;
   readonly abiMinor: number;
@@ -949,6 +1005,10 @@ interface UpstreamFolioLibHandle {
 }
 
 interface UpstreamSdkModule {
+  checkpointDigest?: CheckpointParts['checkpointDigest'];
+  readCheckpointPart?: CheckpointParts['readCheckpointPart'];
+  openCheckpointRecovery?(manifest: FolioCheckpointManifest, options: RecoveryOptions & { lib: UpstreamFolioLibHandle }): Recovery;
+  openPlanner?(input: PlannerConfig & { lib: UpstreamFolioLibHandle }): FolioPlanner;
   loadFolioLibrary?(libPath?: string): UpstreamFolioLibHandle;
   getDefaultLibrary?(): UpstreamFolioLibHandle;
   openReplica?(input: {
@@ -1085,6 +1145,15 @@ async function loadExplicitUpstreamSdk(
   const abiMajor = sdkLib.abiMajor;
   const abiMinor = sdkLib.abiMinor;
   const caps = sdkLib.capabilities;
+  const hasPlanner = typeof mod.openPlanner === 'function' && (caps & FOLIO_CAPS.PLANNER) !== 0n &&
+    sdkLib.hasCapability?.(FOLIO_CAPS.PLANNER) === true;
+  const parts: CheckpointParts | undefined = sdkLib.hasCapability?.(FOLIO_CAPS.PART_READ) &&
+    typeof mod.openCheckpointRecovery === 'function' && typeof mod.checkpointDigest === 'function' &&
+    typeof mod.readCheckpointPart === 'function' ? {
+      checkpointDigest: mod.checkpointDigest,
+      readCheckpointPart: mod.readCheckpointPart,
+      openCheckpointRecovery: (manifest, options) => mod.openCheckpointRecovery!(manifest, { ...options, lib: sdkLib }),
+    } : undefined;
 
   // Probe handshake to confirm native v1.1 incremental & checkpoint bindings are genuinely exported
   try {
@@ -1148,6 +1217,8 @@ async function loadExplicitUpstreamSdk(
   const info: FolioEngineInfo = {
     contract: FOLIO_CONTRACT_ID,
     mode: 'folio-sdk-replication',
+    hasPlanner,
+    hasPartRead: !!parts,
     abiMajor,
     abiMinor,
     capabilities: caps,
@@ -1161,6 +1232,8 @@ async function loadExplicitUpstreamSdk(
   return {
     info,
     auth,
+    openPlanner: hasPlanner ? config => mod.openPlanner!({ ...config, lib: sdkLib }) : undefined,
+    checkpointParts: parts,
     openScope(scope: string, initialState?: FolioState): FolioScopeHandle {
       let inner: ReturnType<NonNullable<UpstreamSdkModule['openReplica']>>;
       try {
@@ -1422,12 +1495,42 @@ export async function loadFolioEngine(options: LoadFolioEngineOptions = {}): Pro
   return await loadDirectNativeLib(existingLib);
 }
 
+function openNativeImport(lib: RawNativeLib, manifest: FolioCheckpointManifest, options: FolioCheckpointInstallOptions & {
+  currentVector?: FolioVector;
+}) {
+  const { ffi, symbols } = lib;
+  const man = encoder.encode(JSON.stringify(manifest));
+  const opts = encoder.encode(JSON.stringify({ scope: manifest.scope, formatEpoch: options.formatEpoch ?? 1,
+    policyEpoch: options.policyEpoch, maxBytes: options.maxBytes, trustedSigners: options.trustedSigners,
+    currentVector: options.currentVector && normalizeVector(options.currentVector), allowIncomparable: options.allowIncomparable ?? false }));
+  const out = new BigUint64Array(1);
+  const check = (name: string, ...args: unknown[]) => {
+    const code = Number(symbols[name]!(...args));
+    checkTrap(lib, name);
+    if (code !== FOLIO_STATUS.OK) throw new FolioError(code, statusMessage(code, name));
+  };
+  check('folio_checkpoint_import_begin', ffi.ptr(man), man.length, ffi.ptr(opts), opts.length, ffi.ptr(out));
+  const handle = out[0]!;
+  return {
+    handle,
+    addPart(index: number, id: string, data: Uint8Array) {
+      const key = encoder.encode(id);
+      check('folio_checkpoint_import_part', handle, BigInt(index), bufPtr(ffi, key), key.length, bufPtr(ffi, data), data.length);
+    },
+    close() { check('folio_checkpoint_close', handle); },
+  };
+}
+
 async function loadDirectNativeLib(existingLib: string): Promise<FolioEngineAdapter> {
   const rawLib = await openRawNativeLib(existingLib);
+  const openPlanner = bindNativePlanner(rawLib);
+  const hasPartRead = (rawLib.capabilities & FOLIO_CAPS.PART_READ) !== 0n;
 
   const info: FolioEngineInfo = {
     contract: FOLIO_CONTRACT_ID,
     mode: 'native-ffi-v1.1-replication',
+    hasPlanner: !!openPlanner,
+    hasPartRead,
     abiMajor: rawLib.abiMajor,
     abiMinor: rawLib.abiMinor,
     capabilities: rawLib.capabilities,
@@ -1443,6 +1546,8 @@ async function loadDirectNativeLib(existingLib: string): Promise<FolioEngineAdap
   return {
     info,
     auth,
+    openPlanner,
+    checkpointParts: hasPartRead ? nativeCheckpointParts((m, opts) => openNativeImport(rawLib, m, opts)) : undefined,
     openScope(scope: string, initialState?: FolioState): FolioScopeHandle {
       if (!scope || scope.length === 0) {
         throw new FolioError(FOLIO_STATUS.ERR_INVALID_ARG, 'scope must be a nonempty string');
@@ -1530,34 +1635,7 @@ async function loadDirectNativeLib(existingLib: string): Promise<FolioEngineAdap
         );
       }
 
-      const manBytes = encoder.encode(JSON.stringify(manifest));
-      const optsObj: Record<string, unknown> = {
-        scope: manifest.scope,
-        formatEpoch: opts?.formatEpoch ?? 1,
-        allowIncomparable: opts?.allowIncomparable ?? false,
-      };
-      if (opts?.policyEpoch !== undefined) optsObj.policyEpoch = opts.policyEpoch;
-      if (opts?.maxBytes !== undefined) optsObj.maxBytes = opts.maxBytes;
-      if (opts?.trustedSigners !== undefined) optsObj.trustedSigners = opts.trustedSigners;
-      if (opts?.currentVector !== undefined) optsObj.currentVector = normalizeVector(opts.currentVector);
-      const optsBytes = encoder.encode(JSON.stringify(optsObj));
-
-      const outStream = new BigUint64Array(1);
-      const beginStatus = Number(
-        rawLib.symbols.folio_checkpoint_import_begin!(
-          bufPtr(rawLib.ffi, manBytes),
-          manBytes.byteLength,
-          bufPtr(rawLib.ffi, optsBytes),
-          optsBytes.byteLength,
-          rawLib.ffi.ptr(outStream),
-        ),
-      );
-      checkTrap(rawLib, 'folio_checkpoint_import_begin');
-      if (beginStatus !== FOLIO_STATUS.OK) {
-        throw new FolioError(beginStatus, statusMessage(beginStatus, 'folio_checkpoint_import_begin'));
-      }
-
-      const streamHandle = outStream[0]!;
+      const stream = openNativeImport(rawLib, manifest, opts ?? {});
       let finished = false;
       try {
         for (let i = 0; i < manifest.parts.length; i += 1) {
@@ -1569,26 +1647,12 @@ async function loadDirectNativeLib(existingLib: string): Promise<FolioEngineAdap
               `missing checkpoint part '${meta.partId}'`,
             );
           }
-          const partIdBytes = encoder.encode(meta.partId);
-          const partStatus = Number(
-            rawLib.symbols.folio_checkpoint_import_part!(
-              streamHandle,
-              BigInt(i),
-              bufPtr(rawLib.ffi, partIdBytes),
-              partIdBytes.byteLength,
-              bufPtr(rawLib.ffi, bytes),
-              bytes.byteLength,
-            ),
-          );
-          checkTrap(rawLib, 'folio_checkpoint_import_part');
-          if (partStatus !== FOLIO_STATUS.OK) {
-            throw new FolioError(partStatus, statusMessage(partStatus, 'folio_checkpoint_import_part'));
-          }
+          stream.addPart(i, meta.partId, bytes);
         }
 
         const outReplicaHandle = new BigUint64Array(1);
         const finishStatus = Number(
-          rawLib.symbols.folio_checkpoint_import_finish!(streamHandle, rawLib.ffi.ptr(outReplicaHandle)),
+          rawLib.symbols.folio_checkpoint_import_finish!(stream.handle, rawLib.ffi.ptr(outReplicaHandle)),
         );
         checkTrap(rawLib, 'folio_checkpoint_import_finish');
         if (finishStatus !== FOLIO_STATUS.OK) {
@@ -1605,8 +1669,7 @@ async function loadDirectNativeLib(existingLib: string): Promise<FolioEngineAdap
         return handle;
       } finally {
         if (!finished) {
-          rawLib.symbols.folio_checkpoint_close!(streamHandle);
-          checkTrap(rawLib, 'folio_checkpoint_close');
+          stream.close();
         }
       }
     },

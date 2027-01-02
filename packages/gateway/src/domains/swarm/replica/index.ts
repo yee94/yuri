@@ -1,3 +1,5 @@
+export type { ReplicaDiagnostic, ReplicaDiagnosticListener } from './diagnostics.ts';
+export type { FolioPlanner, OpenPlanner, PlannerConfig } from './planner-contract.ts';
 export {
   ReplicaAuthController,
   isSignedEnvelopeShape,

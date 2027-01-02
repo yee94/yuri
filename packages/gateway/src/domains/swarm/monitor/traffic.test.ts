@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createNetworkService } from '../network/index.ts';
+import { ReplicaDiagnostics } from '../replica/diagnostics.ts';
 import { TrafficTracker } from './traffic.ts';
 
 const tempDirs: string[] = [];
@@ -22,6 +23,117 @@ afterEach(async () => {
 });
 
 describe('swarm monitor — TrafficTracker normal close vs real failures (Defect 3)', () => {
+  it('YR10 preserves Tandem routing reasons but never forwards arbitrary observer text as a route label', () => {
+    const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+    const reasons = ['no_exit', 'over_quota', 'hold_down', 'insufficient_samples', 'policy_denied', 'lower_cost', 'stale', 'failed'];
+    for (const [i, reason] of [...reasons, 'private_diagnostic', '__proto__'].entries()) {
+      tracker.ingestObservation({ streamId: `s${i}`, timestamp: i, kind: 'route_evaluated', reason });
+    }
+    const entries = tracker.snapshot(new Map()).entries;
+    expect(entries.map(row => row.routes?.[0]?.reason).reverse()).toEqual([...reasons, undefined, undefined]);
+  });
+  it('YR10 prefers the verified stream association over the independent SDK attempt counter', () => {
+    const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+    tracker.ingestObservation({ streamId: 's', kind: 'ready', service: 'folio', timestamp: 0 });
+    tracker.ingestObservation({ streamId: 's', kind: 'route_evaluated', decision: 'adopted', attemptRef: 'sdk-attempt', timestamp: 1 });
+    tracker.recordReplicaProgress({ runRef: 'run', workRef: 'work', streamId: 's', attemptRef: 'lease',
+      scopeClass: 'body', state: 'receiving', elapsedMs: 1 });
+    const snapshot = tracker.snapshot(new Map());
+    expect(snapshot.timeline?.[0]?.attempt).toBe(1);
+    expect(snapshot.entries[0]?.routes?.at(-1)?.attempt).toBe(1);
+  });
+
+  it('YR10 links multiplexed reads by stream without crediting all bytes to the last attempt', () => {
+    const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+    tracker.ingestObservation({ streamId: 'shared', kind: 'ready', timestamp: 0, businessBytesReceived: 24 });
+    for (const ref of ['first', 'second']) tracker.recordReplicaProgress({ runRef: 'r', workRef: ref, streamId: 'shared',
+      attemptRef: ref, transferRef: ref, scopeClass: 'body', state: 'receiving', elapsedMs: 1 });
+    const snapshot = tracker.snapshot(new Map());
+    expect(snapshot.timeline).toMatchObject([{ attempt: 1, stream: 1, transfer: 1 }, { attempt: 2, stream: 1, transfer: 2 }]);
+    expect(snapshot.entries[0]?.routes?.[0]).toMatchObject({ stream: 1, bytesReceived: 24 });
+    expect(snapshot.entries[0]?.routes?.[0]?.attempt).toBeUndefined();
+  });
+  it('YR10 evaluates a candidate without counting or selecting its path and preserves evidence through dial folding', () => {
+    const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+    const dial = { streamId: 'dial:one', service: 'folio', peerAlias: 'p', timestamp: 0 };
+    tracker.ingestObservation({ ...dial, kind: 'selected' });
+    tracker.ingestObservation({ ...dial, kind: 'route_evaluated', decision: 'predicted', candidateCount: 2, routeRef: 'temp', attemptRef: 'a', goal: 'bulk' });
+    const stream = { ...dial, streamId: 's' };
+    tracker.ingestObservation({ ...stream, kind: 'ready', pathKind: 'direct', businessBytesReceived: 12 });
+    tracker.ingestObservation({ ...stream, kind: 'route_evaluated', decision: 'retained', pathKind: 'relay', reason: 'stale', businessBytesReceived: 999 });
+    const actual = tracker.snapshot(new Map());
+    expect(actual.entries).toMatchObject([{ transport: 'direct', bytesReceived: 12,
+      routes: [{ route: 1, attempt: 1, segment: 1, transport: 'direct', decision: 'retained', candidateCount: 2, reason: 'stale' }] }]);
+    expect(actual.entries[0]?.reason).toBeUndefined();
+    tracker.ingestObservation({ ...stream, streamId: 'failed', kind: 'route_evaluated', decision: 'rejected', reason: 'policy_denied', pathKind: 'relay' });
+    expect(tracker.snapshot(new Map()).entries.find(entry => entry.callId === 'failed')).toMatchObject({ status: 'failed', transport: 'unknown' });
+  });
+  it.each(Array.from({ length: process.env.YURI_SWARM_NIGHTLY === '1' ? 1000 : 32 }, (_, i) => i))('YR10 seed %i keeps one terminal across close/sample races and rejects late route evidence', seed => {
+    const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+    const stream = { streamId: 's', peerAlias: 'd', service: 'folio' };
+    const initial = 1 + seed;
+    tracker.ingestObservation({ ...stream, kind: 'ready', timestamp: 0, pathKind: 'direct', businessBytesReceived: initial });
+    const sample = { ...stream, kind: 'route_changed', pathKind: 'relay', timestamp: 1, businessBytesReceived: initial + 10 } as const;
+    const close = { ...stream, kind: 'closed', timestamp: 1, businessBytesReceived: initial + 20 } as const;
+    const ordered = seed & 1 ? [sample, close] : [close, sample];
+    for (const [index, event] of ordered.entries()) tracker.ingestObservation({ ...event, timestamp: 1 + (seed & 2 ? index : 0) });
+    const before = tracker.snapshot(new Map());
+    expect(before.entries).toHaveLength(1);
+    expect(before.entries[0]?.transport).toBe(seed & 1 ? 'relay' : 'direct');
+    expect(before.entries[0]?.routes?.reduce((n, segment) => n + (segment.bytesReceived ?? 0), 0)).toBe(initial + 20);
+    tracker.ingestObservation({ ...stream, timestamp: 3, kind: 'route_evaluated', decision: 'predicted', relayCount: 2 });
+    tracker.ingestObservation({ ...close, timestamp: 4, businessBytesReceived: 0 });
+    expect(tracker.snapshot(new Map())).toEqual(before);
+  });
+  it('YR10 marks only the fourth active switch within five minutes and the third real stalled cycle', () => {
+    for (const at of [299_999, 300_000, 300_001]) {
+      const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+      const stream = { streamId: 's', peerAlias: 'peer', service: 'folio' };
+      tracker.ingestObservation({ ...stream, kind: 'ready', pathKind: 'direct', timestamp: 0 });
+      for (const timestamp of [0, 1, 2, at]) {
+        tracker.ingestObservation({ ...stream, timestamp, kind: 'route_changed', decision: 'switched', pathKind: 'relay', routeRef: `r${timestamp}` });
+        const routes = tracker.snapshot(new Map()).entries[0]!.routes!;
+        expect(Boolean(routes.at(-1)?.flapping)).toBe(timestamp === at && at < 300_000);
+      }
+      const work = { runRef: 'r', workRef: 'w', scopeClass: 'body', state: 'waiting', gaps: 1,
+        waitReason: 'storage', sourceAvailable: true, appliedOps: 0, receivedBytes: 0 } as const;
+      for (const cycle of [1, 2, 2, 3, 4]) {
+        tracker.recordReplicaProgress({ ...work, cycle, elapsedMs: cycle * 1000, receivedBytes: cycle === 4 ? 9 : 0 });
+        expect(Boolean(tracker.snapshot(new Map()).timeline?.at(-1)?.stalled)).toBe(cycle === 3);
+      }
+    }
+  });
+  it('YR10 a stalled replica observer cannot delay timeline delivery or revive a finished run', async () => {
+    const tracker = new TrafficTracker({ selfDeviceId: 'local' });
+    const diagnostics = new ReplicaDiagnostics();
+    let resume!: () => void, delivered!: () => void, clock = 0;
+    const slow = new Promise<void>(resolve => { resume = resolve; });
+    const done = new Promise<void>(resolve => { delivered = resolve; });
+    diagnostics.subscribe(() => slow);
+    diagnostics.subscribe(event => {
+      tracker.recordReplicaProgress(event);
+      if (event.elapsedMs === 5) delivered();
+    });
+    const report = diagnostics.start('planner', () => clock)!;
+    const work = { workRef: 'w', scopeClass: 'body', sourceDeviceId: 'source1', attemptRef: 'a' } as const;
+    try {
+      report({ phase: 'planning' });
+      report({ ...work, phase: 'fetch', missingRanges: 2 });
+      for (clock = 1; clock < 3; clock++) report({ ...work, phase: 'received', receivedBytes: clock * 10 });
+      report({ ...work, phase: 'release', waitReason: 'source_lost' });
+      report({ ...work, phase: 'fetch', attemptRef: 'b', sourceDeviceId: 'source2', reassignedBytes: 12 });
+      clock = 4;
+      report({ phase: 'complete' });
+      report({ phase: 'complete' });
+      clock = 5;
+      report({ ...work, phase: 'received', receivedBytes: 999 });
+      await done;
+      const { timeline } = tracker.snapshot(new Map());
+      expect(timeline?.map(step => step.state)).toEqual(['started', 'receiving', 'verifying', 'waiting', 'receiving', 'completed']);
+      expect(timeline?.[2]?.receivedBytes).toBe(20);
+      expect(timeline?.[4]).toMatchObject({ sourceChanged: true, reassignedBytes: 12 });
+    } finally { resume(); diagnostics.close(); }
+  });
   it('marks normal close reason="closed" as completed, preserves byte counts, and never marks real failures as completed', () => {
     let clock = 1_700_000_050_000;
     const tracker = new TrafficTracker({

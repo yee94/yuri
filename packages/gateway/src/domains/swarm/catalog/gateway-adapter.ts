@@ -1,4 +1,5 @@
 import { Effect } from 'effect';
+import { isRecord } from '../../../core/values.ts';
 import type { CanonicalEventBusService } from '../../../core/event-bus.ts';
 import type { CanonicalEvent } from '../../../core/types.ts';
 import type { SessionIndexApi } from '../../sessions/session-index.ts';
@@ -13,6 +14,15 @@ import type {
   RawUpstreamSession,
   SessionLiveState,
 } from './types.ts';
+
+function sessionSelection(value: unknown): SessionLiveState['selection'] {
+  if (!isRecord(value)) return;
+  const m = value.model;
+  const model = isRecord(m) && typeof m.providerID === 'string' && m.providerID && typeof m.id === 'string' && m.id
+    ? {providerID:m.providerID,id:m.id,...(typeof m.variant === 'string' ? {variant:m.variant} : {})} : undefined;
+  const agent = typeof value.agent === 'string' && value.agent ? value.agent : undefined;
+  return model || agent ? { ...(model && {model}), ...(agent && {agent}) } : undefined;
+}
 
 export interface GatewaySessionSourceDeps {
   readonly upstream?: SessionUpstreamService;
@@ -215,11 +225,12 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
             const body = (await res.json()) as { data?: unknown };
             return body?.data;
           };
-          const [activeRaw, permsRaw, formsRaw, inboxRaw] = await Promise.all([
+          const [activeRaw, permsRaw, formsRaw, inboxRaw, selection] = await Promise.all([
             readData('/api/session/active'),
             readData(`/api/session/${enc}/permission`),
             readData(`/api/session/${enc}/form`),
             readData(`/api/session/${enc}/inbox`).catch(() => []),
+            readData(`/api/session/${enc}`).then(sessionSelection).catch(() => undefined),
           ]);
           const activeMap =
             activeRaw && typeof activeRaw === 'object' && !Array.isArray(activeRaw)
@@ -233,6 +244,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
           if (permissions.length > 0) {
             return {
               status: 'waiting_approval',
+              selection,
               pendingPermissions: permissions,
               pendingQuestions: forms,
               queueDepth: inbox.length,
@@ -242,6 +254,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
           if (forms.length > 0) {
             return {
               status: 'waiting_input',
+              selection,
               pendingPermissions: [],
               pendingQuestions: forms,
               queueDepth: inbox.length,
@@ -251,6 +264,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
           if (Object.hasOwn(activeMap, nativeSessionId)) {
             return {
               status: 'running',
+              selection,
               pendingPermissions: [],
               pendingQuestions: [],
               queueDepth: inbox.length,
@@ -260,6 +274,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
           if (inbox.length > 0) {
             return {
               status: 'queued',
+              selection,
               pendingPermissions: [],
               pendingQuestions: [],
               queueDepth: inbox.length,
@@ -268,6 +283,7 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
           }
           return {
             status: 'idle',
+            selection,
             pendingPermissions: [],
             pendingQuestions: [],
             queueDepth: 0,
@@ -388,12 +404,21 @@ export function createGatewaySessionSource(deps: GatewaySessionSourceDeps): Loca
             });
           };
 
+          if (input.kind === 'selection') {
+            const choice = sessionSelection(input.body);
+            if (!choice || Boolean(choice.agent) === Boolean(choice.model)) return {status:'rejected',errorCode:'invalid_selection'};
+            const res = await sendJson('POST', `/api/session/${encSid}/${choice.model ? 'model' : 'agent'}`, choice);
+            await res.body?.cancel().catch(() => {});
+            return res.ok ? {status:'completed',result:choice} : {status:classifyFailureStatus(res.status),errorCode:`http_${res.status}`};
+          }
+
           // 1. Session creation -> POST /api/session
           if (input.kind === 'create') {
+            const { directory: _directory, location: _location, ...creation } = input.body;
             const res = await sendJson('POST', '/api/session', {
-              ...input.body,
-              ...(dir ? { directory: dir } : {}),
-              id: typeof input.body.id === 'string' && input.body.id ? input.body.id : input.nativeInputId,
+              ...creation,
+              ...(dir ? { location: { directory: dir } } : {}),
+              id: input.nativeInputId,
             });
             if (!res.ok) {
               return { status: classifyFailureStatus(res.status), errorCode: `http_${res.status}` };

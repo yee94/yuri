@@ -619,6 +619,144 @@ function createContractHarness(opts: {
 }
 
 describe('Swarm NetworkService (YN full contract)', () => {
+  it('YR01 reports only local relay counters for a verified member and clears them on logout', async () => {
+    const harness = createContractHarness();
+    let failSample = false;
+    const relay = { allowRelay: true, serveRelay: true, available: true, activeFlows: 1, wireBytesTx: 64, wireBytesRx: 32, reason: 'available' };
+    const driver: TandemSdkDriver = {
+      info: harness.driver.info,
+      async open(...args) {
+        const base = await harness.driver.open(...args);
+        return { ...base, capabilities: 0x1ffn, relayStatus: () => {
+          if (failSample) throw new Error('No sample');
+          return { ...relay, route: 'private' };
+        } };
+      },
+    };
+    const a = createNetworkService({ dataDir: await makeTempDir(),
+      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId, instanceId: 'inst_status_001' },
+      sdkLoader: async () => ({ ok: true, driver, source: 'relay-counters' }) });
+    try {
+      expect((await a.status()).relay).toBeUndefined();
+      await a.account.register({ requestId: 'status-register', accountId: 'relay-status' });
+      expect((await a.status()).relay).toEqual(relay);
+      expect((await a.status()).capabilities).toContain('relayChain');
+      failSample = true;
+      const status = await a.status();
+      expect(status.connected).toBe(true);
+      expect(status.relay).toBeUndefined();
+      failSample = false;
+      const seen: string[] = [];
+      a.requireNetwork().observe(event => seen.push(event.streamId));
+      harness.emitObserveByInstance(a.requireNetwork().self.instanceId, {
+        streamId: 'previous-account', kind: 'route_evaluated', routeRef: 'route-1', relayCount: 1, confidence: 0.9,
+      });
+      expect(a.getObservations().find(e => e.routeRef === 'route-1')?.confidence).toBe('high');
+      await a.account.signOut({ confirmRecoveryOrTransfer: true });
+      expect((await a.status()).relay).toBeUndefined();
+      expect(a.getObservations().some(e => e.streamId === 'previous-account')).toBe(false);
+      await a.account.register({ requestId: 'new-owner', accountId: 'second-account' });
+      harness.emitObserveByInstance(a.requireNetwork().self.instanceId, { streamId: 'second-account', kind: 'ready' });
+      expect(a.getObservations().some(e => e.streamId === 'second-account')).toBe(true);
+      expect(seen).toContain('previous-account');
+      expect(seen).not.toContain('second-account');
+    } finally {
+      await a.close();
+    }
+  });
+
+  it('YR12 reads only eligible route estimates without dialing and preserves SDK ranking for a fixed source', async () => {
+    const harness = createContractHarness();
+    const intents: unknown[] = [];
+    let stale = false;
+    const driver: TandemSdkDriver = {
+      info: harness.driver.info,
+      async open(...args) {
+        const base = await harness.driver.open(...args);
+        return {
+          ...base,
+          capabilities: 0x1ffn,
+          estimate(offers: readonly TandemOffer[]) {
+            if (stale) throw Object.assign(new Error('measurement expired'), { code: 'unavailable' });
+            return offers.map(({ key }) => ({ offerKey: key, path: 'relay', relayCount: 2 as const,
+              setupMs: 1, rttMs: 8, goodputBps: 1024, queueMs: -1, confidence: 0.9, sharedBudgetRef: 'group-2' }));
+          },
+          select(offers, options) {
+            intents.push(options?.intent);
+            return base.select(offers, options).flatMap(route => [{ ...route, path: 'relay' }, route]);
+          },
+        };
+      },
+    };
+    const start = async (instanceId: string) => createNetworkService({
+      dataDir: await makeTempDir(),
+      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId, instanceId },
+      sdkLoader: async () => ({ ok: true, driver, source: 'adaptive' }),
+      policy: { routingMode: 'adaptive' },
+    });
+    const a = await start('inst_cost_a_0001');
+    const b = await start('inst_cost_b_0002');
+    try {
+      const { networkId } = await a.account.register({ requestId: 'cost-a', accountId: 'cost-acct' });
+      await b.account.signIn({ requestId: 'cost-b', accountId: 'cost-acct', networkId, accountCredential: 'valid-direct-cred' });
+      b.requireNetwork().publish('folio', {}, async () => Response.json(true));
+      await b.requireNetwork().flushPublications();
+      const network = a.requireNetwork();
+      const offers = await network.syncService('folio');
+      const cost = () => network.estimate?.([...offers, { ...offers[0]!, expiresAt: 0 }], { goal: 'bulk', direction: 'receive' });
+      for (let i = 0; i < 20; i++) expect(cost()).toEqual([
+        { instanceId: 'inst_cost_b_0002', setupMs: 1, rttMs: 8, goodputBps: 1024, sharedBudgetRef: 'group-2' },
+      ]);
+      expect(harness.openAttempts).toHaveLength(0);
+      stale = true;
+      expect(cost()).toEqual([]);
+      stale = false;
+      const streams: Array<string | undefined> = [];
+      const invoke = () => network.request(offers, new Request('http://swarm.local/v1/want'),
+        (_transport, streamId) => streams.push(streamId));
+      expect(await (await invoke()).json()).toBe(true);
+      expect(streams[0]).toBeTruthy();
+      expect(a.getObservations().some(e => e.kind === 'ready' && e.streamId === streams[0])).toBe(true);
+      expect(intents).toEqual([{ goal: 'bulk', direction: 'receive' }]);
+      expect(harness.openAttempts[0]?.route.path).toBe('relay');
+      await a.setRelayTransit(false);
+      expect(cost()).toEqual([]);
+      expect(await (await invoke()).json()).toBe(true);
+      expect(harness.openAttempts[1]?.route.path).toBe('direct_tcp');
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  it('YR02 keeps workspace forwarding disabled until policy loads and resets it on sign-out', async () => {
+    const harness = createContractHarness();
+    const changes: boolean[] = [];
+    const driver: TandemSdkDriver = {
+      info: harness.driver.info,
+      async open(...args) {
+        changes.push(args[3]?.allowRelay === true);
+        const base = await harness.driver.open(...args);
+        return { ...base, async setAllowRelay(allowed: boolean) { changes.push(allowed); } };
+      },
+    };
+    const svc = createNetworkService({ dataDir: await makeTempDir(), policy: { allowRelay: false },
+      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId, instanceId: 'inst_policy_0001' },
+      sdkLoader: async () => ({ ok: true, driver, source: 'workspace-policy' }) });
+    try {
+      await svc.account.register({ requestId: 'relay-policy', accountId: 'workspace-policy' });
+      const previous = svc.requireNetwork();
+      expect(changes).toEqual([false]);
+      await previous.setAllowRelayTransit(true);
+      await svc.account.signOut({ confirmRecoveryOrTransfer: true });
+      expect(svc.getRelayTransit()).toBe(false);
+      expect(changes).toEqual([false, true, false]);
+      await expect(previous.setAllowRelayTransit(true)).rejects.toMatchObject({ code: 'closed' });
+      expect(svc.getRelayTransit()).toBe(false);
+    } finally {
+      await svc.close();
+    }
+  });
+
   it('reports sdk_unavailable without faking connection when real SDK binding is absent', async () => {
     const dir = await makeTempDir();
     const svc = createNetworkService({
@@ -1493,6 +1631,94 @@ export const Tandem = {
     await svcExp.close();
   });
 
+  it('YR02 replays cancellation, disable, re-enable and late ready with no unauthorized delivery', async () => {
+    const harness = createContractHarness();
+    let notifyOpened!: () => void;
+    let resume: (() => void) | undefined;
+    let release: Promise<void>;
+    const driver: TandemSdkDriver = {
+      info: harness.driver.info,
+      async open(...args) {
+        const base = await harness.driver.open(...args);
+        return {
+          ...base,
+          select: (offers, options) => base.select(offers, options).map(route => ({ ...route, path: 'relay' })),
+          async open(...params) {
+            const stream = await base.open(...params);
+            notifyOpened();
+            await release;
+            return stream;
+          },
+        };
+      },
+    };
+    const start = async (instanceId: string) => createNetworkService({
+      dataDir: await makeTempDir(),
+      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId, instanceId },
+      sdkLoader: async () => ({ ok: true, driver, source: 'delayed-relay' }),
+    });
+    const a = await start('inst_late_a_0001');
+    const b = await start('inst_late_b_0002');
+    try {
+      const { networkId } = await a.account.register({ requestId: 'late-a', accountId: 'late-acct' });
+      await b.account.signIn({ requestId: 'late-b', accountId: 'late-acct', networkId, accountCredential: 'valid-direct-cred' });
+      let calls = 0;
+      b.requireNetwork().publish('provider', {}, async () => Response.json(++calls));
+      await b.requireNetwork().flushPublications();
+      const network = a.requireNetwork();
+      const offers = await network.syncService('provider');
+      const invoke = () => network.request(offers, new Request('http://swarm.local/invoke'));
+      const seedCount = process.env.YURI_SWARM_NIGHTLY === '1' ? 1000 : 32;
+      for (let seed = 0; seed < seedCount; seed++) {
+        const opened = new Promise<void>(resolve => { notifyOpened = resolve; });
+        release = new Promise<void>(resolve => { resume = resolve; });
+        const cancel = new AbortController();
+        const paths: string[] = [];
+        const pending = network.request(offers, new Request('http://swarm.local/invoke', { signal: cancel.signal }),
+          route => paths.push(route)).then(() => 'delivered', e => e.code);
+        await opened;
+        // All actions in a row have the same logical timestamp. Only the release order changes.
+        const actions = seed === 0 ? ['cancel', 'ready'] : ['disable', 'enable'];
+        if (seed > 0) {
+          let state = seed;
+          const index = (n: number) => {
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            return Math.floor(state / 0x100000000 * n);
+          };
+          for (let i = 0; i < seed % 7; i++) {
+            actions.splice(index(actions.length + 1), 0, ['cancel', 'enable', 'disable'][index(3)]!);
+          }
+          actions.splice(index(actions.length + 1), 0, 'ready');
+        }
+        const trace = `seed=${seed} ${actions.join(' -> ')}`;
+        const policies: Promise<void>[] = [];
+        for (const action of actions) {
+          if (action === 'ready') resume!();
+          else if (action === 'cancel') cancel.abort();
+          else policies.push(a.setRelayTransit(action === 'enable'));
+        }
+        await Promise.all(policies);
+        expect(['cancelled', 'unavailable'], trace).toContain(await pending);
+        expect(paths, trace).toEqual([]);
+        expect(calls, trace).toBe(0);
+        expect(network.trafficSample?.().active, trace).toBe(0);
+        await a.setRelayTransit(true);
+      }
+      expect(await (await invoke()).json()).toBe(1);
+      const before = harness.openAttempts.length;
+      const stop = a.observe(event => {
+        if (event.kind === 'selected') void a.setRelayTransit(false);
+      });
+      await expect(invoke()).rejects.toMatchObject({ code: 'unavailable' });
+      stop();
+      expect(harness.openAttempts.length).toBe(before);
+      expect(calls).toBe(1);
+    } finally {
+      resume?.();
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
   it('enforces setRelayTransit(false) on outbound open, inbound accept, in-flight relay SSE streams, and mid-stream route_changed to relay while preserving direct paths', async () => {
     const harness = createContractHarness();
     const dirA = await makeTempDir();
@@ -1748,10 +1974,40 @@ export const Tandem = {
     await svcA.close();
   });
 
+  it('shares snapshot reconciliation across repeated status reads without suppressing explicit discovery', async () => {
+    const harness = createContractHarness();
+    let reads = 0;
+    let clock = Date.now();
+    const driver: TandemSdkDriver = {
+      info: harness.driver.info,
+      async open(...args) {
+        const base = await harness.driver.open(...args);
+        const empty: TandemOffer[] = [];
+        return { ...base, getCachedOffers: () => empty, async refreshOffers() { reads++; return empty; } };
+      },
+    };
+    const svc = createNetworkService({ dataDir: await makeTempDir(), now: () => clock,
+      profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId },
+      policy: { preloadServices: ['catalog', 'folio'] },
+      sdkLoader: async () => ({ ok: true, driver, source: 'snapshot' }) });
+    try {
+      await svc.account.register({ accountId: 'snapshot' });
+      await Promise.all(Array.from({ length: 50 }, () => svc.status()));
+      await svc.status();
+      expect(reads).toBe(2);
+      await svc.requireNetwork().syncService('folio');
+      expect(reads).toBe(3);
+      clock += 15000;
+      await svc.status();
+      expect(reads).toBe(5);
+    } finally { await svc.close(); }
+  });
+
   it('automatically recovers login state after directory outage (both runtime transient status failure and offline startup) without wiping credentials', async () => {
     const harness = createContractHarness();
     const dirA = await makeTempDir();
     let directoryDown = false;
+    let denyJoinOnce = false;
 
     const flakyDriver: TandemSdkDriver = {
       info: harness.driver.info,
@@ -1775,6 +2031,10 @@ export const Tandem = {
             },
           },
           async join(networkId, grant, claimedAppId) {
+            if (denyJoinOnce) {
+              denyJoinOnce = false;
+              throw Object.assign(new Error('Join denied'), { code: 'denied' });
+            }
             if (directoryDown) {
               throw Object.assign(new Error('Directory offline'), { code: 'unavailable' });
             }
@@ -1813,7 +2073,9 @@ export const Tandem = {
         if (ev.identity && ev.reason === 'restored') resolve(ev);
       });
     });
+    denyJoinOnce = true;
     directoryDown = false;
+    expect((await svcA.status()).accountState).not.toBe('revoked');
 
     const restoredEv = await Promise.race([
       restoredRuntime,
@@ -1882,6 +2144,7 @@ export const Tandem = {
         const base = await origOpen.call(harness.driver, appId, profile, keyStore, policy);
         return {
           ...base,
+          capabilities: 0x1ffn,
           select(eligibleOffers, selectOpts) {
             const ranked = base.select(eligibleOffers, selectOpts);
             const expanded: TandemRoute[] = [];
@@ -1913,6 +2176,7 @@ export const Tandem = {
     const svcA = createNetworkService({
       dataDir: dirA,
       profile: { directoryUrl: 'http://127.0.0.1:8780', issuerId: harness.issuerId, instanceId: 'inst_mp_a_0001' },
+      policy: { routingMode: 'adaptive' },
       sdkLoader: async () => ({ ok: true, driver: multiPathDriver, source: 'mp' }),
     });
     const svcB = createNetworkService({
@@ -1955,6 +2219,12 @@ export const Tandem = {
     const res2 = await netA.request(offers, new Request('http://swarm.local/invoke-direct-only'));
     expect(await res2.json()).toEqual({ node: 'B' });
     expect(openRoutesBatches.flat().some((r) => r.path === 'relay')).toBe(false);
+
+    openRoutesBatches.length = 0;
+    const fixed = offers.filter(offer => offer.instanceId === 'inst_mp_b_0002');
+    const res3 = await netA.request(fixed, new Request('http://swarm.local/fixed'));
+    expect(await res3.json()).toEqual({ node: 'B' });
+    expect(openRoutesBatches.map(batch => batch.map(r => r.path))).toEqual([['lan', 'ipv6']]);
 
     unsubB();
     unsubC();

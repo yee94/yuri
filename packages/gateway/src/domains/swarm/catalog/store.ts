@@ -200,6 +200,29 @@ CREATE TABLE IF NOT EXISTS catalog_session_replica (
   PRIMARY KEY (space_id, sid)
 );
 
+CREATE TABLE IF NOT EXISTS catalog_body_page (
+  space_id TEXT NOT NULL, sid TEXT NOT NULL, writer_epoch INTEGER NOT NULL,
+  seal TEXT NOT NULL, before_key TEXT NOT NULL, next_key TEXT, missing_before TEXT,
+  revision INTEGER NOT NULL, digest TEXT NOT NULL, messages TEXT NOT NULL, source_device TEXT NOT NULL,
+  PRIMARY KEY (space_id, sid, writer_epoch, seal, before_key)
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_body_cursor
+  ON catalog_body_page(space_id, sid, writer_epoch, before_key, revision DESC);
+CREATE TABLE IF NOT EXISTS catalog_body_link (
+  space_id TEXT NOT NULL, sid TEXT NOT NULL, writer_epoch INTEGER NOT NULL,
+  seal TEXT NOT NULL, cursor TEXT NOT NULL, base_seal TEXT NOT NULL,
+  PRIMARY KEY (space_id, sid, writer_epoch, seal)
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_body_link_cursor ON catalog_body_link(space_id,sid,writer_epoch,cursor);
+CREATE TABLE IF NOT EXISTS catalog_body_source (
+  space_id TEXT NOT NULL, sid TEXT NOT NULL, source_ref TEXT NOT NULL,
+  PRIMARY KEY (space_id, sid, source_ref)
+);
+CREATE TRIGGER IF NOT EXISTS catalog_body_unlink AFTER DELETE ON catalog_body_page WHEN OLD.before_key=''
+BEGIN
+  DELETE FROM catalog_body_link WHERE space_id=OLD.space_id AND sid=OLD.sid AND writer_epoch=OLD.writer_epoch AND seal=OLD.seal;
+END;
+
 CREATE TABLE IF NOT EXISTS catalog_publish_state (
   space_id TEXT NOT NULL,
   kind TEXT NOT NULL,
@@ -374,6 +397,13 @@ export function createCatalogStore(options: CatalogStoreOptions) {
          ON CONFLICT(space_id, device_id) DO UPDATE SET revoked_at = excluded.revoked_at`,
       ).run(spaceId, deviceId, now());
       db.prepare('DELETE FROM catalog_policy_grant WHERE space_id = ? AND device_id = ?').run(spaceId, deviceId);
+      db.prepare(`DELETE FROM catalog_session_replica WHERE space_id = ? AND sid IN
+        (SELECT sid FROM catalog_session_link WHERE space_id = ? AND writer_device_id = ?)`)
+        .run(spaceId, spaceId, deviceId);
+      db.prepare(`DELETE FROM catalog_body_page WHERE space_id = ? AND sid IN
+        (SELECT sid FROM catalog_session_link WHERE space_id = ? AND writer_device_id = ?
+         UNION SELECT sid FROM catalog_body_page WHERE space_id = ? AND source_device = ?)`)
+        .run(spaceId, spaceId, deviceId, spaceId, deviceId);
       return { membershipEpoch, policyRevision };
     });
   };
@@ -610,6 +640,9 @@ export function createCatalogStore(options: CatalogStoreOptions) {
       if (!row) return { deleted: false, changed: false };
       let changed = false;
       if (row.deleted_at === null) {
+        db.prepare('DELETE FROM catalog_session_replica WHERE space_id = ? AND sid = ?').run(spaceId, sid);
+        db.prepare('DELETE FROM catalog_body_page WHERE space_id = ? AND sid = ?').run(spaceId, sid);
+        db.prepare('DELETE FROM catalog_body_source WHERE space_id = ? AND sid = ?').run(spaceId, sid);
         db.prepare('UPDATE catalog_session_link SET deleted_at = ?, hidden = 1, updated_at = ? WHERE space_id = ? AND sid = ?')
           .run(now(), now(), spaceId, sid);
         bumpCatalogRevision();
@@ -1279,8 +1312,9 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     const replicaRefs = JSON.parse(row.replica_refs_json) as string[];
     const hasReplica = Boolean(
       db
-        .prepare('SELECT 1 FROM catalog_session_replica WHERE space_id = ? AND sid = ? AND verified = 1')
-        .get(spaceId, row.sid),
+        .prepare(`SELECT 1 FROM catalog_session_replica WHERE space_id = ? AND sid = ? AND writer_epoch = ? AND verified = 1
+          UNION ALL SELECT 1 FROM catalog_body_page WHERE space_id = ? AND sid = ? AND writer_epoch = ? AND before_key = '' LIMIT 1`)
+        .get(spaceId, row.sid, row.writer_epoch, spaceId, row.sid, row.writer_epoch),
     );
     const resolvedName =
       row.source_device_name ?? options.resolveDeviceName?.(row.writer_device_id, row.writer_gateway_id) ?? undefined;
@@ -1603,6 +1637,16 @@ export function createCatalogStore(options: CatalogStoreOptions) {
   const computeReplicaDigest = (chunks: readonly unknown[]): string =>
     crypto.createHash('sha256').update(JSON.stringify(chunks)).digest('hex');
 
+  const adoptHistoricalSeal = (session: CatalogSessionRow, seal: string) => db.transaction(() => {
+    const result = db.prepare(`UPDATE catalog_session_link SET last_settled_turn=?
+      WHERE space_id=? AND sid=? AND writer_epoch=? AND content_revision=? AND last_settled_turn IS NULL
+      AND writer_device_id=? AND writer_gateway_id=? AND hidden=0 AND deleted_at IS NULL`)
+      .run(seal, spaceId, session.sid, session.writer.epoch, session.contentRevision, session.writer.deviceId, session.writer.gatewayId);
+    if (!result.changes) return null;
+    bumpCatalogRevision();
+    return getSession(session.sid);
+  });
+
   const storeVerifiedReplica = (input: {
     readonly sid: string;
     readonly writerEpoch: number;
@@ -1618,9 +1662,23 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     }
     return db.transaction(() => {
       const session = db
-        .prepare('SELECT replica_refs_json FROM catalog_session_link WHERE space_id = ? AND sid = ? AND deleted_at IS NULL')
-        .get<{ replica_refs_json: string }>(spaceId, input.sid);
+        .prepare(`SELECT writer_epoch, writer_device_id, replica_refs_json FROM catalog_session_link
+          WHERE space_id = ? AND sid = ? AND deleted_at IS NULL AND hidden = 0`)
+        .get<{ writer_epoch: number; writer_device_id: string; replica_refs_json: string }>(spaceId, input.sid);
       if (!session) return { ok: false, code: 'not_found' };
+      if (session.writer_epoch !== input.writerEpoch || getPolicyState().revokedDevices.has(session.writer_device_id)) {
+        return { ok: false, code: 'invalid_writer' };
+      }
+      const previous = db.prepare(`SELECT covered_revision, manifest_digest, covered_through_turn FROM catalog_session_replica
+        WHERE space_id = ? AND sid = ? AND writer_epoch = ? AND verified = 1`)
+        .get<{ covered_revision: number; manifest_digest: string; covered_through_turn: string | null }>(spaceId, input.sid, input.writerEpoch);
+      if (!Number.isSafeInteger(input.coveredRevision) || input.coveredRevision < (previous?.covered_revision ?? 0)) {
+        return { ok: false, code: 'stale_replica' };
+      }
+      if (previous?.covered_revision === input.coveredRevision) {
+        return previous.manifest_digest === computed && previous.covered_through_turn === (input.coveredThroughTurn ?? null)
+          ? { ok: true, manifestDigest: computed } : { ok: false, code: 'replica_conflict' };
+      }
       const ts = now();
       db.prepare(
         `INSERT INTO catalog_session_replica(
@@ -1663,7 +1721,8 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     readonly updatedAt: number;
   } | null => {
     const row = db
-      .prepare('SELECT * FROM catalog_session_replica WHERE space_id = ? AND sid = ? AND verified = 1')
+      .prepare(`SELECT r.* FROM catalog_session_replica r JOIN catalog_session_link s USING (space_id, sid, writer_epoch)
+        WHERE r.space_id = ? AND r.sid = ? AND verified = 1 AND s.deleted_at IS NULL AND s.hidden = 0`)
       .get<{
         sid: string;
         writer_epoch: number;
@@ -2082,6 +2141,7 @@ export function createCatalogStore(options: CatalogStoreOptions) {
     readOrgFieldsForResource,
     mergeOrgField,
     storeVerifiedReplica,
+    adoptHistoricalSeal,
     getVerifiedReplica,
     getCommandReceipt,
     reserveCommandReceipt,

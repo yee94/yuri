@@ -4,6 +4,8 @@
 
 ## Ownership
 
+桌面退出后可以提交完整入驻凭证切换用户选择的节点。一次性链接只能用于当前节点。登录页分别提示节点不匹配、凭证无效和链接过期，只有明确的过期错误才提示重新获取链接。
+
 桌面蜂群会话按来源设备判断离线状态。`desktop-swarm-chat.ts` 保留已加载的消息并阻止写操作，`desktop-chat.tsx` 在无正文时显示连接插画，有正文时允许继续编辑草稿。仅当前台正在查看离线来源会话时退避检查设备状态，手动重连复用同一检查。恢复后重新读取正文，不自动发送草稿。账号撤权、整个蜂群断联及普通加载错误仍走各自的处理流程。
 
 ### 蜂群账号与工作空间
@@ -21,6 +23,8 @@
 欢迎页和设置页共用 `tandemLogin.ts` 解析一次性登录链接，手机首屏直接扫码，登录链接收在更多选项。移动端外部唤起仅预填链接，用户点击登录后提交。提交申请后打开已有设备列表，待审批项只显示状态，其他连接、扫码和返回保持可用。移动端由应用根组件在前台自动领取审批结果，离开设备列表不打断申请，同一时间只允许一次请求。应用转入后台时暂停，恢复前台后继续。从本机移除待审批项会停止领取，目录里的申请仍由已登录设备处理。注册与恢复由账号服务处理，登录页不提供注册或恢复表单。签发方必须与已配置的目录相符，兑换后仍需审批。`swarm-account-input.ts` 只处理恢复凭据。恢复凭据另含一次性显示的密钥与注册时的成员代次，不能用于邀请。仅当目录明确拒绝过期代次时才继续恢复，网络结果不确定时停止。账号首页只加载状态与待审批申请，服务与流量、同步、共享配置在打开时分别读取。
 
 桌面通过本机 Gateway 登录 Tandem，移动端由 Swift 和 Android 原生桥持有身份、服务发现与连接。构建时使用 `YURI_TANDEM_BUILD_PROFILE` 指定受信目录及签发方。移动端不修改系统代理、路由和 VPN。全新账号无须预先连接旧 Host。
+
+iOS 与 Android 从同一平台已校验的 Tandem SDK 归档中编译 `TandemTransit` 并链接原生库。手机作为调用方，经授权的计算节点建立单跳或双跳连接。手机不为代转新增入站监听，挂起时停止事件连接，恢复后重新确认授权。仅支持旧协议的目录仍可使用原有中继。
 
 手机前台订阅目录服务变化，原生桥在重连后补拉服务快照。没有可用镜像或目录流断开时，手机按退避间隔重试，每次只发起一次恢复，目录和订阅恢复后停止。已有列表继续展示。无缓存时区分正在同步和等待设备上线，只有就绪镜像返回完整空目录才显示暂无项目。
 
@@ -134,8 +138,8 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `desktop-browser-url.ts` / `desktop/src/browser_proxy.rs` / `mobile-loopback-preview-sheet.tsx` | PC 桌面端与移动端本地服务链接交互对齐：聊天、BTW 侧聊与 Markdown 文件预览中点击本地回环 URL（`localhost` / `127.0.0.1` / `0.0.0.0` / `[::1]`）一律在桌面内置浏览器侧边栏（`desktopOpenBrowserTab`）或移动端半幅层内嵌 WebView 预览（`MobileLoopbackPreviewSheet`，复用 `NativeSheet` + `ResourceHTMLView` 的 `kind: 'loopback'` 挂载模式，并在顶栏提供 URL 展示、一键复制 URL、刷新与关闭；iOS/Android `ResourceWebPreviewBridge` 同时为 `resources.web.present` 保留半幅层呈现与复制 URL 动作）打开而非跳转系统浏览器。桌面内置浏览器在本机直连时直接加载；当处于 Relay、SSH、LAN 远程或 Hub 远端主机连接时，经 `desktop.browserProxy.resolve` / `desktop.browserProxy.release` 在客户端创建按需回环 HTTP/WS 反向代理，复用 Host `/api/gui-network/ws`（或 `/api/hosts/:hostId/api/gui-network/ws`）与 E2EE Relay 隧道转发全部路径、Cookie、流式响应与 WebSocket，并将 `Host`/`Origin`/`Referer` 及同源 `Location` 重写且在地址栏回显逻辑地址；切源、关标签或 Host 断开时自动释放监听与隧道租约。 |
 | `desktop-ssh-core.ts` / `settings-swarm-nodes.tsx` / `desktop/src/ssh/saved.rs` | 本机桌面端登录后，设备标题的加号可选择邀请或 SSH 部署。打开 SSH 弹窗时，`desktop.ssh.saved` 只读合并本机 Yuri 历史主机与 OpenSSH 配置中的具体别名，仅返回连接字段和名称。选择主机只填表，确认后通过 `desktop.ssh.deploy` 一次性部署。移动端加号直接邀请。桌面端通过 Tandem 检查在线设备版本，给可更新的设备标注「有更新」。标题右侧的「批量更新」只处理当前可更新的实例，逐台核对重启结果。 |
 | `desktop-host-profile-core.ts` / `desktop-host-profile-modal.tsx` | 桌面端从设置进入 Fleet 主机配置。通过 `GET /api/hosts/fleet` 查看本机与蜂群节点 主机画像，通过 `POST /api/hosts/:hostId/probe` 重新探测硬件，通过 `PATCH /api/hosts/:hostId/metadata` 保存 `alias`、`tags`、`description`、`agentAccess`、`defaultWorkdir` 和 `defaultModel`。 |
-| `settings-swarm.tsx` | 「蜂群空间（跨设备）」统一处理入网、审批与授权。桌面本机详情管理设备同步和模型共享，提供商列表也可打开模型共享。SSH 仅用于首次部署。 |
-| `settings-swarm.tsx` 设备资料 | 点击已批准设备行的铅笔按钮，在弹窗编辑 Fleet 名称和特性。取消或关闭会丢弃草稿，权限展开状态保持不变。本机资料提供给获准访问的设备，远端备注仅用于当前工作区。独立手机不持有桌面 Gateway 的资料写权限。 |
+| `settings-swarm.tsx` | 已批准设备默认同步。桌面本机详情用「允许其他设备操控本机」统一设置关闭、只读、允许委派、完全操控四档，默认完全操控。设置只写本机 `self.agentAccess`，关闭操控后同步继续。其他设备详情保留可用的远程桌面操作和撤销入口。模型共享与密钥授权仍由提供商设置管理。SSH 仅用于首次部署。 |
+| `settings-swarm.tsx` 设备资料 | 点击已批准设备行的铅笔按钮，在弹窗编辑 Fleet 名称和特性。取消或关闭会丢弃草稿，设备详情的展开状态保持不变。本机资料提供给获准访问的设备，远端备注仅用于当前工作区。独立手机不持有桌面 Gateway 的资料写权限。 |
 | `transcript-tools.tsx` 跨机标识 | 桌面和手机共用工具行。优先显示 Fleet 返回的实际执行设备，其次显示远程会话的来源电脑。精简历史保留 `fleetTarget`，渲染不查询设备列表。 |
 | `settings-swarm-intro.tsx` / `swarm-cover.ts` | 蜂群空间未登录页与桌面首次引导共用主题自适应 SVG 封面，四个平级节点两两连接。桌面输入框内「使用免费节点」位于「登录」左侧，输入内容后仅允许提交该内容。下方的自建节点推荐语链接到部署指南。开户弹窗只显示账号凭证，复制成功后自动关闭。设备加号打开邀请弹窗，主二维码和只读输入框使用同一条一次性登录链接，过期后才能重新获取。底部横幅使用 Yuri App 图标，小二维码和点击操作均指向官网移动端下载区，不含登录信息。新设备获批后才能访问业务资源。 |
 | `settings-swarm-traffic.tsx` / `settings-swarm-native.ts` | 「连接信息 → 网络监看」展示本次连接的跨设备服务流量。前台每秒取一次本机计数，近 30 秒的上下行图共用纵轴。每 5 秒刷新传输记录，部分刷新失败时保留对应来源的旧记录并标示异常。退出、后台和身份变化时停止采样。首个样本、重连和计数回退时速度显示为未知。移动端使用本地 `swarm.observe`，不经远端主机查询手机流量。 |

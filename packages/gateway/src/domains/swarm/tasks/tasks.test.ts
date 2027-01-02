@@ -11,6 +11,7 @@ import { createHostUpdateService } from '../../ops/host-update.ts';
 import { createSessionIndex } from '../../sessions/session-index.ts';
 import type { Caller, Handler, Identity, Mutation, Network, Offer, Replica } from '../contracts.ts';
 import { openDevicePolicies } from '../permissions.ts';
+import { testAccess } from '../test-policies.ts';
 import { createSwarmService } from '../service.ts';
 import {
   createHostUpdateTaskSource,
@@ -342,7 +343,7 @@ describe('Swarm tasks service', () => {
     }
   });
 
-  it('enforces strict caller permissions on Tandem catalog /tasks and /tasks/command without granting sensitive access by default', async () => {
+  it('keeps synchronized tasks readable while enforcing host control on commands', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'swarm-tasks-perms-'));
     const self = makeIdentity('dev-mac', 'inst-mac');
     const published = new Map<string, Handler>();
@@ -359,7 +360,8 @@ describe('Swarm tasks service', () => {
         throw new Error('no peers');
       },
     };
-    const policies = await openDevicePolicies(root, rawNetwork);
+    const access = testAccess('off');
+    const policies = await openDevicePolicies(root, rawNetwork, access);
     const replica = makeFakeReplica();
     const bus = makeEventBus();
 
@@ -466,7 +468,7 @@ describe('Swarm tasks service', () => {
       const defaultRes = await callAs('phone-default', '/tasks');
       expect(defaultRes.status).toBe(200);
       const defaultBody = (await defaultRes.json()) as { tasks: Task[]; partial: boolean };
-      expect(defaultBody.tasks).toEqual([]);
+      expect(defaultBody.tasks.map((t) => t.kind).sort()).toEqual(['host-update', 'memory', 'memory-backfill']);
 
       //    - Default member CANNOT call /tasks/command at all (403 at permissions.ts!)
       const defaultCmd = await callAs('phone-default', '/tasks/command', 'POST', {
@@ -478,35 +480,11 @@ describe('Swarm tasks service', () => {
       });
       expect(defaultCmd.status).toBe(403);
 
-      // 3. Explicit ['catalog'] only (policyRevision = 1): still NO sensitive tasks and 403 on sensitive commands
-      policies.update({ deviceId: 'phone-cat', access: 'off', allowedServices: ['catalog'], expectedRevision: 0 });
-      const catOnlyRes = await callAs('phone-cat', '/tasks');
-      expect(catOnlyRes.status).toBe(200);
-      const catOnlyBody = (await catOnlyRes.json()) as { tasks: Task[] };
-      expect(catOnlyBody.tasks.map((t) => t.kind)).toEqual([]);
-      expect(
-        (
-          await callAs('phone-cat', '/tasks/command', 'POST', {
-            id: 'memory-backfill:bf-1',
-            sourceInstance: self.instanceId,
-            revision: 3,
-            action: 'pause',
-            commandId: 'cmd-cat-1',
-          })
-        ).status,
-      ).toBe(403);
-
-      // 4. Explicit ['catalog', 'knowledge']: sees memory + memory-backfill (with title via catalog lookup!), NOT host-update
-      policies.update({
-        deviceId: 'phone-know',
-        access: 'off',
-        allowedServices: ['catalog', 'knowledge'],
-        expectedRevision: 0,
-      });
+      access.set('full');
       const knowRes = await callAs('phone-know', '/tasks');
       expect(knowRes.status).toBe(200);
       const knowBody = (await knowRes.json()) as { tasks: Task[] };
-      expect(knowBody.tasks.map((t) => t.kind).sort()).toEqual(['memory', 'memory-backfill']);
+      expect(knowBody.tasks.map((t) => t.kind).sort()).toEqual(['host-update', 'memory', 'memory-backfill']);
       const memTask = knowBody.tasks.find((t) => t.kind === 'memory')!;
       expect(memTask.phase).toBe('model_dispatched');
       expect(memTask.detail).toMatchObject({
@@ -531,7 +509,7 @@ describe('Swarm tasks service', () => {
       expect(await knowCmd.json()).toMatchObject({ accepted: true });
       expect(backfillCommands).toEqual([{ id: 'bf-1', action: 'pause', deviceId: 'phone-know' }]);
 
-      // Cannot command host-update (403!)
+      access.set('read-only');
       const knowHostCmd = await callAs('phone-know', '/tasks/command', 'POST', {
         id: 'host-update:0.6.0',
         sourceInstance: self.instanceId,
@@ -542,6 +520,7 @@ describe('Swarm tasks service', () => {
       expect(knowHostCmd.status).toBe(403);
       expect(hostRetry).not.toHaveBeenCalled();
 
+      access.set('full');
       // Cannot trigger 3rd-hop forwarding to another instance!
       const hopCmd = await callAs('phone-know', '/tasks/command', 'POST', {
         id: bfTask.id,
@@ -553,15 +532,8 @@ describe('Swarm tasks service', () => {
       expect(hopCmd.status).toBe(409);
       expect(await hopCmd.json()).toMatchObject({ accepted: false });
 
-      // 5. Explicit ['catalog', 'node-update']: sees host-update & can retry, NOT memory/memory-backfill
-      policies.update({
-        deviceId: 'phone-upd',
-        access: 'off',
-        allowedServices: ['catalog', 'node-update'],
-        expectedRevision: 0,
-      });
       const updBody = (await (await callAs('phone-upd', '/tasks')).json()) as { tasks: Task[] };
-      expect(updBody.tasks.map((t) => t.kind).sort()).toEqual(['host-update']);
+      expect(updBody.tasks.map((t) => t.kind).sort()).toEqual(['host-update', 'memory', 'memory-backfill']);
       const huTask = updBody.tasks.find((t) => t.kind === 'host-update')!;
       expect(huTask.actions).toEqual(['retry']);
       const updCmd = await callAs('phone-upd', '/tasks/command', 'POST', {
@@ -575,15 +547,9 @@ describe('Swarm tasks service', () => {
       expect(await updCmd.json()).toMatchObject({ accepted: true });
       expect(hostRetry).toHaveBeenCalledTimes(1);
 
-      // 6. Revoking knowledge immediately hides memory & memory-backfill from phone-know
-      policies.update({
-        deviceId: 'phone-know',
-        access: 'off',
-        allowedServices: ['catalog'],
-        expectedRevision: 1,
-      });
+      access.set('off');
       const afterRevoke = (await (await callAs('phone-know', '/tasks')).json()) as { tasks: Task[] };
-      expect(afterRevoke.tasks.map((t) => t.kind)).toEqual([]);
+      expect(afterRevoke.tasks.every(t => t.actions.length === 0)).toBe(true);
 
       // 7. Verify Folio never contains swarm-sync or sessionTitle!
       const allFolioValues = replica.writes.flatMap((w) => w.changes.map((c) => `${w.scope}:${c.key}:${c.value}`));
@@ -1423,7 +1389,7 @@ describe('Swarm tasks service', () => {
       },
       request: async () => new Response(),
     };
-    const policies = await openDevicePolicies(root, rawNet);
+    const policies = await openDevicePolicies(root, rawNet, testAccess('read-only'));
     const hostSource = createHostUpdateTaskSource({
       readCachedState: () => hostUpdate.getCachedState(),
       subscribe: hostUpdate.subscribe,
@@ -1481,7 +1447,6 @@ describe('Swarm tasks service', () => {
       expect(spoofRes.status).toBe(400);
 
       // 3. Remote peer without node-update grant gets 403 on retry command
-      policies.update({ deviceId: 'phone-ro', access: 'off', allowedServices: ['catalog'], expectedRevision: 0 });
       const deniedPeer = await published.get('catalog')!(
         new Request('http://catalog.internal/tasks/command', {
           method: 'POST',

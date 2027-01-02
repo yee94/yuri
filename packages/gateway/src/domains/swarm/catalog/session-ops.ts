@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Caller, Network, Offer } from '../contracts.ts';
 import { canonical, sha256 } from '../../sessions/shared.ts';
 import { filterOffers } from './policy.ts';
+import { sealedWriterPage, trimSealedPage, type createBodyPages } from './body-pages.ts';
 import type { CatalogStore } from './store.ts';
 import type { ReplicaBridge } from './sync.ts';
 import type {
@@ -13,6 +14,7 @@ import type {
   CatalogProjectRow,
   CatalogSessionRow,
   CommandAdmitStatus,
+  CommandReceiptRecord,
   CommandKind,
   InstanceRef,
   LocalSessionSource,
@@ -168,6 +170,9 @@ export async function handleSessionOpen(
     readonly limit?: number;
     readonly knownContentRevision?: number;
     readonly allowReplica?: boolean;
+    readonly bodyPages?: ReturnType<typeof createBodyPages>;
+    readonly sealedOnly?: boolean;
+    readonly after?: string;
     readonly isRemoteForward?: boolean;
     readonly caller: Caller;
   },
@@ -193,11 +198,11 @@ export async function handleSessionOpen(
       sessionSource.loadTranscriptPage({
         nativeSessionId: sourceMap.nativeSessionId,
         runtimeId: sourceMap.runtimeId,
-        before: input.before,
-        limit: input.limit,
+        before: input.before || undefined,
+        limit: input.sealedOnly ? 20 : input.limit,
         signal: input.caller.signal,
       }),
-      sessionSource.getLiveState
+      !input.sealedOnly && sessionSource.getLiveState
         ? sessionSource.getLiveState(sourceMap.nativeSessionId, sourceMap.runtimeId).catch(() => ({
             status: 'unknown' as const,
             updatedAt: now(),
@@ -205,6 +210,10 @@ export async function handleSessionOpen(
         : Promise.resolve({ status: 'unknown' as const, updatedAt: now() }),
     ]);
 
+    if (input.sealedOnly) {
+      const data = sealedWriterPage(session, input.before ?? '', pageRes.messages, pageRes.next, input.after);
+      return { status: data ? 200 : 409, body: { requestId: input.requestId, servingInstance: selfInstance, ...(data && { data }) } };
+    }
     const contentRevision = Math.max(pageRes.contentRevision ?? session.contentRevision, session.contentRevision);
     const unchanged =
       typeof input.knownContentRevision === 'number' &&
@@ -230,6 +239,7 @@ export async function handleSessionOpen(
           contentRevision,
           eventCut: pageRes.eventCut ?? 0,
           liveState: liveState ?? { status: 'unknown', updatedAt: now() },
+          executionAvailable: true,
           readOnly: false,
           ...(session.sourceDeviceName ? { sourceDeviceName: session.sourceDeviceName } : {}),
         },
@@ -278,8 +288,25 @@ export async function handleSessionOpen(
   }
 
   // Verified read-only replica path: NEVER reports liveState!
-  const replica = store.getVerifiedReplica(session.sid);
+  if (input.bodyPages && session.lastSettledTurn) {
+    const before = input.before ?? '';
+    let data = input.bodyPages.read(session, before);
+    if (!data && !input.isRemoteForward && !input.sealedOnly) {
+      await input.bodyPages.fill(session, before);
+      if (!input.caller.signal.aborted) {
+        const refreshed = store.getSession(session.sid);
+        if (refreshed) data = input.bodyPages.read(refreshed, before);
+      }
+    }
+    if (data && (!input.sealedOnly || data.seal === session.lastSettledTurn)) {
+      return { status: 200, body: { requestId: input.requestId, servingInstance: selfInstance,
+        data: input.sealedOnly ? trimSealedPage(data, input.after) : data } };
+    }
+  }
+  const replica = input.before || input.sealedOnly ? null : store.getVerifiedReplica(session.sid);
   if (replica) {
+    const complete = session.lastSettledTurn ? replica.coveredThroughTurn === session.lastSettledTurn
+      : replica.coveredRevision >= session.contentRevision;
     return {
       status: 200,
       body: {
@@ -294,6 +321,11 @@ export async function handleSessionOpen(
           contentRevision: replica.coveredRevision,
           eventCut: null,
           readOnly: true,
+          executionAvailable: false,
+          bodyCoverage: {
+            writerEpoch: replica.writerEpoch, coveredThroughTurn: replica.coveredThroughTurn,
+            targetTurn: session.lastSettledTurn, complete, waiting: !complete,
+          },
           replicaCoverage: {
             coveredRevision: replica.coveredRevision,
             ...(replica.coveredThroughTurn ? { coveredThroughTurn: replica.coveredThroughTurn } : {}),
@@ -313,6 +345,8 @@ export async function handleSessionOpen(
       error: {
         code: 'session_source_unavailable',
         message: 'Session source is offline and no verified read-only replica is available',
+        details: { executionAvailable: false, bodyCoverage: { writerEpoch: session.writer.epoch,
+          targetTurn: session.lastSettledTurn, missingBefore: input.before ?? '', waiting: true, complete: false } },
       },
     },
   };
@@ -601,6 +635,11 @@ async function withSessionSerialLock<T>(lockKey: string, fn: () => Promise<T>): 
   }
 }
 
+function repeatedCommandStatus(receipt: CommandReceiptRecord): CommandAdmitStatus {
+  if (receipt.status === 'pending' || receipt.status === 'unknown') return 'pending';
+  return receipt.status === 'rejected' ? 'rejected' : 'duplicate';
+}
+
 export async function handleSessionCommand(
   deps: SessionOpsDeps,
   input: {
@@ -632,6 +671,51 @@ export async function handleSessionCommand(
         error: { code: 'validation_error', message: 'sid (or projectId) and commandId are required' },
       },
     };
+  }
+
+  const canonicalPayload = canonical({
+    kind: input.kind,
+    pendingId: input.pendingId ?? null,
+    locationId: input.locationId ?? null,
+    body: input.body,
+  });
+  const requestDigest = sha256(canonicalPayload ?? JSON.stringify({ kind: input.kind, body: input.body }));
+  const prefix = input.kind === 'create' ? 'ses_' : 'msg_';
+  const requestedId = input.kind === 'create' && typeof input.body.id === 'string' ? input.body.id : input.inputId?.trim();
+  const nativeInputId = requestedId?.startsWith(prefix) ? requestedId :
+    `${prefix}${sha256(`${deps.spaceId}:${scopeKind}:${resourceId}:${input.commandId}`).slice(0, 26)}`;
+  const key = { scopeKind, resourceId, commandId: input.commandId } as const;
+  const reserveForward = (target: InstanceRef, writerEpoch: number) => {
+    const reserved = store.reserveCommandReceipt({ ...key, target, writerEpoch, requestDigest, nativeInputId, kind: input.kind });
+    if (reserved.outcome === 'reserved') return null;
+    const receipt = reserved.receipt!;
+    const status = reserved.outcome === 'conflict' ? 'conflict' : repeatedCommandStatus(receipt);
+    return { status: status === 'conflict' ? 409 : status === 'pending' ? 202 : 200, body: {
+      requestId: input.requestId, servingInstance: selfInstance,
+      data: { status, receipt, nativeInputId: receipt.nativeInputId },
+    } };
+  };
+  const recordForward = (res: Response, parsed: CatalogEnvelope<Record<string, unknown>>) => {
+    const status = parsed.data?.status;
+    if (status === 'admitted' || status === 'duplicate') {
+      const receipt = parsed.data?.receipt as Partial<CommandReceiptRecord> | undefined;
+      if (receipt && (receipt.commandId !== input.commandId || receipt.resourceId !== resourceId ||
+          receipt.status === 'pending' || receipt.status === 'unknown' || receipt.status === 'rejected')) {
+        throw new Error('delivery_unknown');
+      }
+      store.updateCommandReceipt({ ...key, status: receipt?.status === 'completed' ? 'completed' : 'accepted',
+        ...(scopeKind === 'project' && { result: receipt?.result }) });
+    } else if (status === 'rejected' || status === 'conflict' || (res.status >= 400 && res.status < 500 && res.status !== 408)) {
+      store.updateCommandReceipt({ ...key, status: 'rejected' });
+    }
+  };
+
+  if (!input.isRemoteForward) {
+    const prior = store.getCommandReceipt(scopeKind, resourceId, input.commandId);
+    if (prior && !isLocalInstance(prior.target, selfInstance)) {
+      const previous = reserveForward(prior.target, prior.writerEpoch);
+      if (previous) return previous;
+    }
   }
 
   // ---- Project-scoped create: route single-hop to non-local target location if needed ----
@@ -677,6 +761,8 @@ export async function handleSessionCommand(
         };
       }
 
+      const previous = reserveForward(targetBinding.location.instance, 1);
+      if (previous) return previous;
       try {
         const fwdReq = new Request('http://yuri.internal/command', {
           method: 'POST',
@@ -694,6 +780,7 @@ export async function handleSessionCommand(
         });
         const res = await network.request(offers, fwdReq);
         const parsed = (await res.json().catch(() => ({}))) as CatalogEnvelope<Record<string, unknown>>;
+        recordForward(res, parsed);
         if (res.ok && parsed.data?.session) {
           projectRemoteCreatedSessionLocally(store, parsed.data.session);
         }
@@ -727,7 +814,7 @@ export async function handleSessionCommand(
 
   // ---- Session-scoped command: route single-hop to non-local authoritative writer ----
   if (scopeKind === 'session') {
-    const existingSession = store.getSession(resourceId, true);
+    const existingSession = store.getSession(resourceId);
     if (existingSession && !isLocalWriter(existingSession, selfInstance)) {
       // STRICT NO-3RD-HOP & read-only guard
       if (input.isRemoteForward || existingSession.readOnly) {
@@ -748,7 +835,7 @@ export async function handleSessionCommand(
       const offers = await resolveSessionOffers(deps, existingSession.writer);
       if (offers.length === 0) {
         // Offline writer with local verified replica -> 409 read_only_instance; otherwise 503 writer_unreachable
-        const hasLocalReplica = Boolean(store.getVerifiedReplica(existingSession.sid));
+        const hasLocalReplica = existingSession.hasReplica;
         return {
           status: hasLocalReplica ? 409 : 503,
           body: {
@@ -765,6 +852,8 @@ export async function handleSessionCommand(
         };
       }
 
+      const previous = reserveForward(existingSession.writer, existingSession.writer.epoch);
+      if (previous) return previous;
       try {
         const fwdReq = new Request('http://yuri.internal/command', {
           method: 'POST',
@@ -773,7 +862,7 @@ export async function handleSessionCommand(
             requestId: input.requestId,
             sid: input.sid,
             commandId: input.commandId,
-            ...(typeof input.writerEpoch === 'number' ? { writerEpoch: input.writerEpoch } : {}),
+            writerEpoch: input.writerEpoch ?? existingSession.writer.epoch,
             kind: input.kind,
             ...(input.inputId ? { inputId: input.inputId } : {}),
             ...(input.pendingId ? { pendingId: input.pendingId } : {}),
@@ -784,6 +873,7 @@ export async function handleSessionCommand(
         });
         const res = await network.request(offers, fwdReq);
         const parsed = (await res.json().catch(() => ({}))) as CatalogEnvelope<Record<string, unknown>>;
+        recordForward(res, parsed);
         return { status: res.status, body: parsed };
       } catch (err) {
         const classified = classifyNetworkError(err);
@@ -815,7 +905,7 @@ export async function handleSessionCommand(
   return withSessionSerialLock(`${deps.spaceId}:${scopeKind}:${resourceId}`, async () => {
     let writerEpoch = input.writerEpoch ?? 1;
     const sourceMap = scopeKind === 'session' ? store.getSourceMapBySid(resourceId) : null;
-    const session = scopeKind === 'session' ? store.getSession(resourceId, true) : null;
+    const session = scopeKind === 'session' ? store.getSession(resourceId) : null;
     const localProjectBinding =
       scopeKind === 'project' ? resolveProjectLocationTarget(store, selfInstance, resourceId, input.locationId) : null;
 
@@ -891,18 +981,6 @@ export async function handleSessionCommand(
       writerEpoch = session.writer.epoch;
     }
 
-    const canonicalPayload = canonical({
-      kind: input.kind,
-      pendingId: input.pendingId ?? null,
-      locationId: input.locationId ?? null,
-      body: input.body,
-    });
-    const requestDigest = sha256(canonicalPayload ?? JSON.stringify({ kind: input.kind, body: input.body }));
-    const nativeInputId =
-      input.inputId && input.inputId.trim()
-        ? input.inputId.trim()
-        : `inp_${sha256(`${deps.spaceId}:${scopeKind}:${resourceId}:${input.commandId}`).slice(0, 24)}`;
-
     const targetRuntimeId =
       sourceMap?.runtimeId ?? localProjectBinding?.location.instance.runtimeId ?? selfInstance.runtimeId;
     const localDirectory =
@@ -928,17 +1006,18 @@ export async function handleSessionCommand(
     });
 
     if (reserved.outcome === 'duplicate') {
+      const status = repeatedCommandStatus(reserved.receipt!);
       const existingResult = reserved.receipt?.result;
       const existingSid = typeof existingResult?.sid === 'string' ? existingResult.sid : undefined;
       const existingCreatedSession = existingSid ? store.getSession(existingSid, true) : undefined;
       return {
-        status: 200,
+        status: status === 'pending' ? 202 : 200,
         body: {
           requestId: input.requestId,
           servingInstance: selfInstance,
           revision: store.getCatalogRevision(),
           data: {
-            status: 'duplicate' satisfies CommandAdmitStatus,
+            status,
             nativeInputId: reserved.receipt!.nativeInputId,
             receipt: reserved.receipt,
             ...(existingSid ? { sid: existingSid } : {}),
@@ -1092,7 +1171,7 @@ export async function handleSessionCommand(
         errorCode: dispatchRes.errorCode,
       });
 
-      if (session && (dispatchRes.status === 'accepted' || dispatchRes.status === 'completed')) {
+      if (session && input.kind !== 'selection' && (dispatchRes.status === 'accepted' || dispatchRes.status === 'completed')) {
         const ts = now();
         const nextRev = Math.max(
           dispatchRes.contentRevision ?? session.contentRevision + 1,
@@ -1197,8 +1276,11 @@ export async function handleSessionReceipt(
   }
 
   // Check if the authoritative instance for this receipt is a remote writer
-  let remoteTarget: Pick<InstanceRef, 'deviceId' | 'gatewayId'> | null = null;
-  if (scopeKind === 'session') {
+  const receipt = store.getCommandReceipt(scopeKind, resourceId, commandId);
+  let remoteTarget: InstanceRef | null = null;
+  if (receipt) {
+    if (!isLocalInstance(receipt.target, selfInstance)) remoteTarget = receipt.target;
+  } else if (scopeKind === 'session') {
     const session = store.getSession(resourceId, true);
     if (session && !isLocalWriter(session, selfInstance)) {
       remoteTarget = session.writer;
@@ -1254,6 +1336,17 @@ export async function handleSessionReceipt(
       });
       const res = await network.request(offers, fwdReq);
       const parsed = (await res.json().catch(() => ({}))) as CatalogEnvelope<Record<string, unknown>>;
+      if (res.ok && parsed.data?.receipt) {
+        const reply = parsed.data.receipt as Partial<CommandReceiptRecord>;
+        if (reply.commandId !== commandId || reply.resourceId !== resourceId || reply.scopeKind !== scopeKind ||
+            !reply.target || !isLocalInstance(reply.target, remoteTarget) || (receipt && reply.writerEpoch !== receipt.writerEpoch)) {
+          return { status: 200, body: { requestId: input.requestId, servingInstance: selfInstance, data: { status: 'unknown' } } };
+        }
+        if (receipt && (reply.status === 'accepted' || reply.status === 'completed' || reply.status === 'rejected')) {
+          store.updateCommandReceipt({ scopeKind, resourceId, commandId, status: reply.status,
+            ...(scopeKind === 'project' && { result: reply.result }) });
+        }
+      }
       return { status: res.status, body: parsed };
     } catch (err) {
       const classified = classifyNetworkError(err);
@@ -1281,7 +1374,6 @@ export async function handleSessionReceipt(
     }
   }
 
-  const receipt = store.getCommandReceipt(scopeKind, resourceId, commandId);
   if (!receipt) {
     return {
       status: 200,
@@ -1629,6 +1721,7 @@ export async function reconcileAllPendingReceipts(deps: SessionOpsDeps): Promise
   let rejected = 0;
 
   for (const receipt of pending) {
+    if (!isLocalInstance(receipt.target, deps.selfInstance)) continue;
     const sourceMap = receipt.scopeKind === 'session' ? store.getSourceMapBySid(receipt.resourceId) : null;
     if (!sessionSource?.reconcileNativeInput) {
       store.updateCommandReceipt({

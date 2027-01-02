@@ -199,6 +199,22 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
   let currentServingInstances: string[] = [context.network.self.instanceId];
   const pluginArtifactStates = new Map<string, { installed: boolean; ok: boolean; version?: string; digest?: string; reason?: string }>();
   const publishedPluginIds = new Set<string>();
+  let runtimePackages = new Set<string>();
+  let inventoryFlight: Promise<void> | undefined;
+  function refreshInventory() {
+    if (!options.pluginInventory || inventoryFlight) return inventoryFlight;
+    inventoryFlight = options.pluginInventory().then(value => {
+      const rows = isPlainObject(value) ? value.data : value;
+      if (!Array.isArray(rows)) throw new Error('Invalid plugin inventory');
+      const packages = new Set<string>();
+      for (const row of rows) {
+        if (!isPlainObject(row) || !isPlainObject(row.state) || row.state.status !== 'active' || !isPlainObject(row.source)) continue;
+        if (row.source.type === 'package' && typeof row.source.target === 'string') packages.add(row.source.target);
+      }
+      runtimePackages = packages;
+    }).catch(() => { runtimePackages.clear(); }).finally(() => { inventoryFlight = undefined; });
+    return inventoryFlight;
+  }
   let opCounter = 0;
   let inLocalCommit = 0;
   let fileWatcher: fs.FSWatcher | null = null;
@@ -448,8 +464,8 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
             id,
             kind: 'plugin',
             syncConfirmed: true,
-            installed: !denied && merged.enabled !== false,
-            published: !denied && merged.enabled !== false,
+            installed: !denied && merged.enabled !== false && pluginArtifactStates.get(id)?.installed === true,
+            published: !denied && merged.enabled !== false && publishedPluginIds.has(id),
             suspended: denied,
             ...(denied ? { reason: 'denied_by_local_policy' } : {}),
           });
@@ -462,8 +478,8 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
         const effectiveEnabled = !denied && !anyDisabled && chosen.value.enabled !== false;
         plugins[id] = { ...chosen.value, enabled: effectiveEnabled };
         const artifact = pluginArtifactStates.get(id);
-        const installed = effectiveEnabled && (artifact ? artifact.installed : options.artifactLoader === undefined);
-        const published = installed && (publishedPluginIds.size > 0 ? publishedPluginIds.has(id) : options.artifactLoader === undefined);
+        const installed = effectiveEnabled && (artifact?.installed === true || publishedPluginIds.has(id));
+        const published = installed && publishedPluginIds.has(id);
         const itemReason = denied
           ? 'denied_by_local_policy'
           : !effectiveEnabled
@@ -676,7 +692,14 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
       pendingRebuild: meta.pendingRebuild,
       ...(lastError ? { lastError } : {}),
       conflicts: [...currentConflicts],
-      items: [...currentItemStates],
+      items: currentItemStates.map(item => {
+        if (item.kind !== 'plugin' || item.suspended) return item;
+        const plugin = lastValidDoc.plugins[item.id];
+        if (!plugin || plugin.enabled === false) return item;
+        const published = publishedPluginIds.has(item.id) || !!(plugin.package && options.publishesModels?.(plugin.package));
+        const installed = published || pluginArtifactStates.get(item.id)?.installed === true || !!(plugin.package && runtimePackages.has(plugin.package));
+        return { ...item, installed, published };
+      }),
     };
   };
 
@@ -1985,6 +2008,7 @@ export function createConfig(context: Context, options: SwarmConfigOptions = {})
     const pathname = url.pathname.replace(/\/+$/, '');
     const method = request.method.toUpperCase();
 
+    if (method === 'GET' && (pathname === '/api/yuri/swarm/config' || pathname === '/api/yuri/swarm/config/status')) await refreshInventory();
     if (method === 'GET' && pathname === '/api/yuri/swarm/config') {
       const projectId = url.searchParams.get('projectId') ?? undefined;
       return Response.json(getSnapshot(projectId));

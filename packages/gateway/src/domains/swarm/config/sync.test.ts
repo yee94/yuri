@@ -383,6 +383,29 @@ describe('Y4 multi-node sync, conflict resolution, layering, and status states',
     });
   });
 
+  it('distinguishes a replicated declaration from an active local plugin and published capability', async () => {
+    const ctx = makeNode(new SimulatedFolioCluster(), 'dev-a');
+    let active = false;
+    let published = false;
+    const config = createConfig(ctx, {
+      watchFile: false,
+      pluginInventory: async () => ({data: active ? [{source:{type:'package',target:'example'},state:{status:'active'}}] : []}),
+      publishesModels: spec => published && spec === 'example',
+    });
+    cleanups.push(() => config.close());
+    await config.patch({scope:'shared',operationId:'example-install',changes:{plugins:{example:{package:'example'}}}});
+    const status = async () => {
+      const req = new Request('http://test/api/yuri/swarm/config/status');
+      const reply = await config.handle(req,{principal:ctx.network.self,signal:req.signal});
+      return (await reply.json()).items[0];
+    };
+    expect(await status()).toMatchObject({syncConfirmed:true,installed:false,published:false});
+    active = true;
+    expect(await status()).toMatchObject({installed:true,published:false});
+    published = true;
+    expect(await status()).toMatchObject({installed:true,published:true});
+  });
+
   it('marks pendingRebuild when disk write fails and recovers when path becomes writable', async () => {
     const cluster = new SimulatedFolioCluster();
     const ctxA = makeNode(cluster, 'dev-a');

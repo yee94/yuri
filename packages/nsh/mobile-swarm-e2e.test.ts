@@ -28,11 +28,12 @@ import {
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function createInMemoryReplica(): Replica {
+function createInMemoryReplica(): Replica & { scopes(): string[] } {
   const scopes = new Map<string, Map<string, readonly (string | null)[]>>();
   const vectors = new Map<string, Record<string, number>>();
   const listeners = new Set<(scope: string, keys: readonly string[]) => void>();
   return {
+    scopes: () => [...scopes.keys()],
     get(scope, key) {
       return scopes.get(scope)?.get(key) ?? [];
     },
@@ -286,24 +287,56 @@ async function startRealSwarmNamedServiceRig() {
   const ctxMac: Context = {
     network: hub.forNode(idMac),
     replica,
-    spaceId: 'space-y3',
     dataDir: dirMac,
   };
   const ctxReplica: Context = {
     network: hub.forNode(idReplica),
     replica,
-    spaceId: 'space-y3',
     dataDir: dirReplica,
   };
 
   const catalogMac = createCatalog(ctxMac, {
+    isFirstDevice: () => true,
     deviceName: 'Mac Studio',
     sessionSource: macSource,
     resolveDeviceName: id => deviceNames.get(id),
     getFleetAccess: () => 'full',
     autoSyncOnStart: false,
   });
+  let finishJoin!: () => void;
+  let failJoin!: (error: Error) => void;
+  const joined = new Promise<void>((resolve, reject) => { finishJoin = resolve; failJoin = reject; });
   const catalogReplica = createCatalog(ctxReplica, {
+    isFirstDevice: () => false,
+    listLocalProjects: async () => [],
+    onJoinProgress(progress) {
+      if (progress.mirrorReady) finishJoin();
+      else if (progress.lastError) failJoin(new Error(`MacBook Pro join failed: ${progress.lastError}`));
+    },
+    // Both SQLite catalogs subscribe to the same in-memory log. Verify the creator has applied
+    // its full vector through the authenticated service before reporting a zero-delta exchange.
+    replicaSync: {
+      actorId: 'shared',
+      scopes: replica.scopes,
+      async sync() {
+        const peer = ctxReplica.network.list('catalog').find(o => o.instanceId === idMac.instanceId &&
+          o.deviceId === idMac.deviceId && o.metadata.mirrorReady === true);
+        if (!peer) throw new Error('Missing creator catalog');
+        const scopesSynced = replica.scopes();
+        const minimumCoverage = Object.fromEntries(scopesSynced.map(scope => [scope, replica.vector(scope)]));
+        const response = await ctxReplica.network.request([peer], new Request('http://swarm.local/page', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ collection: 'sessions', minimumCoverage }),
+        }));
+        const page = await response.json();
+        if (!response.ok || !page.complete || !page.data.items.some((row: { sid: string }) => row.sid === macSid)) {
+          throw new Error('Creator has not applied the shared catalog');
+        }
+        return { peersAttempted: 1, peersSucceeded: 1, peersSkippedUnauthorized: 0, pulledOps: 0, pushedOps: 0,
+          results: [{ peerDeviceId: peer.deviceId, peerInstanceId: peer.instanceId, ok: true,
+            scopesSynced, pulledOps: 0, pushedOps: 0, gaps: [] }] };
+      },
+    },
     deviceName: 'MacBook Pro',
     sessionSource: replicaSource,
     resolveDeviceName: id => deviceNames.get(id),
@@ -334,6 +367,7 @@ async function startRealSwarmNamedServiceRig() {
     data: { project: { projectId: string }; location: { locationId: string }; session: { sid: string } };
   };
   const macSid = regJson.data.session.sid;
+  expect(hub.listPublished('catalog').map(entry => entry.offer.instanceId)).toEqual([idMac.instanceId]);
 
   // Store a verified read-only replica snapshot on MacBook Pro for offline fallback tests
   const storeRepRes = await catalogReplica.handle(
@@ -351,6 +385,11 @@ async function startRealSwarmNamedServiceRig() {
     { principal: idReplica, signal: new AbortController().signal },
   );
   expect(storeRepRes.status).toBe(200);
+  expect(catalogReplica.isMirrorReady()).toBe(false);
+  expect((await catalogReplica.syncFromLocal()).complete).toBe(true);
+  await joined;
+  expect(hub.listPublished('catalog').filter(entry => entry.offer.metadata.mirrorReady === true)
+    .map(entry => entry.offer.instanceId).sort()).toEqual([idMac.instanceId, idReplica.instanceId]);
 
   let macOnline = true;
 
@@ -377,11 +416,12 @@ async function startRealSwarmNamedServiceRig() {
       connected: true,
       accountState: 'active',
       self: idPhone as SwarmIdentity,
-      membershipEpoch: 1,
+      membershipEpoch: 3,
       devices: [
         { deviceId: 'dev-phone', name: 'iPhone 16 Pro', online: true, services: [] },
-        { deviceId: 'dev-mac', name: 'Mac Studio', online: macOnline, services: ['catalog', 'session'] },
-        { deviceId: 'dev-mbp', name: 'MacBook Pro', online: true, services: ['catalog', 'session'] },
+        { deviceId: 'dev-mac', name: 'Mac Studio', online: macOnline, services: macOnline ? ['catalog', 'session'] : [],
+          ...(macOnline && { mirrorReady: catalogMac.isMirrorReady() }) },
+        { deviceId: 'dev-mbp', name: 'MacBook Pro', online: true, services: ['catalog', 'session'], mirrorReady: catalogReplica.isMirrorReady() },
       ],
       vpnFree: true,
     };
@@ -503,7 +543,7 @@ async function startRealSwarmNamedServiceRig() {
         },
       };
     },
-    verifyAuthority: async () => ({ valid: true, membershipEpoch: 1 }),
+    verifyAuthority: async () => ({ valid: true, membershipEpoch: 3 }),
   };
 
   return {
@@ -556,6 +596,7 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
       });
 
       // 1. Catalog page via named 'catalog' service
+      expect(rig.currentStatus().devices.filter(d => d.mirrorReady).map(d => d.deviceId)).toEqual(['dev-mac', 'dev-mbp']);
       const snap = await fetchMobileSwarmCatalogSnapshot(deps());
       expect(snap.active).toBe(true);
       expect(snap.projects.some(p => p.projectId === 'proj-mobile-swarm' && p.name === 'Yuri Mobile Repo')).toBe(true);
@@ -1564,6 +1605,9 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
 
     const makeOfferRoute = (deviceId: string, instanceId: string, mirrorReady: boolean, revision: string): SwarmRoute => {
       const realRoute = rig.currentRoutes('catalog').find(r => r.offer.instanceId === instanceId);
+      if (instanceId !== 'gw-empty-host' && realRoute?.offer.metadata.mirrorReady !== true) {
+        throw new Error(`Missing ready catalog for ${instanceId}`);
+      }
       const baseMeta = realRoute?.offer.metadata ?? {
         spaceId: 'space-1',
         coverage: { projects: { [deviceId]: 1 }, 'sessions:active': { [deviceId]: 1 } },
@@ -1641,14 +1685,14 @@ describe('Mobile NSH Swarm end-to-end integration', () => {
             return {
               ...d,
               online: scenario === 'syncing_only' || scenario === 'ready_mac',
-              ...(scenario === 'syncing_only' ? { mirrorReady: false } : scenario === 'ready_mac' ? { mirrorReady: true } : {}),
+              mirrorReady: scenario === 'syncing_only' ? false : scenario === 'ready_mac' ? d.mirrorReady : undefined,
             };
           }
           if (d.deviceId === rig.idReplica.deviceId) {
             return {
               ...d,
               online: scenario === 'switch_mbp',
-              ...(scenario === 'switch_mbp' ? { mirrorReady: true } : {}),
+              mirrorReady: scenario === 'switch_mbp' ? d.mirrorReady : undefined,
             };
           }
           return d;

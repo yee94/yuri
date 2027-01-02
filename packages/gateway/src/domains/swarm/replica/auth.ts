@@ -425,11 +425,12 @@ export class ReplicaAuthController {
     };
   }
 
-  buildHelloIdentity(): HelloIdentityPayload {
+  buildHelloIdentity(recipientDeviceId?: string): HelloIdentityPayload {
     const grant = this.issueSelfSignedDeviceGrant(IDENTITY_PROOF_SCOPE);
     const attestations: PeerKeyAttestation[] = [];
     if (this.mode === 'tandem-peer-pinning') {
       for (const rec of this.pinnedByDevice.values()) {
+        if (rec.deviceId === recipientDeviceId) continue;
         if (this.revokedDeviceIds.has(rec.deviceId) || this.revokedActors.has(rec.actor)) continue;
         // Re-sign attestation for directly pinned peers (or pass through verified existing attestation)
         if (rec.attestedByDeviceId === this.self.deviceId) {
@@ -452,6 +453,22 @@ export class ReplicaAuthController {
   hasPinnedDeviceKey(deviceId: string): boolean {
     if (this.mode === 'external-issuer') return true;
     return this.pinnedByDevice.has(deviceId);
+  }
+
+  trustsCheckpoint(scope: string, signer: string): boolean {
+    if (signer === this.localPublicKey) return !this.revokedActors.has(this.localActorId);
+    if (this.mode === 'external-issuer') return this.trustedIssuers.includes(signer);
+    const deviceId = this.pinnedByPubKey.get(signer);
+    const key = deviceId && this.pinnedByDevice.get(deviceId);
+    if (!key || key.publicKey !== signer || this.revokedActors.has(key.actor)) return false;
+    const author = { ...this.self, deviceId: key.deviceId, instanceId: key.instanceId };
+    return this.canPeerAccess(author, scope, 'checkpoint', 'outbound') &&
+      this.canPeerAccess(author, scope, 'write', 'outbound');
+  }
+
+  canSupplyCheckpoint(principal: Identity, scope: string, signer: string): boolean {
+    const authorDevice = this.pinnedByPubKey.get(signer);
+    return this.canPeerAccess(principal, scope, authorDevice === principal.deviceId ? 'write' : 'forward', 'outbound');
   }
 
   /**

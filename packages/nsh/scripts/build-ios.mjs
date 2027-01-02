@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { access, cp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
@@ -66,6 +66,8 @@ if (store) {
 const frameworkDir = path.join(dist, `embed/ios/${dev ? 'NativeShellDev' : 'NativeShell'}.xcframework`, device ? 'ios-arm64' : 'ios-arm64-simulator');
 await access(path.join(frameworkDir, 'NativeShell.framework/NativeShell'));
 const tandemSdkRoot = await resolveTandemNativeSdk('ios');
+const tandemTransit = path.join(tandemSdkRoot, 'bindings/swift/Sources/Tandem/TandemTransit.swift');
+await access(tandemTransit);
 const tandemSliceDir = path.join(tandemSdkRoot, 'libtandem_sdk.xcframework', device ? 'ios-arm64' : 'ios-arm64-simulator');
 const tandemHeadersDir = path.join(tandemSliceDir, 'Headers');
 const tandemStaticLib = path.join(tandemSliceDir, 'libtandem_sdk.a');
@@ -127,7 +129,7 @@ run('xcrun', ['ibtool', '--compile', path.join(staging, 'LaunchScreen.storyboard
 const sources = (await readdir(path.join(packageRoot, 'ios'))).filter(name => name.endsWith('.swift')).sort().map(name => path.join(packageRoot, 'ios', name));
 const widgetIOS = path.join(packageRoot, 'ios/LiveActivityWidget');
 const activityAttributes = path.join(widgetIOS, 'YuriActivityAttributes.swift');
-sources.push(activityAttributes);
+sources.push(activityAttributes, tandemTransit);
 const widgetBundleID = 'com.yee94.yuri.nsh.LiveActivity';
 const widget = path.join(staging, 'PlugIns', 'YuriLiveActivity.appex');
 await mkdir(widget, { recursive: true });

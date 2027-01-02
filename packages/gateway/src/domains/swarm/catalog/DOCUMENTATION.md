@@ -1,0 +1,38 @@
+# Swarm catalog
+
+## 加入与读取
+
+`getInitialJoinProgress()` 只为首次加入现有空间、尚未完成镜像准入的新增节点返回进度。首设备、纯控制端、旧库升级和已完成准入的节点返回 `null`。任务中心按该进度展示本机临时任务，准入完成后移除。日常复制结果仅进入监控，不触发任务刷新。`retryInitialJoin()` 只提前执行当前等待重试的扫描或合并，沿用原准入校验。
+
+`createCatalog` 的 `ready()` 只等待本机存储。`isMirrorReady()` 和 `getJoinProgress()` 反映镜像准入。首设备必须由宿主提供 `isFirstDevice` 证明。已存在空间保存已发现的目录目标向量，完整扫描后检查本机查询视图和就绪对端持有的本机写入向量。旧库升级和运维指定的接替节点沿用各自的校验流程。
+
+`getJoinProgress().lastError` 区分发现失败 `discovery_failed`、没有对端 `no_peers`、没有就绪镜像 `no_ready_mirror`、授权拒绝 `peer_denied`、同步失败 `sync_failed` 和等待覆盖 `coverage_pending`。发现与同步失败保留本机历史。
+
+手机向 `catalog` 服务发送 `POST /page` 时逐页携带 `minimumCoverage`。镜像落后时返回 `complete: false`、`missingScopes` 和 `data.preserved: true`。保留上次完整视图，直到新镜像覆盖已读位置。目录响应和变更事件只含索引或提示。
+
+## 正文
+
+`body-pages.ts` 借助现有 `session` 服务的 `POST /open` 交换已封口正文。目录中的 `lastSettledTurn` 标识已完成的助理消息。缺少该字段时，写入端在目录就绪后检查历史尾页。正文走独立的认证请求，Folio 目录分区只同步索引。纯控制客户端不启动后台复制。
+
+| 方向 | 请求 | 返回 |
+| --- | --- | --- |
+| 存储节点 → 声明 `bodyReplica: 1` 的来源 | `{sid, writerEpoch, seal, before?, after?, sealedOnly: true}` | `{sid, writerEpoch, seal, before, next, page, digest}`。每条消息只含 `id`、`role`、`text`。来源检查 `session.read` 和 `session.replicate`，显式授权需包含两者 |
+| 客户端 → 存储节点 | `{sid, before?, allowReplica: true}` | 副本页含 `readOnly: true`、`executionAvailable: false`、`eventCut: null` 和 `bodyCoverage`。缺页返回 503，`error.details.bodyCoverage` 说明等待位置 |
+
+`catalog_body_page` 以空间、会话、写入代次、封口消息和分页位置隔离。事务同时写入已校验页和首页的下一个缺口。`bodyCoverage` 返回 `writerEpoch`、`coveredThroughTurn`、`targetTurn`、`missingBefore`、`complete` 和 `waiting`。旧 `storeReplica` 整体副本仍可读。撤销或删除优先于本机命中。收到新目录变更、重启或来源恢复后继续处理缺口，沿用复制通知，无独立轮询。
+
+声明 `bodyHints: 1` 的来源支持增量衔接。接收端用同一写入代次的上一条已校验封口消息计算 `after` 摘要，包含消息 ID、角色和文本。来源遇到摘要相同的消息后，只发送其后的内容。`catalog_body_link` 在页提交事务中连接旧页并继承尚未补齐的游标。边界正好落在两页之间时，来源可返回空增量和衔接游标。旧端和摘要不一致的历史仍按常规分页取得。
+
+存储节点在提交后向独立 Folio 分区 `catalog:<spaceId>:body` 写入该来源和会话的最新覆盖提示。提示仅含写入代次、封口 ID、页位置摘要和完整标志，不参与目录准入。`catalog_body_source` 保存会话对应的来源引用，重启时按缺口查询。来源重连时只唤醒其关联的会话，具体覆盖与授权仍在请求前核对。无关分区同步和无关设备上线不会触发正文重试。
+
+后台最多并发两个会话，每个来源实例同时处理一条后台请求。多个合格来源按 `network.estimate` 的接收方向成本排序，估计包含建连、往返、排队与按 64 KiB 估算的传输时间。缺少估计时保留原执行端优先顺序。前台按需读取与后台复用同一缺页的在途请求。
+
+## 执行
+
+`POST /command` 转发前在 `catalog_command_receipt` 持久记录命令标识、请求摘要和原执行目标。结果未知期间重复调用保持 `pending`。`POST /receipt` 按原实例、资源、命令和写入代次核对。路由变化不会触发再次派发。原生输入恢复只处理本实例的回执。
+
+## 验证入口
+
+`mirror-join.test.ts` 覆盖 YR03、YR04、YR07 和 YR08。`catalog.test.ts` 覆盖 YR07、YR09。`../mirror-join.integration.test.ts` 运行真实 Tandem 和 Folio 的加入、重启与离线转供。`packages/nsh/swarm-catalog-client.test.ts` 覆盖 YR07、YR08、YR09。原生测试环境变量见仓库 `docs/specs/swarm/07-temporal-tdd.md`。
+
+YR08、YR09 默认分别运行 32 个种子。设置 `YURI_SWARM_NIGHTLY=1` 后分别运行 0–999，覆盖不同读位置、落后距离、断线顺序、写入代次和回执归属。

@@ -1,4 +1,7 @@
 import type { Identity, Mutation, Network, Offer, Replica } from '../contracts.ts';
+import type { OpenPlanner } from './planner-contract.ts';
+import type { ReplicaDiagnosticListener } from './diagnostics.ts';
+import type { CheckpointParts } from './checkpoint-parts.ts';
 
 export const FOLIO_CONTRACT_ID = 'folio.replication/1' as const;
 export const FOLIO_SERVICE_NAME = 'folio' as const;
@@ -14,6 +17,8 @@ export const FOLIO_CAPS = {
   DELTA_TX: 1n << 3n,
   CHECKPOINT_STREAM: 1n << 4n,
   REPLICATION: 1n << 5n,
+  PLANNER: 1n << 6n,
+  PART_READ: 1n << 7n,
   REQUIRED_REPLICATION:
     (1n << 0n) | (1n << 1n) | (1n << 2n) | (1n << 3n) | (1n << 4n) | (1n << 5n),
 } as const;
@@ -268,11 +273,15 @@ export interface FolioEngineInfo {
   readonly hasCheckpointStream: boolean;
   readonly hasReplication: boolean;
   readonly hasNativeAuth: boolean;
+  readonly hasPlanner?: boolean;
+  readonly hasPartRead?: boolean;
   readonly libraryPath: string;
 }
 
 export interface FolioEngineAdapter {
   readonly info: FolioEngineInfo;
+  readonly openPlanner?: OpenPlanner;
+  readonly checkpointParts?: CheckpointParts;
   readonly auth?: FolioNativeAuth;
   openScope(scope: string, initialState?: FolioState): FolioScopeHandle;
   covers(have: FolioCoversInput, need: FolioCoversInput): FolioCoversResult;
@@ -377,6 +386,8 @@ export interface AuthPolicyPatch {
 }
 
 export interface ScopeCoverage {
+  readonly checkpointId?: string;
+  readonly manifestDigest?: string;
   readonly scope: string;
   readonly formatEpoch: number;
   readonly applied: FolioVector;
@@ -520,6 +531,9 @@ export interface CreateReplicaOptions {
   readonly faultHooks?: ReplicaFaultHooks;
   /** Clock function override. Defaults to Date.now. */
   readonly now?: () => number;
+  /** Monotonic milliseconds used only for planner leases and diagnostic durations. */
+  readonly monotonicNow?: () => number;
+  readonly multiSource?: boolean;
 }
 
 export interface ReplicaInstance extends Replica {
@@ -536,6 +550,8 @@ export interface ReplicaInstance extends Replica {
   setPaused(paused: boolean): void;
   /** Subscribe to automatic and triggered sync cycle results (returns unsubscribe function). */
   onSync(listener: (summary: SyncSummary) => void): () => void;
+  onDiagnostic?(listener: ReplicaDiagnosticListener): () => void;
+  setMultiSourceEnabled?(enabled: boolean): void;
   /** Trigger catch-up synchronization when a peer comes online or after initial join. */
   onPeerOnline(
     target?: Offer | { readonly deviceId?: string; readonly instanceId?: string },

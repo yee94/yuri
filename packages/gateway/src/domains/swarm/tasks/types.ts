@@ -2,7 +2,7 @@ import type { Effect } from 'effect';
 import type { CatalogFeature } from '../catalog/types.ts';
 import type { Caller, Context, Feature } from '../contracts.ts';
 import type { MemoryRun } from '../automation/contracts.ts';
-import type { DevicePolicy } from '../permissions.ts';
+import type { HostAccess } from '../permissions.ts';
 import type { NodeUpdater } from '../nodes.ts';
 
 export type TaskKind =
@@ -153,7 +153,7 @@ export interface SwarmTasksFeature extends Feature {
   readonly scopePrefix: string;
   handlePeerRequest(request: Request, caller: Caller): Promise<Response>;
   subscribeChanged(listener: () => void): () => void;
-  onPolicyChanged(deviceId: string, previous: DevicePolicy, next: DevicePolicy): void;
+  onPolicyChanged(): void;
   notifySyncChanged(): void;
   notifyAutomationChanged(): void;
 }
@@ -161,7 +161,7 @@ export interface SwarmTasksFeature extends Feature {
 export interface SwarmTasksOptions {
   readonly context: Context;
   readonly policies: {
-    read(deviceId: string): DevicePolicy;
+    readonly read: HostAccess['read'];
     deviceProfile(deviceId: string): { name: string; description: string; revision: number } | undefined;
   };
   readonly isMirrorReady: () => boolean;

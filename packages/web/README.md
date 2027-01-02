@@ -291,6 +291,8 @@ systemctl --user enable --now opencode yuri
 
 ## Tests
 
+To check the release SDKs, build with `YURI_SWARM_SDKS_REQUIRED=1 bun run --cwd packages/web build:gateway` and run `bun packages/web/scripts/test-swarm-release.mjs` from the repository root. The check compares staged files and archive digests with the release lock, loads both SDKs from the gateway distribution, and runs the native integration tests. The isolated directory server uses the matching Tandem operator binary from the verified archive. It is never installed as a client daemon. The check rejects missing and skipped tests.
+
 Run `bun run --cwd packages/web test` (or `bunx vitest run --project @yuriai/web`) from the repository root. For backend gateway tests, run `bun run --cwd packages/gateway test`.
 
 `test/setup.js` makes Supertest 7.2 request the test listener's address family.

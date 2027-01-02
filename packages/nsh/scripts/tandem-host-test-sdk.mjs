@@ -20,6 +20,18 @@ async function isRegularFile(filePath) {
   }
 }
 
+// YR12 runs the bridge and publisher in separate processes. An explicit peer
+// directory (or "locked") also selects the publisher's native library and link.
+export async function resolveTandemBridgeSdks() {
+  const client = await resolveTandemHostSdk();
+  const peerDir = process.env.YURI_TANDEM_TEST_PEER_SDK_DIR?.trim();
+  const peer = peerDir ? await resolveTandemHostSdk({
+    env: { ...process.env, YURI_TANDEM_MOBILE_SDK_DIR: peerDir === 'locked' ? '' : peerDir },
+  }) : client;
+  console.log(`YR12 native SHA-256 client=${await sha256File(client.nativeLibPath)} peer=${await sha256File(peer.nativeLibPath)}`);
+  return { client, peer };
+}
+
 /**
  * Resolves and SHA-256 verifies the official host Tandem SDK (e.g. Tandem-SDK-macos-arm64)
  * for native bridge test harnesses. Strictly NEVER searches sibling repositories or cwd:

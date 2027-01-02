@@ -118,6 +118,7 @@ enum SwarmStreamTransport {
         let headers: [String: String]
         let body: Data?
         var traffic: Traffic? = nil
+        var transit: TandemTransit.Route? = nil
     }
 
     struct ResponseValue {
@@ -254,6 +255,12 @@ enum SwarmStreamTransport {
         deviceSeed: Data,
         payload: [String: Any]
     ) async throws -> [String: Any] {
+        try await directoryResponse(directoryUrl: directoryUrl, issuerId: issuerId, deviceId: deviceId,
+                                    deviceSeed: deviceSeed, payload: payload).value
+    }
+
+    private static func directoryResponse(directoryUrl: String, issuerId: String, deviceId: String, deviceSeed: Data,
+                                          payload: [String: Any]) async throws -> (value: [String: Any], bytes: Data) {
         let trimmed = directoryUrl.hasSuffix("/") ? String(directoryUrl.dropLast()) : directoryUrl
         guard let url = URL(string: "\(trimmed)/v1/directory/op") else {
             throw SwarmBridgeError(code: "unavailable", message: "Invalid directory URL")
@@ -286,7 +293,7 @@ enum SwarmStreamTransport {
             if code == 409,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                (obj["error"] as? String) != nil {
-                return obj
+                return (obj, data)
             }
             if code == 401 || code == 403 {
                 throw SwarmBridgeError(code: "denied", message: "Directory auth HTTP \(code)")
@@ -296,18 +303,20 @@ enum SwarmStreamTransport {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SwarmBridgeError(code: "unavailable", message: "Malformed directory response")
         }
-        return obj
+        return (obj, data)
     }
 
     // MARK: - Framed Leg Abstraction (Tandem TCP)
 
     fileprivate protocol FramedLeg: AnyObject {
+        func cancelIO()
         func sendFrame(_ frame: Data) async throws
         func receiveFrame() async throws -> Data?
         func close()
     }
 
     private final class TcpFramedLeg: FramedLeg, @unchecked Sendable {
+        var admission: TandemTransit.Admission?
         private let connection: NWConnection
         private var buffer = Data()
         private let decoder = TandemCrypto.RecordDecoder(.tcp)
@@ -366,6 +375,8 @@ enum SwarmStreamTransport {
             }
         }
 
+        func cancelIO() { connection.cancel() }
+
         func close() {
             guard !closed else { return }
             closed = true
@@ -393,26 +404,37 @@ enum SwarmStreamTransport {
         return (host, port)
     }
 
-    private static func dialLeg(spec: ServiceRequestSpec) async throws -> FramedLeg {
+    private static func dialLeg(spec: ServiceRequestSpec) async throws -> TcpFramedLeg {
+        try Task.checkCancellation()
         let host: String
         let nwPort: NWEndpoint.Port
         var link: [String: Any]?
+        var admission: TandemTransit.Admission?
         if spec.routePath == "relay" {
             var payload = spec.caller.dictionary
             payload["op"] = "open_link"
             payload["appGrant"] = spec.callerGrant
             payload["targetDeviceId"] = spec.offerKey.deviceId
             payload["targetInstanceId"] = spec.offerKey.instanceId
-            let match = try await postDirectoryOp(directoryUrl: spec.endpoint, issuerId: spec.caller.issuerId,
+            try spec.transit?.prepareOpen(&payload)
+            let (match, bytes) = try await directoryResponse(directoryUrl: spec.endpoint, issuerId: spec.caller.issuerId,
                 deviceId: spec.caller.deviceId, deviceSeed: spec.deviceSeed, payload: payload)
-            guard match["ok"] as? Bool == true, let name = URL(string: spec.endpoint)?.host,
-                  let port = match["port"] as? Int, let valid = UInt16(exactly: port), valid > 0,
-                  let endpoint = NWEndpoint.Port(rawValue: valid) else {
-                throw SwarmBridgeError(code: match["error"] as? String ?? "unavailable", message: "Link unavailable")
+            if let route = spec.transit {
+                let permit = try route.admit(bytes)
+                guard let endpoint = NWEndpoint.Port(rawValue: permit.port) else { throw TandemTransit.Failure.denied }
+                admission = permit
+                host = permit.host
+                nwPort = endpoint
+            } else {
+                guard match["ok"] as? Bool == true, let name = URL(string: spec.endpoint)?.host,
+                      let port = match["port"] as? Int, let valid = UInt16(exactly: port), valid > 0,
+                      let endpoint = NWEndpoint.Port(rawValue: valid) else {
+                    throw SwarmBridgeError(code: match["error"] as? String ?? "unavailable", message: "Link unavailable")
+                }
+                link = match
+                host = name
+                nwPort = endpoint
             }
-            link = match
-            host = name
-            nwPort = endpoint
         } else {
             guard let (name, port) = parseHostPort(spec.endpoint), let endpoint = NWEndpoint.Port(rawValue: port) else {
                 throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Invalid direct endpoint")
@@ -420,6 +442,8 @@ enum SwarmStreamTransport {
             host = name
             nwPort = endpoint
         }
+        try Task.checkCancellation()
+        try admission?.check()
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         let queue = DispatchQueue(label: "yuri.nsh.tandem.tcp.\(UUID().uuidString)")
         try await withTaskCancellationHandler(operation: {
@@ -457,6 +481,20 @@ enum SwarmStreamTransport {
             connection.cancel()
         })
         let leg = TcpFramedLeg(connection: connection)
+        if let admission {
+            let deadline = DispatchWorkItem { connection.cancel() }
+            queue.asyncAfter(deadline: .now() + admission.timeout(connectTimeoutSeconds), execute: deadline)
+            defer { deadline.cancel() }
+            do {
+                try await withTaskCancellationHandler(operation: {
+                    try admission.check()
+                    try await leg.sendFrame(admission.attach)
+                    guard let reply = try await leg.receiveFrame() else { throw TandemTransit.Failure.unavailable }
+                    try admission.accept(reply)
+                    leg.admission = admission
+                }, onCancel: { connection.cancel() })
+            } catch { leg.close(); throw error }
+        }
         if let link {
             let deadline = DispatchWorkItem { connection.cancel() }
             queue.asyncAfter(deadline: .now() + connectTimeoutSeconds, execute: deadline)
@@ -486,9 +524,26 @@ enum SwarmStreamTransport {
         let start = Date()
         let openId = "open-\(Int(Date().timeIntervalSince1970 * 1000))-\(TandemCrypto.randomHex(4))"
         let streamId = "str-\(openId)"
-        let leg = try await dialLeg(spec: spec)
+        let leg: TcpFramedLeg
+        do {
+            if let route = spec.transit {
+                leg = try await route.open { candidate in
+                    var attempt = spec
+                    attempt.transit = candidate
+                    do { return try await dialLeg(spec: attempt) }
+                    catch let error as SwarmBridgeError where error.code == "transportFailedBeforeDispatch" {
+                        throw TandemTransit.Failure.unavailable
+                    }
+                }
+            } else {
+                leg = try await dialLeg(spec: spec)
+            }
+        }
+        catch TandemTransit.Failure.denied { throw SwarmBridgeError(code: "denied", message: "Tandem admission rejected") }
+        catch TandemTransit.Failure.unavailable { throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Tandem admission unavailable") }
 
         do {
+            try Task.checkCancellation()
             let eph = TandemCrypto.generateEphemeral()
             let purpose = "yuri.\(spec.offerKey.service)"
             let canonical = spec.offerKey.canonical
@@ -511,14 +566,16 @@ enum SwarmStreamTransport {
                 "ephPkHex": eph.pkHex,
                 "sigHex": sigHex,
             ]
-            let helloBytes = try JSONSerialization.data(withJSONObject: helloObj)
+            let encoded = try JSONSerialization.data(withJSONObject: helloObj)
+            let helloBytes = try leg.admission?.sealHello(encoded) ?? encoded
             do {
                 try await leg.sendFrame(helloBytes)
             } catch {
                 throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Handshake send failed")
             }
 
-            guard let replyData = try await leg.receiveFrame(),
+            let ready = try await withTaskCancellationHandler(operation: { try await leg.receiveFrame() }, onCancel: { leg.cancelIO() })
+            guard let replyData = ready,
                   let reply = (try? JSONSerialization.jsonObject(with: replyData)) as? [String: Any] else {
                 throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Closed before ready")
             }
@@ -536,6 +593,7 @@ enum SwarmStreamTransport {
             }
 
             let kx = try TandemCrypto.deriveClientSessionKeys(local: eph, peerPkHex: peerEphPkHex)
+            try leg.admission?.check()
             let ms = max(0, Int(Date().timeIntervalSince(start) * 1000))
             return EstablishedStream(leg: leg, streamId: streamId, rxKey: kx.rxKey, txKey: kx.txKey, handshakeMs: ms)
         } catch {
@@ -774,10 +832,18 @@ enum SwarmStreamTransport {
         onReady: @escaping @Sendable () -> Void,
         onEvent: @escaping @Sendable (String, [String: Any]) -> Void
     ) async throws {
+        try Task.checkCancellation()
         try validateServiceRequest(spec)
         let stream = try await establishEncryptedStream(spec)
         defer { stream.leg.close() }
+        try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            try await readEvents(stream, spec, onReady, onEvent)
+        }, onCancel: { stream.leg.cancelIO() })
+    }
 
+    private static func readEvents(_ stream: EstablishedStream, _ spec: ServiceRequestSpec,
+                                   _ onReady: @Sendable () -> Void, _ onEvent: @Sendable (String, [String: Any]) -> Void) async throws {
         _ = try await dispatchHttpRequest(stream: stream, spec: spec)
         let reader = EncryptedHttpStreamReader(leg: stream.leg, rxKey: stream.rxKey, traffic: spec.traffic)
 

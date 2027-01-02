@@ -11,6 +11,7 @@ import {
 } from '../../ops/remote-desktop.ts';
 import type { Caller, Handler, Identity, Network, Offer } from '../contracts.ts';
 import { openDevicePolicies } from '../permissions.ts';
+import { testAccess } from '../test-policies.ts';
 import {
   createDesktop,
   createDesktopClient,
@@ -205,7 +206,8 @@ describe('swarm/desktop host service (createDesktop)', () => {
     remoteDesktop.register(router);
 
     const { network, published, invoke } = createInMemoryNetwork(hostIdentity);
-    const policies = await openDevicePolicies(root, network);
+    const access = testAccess('off');
+    const policies = await openDevicePolicies(root, network, access);
     const desktop = createDesktop(policies.network, remoteDesktop);
 
     try {
@@ -230,8 +232,8 @@ describe('swarm/desktop host service (createDesktop)', () => {
       expect(crossApp.status).toBe(403);
 
       // 3) Grant 'desktop' to phone and laptop
-      policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 0 });
-      policies.update({ deviceId: laptopIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 0 });
+      access.set('full');
+
 
       // Capability reflects live enabled=false
       const capDisabled = await invoke(
@@ -401,7 +403,6 @@ describe('swarm/desktop host service (createDesktop)', () => {
     const remoteDesktop = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
     const { network, invoke } = createInMemoryNetwork(hostIdentity);
     const policies = await openDevicePolicies(root, network);
-    policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 0 });
     const desktop = createDesktop(policies.network, remoteDesktop, { reattachGraceMs: 2_000 });
 
     try {
@@ -547,8 +548,8 @@ describe('swarm/desktop host service (createDesktop)', () => {
 
     const remoteDesktop = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
     const { network: hostNet, invoke } = createInMemoryNetwork(hostIdentity);
-    const policies = await openDevicePolicies(root, hostNet);
-    policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 0 });
+    const access = testAccess();
+    const policies = await openDevicePolicies(root, hostNet, access);
     const desktop = createDesktop(policies.network, remoteDesktop, { reattachGraceMs: 120 });
 
     // Viewer network pointing at host's published 'desktop' handler as phoneIdentity
@@ -627,14 +628,14 @@ describe('swarm/desktop host service (createDesktop)', () => {
       await new Promise((r) => setTimeout(r, 15));
       const releasesBefore = handled.filter((m) => (m as { type?: string }).type === 'release').length;
 
-      policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: [], expectedRevision: 1 });
+      access.set('off');
       expect(remoteDesktop.hasActiveSession()).toBe(false);
       expect(sessionClose).toHaveBeenCalledTimes(1);
       expect(handled.filter((m) => (m as { type?: string }).type === 'release').length).toBe(releasesBefore + 1);
       await client.close();
 
       // 3) Re-grant and test full-duplex channel + grace-window expiry disconnect lock!
-      policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 2 });
+      access.set('full');
       const duplexSignals: Record<string, unknown>[] = [];
       const duplexFrames: Uint8Array[] = [];
       const duplexClient = await createDesktopClient(viewerNetwork, hostOffer, {
@@ -695,7 +696,6 @@ describe('swarm/desktop host service (createDesktop)', () => {
     const remoteDesktop = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
     const { network, invoke } = createInMemoryNetwork(hostIdentity);
     const policies = await openDevicePolicies(root, network);
-    policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 0 });
     const desktop = createDesktop(policies.network, remoteDesktop, { reattachGraceMs: 500 });
 
     try {
@@ -792,7 +792,6 @@ describe('swarm/desktop host service (createDesktop)', () => {
     const remoteDesktop = createRemoteDesktopService({ config: { remoteDesktopAdapter: adapter } });
     const { network: hostNet, invoke } = createInMemoryNetwork(hostIdentity);
     const policies = await openDevicePolicies(root, hostNet);
-    policies.update({ deviceId: phoneIdentity.deviceId, access: 'off', allowedServices: ['desktop'], expectedRevision: 0 });
     const desktop = createDesktop(policies.network, remoteDesktop, { reattachGraceMs: 500 });
 
     const hostOffer: Offer = {

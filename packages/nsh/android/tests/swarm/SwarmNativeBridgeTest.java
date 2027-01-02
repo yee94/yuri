@@ -162,6 +162,9 @@ public final class SwarmNativeBridgeTest {
         String refusedPort = args[6];
 
         TandemCrypto.verifyNativeSdk();
+        long caps = dev.yee94.tandem.TandemNative.capabilities();
+        boolean nativeSelection = (caps & 0x40) != 0;
+        System.out.println("YR12 JNI SDK caps=0x" + Long.toHexString(caps));
         verifyDeepLinkInbox(expectedIssuerId);
 
         // 2a. Security: default refuses unverified directory (missing or mismatched issuerId)
@@ -324,7 +327,13 @@ public final class SwarmNativeBridgeTest {
         Map<String, Object> beforeRevokeRes = (Map<String, Object>) invoke(ticketJoinView, "swarm.account.createLoginTicket", Map.of());
         String beforeRevokeTicket = RuntimeBridgeJson.string(beforeRevokeRes.get("ticket"));
         check(isLowerHex64(beforeRevokeTicket), "Expected valid ticket before revoke");
+        ticketJoinBridge.setForeground(false);
         postControl(controlBase + "/revoke", Map.of("targetDeviceId", ticketJoinDeviceId));
+        ticketJoinBridge.setForeground(true);
+        var revoked = (Map<?, ?>) invoke(ticketJoinView, "swarm.status", null);
+        check("revoked".equals(revoked.get("accountState")) && ticketJoinBridge.lastPersistedJsonForTesting() == null,
+            "YR12 missed revocation after resume: " + revoked.get("accountState"));
+        System.out.println("YR12 Android revoked while suspended / resume");
         expectReject("revoked-issuer ticket rejected", "denied", beforeRevokeTicket, replayView, "swarm.account.redeemLoginTicket",
             Map.of("ticket", beforeRevokeTicket, "issuerId", expectedIssuerId));
 
@@ -355,6 +364,8 @@ public final class SwarmNativeBridgeTest {
         check(expectedIssuerId.equals(cfg.get("issuerId")), "IssuerId mismatch");
 
         // 3. Real signIn -> pending approval
+        boolean startDisabled = "1".equals(System.getenv("YURI_TANDEM_TEST_REENABLE"));
+        if (startDisabled) invoke(view, "swarm.configure", Map.of("directoryUrl", directoryUrl, "issuerId", expectedIssuerId, "allowRelay", false));
         Map<String, Object> signIn = (Map<String, Object>) invoke(view, "swarm.account.signIn", Map.of(
             "accountId", accountId,
             "networkId", networkId,
@@ -376,16 +387,57 @@ public final class SwarmNativeBridgeTest {
         check(Boolean.TRUE.equals(active.get("connected")), "Expected connected=true after claimDecision: " + active);
 
         // 5. Real service discovery via /v1/directory/op snapshot
+        Map<String, Object> profile = new LinkedHashMap<>(Map.of("directoryUrl", directoryUrl, "issuerId", expectedIssuerId));
+        if (startDisabled) {
+            check(Boolean.FALSE.equals(((Map<?, ?>) invoke(view, "swarm.network.state", null)).get("relayAllowed")), "YR02 sign-in reopened relay");
+            invoke(view, "swarm.configure", Map.of("directoryUrl", directoryUrl, "issuerId", expectedIssuerId, "allowRelay", true));
+        }
+        Path storage = Files.createTempDirectory("yr12-unreadable");
+        Path damagedSession = Files.write(storage.resolve("swarm-tandem-session.enc"), new byte[]{0});
+        var damaged = new SwarmNetworkBridge(storage.toFile());
+        try {
+            var damagedView = new NshView();
+            damaged.install(damagedView);
+            damaged.setForeground(true);
+            invoke(damagedView, "swarm.configure", profile);
+            check(Boolean.FALSE.equals(((Map<?, ?>) invoke(damagedView, "swarm.network.state", null)).get("relayAllowed")),
+                "YR12 unreadable policy enabled relay");
+        } finally {
+            damaged.shutdown();
+            Files.deleteIfExists(damagedSession);
+            Files.delete(storage);
+        }
+        check(Boolean.TRUE.equals(((Map<?, ?>) invoke(view, "swarm.network.state", null)).get("relayAllowed")), "YR12 default relay disabled");
         Map<String, Object> watch = (Map<String, Object>) invoke(view, "swarm.watch", Map.of("service", "catalog", "major", 1));
         List<Map<String, Object>> routes = (List<Map<String, Object>>) watch.get("routes");
         check(routes != null && !routes.isEmpty(), "Expected discovered catalog routes");
         Map<String, Object> localRoute = routes.stream().filter(r -> "local".equals(r.get("path"))).findFirst().orElse(null);
         Map<String, Object> relayRoute = routes.stream().filter(r -> "relay".equals(r.get("path"))).findFirst().orElse(null);
-        check(localRoute != null && relayRoute != null, "Expected both local and relay routes: " + routes);
-        Map<String, Object> offer = (Map<String, Object>) localRoute.get("offer");
+        check((localRoute == null) == nativeSelection, "YR12 unexpected cross-device loopback eligibility");
+        check(relayRoute != null, "Expected relay route");
+        Map<String, Object> offer = (Map<String, Object>) relayRoute.get("offer");
         String offerId = String.valueOf(offer.get("id"));
         String targetInst = String.valueOf(offer.get("instanceId"));
         String targetDev = String.valueOf(offer.get("deviceId"));
+        if (args.length > 8 && !"0".equals(args[8])) {
+            var probe = Map.of("service", "catalog", "instanceId", targetInst,
+                "deviceId", targetDev, "offerId", offerId, "path", "relay", "requestPath", "/page", "method", "POST",
+                "body", Map.of("probe", "yr01-android"));
+            var response = (Map<?, ?>) invoke(view, "swarm.request", probe);
+            check(Integer.valueOf(200).equals(response.get("status")) && response.get("body") instanceof Map<?, ?> res
+                && "yr01-android".equals(res.get("echo")), "YR01 incorrect device relay response");
+            bridge.updateNetworkState(true, "cellular", false, true, false, true);
+            expectReject("YR12 stale relay after LAN denial", "transportFailedBeforeDispatch", null, view, "swarm.request", probe);
+            bridge.setForeground(false);
+            bridge.updateNetworkState(true, "wifi", true, true, false, true);
+            bridge.setForeground(true);
+            invoke(view, "swarm.watch", Map.of("service", "catalog"));
+            invoke(view, "swarm.stream.open", Map.of("service", "catalog", "instanceId", targetInst, "deviceId", targetDev,
+                "offerId", offerId, "path", "relay", "requestPath", "/watch", "streamId", "resumed"));
+            view.awaitEvent("swarm.stream.event", "type", "changed");
+            bridge.shutdown();
+            return;
+        }
 
         // 6. Real encrypted service-v1 request over Direct TCP (local)
         Map<String, Object> directReq = new LinkedHashMap<>();
@@ -394,17 +446,43 @@ public final class SwarmNativeBridgeTest {
         directReq.put("deviceId", targetDev);
         directReq.put("offerId", offerId);
         directReq.put("path", "local");
-        directReq.put("endpoint", String.valueOf(localRoute.get("endpoint")));
+        directReq.put("endpoint", localRoute == null ? args[7] : localRoute.get("endpoint"));
         directReq.put("method", "POST");
         directReq.put("requestPath", "/page");
         directReq.put("body", Map.of("collection", "sessions"));
-        Map<String, Object> directRes = (Map<String, Object>) invoke(view, "swarm.request", directReq);
+        Map<String, Object> directRes;
+        if (nativeSelection) {
+            // Test the real same-host TCP transport separately from cross-device discovery.
+            var auth = bridge.currentCredentialSnapshot();
+            var key = new SwarmStreamTransport.OfferKey(expectedIssuerId, accountId, networkId, "yuri", targetDev, targetInst, "catalog", offerId);
+            var raw = SwarmStreamTransport.performServiceRequest(new SwarmStreamTransport.ServiceRequestSpec(auth.caller,
+                auth.deviceSeed, auth.callerGrant, key, ((Number) offer.get("generation")).intValue(), (String) offer.get("revision"),
+                "local", args[7], "POST", "/page", Map.of(), "{}".getBytes(StandardCharsets.UTF_8)));
+            directRes = Map.of("status", raw.status, "body", RuntimeBridgeJson.parse(new String(raw.bodyData, StandardCharsets.UTF_8)));
+        } else {
+            directRes = (Map<String, Object>) invoke(view, "swarm.request", directReq);
+        }
         check(((Number) directRes.get("status")).intValue() == 200, "Encrypted TCP status != 200: " + directRes);
         Map<String, Object> directBody = (Map<String, Object>) directRes.get("body");
         check("gw-req-android-1".equals(directBody.get("requestId")), "Unexpected TCP response body: " + directBody);
 
         // 7. Real encrypted service-v1 request over Tandem TCP relay (with LAN disabled!)
         bridge.updateNetworkState(true, "cellular", false, true, false, true);
+        int pathEvents;
+        synchronized (view) { pathEvents = view.events.size(); }
+        for (int i = 0; i < 50; i++) bridge.updateNetworkState(true, "cellular", false, true, false, true);
+        synchronized (view) {
+            check(view.events.subList(pathEvents, view.events.size()).stream().noneMatch(ev -> "swarm.network.changed".equals(ev.getKey())),
+                "YR12 unchanged path woke observers");
+        }
+        var blocked = new LinkedHashMap<>(directReq);
+        blocked.put("path", "lan");
+        expectReject("YR12 LAN denied", "transportFailedBeforeDispatch", null, view, "swarm.request", blocked);
+        if (nativeSelection) expectReject("YR12 stale loopback", "transportFailedBeforeDispatch", null, view, "swarm.request", directReq);
+        var network = (Map<?, ?>) invoke(view, "swarm.network.state", null);
+        check(Boolean.TRUE.equals(network.get("externalVpnActive")) && Boolean.FALSE.equals(network.get("lanAllowed"))
+            && Boolean.TRUE.equals(network.get("relayAllowed")), "YR12 VPN policy lost");
+        System.out.println("YR12 Android injected VPN / LAN denied / duplicate path x50");
         Map<String, Object> relayReq = new LinkedHashMap<>();
         relayReq.put("service", "catalog");
         relayReq.put("instanceId", targetInst);
@@ -422,6 +500,19 @@ public final class SwarmNativeBridgeTest {
         check("gw-req-android-1".equals(relayBody.get("requestId")) && probe.equals(relayBody.get("echo")),
             "Encrypted Tandem TCP relay fragmented response mismatch");
 
+        profile.put("allowRelay", false);
+        invoke(view, "swarm.configure", profile);
+        profile.remove("allowRelay");
+        invoke(view, "swarm.configure", profile);
+        bridge.onDefaultNetworkChanged(true, "wifi", true);
+        var restricted = (Map<?, ?>) invoke(view, "swarm.network.state", null);
+        check(Boolean.FALSE.equals(restricted.get("relayAllowed")) && Boolean.FALSE.equals(restricted.get("lanAllowed")),
+            "YR12 reconfigure reopened disabled relay or LAN");
+        expectReject("YR12 cached route after opt-out", "transportFailedBeforeDispatch", null, view, "swarm.request", relayReq);
+        profile.put("allowRelay", true);
+        invoke(view, "swarm.configure", profile);
+        System.out.println("YR12 Android default / legacy opt-out / explicit re-enable");
+
         // 8. Real encrypted SSE stream (/watch) over Tandem TCP relay + background suspend cleanup
         Map<String, Object> sseReq = new LinkedHashMap<>();
         sseReq.put("streamId", "android-sse-real-1");
@@ -433,23 +524,12 @@ public final class SwarmNativeBridgeTest {
         sseReq.put("endpoint", String.valueOf(relayRoute.get("endpoint")));
         sseReq.put("requestPath", "/watch");
         invoke(view, "swarm.stream.open", sseReq);
-        boolean gotSse = false;
-        for (int i = 0; i < 40; i++) {
-            synchronized (view) {
-                for (Map.Entry<String, Object> ev : view.events) {
-                    if ("swarm.stream.event".equals(ev.getKey()) && ev.getValue() instanceof Map<?, ?> m
-                        && "changed".equals(m.get("type"))
-                        && m.get("data") instanceof Map<?, ?> d
-                        && "Android 加密流 🚀".equals(d.get("text"))) {
-                        gotSse = true;
-                        break;
-                    }
-                }
-            }
-            if (gotSse) break;
-            Thread.sleep(50);
+        view.awaitEvent("swarm.stream.event", "type", "changed");
+        synchronized (view) {
+            check(view.events.stream().anyMatch(ev -> "swarm.stream.event".equals(ev.getKey()) && ev.getValue() instanceof Map<?, ?> m
+                && "changed".equals(m.get("type")) && m.get("data") instanceof Map<?, ?> d
+                && "Android 加密流 🚀".equals(d.get("text"))), "Missing encrypted SSE UTF-8 event");
         }
-        check(gotSse, "Missing encrypted SSE UTF-8 event");
 
         bridge.setForeground(false);
         boolean gotSuspended;
@@ -458,7 +538,40 @@ public final class SwarmNativeBridgeTest {
                 "swarm.stream.closed".equals(ev.getKey()) && ev.getValue() instanceof Map<?, ?> m && "suspended".equals(m.get("reason")));
         }
         check(gotSuspended, "Expected suspended close on background");
+        var before = (Number) postControlJson(controlBase + "/activity", Map.of()).get("authorityClockReads");
+        long networkEvents;
+        synchronized (view) {
+            networkEvents = view.events.stream().filter(ev -> "swarm.network.changed".equals(ev.getKey())).count();
+        }
+        bridge.onDefaultNetworkChanged(true, "cellular", true);
+        synchronized (view) {
+            check(view.events.stream().filter(ev -> "swarm.network.changed".equals(ev.getKey())).count() == networkEvents,
+                "YR12 background network wake");
+        }
+        expectReject("YR12 suspended request", "cancelled", null, view, "swarm.request", relayReq);
+        expectReject("YR12 suspended watch", "cancelled", null, view, "swarm.watch", Map.of("service", "catalog"));
+        expectReject("YR12 suspended stream", "cancelled", null, view, "swarm.stream.open", sseReq);
+        for (int i = 0; i < 50; i++) {
+            invoke(view, "swarm.observe", null);
+            Map<?, ?> idle = (Map<?, ?>) invoke(view, "swarm.observe", Map.of("sample", true));
+            check(Integer.valueOf(0).equals(idle.get("active")), "YR12 background stream retained");
+        }
+        var after = postControlJson(controlBase + "/activity", Map.of()).get("authorityClockReads");
+        check(before.longValue() > 0 && before.equals(after), "YR12 directory activity while suspended");
         bridge.setForeground(true);
+        synchronized (view) {
+            var changes = view.events.stream().filter(ev -> "swarm.network.changed".equals(ev.getKey())).toList();
+            check(changes.size() == networkEvents + 1 && changes.get(changes.size() - 1).getValue() instanceof Map<?, ?> latest
+                && "cellular".equals(latest.get("transportType")) && Boolean.TRUE.equals(latest.get("externalVpnActive")),
+                "YR12 missing resumed network state");
+        }
+        Map<?, ?> resumed = (Map<?, ?>) invoke(view, "swarm.request", relayReq);
+        check(Integer.valueOf(200).equals(resumed.get("status")), "YR12 resume failed");
+        synchronized (view) {
+            check(view.events.stream().filter(ev -> "swarm.stream.closed".equals(ev.getKey()) && ev.getValue() instanceof Map<?, ?> m
+                && "android-sse-real-1".equals(m.get("streamId"))).count() == 1, "YR12 duplicate SSE terminal");
+        }
+        System.out.println("YR12 Android suspend / observe x50 / directory clock delta 0 / resume");
 
         // 9. Refused TCP port -> transportFailedBeforeDispatch
         try {
@@ -486,15 +599,15 @@ public final class SwarmNativeBridgeTest {
             "Expected bidirectional service bytes after direct, relay and SSE");
         // 11. Real revocation: Host A revokes Android device -> rejected with revoked
         postControl(controlBase + "/revoke", Map.of("targetDeviceId", mobileDeviceId));
-        Thread.sleep(150);
+        view.awaitEvent("swarm.status.changed", "reason", "revoked");
         try {
-            invoke(view, "swarm.request", directReq);
+            invoke(view, "swarm.request", nativeSelection ? relayReq : directReq);
             throw new AssertionError("Expected revoked device to be rejected");
         } catch (Exception e) {
             check(e.getMessage().contains("revoked"), "Expected revoked error: " + e.getMessage());
         }
 
         bridge.shutdown();
-        System.out.println("OK: Android real Tandem E2E verified (login, approval, sealedGrant unseal, discovery, encrypted TCP + Tandem TCP relay + SSE, revocation, zero-VPN)");
+        System.out.println("OK: Android JNI host Tandem E2E (login, approval, discovery, TCP, relay, SSE, revocation)");
     }
 }

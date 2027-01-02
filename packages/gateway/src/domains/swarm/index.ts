@@ -3,8 +3,9 @@ import { httpError, route } from '../auth/http.ts';
 import { isGatewayOwner, type AuthSecurity } from '../auth/service.ts';
 import { createNetworkService } from './network/index.ts';
 import { createSwarmService } from './service.ts';
+import { swarmRollout } from './rollout.ts';
 import { startFeatures, type FeatureBindings } from './features.ts';
-import type { AgentHostAccess } from '../remote-hosts/fleet-types.ts';
+import type { HostAccess } from './permissions.ts';
 import path from 'node:path';
 
 export {
@@ -21,9 +22,11 @@ export {
 
 export function registerSwarmRoutes(router: GatewayRouter, auth: AuthSecurity, options: FeatureBindings & {
   dataDir: string;
-  hostAccess: () => Promise<AgentHostAccess>;
+  hostAccess: HostAccess;
 }) {
-  const accounts = createNetworkService({ dataDir: options.dataDir, appId: 'yuri' });
+  // The workspace monitor applies its persisted choice (default on) after identity verification.
+  const { routingMode } = swarmRollout(process.env);
+  const accounts = createNetworkService({ dataDir: options.dataDir, appId: 'yuri', policy: { allowRelay: false, routingMode } });
   const taskEventBus = options.tasks?.eventBus ?? options.automation?.eventBus;
   const swarm = createSwarmService(
     path.join(options.dataDir, 'swarm'),

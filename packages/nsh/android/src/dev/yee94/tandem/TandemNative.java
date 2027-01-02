@@ -7,7 +7,11 @@ package dev.yee94.tandem;
  */
 public final class TandemNative {
     public static final int ABI_MAJOR = 1;
-    public static final long CAP_ALL = 0x3FL;
+    public static final long CAP_BASE = 0x3FL;
+    public static final long CAP_ADAPTIVE_ROUTING = 0x40L;
+    public static final long CAP_RELAY_SET = 0x80L;
+    public static final long CAP_RELAY_CHAIN = 0x100L;
+    public static final long CAP_ALL = CAP_BASE | CAP_ADAPTIVE_ROUTING | CAP_RELAY_SET | CAP_RELAY_CHAIN;
 
     static {
         System.loadLibrary("tandem_sdk");

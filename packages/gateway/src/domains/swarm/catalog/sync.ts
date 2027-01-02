@@ -367,7 +367,7 @@ export function createReplicaBridge(input: {
   };
 
   const unsubscribe = replica.subscribe((scope, keys) => {
-    if (!scope.startsWith(`catalog:${spaceId}:`)) return;
+    if (!scope.startsWith(`catalog:${spaceId}:`) || scope === `catalog:${spaceId}:body`) return;
     pendingNotifications.push({ scope, keys: [...keys] });
     if (applyingRemote) return;
     applyingRemote = true;
@@ -418,7 +418,7 @@ export function createReplicaBridge(input: {
     const found = new Set<string>([projectScope, orgScope, ...store.getPartitionCoverage().scopes]);
     if (replica.scopes) {
       for (const sc of replica.scopes()) {
-        if (typeof sc === 'string' && sc.startsWith(prefix)) {
+        if (typeof sc === 'string' && sc.startsWith(prefix) && sc !== `${prefix}body`) {
           found.add(sc);
         }
       }
@@ -630,6 +630,7 @@ export async function syncProjectsOnly(input: {
 }
 
 export async function syncLocalAuthority(input: {
+  readonly scanChanges?: ReadonlyMap<string, string | null>;
   readonly isClosed?: () => boolean;
   readonly store: CatalogStore;
   readonly selfInstance: InstanceRef;
@@ -643,7 +644,7 @@ export async function syncLocalAuthority(input: {
   readonly includeChildren?: boolean;
   readonly onStage?: (stage: 'preparing_local' | 'uploading_local') => void;
   readonly onProjectChanged?: (project: CatalogProjectRow) => Promise<void> | void;
-  readonly onSessionChanged?: (session: CatalogSessionRow) => Promise<void> | void;
+  readonly onSessionChanged?: (session: CatalogSessionRow, deletedAt?: number) => Promise<void> | void;
 }): Promise<{
   readonly syncedProjects: number;
   readonly syncedSessions: number;
@@ -788,6 +789,7 @@ export async function syncLocalAuthority(input: {
 
           const ts = now();
           const existing = store.getSession(map.sid, true);
+          const change = input.scanChanges?.get(`${runtimeId}\0${raw.id}`);
           const createdAt = raw.time?.created ?? existing?.createdAt ?? ts;
           const rawUpdated = raw.time?.updated;
           const isStaleFromScan =
@@ -814,7 +816,7 @@ export async function syncLocalAuthority(input: {
             locationId: binding.locationId,
             parentSid,
             forkSourceSid,
-            title: nextTitle,
+            title: change ?? nextTitle,
             sourceDeviceName: deviceName,
             writer: {
               ...instance,
@@ -831,6 +833,12 @@ export async function syncLocalAuthority(input: {
             archivedAt,
           });
           if (upserted.accepted) {
+            if (change === null) {
+              store.deleteSession(map.sid);
+              pendingParentMap.delete(map.sid);
+              await onSessionChanged?.(upserted.session, now());
+              continue;
+            }
             syncedSessions += 1;
             if (parentNativeId && !parentSid) {
               pendingParentMap.set(map.sid, { sid: map.sid, parentNativeId, workspaceKey: nativeWorkspaceId, dirLabel });
@@ -876,16 +884,18 @@ export async function syncLocalAuthority(input: {
   // Resolve any child links whose parent arrived on a later page or after restart
   const remainingPendingLinks: Array<{ sid: string; parentNativeId: string; workspaceKey: string; dirLabel: string }> = [];
   for (const link of pendingParentMap.values()) {
+    const child = store.getSession(link.sid);
+    if (!child) continue;
     const parentSid =
       nativeToSid.get(`${link.workspaceKey}\0${link.parentNativeId}`) ??
       store.findSidByNativeSessionId(link.parentNativeId) ??
       undefined;
     if (!parentSid) {
       remainingPendingLinks.push(link);
+      partialDirectories.add(link.dirLabel);
+      store.setDirectoryPartial(link.dirLabel, true);
       continue;
     }
-    const child = store.getSession(link.sid, true);
-    if (!child) continue;
     const updated = store.upsertSessionLink({
       sid: child.sid,
       projectId: child.projectId,
@@ -937,6 +947,7 @@ function asObj(value: unknown): Record<string, unknown> | undefined {
 }
 
 export async function ingestLocalSourceEvent(input: {
+  readonly scanChanges?: Map<string, string | null>;
   readonly event: CatalogSourceEvent;
   readonly store: CatalogStore;
   readonly selfInstance: InstanceRef;
@@ -985,6 +996,7 @@ export async function ingestLocalSourceEvent(input: {
   };
 
   if (type === 'session.deleted') {
+    input.scanChanges?.set(`${runtimeId}\0${nativeSessionId}`, null);
     const sid = store.findSidByNativeSessionId(nativeSessionId);
     if (!sid) return;
     const existing = store.getSession(sid, true);
@@ -998,6 +1010,8 @@ export async function ingestLocalSourceEvent(input: {
   if (type === 'session.renamed') {
     const sid = store.findSidByNativeSessionId(nativeSessionId);
     const nextTitle = typeof props.title === 'string' ? props.title : undefined;
+    const key = `${runtimeId}\0${nativeSessionId}`;
+    if (nextTitle !== undefined && input.scanChanges?.get(key) !== null) input.scanChanges?.set(key, nextTitle);
     if (sid && nextTitle !== undefined) {
       const renamed = store.renameSession(sid, nextTitle);
       if (renamed.ok && renamed.changed && renamed.session) {
@@ -1158,7 +1172,8 @@ export async function ingestLocalSourceEvent(input: {
         type === 'turn.completed' || type === 'session.execution.succeeded' || isUserMessage
           ? existing.contentRevision + 1
           : existing.contentRevision,
-      lastSettledTurn: existing.lastSettledTurn,
+      lastSettledTurn: (type === 'turn.completed' || type === 'session.execution.succeeded') && typeof props.messageID === 'string'
+        ? props.messageID : existing.lastSettledTurn,
       activityUpdatedAt: at,
       createdAt: existing.createdAt,
       updatedAt: Math.max(existing.updatedAt, at),

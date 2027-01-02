@@ -188,7 +188,10 @@ try {
   // 4. Compile this package's Java against android.jar and the runtime classes.
   const classes = path.join(work, 'classes');
   await mkdir(classes, { recursive: true });
-  const sources = [];
+  const tandemSdkRoot = await resolveTandemNativeSdk('android');
+  const tandemTransit = path.join(tandemSdkRoot, 'bindings/android/java/dev/yee94/tandem/TandemTransit.java');
+  await access(tandemTransit);
+  const sources = [tandemTransit];
   async function java(dir) {
     for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const full = path.join(dir, entry.name);
@@ -236,7 +239,6 @@ try {
   } else await cp(library, staged);
 
   // Stage official Tandem arm64-v8a SDK (.so) and compile thin JNI bridge forwarding crypto/frame ops to libtandem_sdk.so.
-  const tandemSdkRoot = await resolveTandemNativeSdk('android');
   const tandemLibDir = path.join(tandemSdkRoot, 'jniLibs', abi);
   const tandemIncludeDir = path.join(tandemSdkRoot, 'include');
   const tandemSdkSo = path.join(tandemLibDir, 'libtandem_sdk.so');

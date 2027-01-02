@@ -12,56 +12,56 @@
       "contract": "tandem.network/1",
       "abiMajor": 1,
       "releaseStatus": "locked",
-      "version": "0.8.0",
+      "version": "0.9.0",
       "repository": "yee94/tandem",
       "bundle": {
-        "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-macos-arm64.tar.gz",
-        "sha256": "0d048dafbd046f8f1f036bffb8cbd615474dbb14a67379676cfe35cdb2bddfe7",
+        "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-macos-arm64.tar.gz",
+        "sha256": "19b7a22bdbdd03ebcebc6093229191570592595399c20ff5134066f3c4367a57",
         "format": "tar.gz",
         "entry": "Tandem-SDK-macos-arm64/sdk/network.ts"
       },
       "native": {
         "darwin-arm64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-macos-arm64.tar.gz",
-          "sha256": "0d048dafbd046f8f1f036bffb8cbd615474dbb14a67379676cfe35cdb2bddfe7",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-macos-arm64.tar.gz",
+          "sha256": "19b7a22bdbdd03ebcebc6093229191570592595399c20ff5134066f3c4367a57",
           "format": "tar.gz",
           "entry": "Tandem-SDK-macos-arm64/build/libtandem_sdk.dylib"
         },
         "darwin-x64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-macos-x86_64.tar.gz",
-          "sha256": "20ad4641e7993da3a3402fb618718ba6230a5e9f97e25fdfbd002506b414d818",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-macos-x86_64.tar.gz",
+          "sha256": "b817edbb89c365229313e0f4ae529da18b9863ecdb0416bc3d5a6a7e1cc90144",
           "format": "tar.gz",
           "entry": "Tandem-SDK-macos-x86_64/build/libtandem_sdk.dylib"
         },
         "linux-x64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-linux-x86_64.tar.gz",
-          "sha256": "2299580e6615d1e4c6a033b7367170ec7698eb60bd80822e62d9959785e60b6c",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-linux-x86_64.tar.gz",
+          "sha256": "5f3ee6eadc9069587cdcfd5d31f95fcad3d741c4777990726bb0b40a79717823",
           "format": "tar.gz",
           "entry": "Tandem-SDK-linux-x86_64/build/libtandem_sdk.so"
         },
         "linux-arm64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-linux-arm64.tar.gz",
-          "sha256": "ccd03ed9f45ae6a1a9b458b93e134e60adca42dadc1601a57840eb938a2955e5",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-linux-arm64.tar.gz",
+          "sha256": "142151995e68449481be0bb87682ef0076c949ca4f45955c67ff9bd7f6839c26",
           "format": "tar.gz",
           "entry": "Tandem-SDK-linux-arm64/build/libtandem_sdk.so"
         },
         "win32-x64": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-windows-x64.tar.gz",
-          "sha256": "933d24b740ecca389b9aa80d3efabd18f175b03273d68576e809cd7ef00e83ca",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-windows-x64.tar.gz",
+          "sha256": "48f911ff1dad74f47160c66d4fdf73533eddc1e5add5b148332bc17416168bd5",
           "format": "tar.gz",
           "entry": "Tandem-SDK-windows-x64/build/tandem_sdk.dll"
         }
       },
       "mobile": {
         "ios": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-ios-arm64.tar.gz",
-          "sha256": "b1960b1165a9122a9b11285acac04680b5a31d0e0354a3c9850ad8d82e7535eb",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-ios-arm64.tar.gz",
+          "sha256": "ec9e3228e1a2c124f533dad97c7c4aeee1b116fa969f9666d3c6ed508e3bcf4b",
           "format": "tar.gz",
           "entry": "Tandem-SDK-ios-arm64/include/tandem.h"
         },
         "android": {
-          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-android-arm64.tar.gz",
-          "sha256": "be49aa7254184fea204de66ea02638a8f922613bb41e82455f0932f29afc8277",
+          "url": "https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-android-arm64.tar.gz",
+          "sha256": "a5a43926308b3408efa076e23e9a9286bab7167ccb95692aebe5930cad35a6be",
           "format": "tar.gz",
           "entry": "Tandem-SDK-android-arm64/include/tandem.h"
         }
@@ -71,42 +71,42 @@
       "contract": "folio.replication/1",
       "abiMajor": 1,
       "releaseStatus": "locked",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "repository": "yee94/Folio",
       "bundle": {
-        "url": "https://github.com/yee94/Folio/releases/download/v0.1.0/folio-sdk-bun.tar.gz",
-        "sha256": "21623d8c768eb8268d020608b593e13493646af00c2bec1914cd545bda66fdf8",
+        "url": "https://github.com/yee94/Folio/releases/download/v0.2.0/folio-sdk-bun.tar.gz",
+        "sha256": "3172d809fc2c5226a0c1194a2b00c74c762e3b37b3a94d94bd3b847437605cc8",
         "format": "tar.gz",
         "entry": "sdk/replication.ts"
       },
       "native": {
         "darwin-arm64": {
-          "url": "https://github.com/yee94/Folio/releases/download/v0.1.0/folio-sdk-native-darwin-arm64.tar.gz",
-          "sha256": "7a1c4332d2f8df0cf0da017f0c3cb6a51a81ff4f54d0e918e01c048b2d159b84",
+          "url": "https://github.com/yee94/Folio/releases/download/v0.2.0/folio-sdk-native-darwin-arm64.tar.gz",
+          "sha256": "759e6d53fbb72446a0b74720cb19274818e8625b6f16c49b42abb0d2e4914813",
           "format": "tar.gz",
           "entry": "macos-arm64/lib/libfolio.dylib"
         },
         "darwin-x64": {
-          "url": "https://github.com/yee94/Folio/releases/download/v0.1.0/folio-sdk-native-darwin-x86_64.tar.gz",
-          "sha256": "4df42cfe4195c53702be7983b2c2a2ddb0d1289a42a70ab142869814dc0f5ab6",
+          "url": "https://github.com/yee94/Folio/releases/download/v0.2.0/folio-sdk-native-darwin-x86_64.tar.gz",
+          "sha256": "fbf9a77e0a0fe15e00e253c758d1eef6f34fd2b5f726b7bda6615490c24b123f",
           "format": "tar.gz",
           "entry": "macos-x64/lib/libfolio.dylib"
         },
         "linux-x64": {
-          "url": "https://github.com/yee94/Folio/releases/download/v0.1.0/folio-sdk-native-linux-x86_64.tar.gz",
-          "sha256": "1260534b1d2b410fedc0908042d7d20ffa4ba4a8f63cae623655cd6ac00bb93f",
+          "url": "https://github.com/yee94/Folio/releases/download/v0.2.0/folio-sdk-native-linux-x86_64.tar.gz",
+          "sha256": "0d4cc44bbac0f09f9a7013978e27aef578c83d0a870b1256abc7324ab62f0133",
           "format": "tar.gz",
           "entry": "linux-x64/lib/libfolio.so"
         },
         "linux-arm64": {
-          "url": "https://github.com/yee94/Folio/releases/download/v0.1.0/folio-sdk-native-linux-aarch64.tar.gz",
-          "sha256": "db548ad8d8d87f00cc46002e06708b0a19cbe8d69ab0fbf4e11142ed63578a9e",
+          "url": "https://github.com/yee94/Folio/releases/download/v0.2.0/folio-sdk-native-linux-aarch64.tar.gz",
+          "sha256": "4b8102a0839db0739dae31dc6c2e18640e379931db3af66d4ffa9094e347b9aa",
           "format": "tar.gz",
           "entry": "linux-arm64/lib/libfolio.so"
         },
         "win32-x64": {
-          "url": "https://github.com/yee94/Folio/releases/download/v0.1.0/folio-sdk-native-windows-x86_64.tar.gz",
-          "sha256": "d5cc4c907811b8f31f43c3a9baf7c9caa9f94e0bc9372f2f9be9cba0a48ef1ac",
+          "url": "https://github.com/yee94/Folio/releases/download/v0.2.0/folio-sdk-native-windows-x86_64.tar.gz",
+          "sha256": "9ab7c1e5c5757c1f9cd8580a222dacc14fe5f1dcfc5efd8f563886227a2bec61",
           "format": "tar.gz",
           "entry": "windows-x64/lib/folio.dll"
         }

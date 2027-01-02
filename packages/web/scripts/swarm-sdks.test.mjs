@@ -445,6 +445,14 @@ describe('swarm-sdks Slice 2: hash-locked release fetch, Bun bundling, cache reu
       expect(verified.manifest.sdks.folio.bundle.path).toBe('vendor/folio/replication.mjs');
       expect(verified.manifest.sdks.tandem.native.path).toBe('native/darwin-arm64/libtandem_sdk.dylib');
       expect(verified.manifest.sdks.folio.native.path).toBe('native/darwin-arm64/libfolio.dylib');
+      const lock = await readSwarmSdksLockfile(lockfilePath);
+      const verifyRelease = () => verifyStagedSwarmSdks(outDir1, { target, required: true, releaseLock: lock });
+      await expect(verifyRelease()).resolves.toMatchObject({ present: true });
+      lock.sdks.tandem.version = '0.2.0';
+      await expect(verifyRelease()).rejects.toThrow('tandem release mismatch');
+      lock.sdks.tandem.version = '0.1.0';
+      lock.sdks.folio.native[target.key].sha256 = 'a'.repeat(64);
+      await expect(verifyRelease()).rejects.toThrow('folio release mismatch');
 
       // Bundled ESM files must be self-contained (inlined helper.ts / core/index.ts, no sibling imports)
       const tandemBundled = await fs.readFile(path.join(outDir1, 'vendor/tandem/network.mjs'), 'utf8');
@@ -1303,6 +1311,7 @@ try {
 // B. Start authoritative Tandem directory server from bundled vendor/tandem/network.mjs
 const tandemMod = await import(pathToFileURL(path.join(distDir, 'vendor/tandem/network.mjs')).href);
 const authority = await tandemMod.TandemDirectoryServer.start({
+  allowSelfRegistration: true,
   host: '127.0.0.1',
   port: 0,
   dataDir: path.join(process.env.PROBE_HOME, 'authority'),
@@ -1345,7 +1354,7 @@ try {
           await Bun.sleep(50);
           continue;
         }
-        assert.equal(response.status, expected, \`\${name} \${routePath} HTTP \${response.status}: \${JSON.stringify(result)}\`);
+        assert.equal(response.status, expected, \`\${name} \${routePath} HTTP \${response.status}\`);
         return result;
       }
     }
@@ -1383,13 +1392,11 @@ try {
   const other = await x.call('status');
   assert.equal(other.devices.some((d) => d.deviceId === registered.self.deviceId), false);
 
-  for (const [i, device] of devices.entries()) {
-    const allow = (deviceId, expected = 200) =>
-      device.call('permissions', { deviceId, access: 'off', allowedServices: ['folio', 'usage'], expectedRevision: 0 }, expected);
-    await allow(other.self.deviceId, 403);
-    for (const [j, member] of members.entries()) {
-      if (i !== j) await allow(member.self.deviceId);
-    }
+  for (const device of devices) {
+    const retired = await device.call('permissions', { deviceId: other.self.deviceId, access: 'full' }, 410);
+    assert.equal(retired.code, 'per_device_permissions_removed');
+    const status = await device.call('status');
+    assert.equal(status.devices.some(d => d.deviceId === other.self.deviceId), false);
   }
 
   await a.stop();

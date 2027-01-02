@@ -1,4 +1,5 @@
 import type { NetworkObservationEvent } from '../network/index.ts';
+import { routeEvidence, SyncDiagnostics, type Segment } from './diagnostics.ts';
 import {
   normalizeServiceTransport,
   normalizeTrafficTransport,
@@ -9,6 +10,7 @@ import {
   sanitizeReason,
 } from './sanitize.ts';
 import type {
+  ReplicaProgressInput,
   SwarmServiceHealth,
   SwarmServiceTransport,
   SwarmTrafficEntry,
@@ -26,6 +28,7 @@ export interface ObservedServiceHint {
 }
 
 interface InternalTrafficRecord {
+  routes?: Segment[];
   readonly callId: string;
   operation: string;
   sourceDeviceId: string;
@@ -83,14 +86,35 @@ export class TrafficTracker {
   private readonly observedServices = new Set<string>();
   private readonly records = new Map<string, InternalTrafficRecord>();
   private readonly pendingDials = new Map<string, string[]>();
+  private readonly diagnostics: SyncDiagnostics;
+  private readonly switches = new Map<string, number[]>();
+  private readonly revoked = new Set<string>();
 
   constructor(options: TrafficTrackerOptions) {
     this.selfDeviceId = options.selfDeviceId;
     this.maxEntries = Math.max(10, Math.min(2000, options.maxEntries ?? DEFAULT_MAX_ENTRIES));
     this.now = options.now ?? Date.now;
+    this.diagnostics = new SyncDiagnostics(this.maxEntries);
+  }
+
+  recordReplicaProgress(event: ReplicaProgressInput): void {
+    this.diagnostics.record(event);
+  }
+
+  clear(): void {
+    this.diagnostics.clear();
+    this.switches.clear();
+    this.revoked.clear();
+    this.records.clear();
+    this.pendingDials.clear();
+    this.observedServices.clear();
+    this.serviceHints.clear();
   }
 
   ingestObservation(event: NetworkObservationEvent): void {
+    if (event.kind === 'revoked' && event.peerAlias && event.reason === 'device_revoked') {
+      this.revoked.add(event.peerAlias);
+    }
     if (event.service) {
       this.observedServices.add(event.service);
     }
@@ -101,7 +125,10 @@ export class TrafficTracker {
     const existingBefore = isControl ? undefined : this.records.get(streamId);
     const alreadyFailed = existingBefore?.status === 'failed';
 
-    this.updateServiceHint(event, { isDial, alreadyFailed });
+    // SDK terminal echoes may refine counters or report a real failure. Samples never reopen a stream.
+    if (existingBefore?.endedAt !== undefined && event.kind !== 'closed' && event.kind !== 'revoked' &&
+        !(isDial && event.kind === 'selected')) return;
+    if (event.kind !== 'route_evaluated') this.updateServiceHint(event, { isDial, alreadyFailed });
 
     if (isControl) {
       return;
@@ -126,7 +153,7 @@ export class TrafficTracker {
       };
       this.records.set(streamId, rec);
       const queue = this.pendingDials.get(dialKey) ?? [];
-      queue.push(streamId);
+      if (!queue.includes(streamId)) queue.push(streamId);
       this.pendingDials.set(dialKey, queue);
       this.evictIfNeeded();
       return;
@@ -135,7 +162,8 @@ export class TrafficTracker {
     let rec = this.records.get(streamId);
     if (!rec) {
       let inheritedStart = ts;
-      let inheritedTransport = normalizeTrafficTransport(event.pathKind);
+      let inheritedTransport = normalizeTrafficTransport(event.kind === 'route_evaluated' ? undefined : event.pathKind);
+      let inheritedRoutes: Segment[] | undefined;
 
       // Fold a matching pending dial into the established real stream
       if (!isDialStream(event.streamId) && event.kind === 'ready') {
@@ -146,6 +174,7 @@ export class TrafficTracker {
           const dialRec = this.records.get(dialId);
           if (dialRec) {
             inheritedStart = Math.min(ts, dialRec.startedAt);
+            inheritedRoutes = dialRec.routes;
             if (inheritedTransport === 'unknown') inheritedTransport = dialRec.transport;
             this.records.delete(dialId);
           }
@@ -158,6 +187,7 @@ export class TrafficTracker {
         sourceDeviceId: this.selfDeviceId,
         targetDeviceId: peerId,
         transport: inheritedTransport,
+        routes: inheritedRoutes,
         status: 'unknown',
         startedAt: inheritedStart,
         ...(service ? { service } : {}),
@@ -165,7 +195,9 @@ export class TrafficTracker {
       this.records.set(streamId, rec);
     }
 
-    if (rec.isPendingDial && (event.kind === 'closed' || event.kind === 'revoked')) {
+    const rejected = event.kind === 'route_evaluated' && event.decision === 'rejected' &&
+      (event.reason === 'policy_denied' || event.reason === 'failed') && rec.status === 'unknown';
+    if (rec.isPendingDial && (event.kind === 'closed' || event.kind === 'revoked' || rejected)) {
       rec.isPendingDial = false;
       const queue = this.pendingDials.get(dialKey);
       if (queue) {
@@ -181,6 +213,20 @@ export class TrafficTracker {
     }
     if (peerId && !rec.targetDeviceId) {
       rec.targetDeviceId = peerId;
+    }
+    if (event.kind === 'route_evaluated') {
+      const routes = rec.routes ??= [];
+      const last = routes.at(-1);
+      const base = last ?? { segment: 1, transport: rec.transport, sentBefore: 0, receivedBefore: 0 };
+      routes[Math.max(0, routes.length - 1)] = { ...base, ...routeEvidence(event) };
+      if (rejected) {
+        rec.status = 'failed';
+        rec.reason = event.reason;
+        rec.endedAt = ts;
+        rec.durationMs = Math.max(0, ts - rec.startedAt);
+      }
+      this.evictIfNeeded();
+      return;
     }
     if (event.pathKind) {
       const nextTransport = normalizeTrafficTransport(event.pathKind);
@@ -208,14 +254,10 @@ export class TrafficTracker {
 
     if (bizSent !== undefined) {
       rec.bytesSent = rec.bytesSent !== undefined ? Math.max(rec.bytesSent, bizSent) : bizSent;
-    } else if (wireSent !== undefined && rec.bytesSent === undefined) {
-      rec.bytesSent = wireSent;
     }
 
     if (bizRecv !== undefined) {
       rec.bytesReceived = rec.bytesReceived !== undefined ? Math.max(rec.bytesReceived, bizRecv) : bizRecv;
-    } else if (wireRecv !== undefined && rec.bytesReceived === undefined) {
-      rec.bytesReceived = wireRecv;
     }
 
     if (wireSent !== undefined) {
@@ -228,6 +270,29 @@ export class TrafficTracker {
       rec.retransmits = rec.retransmits !== undefined ? Math.max(rec.retransmits, retransmits) : retransmits;
     }
     if (queueDepth !== undefined) rec.queueDepth = queueDepth;
+
+    // Counters at cutover belong to the previous path. Keep stream totals independent of segment eviction.
+    const routes = rec.routes ??= [];
+    const last = routes.at(-1);
+    const change = event.kind === 'route_changed' && !!last;
+    if (last && (bizSent !== undefined || bizRecv !== undefined)) {
+      routes[routes.length - 1] = { ...last,
+        ...(bizSent !== undefined ? { bytesSent: Math.max(0, rec.bytesSent! - last.sentBefore) } : {}),
+        ...(bizRecv !== undefined ? { bytesReceived: Math.max(0, rec.bytesReceived! - last.receivedBefore) } : {}) };
+    }
+    if (!last || change) {
+      const flapping = change && rec.targetDeviceId && (event.reason === 'switched' || event.decision === 'switched') &&
+        this.noteSwitch(rec.targetDeviceId, ts);
+      routes.push({ segment: (last?.segment ?? 0) + 1, transport: rec.transport,
+        ...(flapping ? { flapping: true } : {}),
+        sentBefore: change ? rec.bytesSent ?? 0 : 0, receivedBefore: change ? rec.bytesReceived ?? 0 : 0,
+        ...(!change && bizSent !== undefined ? { bytesSent: bizSent } : {}),
+        ...(!change && bizRecv !== undefined ? { bytesReceived: bizRecv } : {}),
+        ...(last?.attemptRef ? { attemptRef: last.attemptRef } : {}), ...routeEvidence(event) });
+      if (routes.length > 32) routes.shift();
+    } else if (event.kind === 'ready') {
+      routes[routes.length - 1] = { ...routes.at(-1)!, transport: rec.transport, ...routeEvidence(event) };
+    }
 
     const cleanReason = sanitizeReason(event.reason);
     const isLifecycleEchoReason =
@@ -249,7 +314,7 @@ export class TrafficTracker {
         break;
       case 'revoked':
         rec.status = 'failed';
-        rec.endedAt = rec.endedAt !== undefined ? Math.max(rec.endedAt, ts) : ts;
+        rec.endedAt ??= ts;
         rec.durationMs = Math.max(0, rec.endedAt - rec.startedAt);
         if (cleanReason && !isNormalCloseReason(cleanReason)) {
           rec.reason = cleanReason;
@@ -258,7 +323,7 @@ export class TrafficTracker {
         }
         break;
       case 'closed':
-        rec.endedAt = rec.endedAt !== undefined ? Math.max(rec.endedAt, ts) : ts;
+        rec.endedAt ??= ts;
         rec.durationMs = Math.max(0, rec.endedAt - rec.startedAt);
         if (!isDial && isNormalCloseReason(cleanReason)) {
           if (rec.status !== 'failed') {
@@ -324,7 +389,9 @@ export class TrafficTracker {
     return this.serviceHints.get(`${service}|${deviceId}`) ?? this.serviceHints.get(`${service}|*`);
   }
 
-  snapshot(deviceNames: ReadonlyMap<string, string>, limit = 100): SwarmTrafficResponse {
+  snapshot(deviceNames: ReadonlyMap<string, string>, limit = 100,
+    allowed: (device: string, service: string) => boolean = () => true, local = false): SwarmTrafficResponse {
+    const diagnostics = this.diagnostics.snapshot((device, service) => !this.revoked.has(device) && allowed(device, service));
     const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
     let activeStreams = 0;
     let bytesSent = 0;
@@ -333,7 +400,9 @@ export class TrafficTracker {
 
     const visible: InternalTrafficRecord[] = [];
     for (const rec of this.records.values()) {
-      if (rec.isPendingDial) continue;
+      const service = rec.service ?? rec.operation.split('.')[0]!;
+      if (rec.isPendingDial || !allowed(rec.targetDeviceId, service) || !allowed(rec.sourceDeviceId, service)) continue;
+      if (local && (this.revoked.has(rec.targetDeviceId) || this.revoked.has(rec.sourceDeviceId))) continue;
       if (rec.status === 'active') activeStreams += 1;
       if (rec.bytesSent !== undefined) bytesSent += rec.bytesSent;
       if (rec.bytesReceived !== undefined) bytesReceived += rec.bytesReceived;
@@ -362,6 +431,8 @@ export class TrafficTracker {
 
       return {
         callId: rec.callId,
+        ...(rec.routes?.length && !this.revoked.has(rec.targetDeviceId) && !this.revoked.has(rec.sourceDeviceId)
+          ? { routes: diagnostics.routes(rec.callId, rec.routes) } : {}),
         operation: rec.operation,
         sourceDevice,
         targetDevice,
@@ -379,6 +450,7 @@ export class TrafficTracker {
     });
 
     return {
+      ...(diagnostics.timeline.length ? { timeline: diagnostics.timeline } : {}),
       summary: {
         activeStreams,
         bytesSent,
@@ -389,11 +461,26 @@ export class TrafficTracker {
     };
   }
 
+  private noteSwitch(target: string, at: number): boolean {
+    const times = this.switches.get(target) ?? [];
+    times.push(at);
+    if (times.length > 4) times.shift();
+    this.switches.set(target, times);
+    if (this.switches.size > this.maxEntries) this.switches.delete(this.switches.keys().next().value!);
+    return times.length === 4 && at - times[0]! < 300_000;
+  }
+
   private evictIfNeeded(): void {
     if (this.records.size <= this.maxEntries) return;
     for (const [id, rec] of this.records) {
       if (this.records.size <= this.maxEntries) break;
       if (rec.status === 'active') continue;
+      if (rec.isPendingDial) {
+        const key = `${rec.service ?? ''}|${rec.targetDeviceId}`;
+        const queue = this.pendingDials.get(key)?.filter(dial => dial !== id);
+        if (queue?.length) this.pendingDials.set(key, queue);
+        else this.pendingDials.delete(key);
+      }
       this.records.delete(id);
     }
     while (this.records.size > this.maxEntries) {

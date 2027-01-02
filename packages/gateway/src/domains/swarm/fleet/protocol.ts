@@ -36,10 +36,10 @@ export const FLEET_OPERATION_ACCESS = new Map<FleetOperation, AgentHostAccess>([
   ['delegate', 'delegate'],
   ['status', 'delegate'],
   ['cancel', 'delegate'],
-  ['read', 'full'],
+  ['read', 'read-only'],
   ['write', 'full'],
   ['edit', 'full'],
-  ['grep', 'full'],
+  ['grep', 'read-only'],
   ['exec', 'full'],
 ]);
 

@@ -1,26 +1,43 @@
 import path from 'node:path';
 import { openSqliteDb } from '../../core/sqlite.ts';
-import { isRecord } from '../../core/values.ts';
+import { FLEET_OPERATION_ACCESS, parseFleetOperation, permitsAccess } from './fleet/protocol.ts';
 import { httpError } from '../auth/http.ts';
-import { AGENT_HOST_ACCESS_VALUES, normalizeHostAnnotationsPatch, type AgentHostAccess } from '../remote-hosts/fleet-types.ts';
+import { normalizeHostAnnotationsPatch, type AgentHostAccess } from '../remote-hosts/fleet-types.ts';
 import type { Network } from './contracts.ts';
 import { bindResponse } from './stream.ts';
 
-const services = new Set(['catalog', 'folio', 'session', 'workspace', 'plugin', 'provider', 'worker', 'desktop', 'clipboard', 'usage', 'config', 'knowledge', 'node-update']);
-const fleetOperations = new Map<string, AgentHostAccess>([
-  ['profile', 'read-only'], ['delegate', 'delegate'], ['status', 'delegate'], ['cancel', 'delegate'],
-  ['read', 'full'], ['write', 'full'], ['edit', 'full'], ['grep', 'full'], ['exec', 'full'],
-]);
-const permits = (actual: AgentHostAccess, required: AgentHostAccess) =>
-  AGENT_HOST_ACCESS_VALUES.indexOf(actual) >= AGENT_HOST_ACCESS_VALUES.indexOf(required);
-const isAccess = (value: unknown): value is AgentHostAccess => AGENT_HOST_ACCESS_VALUES.some(level => level === value);
+export interface HostAccess {
+  read(): AgentHostAccess;
+  subscribe(listener: (access: AgentHostAccess) => void): () => void;
+}
+
+// The transport authenticates membership. Only operations that control the receiving host require a higher tier.
+function requiredAccess(service: string, request: Request): AgentHostAccess | undefined {
+  switch (service) {
+    case 'fleet': {
+      const op = parseFleetOperation(request.url);
+      return op ? FLEET_OPERATION_ACCESS.get(op) : undefined;
+    }
+    case 'catalog':
+      return ['/page', '/watch', '/lookup', '/tasks'].includes(new URL(request.url).pathname) ? 'off' : 'full';
+    case 'session':
+      return ['/open', '/watch', '/receipt'].includes(new URL(request.url).pathname) ? 'off' : 'delegate';
+    case 'knowledge': return request.method === 'GET' ? 'off' : 'full';
+    case 'folio': case 'usage': case 'config': case 'config-secret-grant': return 'off';
+    case 'workspace': return 'read-only';
+    case 'worker': case 'provider': case 'models': return 'delegate';
+    case 'plugin': case 'desktop': case 'clipboard': case 'node-update': return 'full';
+    default: return undefined;
+  }
+}
+
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 512 && value === value.trim();
 
-export type DevicePolicy = { access: AgentHostAccess; allowedServices: string[]; policyRevision: number };
 export type DeviceProfile = { name: string; description: string; revision: number };
 
+type Listener = (access: AgentHostAccess) => void;
 /** Device-local settings. A replicated config must never be able to expand inbound permissions. */
-export async function openDevicePolicies(directory: string, transport: Network, hostAccess?: () => Promise<AgentHostAccess>) {
+export async function openDevicePolicies(directory: string, transport: Network, hostAccess?: HostAccess) {
   const db = await openSqliteDb(path.join(directory, 'permissions.sqlite'));
   db.exec(`CREATE TABLE IF NOT EXISTS device_profiles (
     device_id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, revision INTEGER NOT NULL
@@ -44,56 +61,27 @@ export async function openDevicePolicies(directory: string, transport: Network, 
       return next;
     });
   }
-  db.exec(`CREATE TABLE IF NOT EXISTS grants (
-    device_id TEXT PRIMARY KEY, access TEXT NOT NULL, services TEXT NOT NULL, revision INTEGER NOT NULL
-  )`);
-  const lookup = db.prepare('SELECT access, services, revision FROM grants WHERE device_id = ?');
-  const save = db.prepare(`INSERT INTO grants(device_id, access, services, revision) VALUES (?, ?, ?, ?)
-    ON CONFLICT(device_id) DO UPDATE SET access=excluded.access, services=excluded.services, revision=excluded.revision`);
   let closed = false;
   const { self } = transport;
-  const leases = new Map<string, Map<string, AbortController>>();
-  type Listener = (deviceId: string, previous: DevicePolicy, next: DevicePolicy) => void;
+  const leases = new Map<AgentHostAccess, AbortController>();
   const listeners = new Set<Listener>();
-
-  function read(deviceId: string): DevicePolicy {
-    const row = lookup.get<{ access: AgentHostAccess; services: string; revision: number }>(deviceId);
-    // Membership permits directory replication only. An explicit policy, even an empty one, always wins.
-    if (!row) return { access: 'off', allowedServices: ['catalog', 'folio'], policyRevision: 0 };
-    return { access: row.access, allowedServices: JSON.parse(row.services), policyRevision: row.revision };
-  }
-
-  function update(input: unknown) {
-    if (!isRecord(input)) throw httpError(400, 'Invalid device policy', 'invalid_policy');
-    const { deviceId, access, allowedServices, expectedRevision } = input;
-    if (!validId(deviceId) || deviceId === self.deviceId || !isAccess(access) || !Number.isSafeInteger(expectedRevision)
-      || !Array.isArray(allowedServices) || allowedServices.length > services.size
-      || (allowedServices.includes('clipboard') && !allowedServices.includes('desktop'))
-      || !allowedServices.every((s): s is string => typeof s === 'string' && services.has(s))) {
-      throw httpError(400, 'Invalid device policy', 'invalid_policy');
-    }
-    const { previous, result } = db.transaction(() => {
-      const previous = read(deviceId);
-      if (previous.policyRevision !== expectedRevision) throw httpError(409, 'Device policy changed', 'stale_policy');
-      const next = { access, allowedServices: [...new Set(allowedServices)].sort(), policyRevision: previous.policyRevision + 1 };
-      save.run(deviceId, access, JSON.stringify(next.allowedServices), next.policyRevision);
-      return { previous, result: next };
-    });
-    const prior = leases.get(deviceId);
-    if (prior) for (const [service, lease] of prior) {
-      const required = fleetOperations.get(service);
-      if (required ? permits(result.access, required) : result.allowedServices.includes(service)) continue;
-      prior.delete(service);
+  let local = hostAccess?.read() ?? 'full';
+  const read = () => local;
+  const unsubscribe = hostAccess?.subscribe(access => {
+    local = access;
+    for (const [tier, lease] of leases) {
+      if (permitsAccess(access, tier)) continue;
+      leases.delete(tier);
       lease.abort();
     }
-    for (const listener of listeners) listener(deviceId, previous, result);
-    return result;
-  }
+    for (const listener of listeners) listener(access);
+  });
 
   const network: Network = {
     self,
     list: service => transport.list(service),
     syncService: transport.syncService?.bind(transport),
+    estimate: transport.estimate?.bind(transport),
     trafficSample: transport.trafficSample?.bind(transport),
     request: (eligible, request, onRoute) => transport.request(eligible, request, onRoute),
     publish: (service, metadata, handler) => transport.publish(service, metadata, async (request, caller) => {
@@ -103,29 +91,12 @@ export async function openDevicePolicies(directory: string, transport: Network, 
         return Response.json({ code: 'forbidden' }, { status: 403 });
       }
       if (peer.deviceId === self.deviceId && peer.instanceId === self.instanceId) return handler(request, caller);
-      let key = service === 'config-secret-grant' ? 'config' : service;
-      if (service === 'fleet') {
-        key = /^\/api\/yuri\/host\/([a-z]+)$/.exec(new URL(request.url).pathname)?.[1] ?? '';
-        const required = fleetOperations.get(key);
-        if (!required || !hostAccess || !permits(await hostAccess(), required) || closed || !permits(read(peer.deviceId).access, required)) {
-          return Response.json({ code: 'forbidden' }, { status: 403 });
-        }
-      } else {
-        const grant = read(peer.deviceId);
-        if (!grant.allowedServices.includes(key) || (key === 'catalog' && grant.policyRevision === 0 &&
-          !['/page', '/watch', '/lookup', '/tasks'].includes(new URL(request.url).pathname))) {
-          return Response.json({ code: 'forbidden' }, { status: 403 });
-        }
-      }
-      let device = leases.get(peer.deviceId);
-      if (!device) {
-        device = new Map();
-        leases.set(peer.deviceId, device);
-      }
-      let lease = device.get(key);
+      const tier = requiredAccess(service, request);
+      if (!tier || !permitsAccess(local, tier)) return Response.json({ code: 'forbidden' }, { status: 403 });
+      let lease = leases.get(tier);
       if (!lease) {
         lease = new AbortController();
-        device.set(key, lease);
+        leases.set(tier, lease);
       }
       const signal = AbortSignal.any([lease.signal, caller.signal, request.signal]);
       const response = await handler(new Request(request, { signal }), { principal: peer, signal });
@@ -138,11 +109,12 @@ export async function openDevicePolicies(directory: string, transport: Network, 
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }
-  return { network, read, update, deviceProfile, updateProfile, onChange, close() {
+  return { network, read, deviceProfile, updateProfile, onChange, close() {
     if (closed) return;
     closed = true;
+    unsubscribe?.();
     listeners.clear();
-    for (const device of leases.values()) for (const lease of device.values()) lease.abort();
+    for (const lease of leases.values()) lease.abort();
     leases.clear();
     db.close();
   } };

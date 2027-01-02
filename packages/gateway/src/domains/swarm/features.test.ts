@@ -4,8 +4,21 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Handler, Network } from './contracts.ts';
 import { openDevicePolicies } from './permissions.ts';
+import { testAccess } from './test-policies.ts';
 import { isAllowedKnowledgeRoute, startFeatures } from './features.ts';
+import { swarmRollout } from './rollout.ts';
 import type { SwarmUsageFeature } from './usage/index.ts';
+
+describe('YR11 independent rollout controls', () => {
+  it('keeps default relay eligibility independent of route ranking and replica planning', () => {
+    expect(swarmRollout({})).toEqual({ routingMode: 'observe', multiSource: true });
+    expect(swarmRollout({ YURI_SWARM_ROUTING_MODE: 'adaptive', YURI_SWARM_MULTI_SOURCE: '0' }))
+      .toEqual({ routingMode: 'adaptive', multiSource: false });
+    expect(swarmRollout({ YURI_SWARM_ROUTING_MODE: 'off', YURI_SWARM_MULTI_SOURCE: '1' }))
+      .toEqual({ routingMode: 'off', multiSource: true });
+    expect(swarmRollout({ YURI_SWARM_ROUTING_MODE: 'unsupported' }).routingMode).toBe('observe');
+  });
+});
 
 describe('knowledge service route whitelist', () => {
   it('allows existing knowledge endpoints plus mobile initialize and backfill routes', () => {
@@ -60,11 +73,15 @@ it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoin
     },
     request: async () => { throw new Error('no peers'); },
   };
-  const policy = await openDevicePolicies(root, network);
+  const access = testAccess('off');
+  const policy = await openDevicePolicies(root, network, access);
   const signal = new AbortController().signal;
   try {
     let ledger!: SwarmUsageFeature | null;
-    const features = await startFeatures(policy.network, root, signal, policy, { setUsage: usage => { ledger = usage; } });
+    const features = await startFeatures(policy.network, root, signal, policy, {
+      catalog: { isFirstDevice: () => true },
+      setUsage: usage => { ledger = usage; },
+    });
     try {
       expect(published.has('folio')).toBe(true);
       expect(published.has('usage')).toBe(true);
@@ -73,10 +90,9 @@ it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoin
       const switchMemory = (enabled: boolean) => knowledge(new Request('http://local/api/yuri/swarm/automation/knowledge/policy', {
         method: 'POST', body: JSON.stringify({ enabled }),
       }), peer);
-      expect((await send('knowledge/policy')).status).toBe(403);
+      expect((await send('knowledge/policy')).status).toBe(200);
       expect((await switchMemory(true)).status).toBe(403);
-      const grant = { deviceId: 'phone', access: 'off', allowedServices: ['knowledge'], expectedRevision: 0 };
-      policy.update(grant);
+      access.set('full');
       expect(await (await send('knowledge/policy')).json()).toEqual({ configured: false, enabled: false });
       expect(await (await switchMemory(true)).json()).toEqual({ configured: true, enabled: true });
       expect(await (await switchMemory(false)).json()).toEqual({ configured: true, enabled: false });
@@ -85,14 +101,14 @@ it.skipIf(!process.env.YURI_FOLIO_LIB_PATH)('serves a real local usage checkpoin
       expect(await (await send('knowledge/model')).json()).toMatchObject({ selected: null, models: [] });
       expect(await (await send('knowledge/graph')).json()).toMatchObject({ items: [], edges: [], terms: [] });
       expect(await (await send('knowledge/timeline?type=all')).json()).toMatchObject({ items: [], total: 0 });
-      policy.update({ ...grant, expectedRevision: 1, allowedServices: [] });
+      access.set('off');
       expect((await switchMemory(true)).status).toBe(403);
       const localPolicy = await features.handle(new Request('http://local/api/yuri/swarm/automation/knowledge/policy'), { principal: network.self, signal });
       expect(await localPolicy.json()).toEqual({ configured: true, enabled: false });
-      expect((await send('knowledge/timeline?type=all')).status).toBe(403);
-      expect((await send('knowledge/graph')).status).toBe(403);
-      expect((await send('knowledge/runs')).status).toBe(403);
-      expect((await send('knowledge/model')).status).toBe(403);
+      expect((await send('knowledge/timeline?type=all')).status).toBe(200);
+      expect((await send('knowledge/graph')).status).toBe(200);
+      expect((await send('knowledge/runs')).status).toBe(200);
+      expect((await send('knowledge/model')).status).toBe(200);
       for (const name of ['catalog', 'workspace', 'session']) expect(published.has(name)).toBe(true);
       const page = await features.handle(new Request('http://local/api/yuri/swarm/catalog/page?collection=projects'), { principal: network.self, signal });
       expect(page.status).toBe(200);

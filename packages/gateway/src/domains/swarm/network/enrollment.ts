@@ -18,7 +18,7 @@ export function enrollmentUrl(input: unknown) {
   return parsed.origin;
 }
 
-// Only an explicit first enrollment can pin a service. Normal login tickets never carry a URL.
+// Only explicit enrollment can pin a service. Normal login tickets never carry a URL.
 export async function discoverDirectory(directoryUrl: string, expected?: string) {
   const res = await fetch(`${directoryUrl}/v1/issuer`, { redirect: 'error', signal: AbortSignal.timeout(8000) })
     .catch(() => null);
@@ -29,14 +29,27 @@ export async function discoverDirectory(directoryUrl: string, expected?: string)
   return { directoryUrl, issuerId: info.issuerId as string };
 }
 
-export function pinDirectory(dataDir: string, profile: { directoryUrl: string; issuerId: string }) {
+type Pin = { directoryUrl: string; issuerId: string };
+
+export function pinDirectory(dataDir: string, profile: Pin, previous?: Pin & { enrolled?: true }) {
   const dir = path.join(dataDir, 'tandem-deployment');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(dir).isDirectory()) invalid();
   const file = path.join(dir, 'profile.json');
-  const data = JSON.stringify(profile);
-  fs.writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
+  const data = JSON.stringify({ ...profile, enrolled: true });
+  function replace(expected: string, next: string) {
+    const temp = path.join(dir, `${crypto.randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temp, next, { flag: 'wx', mode: 0o600 });
+      if (!fs.lstatSync(file).isFile() || fs.readFileSync(file, 'utf8') !== expected) invalid();
+      fs.renameSync(temp, file);
+    } finally { fs.rmSync(temp, { force: true }); }
+  }
+  const old = previous && JSON.stringify(previous);
+  if (old) replace(old, data);
+  else fs.writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
   return () => {
-    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === data) fs.unlinkSync(file);
+    if (old) replace(data, old);
+    else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === data) fs.unlinkSync(file);
   };
 }

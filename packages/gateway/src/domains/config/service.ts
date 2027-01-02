@@ -10,6 +10,7 @@ import { body, fail, isRecord, json, required, requestDirectory, route, text, ty
 import * as entities from './entities.ts';
 import { localProjects, writeFileAtomic, type Settings, type SettingsStore } from './settings-store.ts';
 import type { SwarmConfigFeature } from '../swarm/config/types.ts';
+import type { RuntimeModels } from '../swarm/runtime-models.ts';
 import { yuriConfigFilePath, type ConfigLocations } from '../../plugins/config-files.ts';
 import { ensureLocalOpenCodeMigration, ensureSwarmOpenCodeMigration } from '../../plugins/opencode-migration.ts';
 import type { YuriPluginHostService } from '../../plugins/plugin-host.ts';
@@ -289,6 +290,8 @@ export function createConfigService(deps: ConfigServiceDeps) {
   };
 
   let swarmConfig: SwarmConfigFeature | null = deps.swarmConfig ?? null;
+  let runtimeModels: RuntimeModels | undefined;
+  const setRuntimeModels = (models: RuntimeModels | undefined) => { runtimeModels = models; };
   const setSwarmConfig = (next: SwarmConfigFeature | null): void => {
     swarmConfig = next;
     deps.pluginHost?.setSwarmConfig?.(next);
@@ -632,6 +635,12 @@ export function createConfigService(deps: ConfigServiceDeps) {
     }));
 
     router.get('/api/config/catalog/providers', route(async (ctx) => {
+      const active = runtimeModels;
+      if (active) {
+        const result = await active.catalog();
+        if (active !== runtimeModels) throw fail(409, 'workspace_changed', 'Workspace changed during model discovery');
+        return json({ schemaVersion: 1, providers: result.providers, ...(result.partial ? {partial:true} : {}) });
+      }
       const directory = await projectDirectory(ctx);
       const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : '';
       const loadCatalog = async (q: string) => {
@@ -1651,5 +1660,5 @@ export function createConfigService(deps: ConfigServiceDeps) {
     }));
   };
 
-  return { register, runtime, userConfigDir, setSwarmConfig };
+  return { register, runtime, userConfigDir, setSwarmConfig, setRuntimeModels };
 }

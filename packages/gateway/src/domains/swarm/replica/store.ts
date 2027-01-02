@@ -6,6 +6,7 @@ import {
   FOLIO_STATUS,
   FolioError,
   type FolioDeltaCandidate,
+  type FolioCheckpointManifest,
   type FolioOp,
   type FolioRange,
   type FolioState,
@@ -93,6 +94,21 @@ CREATE TABLE IF NOT EXISTS replica_checkpoints (
   installed_at INTEGER NOT NULL,
   active INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (scope, checkpoint_id)
+);
+CREATE TABLE IF NOT EXISTS replica_checkpoint_parts (
+  scope TEXT NOT NULL,
+  checkpoint_id TEXT NOT NULL,
+  manifest_digest TEXT NOT NULL,
+  part_id TEXT NOT NULL,
+  bytes BLOB NOT NULL,
+  PRIMARY KEY (scope, part_id)
+);
+CREATE TABLE IF NOT EXISTS replica_checkpoint_staging (
+  scope TEXT NOT NULL,
+  manifest_digest TEXT NOT NULL,
+  part_id TEXT NOT NULL,
+  bytes BLOB NOT NULL,
+  PRIMARY KEY (scope, part_id)
 );
 `;
 
@@ -600,6 +616,37 @@ export class ReplicaStore {
     this.db.prepare('DELETE FROM replica_trusted_keys WHERE device_id = ?').run(deviceId);
   }
 
+  checkpointRef(scope: string) {
+    return this.db.prepare(`SELECT checkpoint_id AS checkpointId, manifest_digest AS manifestDigest
+      FROM replica_checkpoint_parts WHERE scope = ? LIMIT 1`).get<{ checkpointId: string; manifestDigest: string }>(scope);
+  }
+
+  checkpointManifest(scope: string, checkpointId: string, digest: string): FolioCheckpointManifest | undefined {
+    const ref = this.checkpointRef(scope);
+    if (!ref || ref.checkpointId !== checkpointId || ref.manifestDigest !== digest) return;
+    const row = this.db.prepare(`SELECT manifest_json FROM replica_checkpoints
+      WHERE scope = ? AND checkpoint_id = ? AND active = 1`).get<{ manifest_json: string }>(scope, checkpointId);
+    return row ? JSON.parse(row.manifest_json) : undefined;
+  }
+
+  checkpointPart(scope: string, digest: string, partId: string): Uint8Array | undefined {
+    return this.db.prepare(`SELECT bytes FROM replica_checkpoint_parts WHERE scope = ? AND manifest_digest = ? AND part_id = ?`)
+      .get<{ bytes: Uint8Array }>(scope, digest, partId)?.bytes;
+  }
+
+  stagedParts(scope: string, digest: string): Map<string, Uint8Array> {
+    const rows = this.db.prepare('SELECT part_id, bytes FROM replica_checkpoint_staging WHERE scope = ? AND manifest_digest = ?')
+      .all<{ part_id: string; bytes: Uint8Array }>(scope, digest);
+    return new Map(rows.map(r => [`${digest}:${r.part_id}`, r.bytes]));
+  }
+
+  stagePart(scope: string, digest: string, partId: string, bytes: Uint8Array): void {
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM replica_checkpoint_staging WHERE scope = ? AND manifest_digest != ?').run(scope, digest);
+      this.db.prepare('INSERT OR REPLACE INTO replica_checkpoint_staging VALUES (?, ?, ?, ?)').run(scope, digest, partId, bytes);
+    });
+  }
+
   /**
    * Atomically replaces persisted scope state with a verified F5 checkpoint inside one
    * BEGIN IMMEDIATE transaction. Verifies `expectedBaseVector` first so concurrent writes
@@ -612,6 +659,8 @@ export class ReplicaStore {
     readonly state: FolioState;
     readonly checkpointId: string;
     readonly manifestJson: string;
+    readonly manifestDigest?: string;
+    readonly parts?: ReadonlyMap<string, Uint8Array>;
     readonly nowMs: number;
   }): void {
     this.ensureOpen();
@@ -658,6 +707,12 @@ export class ReplicaStore {
         .run(scope, actorId, nowMs);
 
       this.db.prepare('UPDATE replica_checkpoints SET active = 0 WHERE scope = ?').run(scope);
+      this.db.prepare('DELETE FROM replica_checkpoint_staging WHERE scope = ?').run(scope);
+      this.db.prepare('DELETE FROM replica_checkpoint_parts WHERE scope = ?').run(scope);
+      if (params.manifestDigest && params.parts) {
+        const insert = this.db.prepare('INSERT INTO replica_checkpoint_parts VALUES (?, ?, ?, ?, ?)');
+        for (const [id, bytes] of params.parts) insert.run(scope, checkpointId, params.manifestDigest, id, bytes);
+      }
       this.db
         .prepare(
           `INSERT INTO replica_checkpoints (scope, checkpoint_id, manifest_json, installed_at, active)

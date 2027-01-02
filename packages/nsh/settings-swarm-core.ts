@@ -89,9 +89,6 @@ export type SwarmDevice = {
   readonly online: boolean;
   readonly services: readonly string[];
   readonly access: AgentHostAccess;
-  /** Preserves every saved service token returned by gateway (never drops unknown/new grants). */
-  readonly allowedServices: readonly string[];
-  readonly policyRevision: number;
   readonly approvalState: 'approved' | 'pending' | 'revoked';
   readonly mirrorReady?: boolean;
   readonly platform?: string;
@@ -195,17 +192,6 @@ export type SwarmStatus = {
   readonly reason?: string;
 };
 
-export type SwarmDevicePermissionPatch = {
-  readonly access?: AgentHostAccess;
-  readonly allowedServices?: readonly string[];
-};
-
-export type SwarmDevicePermissionResult = {
-  readonly access: AgentHostAccess;
-  readonly allowedServices: readonly string[];
-  readonly policyRevision: number;
-};
-
 export type SwarmServiceHealth = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
 export type SwarmTransportKind = 'local' | 'direct' | 'relay' | 'udp' | 'unknown';
 
@@ -229,6 +215,7 @@ export type SwarmTrafficSummary = {
 };
 
 export type SwarmTrafficEntry = {
+  readonly routes?: readonly SwarmRouteSample[];
   readonly callId: string;
   readonly operation: string;
   readonly sourceDevice: string;
@@ -246,8 +233,22 @@ export type SwarmTrafficEntry = {
 };
 
 export type SwarmTrafficSnapshot = {
+  readonly timeline?: readonly SwarmSyncStep[];
   readonly summary?: SwarmTrafficSummary;
   readonly entries: readonly SwarmTrafficEntry[];
+};
+
+type SwarmRouteSample = {
+  segment: number; transport: SwarmTransportKind; attempt?: number; relayCount?: number; candidateCount?: number;
+  decision?: string; confidence?: string; reason?: string; sampleAgeMs?: number; rttMs?: number; goodputBps?: number;
+  queueMs?: number; handshakeMs?: number; bytesReceived?: number; bytesSent?: number; flapping?: boolean;
+};
+
+type SwarmSyncStep = {
+  run: number; work: number; elapsedMs: number; scopeClass: string; state: string; attempt?: number; source?: number;
+  sourceChanged?: boolean; waitReason?: string; gaps?: number; inFlightBytes?: number; stagedBytes?: number;
+  appliedOps?: number; receivedBytes?: number; duplicateBytes?: number; pendingAcks?: number; missingSources?: number;
+  lastDurableMs?: number; commitMs?: number; verifyMs?: number; reassignedBytes?: number; stalled?: boolean;
 };
 
 export type TrafficSample = Readonly<{ epoch: string; at: number; sent: number; received: number; active: number }>;
@@ -635,39 +636,6 @@ export function diffSharedConfigPatch(
   return changes;
 }
 
-/**
- * Toggle a single service authorization while preserving all other saved grants
- * (including any future backend services unknown to older UI builds).
- * Enforces the desktop + clipboard dependency:
- * - Enabling 'clipboard' is only permitted when 'desktop' is already granted.
- * - Disabling 'desktop' also removes 'clipboard'.
- */
-export function toggleAllowedServicePreservingExisting(
-  current: readonly string[],
-  service: string,
-): string[] {
-  const normalized: string[] = [];
-  const seen = new Set<string>();
-  for (const item of current) {
-    const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    normalized.push(trimmed);
-  }
-  const hasService = seen.has(service);
-  if (service === 'clipboard' && !hasService && !seen.has('desktop')) {
-    return normalized;
-  }
-  if (hasService) {
-    return normalized.filter(item => {
-      if (item === service) return false;
-      if (service === 'desktop' && item === 'clipboard') return false;
-      return true;
-    });
-  }
-  return [...normalized, service];
-}
-
 function parseIdentity(value: unknown): SwarmIdentity | undefined {
   const raw = asRecord(value);
   const deviceId = optString(raw.deviceId);
@@ -771,7 +739,6 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
     if (seenDevices.has(deviceId)) continue;
     seenDevices.add(deviceId);
     const rawAccess = item.access ?? item.agentAccess;
-    const policyRevision = optNumber(item.policyRevision);
     devices.push({
       deviceId,
       name: item.name === deviceId ? '' : optString(item.name) ?? '',
@@ -779,9 +746,6 @@ export function parseSwarmStatus(value: unknown): SwarmStatus {
       online: item.online === true,
       services: stringList(item.services),
       access: isAgentHostAccess(rawAccess) ? rawAccess : 'off',
-      // Preserve every saved grant returned by the server.
-      allowedServices: stringList(item.allowedServices),
-      policyRevision: policyRevision !== undefined && policyRevision >= 0 ? Math.floor(policyRevision) : 0,
       approvalState: rawState === 'revoked' ? 'revoked' : 'approved',
       ...(typeof item.mirrorReady === 'boolean' ? { mirrorReady: item.mirrorReady } : {}),
       platform: optString(item.platform),
@@ -819,17 +783,6 @@ export function parseSwarmPendingRequests(value: unknown): SwarmPendingRequest[]
     out.push(parsed);
   }
   return out;
-}
-
-export function parseSwarmPermissionResult(value: unknown): SwarmDevicePermissionResult {
-  const raw = settingsObject(value);
-  const access = isAgentHostAccess(raw.access) ? raw.access : 'off';
-  const policyRevision = optNumber(raw.policyRevision);
-  return {
-    access,
-    allowedServices: stringList(raw.allowedServices),
-    policyRevision: policyRevision !== undefined && policyRevision >= 0 ? Math.floor(policyRevision) : 0,
-  };
 }
 
 export function parseSwarmServices(value: unknown): SwarmServiceOffer[] {
@@ -879,8 +832,149 @@ function deriveServicesFromStatus(status: SwarmStatus): SwarmServiceOffer[] {
   return out;
 }
 
-export function parseSwarmTraffic(value: unknown): SwarmTrafficSnapshot {
+function diagnosticNumbers<K extends string>(row: Row, keys: readonly K[]) {
+  const fields: Partial<Record<K, number>> = {};
+  for (const key of keys) {
+    const n = optNumber(row[key]);
+    if (n !== undefined && n >= 0 && Number.isFinite(n)) fields[key] = n;
+  }
+  return fields;
+}
+
+function diagnosticLabel(value: unknown) {
+  return typeof value === 'string' && /^[A-Za-z_]{1,40}$/.test(value) ? value : undefined;
+}
+
+const diagnosticSchema = 'yuri.swarm.diagnostics/1';
+const diagnosticKeys = {
+  waitReason: {
+    storage: 'settings.swarm.diagnostics.storage',
+    source_lost: 'settings.swarm.diagnostics.lost',
+    no_source: 'settings.swarm.diagnostics.noSource',
+    dependency: 'settings.swarm.diagnostics.waitDependency',
+    verification: 'settings.swarm.diagnostics.waitVerification',
+    permission: 'settings.swarm.diagnostics.waitPermission',
+    paused: 'settings.swarm.sync.state.paused',
+    upstream_ack: 'settings.swarm.diagnostics.waitAck',
+    network: 'settings.swarm.diagnostics.waitNetwork',
+    unknown: 'settings.swarm.diagnostics.waiting',
+  },
+  decision: {
+    predicted: 'settings.swarm.diagnostics.predicted',
+    validated: 'settings.swarm.diagnostics.validated',
+    adopted: 'settings.swarm.diagnostics.adopted',
+    selected: 'settings.swarm.diagnostics.adopted',
+    retained: 'settings.swarm.diagnostics.retained',
+    keep: 'settings.swarm.diagnostics.retained',
+    rejected: 'settings.swarm.diagnostics.rejected',
+    reject: 'settings.swarm.diagnostics.rejected',
+    switched: 'settings.swarm.diagnostics.routeChange',
+    switch: 'settings.swarm.diagnostics.routeChange',
+    fallback: 'settings.swarm.diagnostics.fallback',
+    failed: 'settings.swarm.diagnostics.routeFailed',
+  },
+  confidence: {
+    high: 'settings.swarm.diagnostics.highConfidence',
+    medium: 'settings.swarm.diagnostics.mediumConfidence',
+    low: 'settings.swarm.diagnostics.lowConfidence',
+    unknown: 'settings.swarm.diagnostics.unknownConfidence',
+    stale: 'settings.swarm.diagnostics.staleSample',
+    expired: 'settings.swarm.diagnostics.staleSample',
+    unverified: 'settings.swarm.diagnostics.unverified',
+    verified: 'settings.swarm.diagnostics.verifiedSample',
+    fresh: 'settings.swarm.diagnostics.freshSample',
+  },
+  reason: {
+    switched: 'settings.swarm.diagnostics.routeChange',
+    insufficient_samples: 'settings.swarm.diagnostics.insufficientSamples',
+    failed: 'settings.swarm.diagnostics.routeFailed',
+    policy_denied: 'settings.swarm.diagnostics.policyDenied',
+    no_exit: 'settings.swarm.diagnostics.noExit',
+    over_quota: 'settings.swarm.diagnostics.overQuota',
+    hold_down: 'settings.swarm.diagnostics.holdDown',
+    healthy: 'settings.swarm.diagnostics.healthy',
+    direct_healthy: 'settings.swarm.diagnostics.directHealthy',
+    faster: 'settings.swarm.diagnostics.faster',
+    better_path: 'settings.swarm.diagnostics.betterPath',
+    lower_cost: 'settings.swarm.diagnostics.lowerCost',
+    lower_rtt: 'settings.swarm.diagnostics.lowerRtt',
+    higher_goodput: 'settings.swarm.diagnostics.higherGoodput',
+    cooldown: 'settings.swarm.diagnostics.cooldown',
+    hysteresis: 'settings.swarm.diagnostics.hysteresis',
+    stale: 'settings.swarm.diagnostics.staleSample',
+    unverified: 'settings.swarm.diagnostics.unverified',
+    expired: 'settings.swarm.diagnostics.expired',
+    policy: 'settings.swarm.diagnostics.policy',
+    budget: 'settings.swarm.diagnostics.budget',
+    timeout: 'settings.swarm.diagnostics.timeout',
+    unavailable: 'settings.swarm.diagnostics.unavailable',
+    degraded: 'settings.swarm.diagnostics.degraded',
+    network_changed: 'settings.swarm.diagnostics.networkChanged',
+    source_lost: 'settings.swarm.diagnostics.lost',
+    denied: 'settings.swarm.diagnostics.denied',
+    revoked: 'settings.swarm.diagnostics.revoked',
+    delivery_unknown: 'settings.swarm.diagnostics.deliveryUnknown',
+    transportFailedBeforeDispatch: 'settings.swarm.diagnostics.beforeDispatch',
+  },
+} satisfies Record<string, Record<string, I18nKey>>;
+
+type DiagnosticField = keyof typeof diagnosticKeys;
+
+export function swarmDiagnosticKey(field: DiagnosticField, value: unknown): I18nKey | undefined {
+  const keys: Readonly<Record<string, I18nKey>> = diagnosticKeys[field];
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(keys, value) ? keys[value] : undefined;
+}
+
+function diagnosticCode(field: DiagnosticField, value: unknown) {
+  return typeof value === 'string' && swarmDiagnosticKey(field, value) ? value : undefined;
+}
+
+const portableStates = new Set(['started', 'local_ready', 'mirror_ready', 'receiving', 'waiting', 'verifying', 'committing', 'applied', 'completed', 'failed', 'cancelled']);
+const portableScopes = new Set(['catalog', 'body', 'config', 'knowledge', 'other']);
+const portableGoals = new Set(['directFirst', 'bulk', 'interactive', 'background', 'media', 'control', 'realtime', 'default', 'latency', 'throughput']);
+
+// Re-project even a versioned response before writing to the system clipboard. Native-only
+// phones use the same allowlist on their own local history and never contact a mirror.
+function portableDiagnostics(raw: Row) {
+  const code = (values: ReadonlySet<string>, value: unknown) => typeof value === 'string' && values.has(value) ? value : undefined;
+  const transport = (value: unknown) => typeof value === 'string' && VALID_TRAFFIC_TRANSPORT.has(value) ? value : 'unknown';
+  return JSON.stringify({
+    schema: diagnosticSchema,
+    summary: diagnosticNumbers(asRecord(raw.summary), ['activeStreams', 'bytesSent', 'bytesReceived', 'retransmits']),
+    timeline: rowArray(raw.timeline).map(step => ({
+      ...diagnosticNumbers(step, ['run', 'work', 'source', 'attempt', 'stream', 'transfer', 'call', 'elapsedMs', 'gaps', 'inFlightBytes',
+        'stagedBytes', 'receivedBytes', 'duplicateBytes', 'appliedOps', 'pendingAcks', 'missingSources', 'lastDurableMs',
+        'verifyMs', 'commitMs', 'reassigned', 'reassignedBytes']),
+      state: code(portableStates, step.state), scopeClass: code(portableScopes, step.scopeClass), waitReason: diagnosticCode('waitReason', step.waitReason),
+      sourceChanged: step.sourceChanged === true || undefined, stalled: step.stalled === true || undefined,
+    })),
+    entries: rowArray(raw.entries).map(entry => ({
+      ...diagnosticNumbers(entry, ['durationMs', 'bytesSent', 'bytesReceived', 'retransmits', 'firstByteMs', 'wireBytesSent', 'wireBytesReceived']),
+      wireIncomplete: entry.wireIncomplete === true || undefined,
+      status: typeof entry.status === 'string' && VALID_TRAFFIC_STATUS.has(entry.status) ? entry.status : 'unknown',
+      transport: transport(entry.transport),
+      routes: rowArray(entry.routes).map(route => ({
+        ...diagnosticNumbers(route, ['segment', 'attempt', 'stream', 'route', 'relayCount', 'candidateCount', 'sampleAgeMs', 'rttMs',
+          'goodputBps', 'queueMs', 'handshakeMs', 'bytesSent', 'bytesReceived']),
+        transport: transport(route.transport), goal: code(portableGoals, route.goal), decision: diagnosticCode('decision', route.decision),
+        confidence: diagnosticCode('confidence', route.confidence), reason: diagnosticCode('reason', route.reason), flapping: route.flapping === true || undefined,
+      })),
+    })),
+  });
+}
+
+export function parseSwarmTraffic(value: unknown, devices?: ReadonlyMap<string, string>): SwarmTrafficSnapshot {
   const raw = settingsObject(value);
+  const timeline: SwarmSyncStep[] = [];
+  for (const step of rowArray(raw.timeline)) {
+    const run = optNumber(step.run), work = optNumber(step.work), elapsedMs = optNumber(step.elapsedMs);
+    const state = diagnosticLabel(step.state), scopeClass = diagnosticLabel(step.scopeClass);
+    if (!run || !work || !state || !scopeClass || elapsedMs === undefined || elapsedMs < 0) continue;
+    timeline.push({ run, work, elapsedMs, scopeClass, state, waitReason: diagnosticCode('waitReason', step.waitReason),
+      sourceChanged: step.sourceChanged === true, stalled: step.stalled === true,
+      ...diagnosticNumbers(step, ['attempt', 'source', 'gaps', 'inFlightBytes', 'stagedBytes', 'appliedOps', 'receivedBytes',
+        'duplicateBytes', 'pendingAcks', 'missingSources', 'lastDurableMs', 'commitMs', 'verifyMs', 'reassignedBytes']) });
+  }
   const summaryRaw = asRecord(raw.summary);
   const hasExplicitSummary =
     optNumber(summaryRaw.activeStreams) !== undefined ||
@@ -917,11 +1011,25 @@ export function parseSwarmTraffic(value: unknown): SwarmTrafficSnapshot {
     if (optString(item.errorCode)) detail.errorCode = optString(item.errorCode)!;
     if (optNumber(item.httpStatus) !== undefined) detail.httpStatus = optNumber(item.httpStatus)!;
 
+    const routes: SwarmRouteSample[] = [];
+    for (const route of rowArray(item.routes)) {
+      const segment = optNumber(route.segment);
+      if (!segment || segment < 1) continue;
+      const transport = text(route.transport);
+      routes.push({ segment, transport: VALID_TRAFFIC_TRANSPORT.has(transport) ? transport as SwarmTransportKind : 'unknown',
+        decision: diagnosticCode('decision', route.decision), confidence: diagnosticCode('confidence', route.confidence), reason: diagnosticCode('reason', route.reason),
+        flapping: route.flapping === true,
+        ...diagnosticNumbers(route, ['attempt', 'relayCount', 'candidateCount', 'sampleAgeMs', 'rttMs', 'goodputBps',
+          'queueMs', 'handshakeMs', 'bytesReceived', 'bytesSent']) });
+    }
+    const source = optString(item.sourceDevice) ?? optString(item.sourceInstanceId) ?? '';
+    const target = optString(item.targetDevice) ?? optString(item.targetInstanceId) ?? '';
     entries.push({
+      ...(routes.length ? { routes } : {}),
       callId,
       operation,
-      sourceDevice: optString(item.sourceDevice) ?? optString(item.sourceInstanceId) ?? '',
-      targetDevice: optString(item.targetDevice) ?? optString(item.targetInstanceId) ?? '',
+      sourceDevice: devices?.get(source) || source,
+      targetDevice: devices?.get(target) || target,
       transport: VALID_TRAFFIC_TRANSPORT.has(rawTransport) ? (rawTransport as SwarmTransportKind) : 'unknown',
       status: normalizedStatus,
       reason: optString(item.reason) ?? optString(item.selectionReason),
@@ -951,7 +1059,7 @@ export function parseSwarmTraffic(value: unknown): SwarmTrafficSnapshot {
     };
   }
 
-  return { summary, entries };
+  return { summary, entries, ...(timeline.length ? { timeline } : {}) };
 }
 
 /**
@@ -999,6 +1107,7 @@ export function mergeSwarmTrafficSnapshots(
   }
 
   return {
+    timeline: primary.timeline,
     summary: primary.summary ?? provider.summary,
     entries: mergedEntries,
   };
@@ -1426,7 +1535,7 @@ export function shortSwarmIssuerFingerprint(issuerId: string): string {
   return `${clean.slice(0, 8)}…${clean.slice(-8)}`;
 }
 
-export type SwarmLoginErrorKind = 'already_signed_in' | 'invalid' | 'unavailable' | 'other';
+export type SwarmLoginErrorKind = 'already_signed_in' | 'invalid' | 'directory' | 'linkExpired' | 'unavailable' | 'other';
 
 export function classifySwarmLoginError(error: unknown): SwarmLoginErrorKind {
   const row = asRecord(error);
@@ -1434,13 +1543,14 @@ export function classifySwarmLoginError(error: unknown): SwarmLoginErrorKind {
   const code = (optString(nested.code) ?? optString(row.code) ?? '').toLowerCase();
   const status = optNumber(row.status);
   if (code === 'already_signed_in') return 'already_signed_in';
+  if (code === 'issuer_mismatch' || code === 'invalid_profile' || code === 'untrusted_issuer') return 'directory';
+  if (code === 'ticket_expired' || code === 'expired') return 'linkExpired';
   if (
-    code === 'issuer_mismatch' ||
+    code === 'invalid_ticket' ||
     code === 'invalid_argument' ||
     code === 'denied' ||
     code === 'ticket_invalid' ||
-    code === 'ticket_expired' ||
-    code === 'expired' ||
+    code === 'ticket_used' ||
     status === 400 ||
     status === 403 ||
     status === 410
@@ -1703,11 +1813,20 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     const revision = ++trafficRevision;
     if (!background) emit({ trafficPhase: 'loading' });
 
+    const devices = new Map(state.status?.devices.map(device => [device.deviceId, device.name] as const));
     const [monitorRes, providerRes] = await Promise.allSettled([
-      lane.request('/api/yuri/swarm/traffic').then(parseSwarmTraffic),
+      lane.request('/api/yuri/swarm/traffic?local=1').then(raw => parseSwarmTraffic(raw, devices)),
       lane.request('/api/yuri/swarm/provider/traffic').then(parseSwarmTraffic),
     ]);
     if (!lane.current() || revision !== trafficRevision) return;
+    const denied = (result: PromiseSettledResult<SwarmTrafficSnapshot>) => result.status === 'rejected' &&
+      [401, 403].includes(Number(asRecord(result.reason).status));
+    if (denied(monitorRes)) {
+      monitorHistory = providerHistory = null;
+      emit({ trafficPhase: 'unavailable', traffic: null });
+      return;
+    }
+    if (denied(providerRes)) providerHistory = null;
     if (monitorRes.status === 'fulfilled') monitorHistory = monitorRes.value;
     if (providerRes.status === 'fulfilled') providerHistory = providerRes.value;
 
@@ -1722,6 +1841,20 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     emit({
       trafficPhase: monitorUnavailable && providerUnavailable ? 'unavailable' : partial ? 'error' : 'ready',
       traffic: mergeSwarmTrafficSnapshots(monitorHistory, providerHistory),
+    });
+  }
+
+  async function copyDiagnostics(write: (text: string) => Promise<unknown>, nativeOnly = false) {
+    return withAction('traffic:export', async lane => {
+      const raw = nativeOnly ? { schema: diagnosticSchema, timeline: [], ...monitorHistory } :
+        settingsObject(await lane.request('/api/yuri/swarm/traffic?export=1'));
+      if (!lane.current() || disposed) return false;
+      // Older gateways ignore the query and return owner-only device names and call metadata.
+      if (raw.schema !== diagnosticSchema || !Array.isArray(raw.timeline) || !Array.isArray(raw.entries)) {
+        throw new Error('diagnostics_unavailable');
+      }
+      await write(portableDiagnostics(raw));
+      return lane.current();
     });
   }
 
@@ -1815,7 +1948,8 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     if (!state.status?.connected) return;
     if (tab === 'config') return refreshConfig();
     if (tab === 'sync') return refreshSync();
-    await Promise.all([refreshServices(), refreshTraffic()]);
+    if (state.servicesPhase === 'idle') emit({ servicesPhase: 'ready', services: deriveServicesFromStatus(state.status) });
+    await refreshTraffic();
   }
 
   const refreshAll = refreshStatus;
@@ -2150,14 +2284,13 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     await refreshAll();
   }
 
-  async function approveJoinRequest(joinRequestId: string, allowedServices?: readonly string[]) {
+  async function approveJoinRequest(joinRequestId: string) {
     const expectedEpoch = state.status?.membershipEpoch ?? 0;
     try {
       await withAction(`approve:${joinRequestId}`, async lane => {
         await lane.request('/api/yuri/swarm/account/approve', 'POST', {
           joinRequestId,
           expectedEpoch,
-          ...(allowedServices ? { allowedServices: [...allowedServices] } : {}),
         });
         if (lane.current()) clearLoginTicket();
       });
@@ -2219,47 +2352,16 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     });
   }
 
-  async function updateDevicePermission(deviceId: string, patch: SwarmDevicePermissionPatch): Promise<SwarmDevicePermissionResult> {
-    const existing = state.status?.devices.find(device => device.deviceId === deviceId);
-    const expectedRevision = existing?.policyRevision ?? 0;
-    const access = patch.access ?? existing?.access ?? 'off';
-    const allowedServices = patch.allowedServices
-      ? [...patch.allowedServices]
-      : [...(existing?.allowedServices ?? [])];
-    try {
-      return await withAction(`permission:${deviceId}`, async lane => {
-        const raw = await lane.request('/api/yuri/swarm/permissions', 'PATCH', {
-          deviceId,
-          expectedRevision,
-          access,
-          allowedServices,
-        });
-        const saved = parseSwarmPermissionResult(raw);
-        if (lane.current() && state.status) {
-          emit({
-            status: {
-              ...state.status,
-              devices: state.status.devices.map(device =>
-                device.deviceId === deviceId
-                  ? {
-                      ...device,
-                      access: saved.access,
-                      allowedServices: saved.allowedServices,
-                      policyRevision: saved.policyRevision,
-                    }
-                  : device,
-              ),
-            },
-          });
-        }
-        return saved;
-      });
-    } catch (error) {
-      if (optNumber(asRecord(error).status) === 409) {
-        void refreshStatus();
-      }
-      throw error;
-    }
+  async function updateLocalAccess(access: AgentHostAccess) {
+    const deviceId = state.status?.self?.deviceId;
+    if (!deviceId || !state.status?.workspaceReady) throw new Error('workspace_unavailable');
+    await withAction('local-access', async lane => {
+      const response = settingsObject(await lane.request('/api/hosts/self/metadata', 'PATCH', { agentAccess: access }));
+      if (response.hostId !== 'self' || asRecord(response.annotations).agentAccess !== access) throw new Error('access_not_saved');
+      if (!lane.current() || state.status?.self?.deviceId !== deviceId) return;
+      emit({ status: { ...state.status, devices: state.status.devices.map(device =>
+        device.deviceId === deviceId ? { ...device, access } : device) } });
+    });
   }
 
   async function updateSyncPolicy(patch: SwarmSyncPolicyPatch) {
@@ -2427,6 +2529,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     refreshStatus,
     refreshServices,
     refreshTraffic,
+    copyDiagnostics,
     refreshSync,
     refreshConfig,
     register,
@@ -2443,7 +2546,7 @@ export function createSwarmSettingsController(deps: SwarmControllerDeps) {
     approveJoinRequest,
     rejectJoinRequest,
     revokeDevice,
-    updateDevicePermission,
+    updateLocalAccess,
     updateDeviceProfile,
     updateSyncPolicy,
     triggerSync,

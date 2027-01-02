@@ -303,6 +303,117 @@ describe('swarm monitor — Slice 1: services & routing', () => {
 });
 
 describe('swarm monitor — Slice 2: traffic aggregation & redaction', () => {
+  it('YR10 hides revoked source details and its delayed samples without removing unrelated work', async () => {
+    const env = createStubEnv();
+    const monitor = await createMonitor({ ...env, dataDir: await makeTempDir() });
+    try {
+      const caller = { principal: env.self, signal: new AbortController().signal };
+      const stream = { streamId: 'hidden-stream', peerAlias: 'revoked-device', service: 'folio' };
+      env.emitObservation({ ...stream, kind: 'ready', timestamp: 1, businessBytesReceived: 8 });
+      const progress = { runRef: 'run', workRef: 'hidden-work', sourceDeviceId: stream.peerAlias, scopeClass: 'body', state: 'receiving', elapsedMs: 1 } as const;
+      monitor.recordReplicaProgress(progress);
+      env.emitObservation({ ...stream, kind: 'revoked', timestamp: 2, reason: 'device_revoked' });
+      monitor.recordReplicaProgress({ ...progress, elapsedMs: 3, receivedBytes: 123 });
+      monitor.recordReplicaProgress({ ...progress, workRef: 'other-work', sourceDeviceId: 'active-device', elapsedMs: 4, receivedBytes: 16 });
+      for (const query of ['local=1', 'export=1']) {
+        const response = await monitor.handle(new Request(`http://local/api/yuri/swarm/traffic?${query}`), caller);
+        expect(await response.json()).toMatchObject({ entries: [], timeline: [{ receivedBytes: 16 }], summary: { bytesReceived: 0 } });
+      }
+    } finally { await monitor.close(); }
+  });
+  it('YR12 panel reads and YR10 explicit export use only authorized local data, even for pre-open failures', async () => {
+    const env = createStubEnv();
+    let extra = 0;
+    let blockedDevices: string[] = [];
+    const accounts = { ...env.accounts, async status() { extra++; return env.accounts.status(); },
+      getAccessPolicy: () => ({ agentAccess: 'full' as const, blockedDevices }) };
+    const monitor = await createMonitor({ accounts, dataDir: await makeTempDir(),
+      network: { ...env.network, list: () => { extra++; return []; }, request: async () => { extra++; return new Response(); } },
+      replica: { ...env.replica, async sync() { extra++; return env.replica.sync(); } } });
+    const read = (query: string) => monitor.handle(new Request(`http://local/api/yuri/swarm/traffic?${query}`),
+      { principal: env.self, signal: new AbortController().signal });
+    try {
+      expect(monitor.getPolicy().allowRelayTransit).toBe(true);
+      const peer = 'stable-private-device';
+      const attempt = { streamId: 'dial:private-address', service: 'folio', peerAlias: peer, attemptRef: 'private-try' };
+      env.emitObservation({ ...attempt, kind: 'selected', timestamp: 0 });
+      env.emitObservation({ ...attempt, kind: 'route_evaluated', timestamp: 1, goal: 'bulk', confidence: 'stale',
+        sampleAgeMs: 5200, candidateCount: 2, routeRef: 'private-route', decision: 'rejected', reason: '192.0.2.1' });
+      env.emitObservation({ ...attempt, kind: 'closed', timestamp: 2, reason: 'denied', wireBytesReceived: 16 });
+      monitor.recordReplicaProgress({ runRef: 'private-run', workRef: 'private-work', attemptRef: attempt.attemptRef,
+        sourceDeviceId: peer, scopeClass: 'body', state: 'failed', elapsedMs: 2, waitReason: 'permission' });
+      monitor.recordTraffic({ callId: 'private-operation', targetDevice: peer, operation: 'private-name', status: 'failed',
+        detail: { vector: 'private-vector', alias: 'private-title', any: '/private/path', apiKey: 'private-secret' } });
+      for (let i = 0; i < 32; i++) await read('local=1');
+      const response = await read('export=1');
+      expect(extra).toBe(0);
+      const report = await response.json();
+      expect(report).toMatchObject({ schema: 'yuri.swarm.diagnostics/1', summary: { bytesReceived: 0 },
+        timeline: [{ attempt: 1, waitReason: 'permission' }], entries: expect.arrayContaining([
+          expect.objectContaining({ status: 'failed', routes: [expect.objectContaining({ attempt: 1, candidateCount: 2, confidence: 'stale', sampleAgeMs: 5200, decision: 'rejected' })] }),
+        ]) });
+      expect(JSON.stringify(report)).not.toMatch(/private|192\.0\.2|token|vector|secret|Device|startedAt/);
+      blockedDevices = [peer];
+      expect(await (await read('export=1')).json()).toMatchObject({ entries: [], timeline: [] });
+      expect(await (await read('local=1')).json()).toMatchObject({ entries: [] });
+    } finally { await monitor.close(); }
+  });
+  it('YR10 keeps a route change in one attempt, then attributes a source change to the same work', async () => {
+    const env = createStubEnv();
+    const monitor = await createMonitor({ ...env, dataDir: await makeTempDir() });
+    try {
+      const work = { runRef: 'run-a', workRef: 'work-a', scopeClass: 'body' } as const;
+      const first = { ...work, attemptRef: 'try-a', sourceDeviceId: 'dev-desk', streamId: 's1' };
+      const progress = monitor.recordReplicaProgress;
+      progress({ ...first, state: 'receiving', elapsedMs: 0, gaps: 2 });
+      const stream = { streamId: 's1', attemptRef: 'try-a', service: 'folio', peerAlias: 'dev-desk' };
+      env.emitObservation({ ...stream, kind: 'ready', timestamp: 1, pathKind: 'direct', businessBytesReceived: 10 });
+      env.emitObservation({ ...stream, kind: 'route_changed', timestamp: 2, pathKind: 'relay', relayCount: 2, businessBytesReceived: 15 });
+      progress({ ...first, state: 'waiting', elapsedMs: 3, waitReason: 'source_lost', gaps: 1 });
+      progress({ ...work, attemptRef: 'try-b', sourceDeviceId: 'dev-other', state: 'receiving', elapsedMs: 4, gaps: 1 });
+      env.emitObservation({ ...stream, kind: 'closed', timestamp: 5, businessBytesReceived: 20 });
+      env.emitObservation({ ...stream, kind: 'route_changed', timestamp: 6, pathKind: 'direct', businessBytesReceived: 99 });
+      const res = await monitor.handle(new Request('http://local/api/yuri/swarm/traffic'), { principal: env.self, signal: new AbortController().signal });
+      expect(await res.json()).toMatchObject({
+        timeline: [
+          { run: 1, work: 1, attempt: 1, state: 'receiving', gaps: 2, elapsedMs: 0 },
+          { run: 1, work: 1, attempt: 1, state: 'waiting', waitReason: 'source_lost' },
+          { run: 1, work: 1, attempt: 2, sourceChanged: true, gaps: 1 },
+        ],
+        entries: [{ status: 'completed', transport: 'relay', routes: [
+          { attempt: 1, segment: 1, transport: 'direct', bytesReceived: 15 },
+          { attempt: 1, segment: 2, transport: 'relay', relayCount: 2, bytesReceived: 5 },
+        ] }],
+        summary: { activeStreams: 0, bytesReceived: 20 },
+      });
+    } finally { await monitor.close(); }
+  });
+  it('YR10 fences a slow read on account change and never replays the previous account observation ring', async () => {
+    const env = createStubEnv();
+    let release!: () => void;
+    let change!: Parameters<NetworkService['onIdentityChange']>[0];
+    const accounts = { ...env.accounts,
+      onIdentityChange(listener: typeof change) { change = listener; return () => {}; },
+      async status() { await new Promise<void>(resolve => { release = resolve; }); return env.accounts.status(); },
+    };
+    const monitor = await createMonitor({ ...env, accounts, dataDir: await makeTempDir() });
+    const request = new Request('http://local/api/yuri/swarm/traffic');
+    const signal = new AbortController().signal;
+    try {
+      env.emitObservation({ streamId: 'private-old', kind: 'ready', timestamp: 0 });
+      const pending = monitor.handle(request, { principal: env.self, signal });
+      const self = { ...env.self, accountId: 'second' };
+      change({ identity: self, previous: env.self, network: null, reason: 'signed_in' });
+      release();
+      expect((await pending).status).toBe(403);
+      const next = await createMonitor({ ...env, accounts, network: { ...env.network, self }, dataDir: await makeTempDir() });
+      try {
+        const result = next.handle(request, { principal: self, signal });
+        release();
+        expect(await (await result).text()).not.toContain('private-old');
+      } finally { await next.close(); }
+    } finally { await monitor.close(); }
+  });
   it('reads live stream counters independently of retained history', async () => {
     const env = createStubEnv();
     const sample = { epoch: 'one', at: 1000, sent: 1024, received: 2048, active: 1 };
@@ -1113,6 +1224,34 @@ describe('swarm monitor — Slice 3: sync status, policy persistence, confirmati
     }
   });
 
+  it('counts only eligible partitions after reconnect and preserves pending writes for a later grant', async () => {
+    const env = createStubEnv({ scopes: {
+      catalog: { entries: [], vector: { local: 1 } },
+      usage: { entries: [['local', ['1']]], vector: { local: 1 } },
+    } });
+    let grant = false;
+    const monitor = await createMonitor({ ...env, dataDir: await makeTempDir(),
+      canSyncScope: (_device, scope) => scope !== 'usage' || grant });
+    const caller = { principal: env.self, signal: new AbortController().signal };
+    const scopes = async () => (await (await monitor.handle(new Request('http://local/api/yuri/swarm/sync/status'), caller)).json()).scopes;
+    const peer = { peerInstanceId: 'inst-desk', peerDeviceId: 'dev-desk', pulledOps: 0, pushedOps: 0, gaps: [] };
+    const summary = { peersAttempted: 1, peersSkippedUnauthorized: 0, pushedOps: 0, pulledOps: 0 };
+    try {
+      env.emitReplicaChange('usage', ['local']);
+      monitor.recordSyncResult({ ...summary, peersSucceeded: 0, results: [{ ...peer, ok: false, scopesSynced: [], error: 'Native link unavailable' }] });
+      monitor.recordSyncResult({ ...summary, peersSucceeded: 1, results: [{ ...peer, ok: true, scopesSynced: ['catalog'] }] });
+      expect(await scopes()).toMatchObject([{ scope: 'catalog', state: 'synced' }]);
+      grant = true;
+      expect(await scopes()).toMatchObject([{ state: 'synced' }, { scope: 'usage', state: 'pending' }]);
+      const failed = { ...peer, ok: false, scopesSynced: [], error: 'timeout' };
+      const healthy = { ...peer, peerDeviceId: 'other', ok: true, scopesSynced: ['catalog', 'usage'] };
+      for (const results of [[failed, healthy], [healthy, failed]]) {
+        monitor.recordSyncResult({ ...summary, peersAttempted: 2, peersSucceeded: 1, results });
+        expect(await scopes()).toMatchObject([{ state: 'synced' }, { state: 'synced' }]);
+      }
+    } finally { await monitor.close(); }
+  });
+
   it('keeps solo-node local writes synced until another joined peer or hosted target exists', async () => {
     const dataDir = await makeTempDir();
     const clock = 1_700_000_150_000;
@@ -1245,6 +1384,7 @@ describe('swarm monitor — Slice 3: sync status, policy persistence, confirmati
     const pauseChanges: boolean[] = [];
     const policyEvents: Array<{ allowRelayTransit: boolean; paused: boolean }> = [];
     let failPauseHook = false;
+    let failEnable = false;
 
     const monitor = await createMonitor(
       { network: env.network, replica: env.replica, dataDir, accounts: env.accounts },
@@ -1252,6 +1392,7 @@ describe('swarm monitor — Slice 3: sync status, policy persistence, confirmati
         now: () => clock,
         onRelayTransitChange: (allowed) => {
           relayChanges.push(allowed);
+          if (allowed && failEnable) throw new Error('relay_publish_failed');
         },
         onPauseChange: (paused) => {
           if (failPauseHook) throw new Error('pause_hook_failed');
@@ -1323,6 +1464,11 @@ describe('swarm monitor — Slice 3: sync status, policy persistence, confirmati
       // Relay hook was called with true, then rolled back to false!
       expect(relayChanges).toEqual([false, true, false]);
       expect(monitor.getPolicy()).toMatchObject({ allowRelayTransit: false, paused: true });
+      // The underlying SDK can change its local state before publication fails.
+      failEnable = true;
+      expect((await putPolicy({ allowRelayTransit: true })).status).toBe(503);
+      expect(relayChanges.slice(-2)).toEqual([true, false]);
+      expect(monitor.getPolicy().allowRelayTransit).toBe(false);
     } finally {
       unsubPolicy();
       await monitor.close();
@@ -1662,7 +1808,7 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
   });
 
   it.skipIf(!HAS_REAL_STACK)(
-    'integrates with real Tandem NetworkService (YN), real permissions wrapper, and real Folio libfolio Replica (YR)',
+    'YR10 integrates with real Tandem NetworkService (YN), real permissions wrapper, and real Folio libfolio Replica (YR)',
     async () => {
       const sdkMod = (await import(/* @vite-ignore */ pathToFileURL(TANDEM_SDK_PATH).href)) as {
         TandemDirectoryServer: {
@@ -1737,18 +1883,6 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
         // Wrap both networks with real permissions.ts policy layer
         policyA = await openDevicePolicies(path.join(dirA, 'perm'), netA);
         policyB = await openDevicePolicies(path.join(dirB, 'perm'), netB);
-        policyA.update({
-          deviceId: netB.self.deviceId,
-          expectedRevision: 0,
-          access: 'read-only',
-          allowedServices: ['folio', 'catalog'],
-        });
-        policyB.update({
-          deviceId: netA.self.deviceId,
-          expectedRevision: 0,
-          access: 'read-only',
-          allowedServices: ['folio', 'catalog'],
-        });
 
         // Start real YR Replicas backed by real Blood libfolio.dylib
         replicaA = await createReplica({
@@ -1756,14 +1890,14 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
           dataDir: path.join(dirA, 'rep'),
           folioLibPath: FOLIO_LIB_PATH,
           syncIntervalMs: 0,
-          authorizePeer: (peer) => policyA!.read(peer.deviceId).allowedServices.includes('folio'),
+          authorizePeer: () => true,
         });
         replicaB = await createReplica({
           network: policyB.network,
           dataDir: path.join(dirB, 'rep'),
           folioLibPath: FOLIO_LIB_PATH,
           syncIntervalMs: 0,
-          authorizePeer: (peer) => policyB!.read(peer.deviceId).allowedServices.includes('folio'),
+          authorizePeer: () => true,
         });
 
         await netA.flushPublications();
@@ -1777,6 +1911,7 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
           dataDir: path.join(dirA, 'mon'),
           accounts: svcA,
         });
+        const detach = replicaA.onDiagnostic?.(monitorA.recordReplicaProgress);
 
         // Real write on Node A -> real Folio replication sync to Node B
         await replicaA.write('catalog', [{ key: 'project/alpha', value: JSON.stringify({ name: 'Alpha' }) }]);
@@ -1841,6 +1976,18 @@ describe('swarm monitor — Slice 5: real YR + real YN + Effect v4 integration',
         expect(folioStreams.length).toBeGreaterThan(0);
         expect(folioStreams.every((e) => e.status === 'completed' && e.reason !== 'closed')).toBe(true);
         expect(folioStreams.some((e) => (e.bytesSent ?? 0) > 0 && (e.bytesReceived ?? 0) > 0)).toBe(true);
+        const report = await (await monitorA.handle(new Request('http://local/api/yuri/swarm/traffic?export=1'), callerA)).json() as {
+          timeline: { state: string; run: number }[]; entries: { routes?: unknown[] }[];
+        };
+        detach?.();
+        const completed = report.timeline.find(step => step.state === 'completed');
+        expect(completed).toBeDefined();
+        expect(report.timeline.filter(step => step.run === completed?.run).map(step => step.state)).toEqual(['started', 'completed']);
+        expect(report.entries.some(entry => entry.routes?.length)).toBe(true);
+        const portable = JSON.stringify(report);
+        for (const secret of [netA.self.deviceId, netB.self.deviceId, netA.self.accountId, 'project/alpha', 'Alpha', 'Monitor-Node-B']) {
+          expect(portable.includes(secret)).toBe(false);
+        }
 
         // Verify GET /sync/status shows real synced catalog scope, real vector & estimatedBytes
         const syncStatusRes = await monitorA.handle(new Request('http://local/api/yuri/swarm/sync/status'), callerA);

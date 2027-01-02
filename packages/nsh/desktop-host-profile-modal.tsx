@@ -159,6 +159,7 @@ export function DesktopHostProfileChips(props: { node: () => FleetHostNode | und
 }
 
 export function DesktopHostProfileModal(props: {
+  accessManagedSeparately?: boolean;
   target: () => DesktopHostProfileTarget | null;
   onClose: () => void;
   onSaved: (hostId: string, annotations: HostAnnotations) => void;
@@ -245,7 +246,9 @@ export function DesktopHostProfileModal(props: {
     }
     setSt({ saving: true, error: '' });
     try {
-      const saved = await saveHostMetadata(lane.request, target.hostId, validation.patch);
+      const patch = { ...validation.patch };
+      if (props.accessManagedSeparately) delete patch.agentAccess;
+      const saved = await saveHostMetadata(lane.request, target.hostId, patch);
       if (!lane.current()) return;
       setSt('saving', false);
       props.onSaved(saved.hostId, saved.annotations);
@@ -428,38 +431,40 @@ export function DesktopHostProfileModal(props: {
               </If>
             </View>
 
-            <View style={{ gap: 6 }}>
-              {fieldLabel(t('settings.remoteInstances.agentProfile.access.label'))}
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                <Each of={AGENT_HOST_ACCESS_LEVELS} key={level => level}>
-                  {level => {
-                    const selected = () => st.access() === level();
-                    return (
-                      <Button
-                        testID={`desktop-host-profile-access-${level()}`}
-                        role="radio"
-                        accessibilityState={{ checked: selected() }}
-                        disabled={st.saving()}
-                        style={{
-                          ...desktopButtonStyle(selected() ? 'solid' : 'secondary', 'sm'),
-                          flex: 1,
-                          justifyContent: 'center',
-                          opacity: st.saving() ? 0.45 : 1,
-                        }}
-                        hoverStyle={st.saving() ? undefined : desktopButtonHoverStyle(selected() ? 'solid' : 'secondary')}
-                        activeStyle={st.saving() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => setSt({ access: level(), error: '' })}
-                      >
-                        <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
-                          {t(ACCESS_LABEL[level()])}
-                        </Text>
-                      </Button>
-                    );
-                  }}
-                </Each>
+            <If when={!props.accessManagedSeparately}>
+              <View style={{ gap: 6 }}>
+                {fieldLabel(t('settings.remoteInstances.agentProfile.access.label'))}
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <Each of={AGENT_HOST_ACCESS_LEVELS} key={level => level}>
+                    {level => {
+                      const selected = () => st.access() === level();
+                      return (
+                        <Button
+                          testID={`desktop-host-profile-access-${level()}`}
+                          role="radio"
+                          accessibilityState={{ checked: selected() }}
+                          disabled={st.saving()}
+                          style={{
+                            ...desktopButtonStyle(selected() ? 'solid' : 'secondary', 'sm'),
+                            flex: 1,
+                            justifyContent: 'center',
+                            opacity: st.saving() ? 0.45 : 1,
+                          }}
+                          hoverStyle={st.saving() ? undefined : desktopButtonHoverStyle(selected() ? 'solid' : 'secondary')}
+                          activeStyle={st.saving() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                          onPress={() => setSt({ access: level(), error: '' })}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
+                            {t(ACCESS_LABEL[level()])}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
+                {fieldHint(t(ACCESS_HINT[st.access()]))}
               </View>
-              {fieldHint(t(ACCESS_HINT[st.access()]))}
-            </View>
+            </If>
 
             <View style={{ gap: 4 }}>
               {fieldLabel(t('settings.remoteInstances.agentProfile.alias.label'))}

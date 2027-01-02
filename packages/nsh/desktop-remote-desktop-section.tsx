@@ -79,7 +79,7 @@ export function LocalDeviceSettings(props: { active: () => boolean; operation: S
   }
   return <View>
     <SettingsActionRow separated label={t('settings.remoteInstances.agentProfile.title')} disabled={state.loading()} onPress={() => { void openProfile(); }} />
-    <DesktopHostProfileModal target={state.profile} onClose={() => set('profile', null)} onSaved={() => set('profile', null)} />
+    <DesktopHostProfileModal accessManagedSeparately target={state.profile} onClose={() => set('profile', null)} onSaved={() => set('profile', null)} />
     <DesktopRemoteDesktopSection active={props.active} />
   </View>;
 }

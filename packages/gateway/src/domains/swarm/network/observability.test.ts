@@ -2,6 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { createObservationBus, sanitizeObservationReason, type NetworkObservationEvent } from './observability.ts';
 
 describe('createObservationBus (T6 observability)', () => {
+  it('YR10 preserves only bounded route evidence and keeps unknown costs absent', () => {
+    const bus = createObservationBus();
+    const sample = { kind: 'route_evaluated', streamId: 's1', goal: 'bulk', decision: 'retained',
+      relayCount: 2, candidateCount: 3, sampleAgeMs: 0, rttMs: 14.5, goodputBps: 98231,
+      attemptRef: 'a1', routeRef: 'r2', confidence: 'high', queueMs: 1 } as const;
+    bus.emit(sample);
+    expect(bus.snapshot()[0]).toMatchObject(sample);
+    bus.emit({ ...sample, routeRef: 'https://example.invalid/secret', attemptRef: 'a'.repeat(500),
+      relayCount: 3, rttMs: Infinity, goodputBps: -1, queueMs: NaN, goal: 'token=private' });
+    for (const field of ['routeRef','attemptRef','relayCount','rttMs','goodputBps','queueMs','goal']) {
+      expect(bus.snapshot()[1]).not.toHaveProperty(field);
+    }
+  });
+
   it('records sanitized lifecycle events keyed by streamId with byte counters and handshake latency', () => {
     const bus = createObservationBus({ maxEvents: 16 });
     const received: NetworkObservationEvent[] = [];

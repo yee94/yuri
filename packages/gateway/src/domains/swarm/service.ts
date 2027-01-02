@@ -96,13 +96,14 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
           const ready = self ? mirrorReady : readyDevices.has(device.deviceId);
           // A phone consumes a catalog without publishing one. Only a live Folio host can be joining.
           const hostKnown = self || (device.online && (ready || device.services?.includes('folio')));
-          return { ...device, ...policies.read(device.deviceId), fleetProfile: policies.deviceProfile(device.deviceId),
+          return { ...device, ...(self ? { access: policies.read() } : {}), fleetProfile: policies.deviceProfile(device.deviceId),
             ...(hostKnown ? { mirrorReady: ready } : {}) };
         }) });
     }
     if ((path === 'permissions' || path === 'device-profile') && request.method === 'PATCH') {
       const grants = policies;
       if (!grants) return json({ code: 'workspace_unavailable' }, 503);
+      if (path === 'permissions') return json({ code: 'per_device_permissions_removed' }, 410);
       const input = await readBody(request);
       const status = await accounts.status();
       const self = grants.network.self;
@@ -112,7 +113,7 @@ export function createSwarmService(root: string, accounts: Accounts, start: Star
         !status.devices.some(d => !d.pending && d.deviceId === input.deviceId)) {
         return json({ code: 'member_required' }, 403);
       }
-      return json(path === 'device-profile' ? grants.updateProfile(input) : grants.update(input));
+      return json(grants.updateProfile(input));
     }
     if (path === 'tasks' || path.startsWith('tasks/')) {
       if (!host.ready) return localTasks.handle(request);

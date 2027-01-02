@@ -1,11 +1,11 @@
-import type { Handler, Identity, Network, Offer, Publication } from '../contracts.ts';
+import type { Handler, Identity, Network, Offer, Publication, RouteListener, TransferCost } from '../contracts.ts';
 import {
   assertValidNamedService,
   evaluateInboundAuthorization,
   type InboundAuthorizer,
   type SwarmAccessPolicy,
 } from './access-control.ts';
-import { createOfferDirectory, type OfferDirectory } from './directory.ts';
+import { createOfferDirectory, offerKeyString, type OfferDirectory } from './directory.ts';
 import { isSwarmNetworkError, normalizeSdkError, SwarmNetworkError } from './errors.ts';
 import {
   executeClientHttpOverStream,
@@ -14,12 +14,14 @@ import {
   type StreamByteMetrics,
 } from './framing.ts';
 import type { NetworkObservationEvent, ObservationBus } from './observability.ts';
+import { TANDEM_CAP_BITS, type RouteIntent } from './sdk-types.ts';
 import type {
   TandemLease,
   TandemNetworkHandle,
   TandemObserveEvent,
   TandemOffer,
   TandemRoute,
+  TandemRouteEstimate,
   TandemStream,
   TandemSubscription,
   TandemWatchEvent,
@@ -35,7 +37,7 @@ export interface SwarmNetwork extends Network {
   request(
     eligible: readonly Offer[],
     request: Request,
-    onRoute?: (transport: 'local' | 'direct' | 'relay') => void,
+    onRoute?: RouteListener,
   ): Promise<Response>;
   syncService(service: string): Promise<readonly Offer[]>;
   flushPublications(): Promise<void>;
@@ -56,6 +58,7 @@ export interface InternalSwarmNetwork extends SwarmNetwork {
 }
 
 export interface CreateSwarmNetworkOptions {
+  readonly routingMode?: 'off' | 'observe' | 'adaptive';
   readonly handle: TandemNetworkHandle;
   readonly self: Identity;
   readonly membershipEpoch: number;
@@ -95,10 +98,53 @@ function isRelayPath(pathKind: string | undefined): boolean {
   return pathKind === 'relay';
 }
 
+function confidenceLabel(value: TandemObserveEvent['confidence']): string | undefined {
+  if (typeof value !== 'number') return value;
+  if (!Number.isFinite(value) || value < 0 || value > 1) return undefined;
+  if (value === 0) return 'unknown';
+  return value >= 0.8 ? 'high' : value >= 0.5 ? 'medium' : 'low';
+}
+
+function routeIntent(service: string, req: Request): RouteIntent {
+  if (service === 'folio') {
+    if (req.url.endsWith('/v1/ops')) return { goal: 'bulk', direction: 'send' };
+    if (req.url.endsWith('/v1/want') || req.url.endsWith('/v1/wantPart')) return { goal: 'bulk', direction: 'receive' };
+  }
+  return { goal: service === 'desktop' ? 'realtime' : 'interactive', direction: 'duplex' };
+}
+
 function routePathToTransport(pathKind: string | undefined): 'local' | 'direct' | 'relay' {
   if (pathKind === 'local') return 'local';
   if (pathKind === 'relay') return 'relay';
   return 'direct';
+}
+
+// Globally prioritize transport tiers (local > direct > relay) across all eligible targets,
+// and within each tier group strictly by target (deviceId, instanceId) in priority order so:
+// 1. Direct paths on ANY eligible target are always attempted before relay on ANY target (F2).
+// 2. Bounded multi-path probing (openRoutes) only probes same-tier paths of a single instance.
+function groupByTransport(routes: readonly TandemRoute[], preserveRank = false): TandemRoute[][] {
+  if (preserveRank) {
+    const batches: TandemRoute[][] = [];
+    for (const route of routes) {
+      const last = batches.at(-1);
+      const first = last?.[0];
+      if (last && first && routePathToTransport(first.path) === routePathToTransport(route.path) &&
+          first.offerKey.deviceId === route.offerKey.deviceId && first.offerKey.instanceId === route.offerKey.instanceId) {
+        last.push(route);
+      } else batches.push([route]);
+    }
+    return batches;
+  }
+  const tiers = { local: new Map<string, TandemRoute[]>(), direct: new Map<string, TandemRoute[]>(), relay: new Map<string, TandemRoute[]>() };
+  for (const route of routes) {
+    const tier = tiers[routePathToTransport(route.path)];
+    const key = `${route.offerKey.deviceId}|${route.offerKey.instanceId}`;
+    const group = tier.get(key);
+    if (group) group.push(route);
+    else tier.set(key, [route]);
+  }
+  return [...tiers.local.values(), ...tiers.direct.values(), ...tiers.relay.values()];
 }
 
 function subscribeToTandem<T>(
@@ -168,13 +214,22 @@ function subscribeToTandem<T>(
 }
 
 export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): InternalSwarmNetwork {
-  const { handle, self, observationBus, getAccessPolicy, getRelayTransit, authorizeInbound } = options;
+  const { handle, self, getAccessPolicy, getRelayTransit, authorizeInbound } = options;
   const now = options.now ?? (() => Date.now());
   const directory: OfferDirectory = createOfferDirectory(self, { now });
+  const adaptive = options.routingMode !== 'off' && typeof handle.capabilities === 'bigint' && (handle.capabilities & TANDEM_CAP_BITS.adaptiveRouting) !== 0n;
 
   let membershipEpoch = options.membershipEpoch;
   let membershipExpiresAt = options.membershipExpiresAt;
+  let relayEpoch = 0;
+  const relayInvalid = (epoch: number, path: string) =>
+    isRelayPath(path) && (epoch !== relayEpoch || !getRelayTransit());
   let closed = false;
+  // The account service owns the bus across sign-ins. Fence late callbacks from this adapter.
+  const observers = new Set<() => void>();
+  const observationBus: Pick<ObservationBus, 'emit'> = {
+    emit: event => { if (!closed) options.observationBus.emit(event); },
+  };
   let nextPubToken = 1;
 
   const revokedDevices = new Set<string>();
@@ -182,6 +237,8 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
   const pendingWithdrawals = new Set<Promise<unknown>>();
   const serviceWatchers = new Map<string, { unsub: () => void; synced: Promise<void>; markSynced: () => void }>();
   const lastSyncedCacheRef = new Map<string, readonly TandemOffer[]>();
+  let statusRefresh: Promise<void> | undefined;
+  let nextStatusRefresh = 0;
   const hasSyncedInitial = new Set<string>();
   const activeStreams = new Map<string, TrackedStream>();
   const totals = { sent: 0, received: 0 };
@@ -228,6 +285,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     if (closed) return;
     const kind =
       ev.kind === 'selected' ||
+      ev.kind === 'route_evaluated' ||
       ev.kind === 'ready' ||
       ev.kind === 'route_changed' ||
       ev.kind === 'degraded' ||
@@ -238,6 +296,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
         : 'degraded';
     const alias = ev.peerAlias ?? ev.nodeAlias;
     observationBus.emit({
+      ...(kind === 'route_evaluated' ? { ...ev, confidence: confidenceLabel(ev.confidence) } : undefined),
       streamId: ev.streamId,
       kind,
       timestamp: ev.timestamp ?? ev.atMs,
@@ -420,6 +479,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
   async function enforceRelayTransit(allowed: boolean): Promise<void> {
     const cancels: Promise<unknown>[] = [];
     if (!allowed) {
+      relayEpoch++;
       for (const [id, tracked] of activeStreams) {
         if (isRelayPath(tracked.pathKind)) {
           tracked.abortController?.abort();
@@ -486,6 +546,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
         return;
       }
 
+      const admissionEpoch = relayEpoch;
       const authResult = await evaluateInboundAuthorization(
         {
           service,
@@ -503,6 +564,11 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
         },
       );
 
+      if (closed || entry.withdrawn || revokedDevices.has(caller.principal.deviceId) ||
+          isMembershipExpired() || relayInvalid(admissionEpoch, stream.route.path)) {
+        await stream.cancel('admission_invalidated').catch(() => {});
+        return;
+      }
       if (!authResult.allowed) {
         const code = authResult.code ?? 'denied';
         observationBus.emit({
@@ -655,10 +721,50 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     }
   }
 
+  function estimate(offers: readonly Offer[], intent: RouteIntent): readonly TransferCost[] {
+    if (!adaptive || !handle.estimate || closed || isMembershipExpired() || !offers.length) return [];
+    const eligible = new Map<string, TandemOffer>();
+    reconcileFromSdkCache(offers[0]!.service);
+    for (const offer of offers) {
+      if (offer.service !== offers[0]!.service) continue;
+      const resolved = directory.resolveEligibleOffer(offer);
+      if (resolved.ok) eligible.set(offerKeyString(resolved.tandemOffer.key), resolved.tandemOffer);
+    }
+    if (!eligible.size) return [];
+    const costs: TransferCost[] = [];
+    const allowRelay = getRelayTransit();
+    let estimates: readonly TandemRouteEstimate[];
+    try {
+      estimates = handle.estimate([...eligible.values()], allowRelay ? intent : { ...intent, maxRelays: 0 });
+    } catch (error) {
+      // Missing measurements do not remove a verified source. Admission errors still propagate.
+      const failure = normalizeSdkError(error);
+      if (failure.code === 'unavailable' || failure.code === 'stale_offer') return [];
+      throw failure;
+    }
+    for (const sample of estimates) {
+      if (!allowRelay && (sample.relayCount > 0 || isRelayPath(sample.path))) continue;
+      const key = offerKeyString(sample.offerKey);
+      if (!eligible.delete(key)) continue;
+      const cost: { -readonly [K in keyof TransferCost]: TransferCost[K] } = {
+        instanceId: sample.offerKey.instanceId,
+      };
+      if (sample.sharedBudgetRef && /^[\w-]{1,64}$/.test(sample.sharedBudgetRef)) {
+        cost.sharedBudgetRef = sample.sharedBudgetRef;
+      }
+      for (const metric of ['setupMs', 'rttMs', 'goodputBps', 'queueMs'] as const) {
+        const value = sample[metric];
+        if (value !== undefined && Number.isFinite(value) && value >= 0 && (metric !== 'goodputBps' || value > 0)) cost[metric] = value;
+      }
+      costs.push(cost);
+    }
+    return costs;
+  }
+
   async function request(
     eligible: readonly Offer[],
     req: Request,
-    onRoute?: (transport: 'local' | 'direct' | 'relay') => void,
+    onRoute?: RouteListener,
   ): Promise<Response> {
     assertOpenAndValid();
 
@@ -670,6 +776,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     }
 
     const serviceName = eligible[0]!.service;
+    const requestEpoch = relayEpoch;
     reconcileFromSdkCache(serviceName);
 
     const resolvedOffers: TandemOffer[] = [];
@@ -697,12 +804,15 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       throw new SwarmNetworkError({ code: 'unavailable', message: 'No valid active offers in eligible set' });
     }
 
+    // Keep cross-instance ordering stable. Quality ranking applies within one verified target.
+    const useIntent = adaptive && resolvedOffers.length === 1;
     let routes: readonly TandemRoute[];
     try {
       routes = handle.select(resolvedOffers, {
         preferLocal: true,
         preferDirect: true,
         affinity: affinityByService.get(serviceName),
+        ...(useIntent ? { intent: routeIntent(serviceName, req) } : undefined),
       });
     } catch (error) {
       throw normalizeSdkError(error, 'unavailable');
@@ -731,33 +841,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       throw new SwarmNetworkError({ code: 'unavailable', message: 'No selectable routes for eligible offers' });
     }
 
-    // Globally prioritize transport tiers (local > direct > relay) across all eligible targets,
-    // and within each tier group strictly by target (deviceId, instanceId) in priority order so:
-    // 1. Direct paths on ANY eligible target are always attempted before relay on ANY target (F2).
-    // 2. Bounded multi-path probing (openRoutes) only probes same-tier paths of a single instance.
-    const tierBuckets: Record<'local' | 'direct' | 'relay', TandemRoute[]> = {
-      local: [],
-      direct: [],
-      relay: [],
-    };
-    for (const route of routes) {
-      tierBuckets[routePathToTransport(route.path)].push(route);
-    }
-
-    const routeGroups: TandemRoute[][] = [];
-    for (const tier of ['local', 'direct', 'relay'] as const) {
-      const groupByInstance = new Map<string, TandemRoute[]>();
-      for (const route of tierBuckets[tier]) {
-        const targetKey = `${route.offerKey.deviceId}|${route.offerKey.instanceId}`;
-        let group = groupByInstance.get(targetKey);
-        if (!group) {
-          group = [];
-          groupByInstance.set(targetKey, group);
-          routeGroups.push(group);
-        }
-        group.push(route);
-      }
-    }
+    const routeGroups = groupByTransport(routes, useIntent && options.routingMode === 'adaptive');
 
     let lastPreDispatchError: SwarmNetworkError | null = null;
 
@@ -767,7 +851,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       }
 
       // Re-filter right before open in case setRelayTransit(false) flipped concurrently
-      const permittedRoutes = getRelayTransit()
+      const permittedRoutes = requestEpoch === relayEpoch && getRelayTransit()
         ? instanceRoutes
         : instanceRoutes.filter((r) => !isRelayPath(r.path));
       if (permittedRoutes.length === 0) {
@@ -795,6 +879,9 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       const startedAt = now();
       let stream: TandemStream;
       try {
+        if (relayInvalid(requestEpoch, primaryRoute.path)) {
+          throw new SwarmNetworkError({ code: 'unavailable', message: 'Relay admission changed before opening' });
+        }
         if (typeof handle.openRoutes === 'function' && permittedRoutes.length > 1) {
           stream = await handle.openRoutes(permittedRoutes, purpose, options.callerGrant, req.signal);
         } else {
@@ -832,8 +919,15 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
         throw mapped;
       }
 
+      // An SDK can settle open after the caller has cancelled or switched accounts.
+      if (req.signal.aborted || closed || isMembershipExpired() || revokedDevices.has(expectedDeviceId)) {
+        const code = req.signal.aborted ? 'cancelled' : closed ? 'closed' : isMembershipExpired() ? 'membership_expired' : 'revoked';
+        await stream.cancel(code).catch(() => {});
+        observationBus.emit({ streamId: stream.streamId, kind: 'closed', service: serviceName, reason: code });
+        throw new SwarmNetworkError({ code, message: 'Request invalidated during open', streamId: stream.streamId });
+      }
       // Defense in depth: verify opened stream did not land on relay when relay transit is disabled
-      if (!getRelayTransit() && isRelayPath(stream.route.path)) {
+      if (relayInvalid(requestEpoch, stream.route.path)) {
         await stream.cancel('relay_transit_disabled').catch(() => {});
         observationBus.emit({
           streamId: stream.streamId,
@@ -885,12 +979,18 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       // derived solely from the locally verified transport route and never forgeable by remote response metadata.
       if (onRoute) {
         try {
-          onRoute(establishedTransport);
+          onRoute(establishedTransport, stream.streamId);
         } catch {
           // Isolate observer callback errors from request execution
         }
       }
 
+      // A route callback may synchronously change policy before the first service frame.
+      if (closed || isMembershipExpired() || revokedDevices.has(stream.peer.deviceId) ||
+          relayInvalid(requestEpoch, stream.route.path)) {
+        await stream.cancel('admission_invalidated').catch(() => {});
+        throw new SwarmNetworkError({ code: 'unavailable', message: 'Admission changed before dispatch' });
+      }
       const outboundAbort = new AbortController();
       activeStreams.set(stream.streamId, {
         stream,
@@ -981,6 +1081,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     },
     publish,
     request,
+    ...(adaptive && handle.estimate ? { estimate } : undefined),
     async syncService(service: string): Promise<readonly Offer[]> {
       assertOpenAndValid();
       if (typeof handle.refreshOffers === 'function' || typeof handle.listOffers === 'function') {
@@ -1004,6 +1105,7 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       ]);
     },
     async setAllowRelayTransit(allowed: boolean): Promise<void> {
+      assertOpenAndValid();
       if (options.onSetRelayTransit) {
         await options.onSetRelayTransit(allowed);
       } else {
@@ -1012,6 +1114,10 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
     },
     async refreshWatchedServices(): Promise<void> {
       if (closed) return;
+      if (statusRefresh) return statusRefresh;
+      // SDK watches already update the cache on directory changes. Keep a bounded
+      // repair pass for missed events. Explicit syncService calls remain immediate.
+      if (handle.getCachedOffers && now() < nextStatusRefresh) return;
       const names = new Set<string>(serviceWatchers.keys());
       for (const pub of publications.values()) {
         if (!pub.withdrawn) names.add(pub.service);
@@ -1019,8 +1125,10 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       if (names.size === 0) return;
 
       if (typeof handle.refreshOffers === 'function') {
-        await Promise.allSettled([...names].map((svc) => refreshServiceFromSdk(svc)));
-        return;
+        statusRefresh = Promise.allSettled([...names].map((svc) => refreshServiceFromSdk(svc)))
+          .then(results => { nextStatusRefresh = now() + (results.some(r => r.status === 'rejected') ? 1000 : 10000); })
+          .finally(() => { statusRefresh = undefined; });
+        return statusRefresh;
       }
       for (const svc of names) {
         reconcileFromSdkCache(svc);
@@ -1046,7 +1154,10 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       return result;
     },
     observe(listener: (event: NetworkObservationEvent) => void): () => void {
-      return observationBus.subscribe(listener);
+      assertOpenAndValid();
+      const unsubscribe = options.observationBus.subscribe(event => { if (!closed) listener(event); });
+      observers.add(unsubscribe);
+      return () => { observers.delete(unsubscribe); unsubscribe(); };
     },
     updateMembershipEpoch(nextEpoch: number, nextExpiresAt?: number): void {
       membershipEpoch = nextEpoch;
@@ -1063,6 +1174,8 @@ export function createSwarmNetworkAdapter(options: CreateSwarmNetworkOptions): I
       closed = true;
 
       unsubSdkObserve();
+      for (const unsubscribe of observers) unsubscribe();
+      observers.clear();
       for (const watcher of serviceWatchers.values()) {
         watcher.markSynced();
         watcher.unsub();

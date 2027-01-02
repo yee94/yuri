@@ -286,8 +286,6 @@ describe('Scheduled tasks swarm authority coordination & dual-instance concurren
 
     const polA = await openDevicePolicies(dirA, mesh.createNetwork(idA));
     const polB = await openDevicePolicies(dirB, mesh.createNetwork(idB));
-    polA.update({ deviceId: 'dev-b', access: 'delegate', allowedServices: ['worker', 'folio'], expectedRevision: 0 });
-    polB.update({ deviceId: 'dev-a', access: 'delegate', allowedServices: ['worker', 'folio'], expectedRevision: 0 });
 
     const nowRef = { value: Date.parse('2026-12-31T07:59:00.000Z') };
     const clock = () => nowRef.value;

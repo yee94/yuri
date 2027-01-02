@@ -10,13 +10,14 @@ import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveTandemHostSdk } from './tandem-host-test-sdk.mjs';
+import { resolveTandemBridgeSdks } from './tandem-host-test-sdk.mjs';
+import { hops, joinRelays, transitDirectory } from './swarm-transit-fixture.mjs';
 import { resolveTandemNativeSdk } from './tandem-native-sdk.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const hostSdk = await resolveTandemHostSdk();
+const { client: hostSdk, peer } = await resolveTandemBridgeSdks();
 const androidSdkRoot = await resolveTandemNativeSdk('android');
-const nativeLibPath = hostSdk.nativeLibPath;
+const nativeLibPath = peer.nativeLibPath;
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'yuri-nsh-swarm-android-real-'));
 
 function run(command, args, cwd = root) {
@@ -33,11 +34,14 @@ const forbiddenPatterns = [
   /\bBIND_VPN_SERVICE\b/,
   /\btd_tun_/,
   /\bNEPacketTunnelProvider\b/,
+  /\b(?:bindProcessToNetwork|setProcessDefaultNetwork|requestNetwork|setGlobalProxy|setPrivateDnsMode)\s*\(/,
 ];
 for (const rel of [
   'android/src/com/yee94/yuri/nsh/TandemCrypto.java',
   'android/src/com/yee94/yuri/nsh/SwarmStreamTransport.java',
   'android/src/com/yee94/yuri/nsh/SwarmNetworkBridge.java',
+  'android/src/com/yee94/yuri/nsh/RemoteDesktopBridge.java',
+  'android/src/com/yee94/yuri/nsh/NativeHandlers.java',
   'android/AndroidManifest.xml',
 ]) {
   const source = await readFile(path.join(root, rel), 'utf8');
@@ -48,13 +52,16 @@ for (const rel of [
   }
 }
 
-const serverModulePath = String(process.env.YURI_TANDEM_SERVER_MODULE ?? '').trim() || hostSdk.serverModulePath;
-const networkModulePath = String(process.env.YURI_TANDEM_NETWORK_MODULE ?? '').trim() || hostSdk.networkModulePath;
+const serverModulePath = String(process.env.YURI_TANDEM_SERVER_MODULE ?? '').trim() || peer.serverModulePath;
+const networkModulePath = String(process.env.YURI_TANDEM_NETWORK_MODULE ?? '').trim() || peer.networkModulePath;
 const { TandemDirectoryServer } = await import(serverModulePath);
 const { Tandem } = await import(networkModulePath);
 const { handleServerHttpOverStream } = await import(path.join(root, '../gateway/src/domains/swarm/network/framing.ts'));
 
+let authorityClockReads = 0;
 const authority = await TandemDirectoryServer.start({
+  ...transitDirectory,
+  now: () => { authorityClockReads++; return Date.now(); },
   host: '127.0.0.1',
   port: 0,
   dataDir: path.join(temporary, 'authority'),
@@ -81,10 +88,10 @@ const hostA = await Tandem.open(
     displayName: 'Mac Studio A',
     nativeLibPath,
     directListenHost: '127.0.0.1',
-    enableDirectListen: true,
+    enableDirectListen: !hops,
   },
   memKeyStore(),
-  { allowLocal: true, allowLan: true, allowRelay: true },
+  { allowLocal: true, allowLan: true },
 );
 
 const accountId = `android-real-${Date.now()}`;
@@ -94,8 +101,7 @@ const registered = await hostA.account.register({
   displayName: 'Mac Studio A',
 });
 
-let encryptedRequestsHandled = 0;
-let lastCallerDeviceId = '';
+const receivedPaths = [];
 const lease = await hostA.publish(
   'catalog',
   1,
@@ -106,8 +112,8 @@ const lease = await hostA.publish(
     coverage: { 'catalog/main': { 'gateway-host-a': 12 } },
   },
   async (stream, caller) => {
-    encryptedRequestsHandled += 1;
-    lastCallerDeviceId = caller.principal.deviceId;
+    if (!caller.principal.deviceId) throw new Error('Missing authenticated caller');
+    receivedPaths.push(hops ? `${stream.route.path}/${stream.route.relayCount}` : stream.route.path);
     await handleServerHttpOverStream(stream, caller.principal, async req => {
       const url = new URL(req.url, 'http://swarm.local');
       if (url.pathname === '/page' && req.method === 'POST') {
@@ -150,13 +156,15 @@ const lease = await hostA.publish(
   },
 );
 
-let currentEpoch = registered.membership.membershipEpoch;
+const relays = await joinRelays(Tandem, hostA, authority, memKeyStore, nativeLibPath, registered.membership.membershipEpoch);
+let currentEpoch = relays.epoch;
 const controlServer = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
   async fetch(req) {
     const url = new URL(req.url);
     const body = await req.json().catch(() => ({}));
+    if (url.pathname === '/activity') return Response.json({ authorityClockReads });
     if (url.pathname === '/create-ticket') {
       const out = authority.handleOp({
         op: 'create_login_ticket',
@@ -274,6 +282,7 @@ try {
     'tests/swarm/stubs/com/longbridge/nsh/NshHostReply.java',
     'tests/swarm/stubs/com/longbridge/nsh/NshView.java',
     'src/dev/yee94/tandem/TandemNative.java',
+    path.resolve(process.env.YURI_TANDEM_BINDINGS_DIR || path.join(androidSdkRoot, 'bindings'), 'android/java/dev/yee94/tandem/TandemTransit.java'),
     'src/com/yee94/yuri/nsh/RuntimeBridgeFailure.java',
     'src/com/yee94/yuri/nsh/RuntimeBridgeJson.java',
     'src/com/yee94/yuri/nsh/RuntimeHostUri.java',
@@ -296,14 +305,18 @@ try {
     registered.networkId,
     `http://127.0.0.1:${controlServer.port}`,
     String(refusedPort),
+    hostA.getDirectEndpoints?.().find(ep => ep.path === 'local')?.address ?? '',
+    String(hops),
   ], androidDir);
 
-  if (encryptedRequestsHandled < 3 || !lastCallerDeviceId) {
-    throw new Error(`Expected >=3 real encrypted Tandem streams handled on Host A, got ${encryptedRequestsHandled}`);
+  relays.verify(receivedPaths);
+  if (!hops && receivedPaths.join(',') !== 'local,relay,relay,relay') {
+    throw new Error(`YR12 unexpected streams on Host A: ${receivedPaths.join(',')}`);
   }
-  console.log(`Android native Swarm bridge E2E verified: ${encryptedRequestsHandled} real encrypted Tandem streams handled by Host A (caller=${lastCallerDeviceId.slice(0, 12)}…)`);
+  console.log(`YR12 Android authenticated paths on Host A: ${receivedPaths.join(',')}`);
 } finally {
   controlServer.stop(true);
+  await relays.close();
   await lease.withdraw().catch(() => {});
   await hostA.close().catch(() => {});
   await authority.close().catch(() => {});

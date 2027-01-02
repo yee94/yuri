@@ -1,6 +1,7 @@
 package com.yee94.yuri.nsh;
 
 import dev.yee94.tandem.TandemNative;
+import dev.yee94.tandem.TandemTransit;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +9,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -30,6 +32,7 @@ public final class TandemCrypto {
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private static volatile boolean nativeReady = false;
+    private static volatile long capabilities;
     private static volatile RuntimeException nativeInitError = null;
 
     // Dedicated single-thread runtime executor owning tandem_rt_thread_enter() for Blood FFI safety.
@@ -45,10 +48,11 @@ public final class TandemCrypto {
                     long caps = TandemNative.capabilities();
                     if (major != TandemNative.ABI_MAJOR) {
                         nativeInitError = new IllegalStateException("Tandem ABI major mismatch: " + major);
-                    } else if ((caps & TandemNative.CAP_ALL) != TandemNative.CAP_ALL) {
+                    } else if ((caps & TandemNative.CAP_BASE) != TandemNative.CAP_BASE) {
                         nativeInitError = new IllegalStateException("Tandem SDK capabilities mismatch: 0x" + Long.toHexString(caps));
                     } else {
                         System.loadLibrary("yuri_tandem_jni");
+                        capabilities = caps;
                         nativeReady = true;
                     }
                 }
@@ -191,11 +195,55 @@ public final class TandemCrypto {
         execNative(() -> {
             int major = TandemNative.abiMajor();
             long caps = TandemNative.capabilities();
-            if (major != TandemNative.ABI_MAJOR || (caps & TandemNative.CAP_ALL) != TandemNative.CAP_ALL) {
+            if (major != TandemNative.ABI_MAJOR || (caps & TandemNative.CAP_BASE) != TandemNative.CAP_BASE) {
                 throw new IllegalStateException("Incompatible libtandem_sdk ABI " + major + " caps=" + caps);
             }
             return Boolean.TRUE;
         });
+    }
+
+    static boolean supportsNativeSelection() {
+        if (!nativeReady) verifyNativeSdk();
+        return (capabilities & TandemNative.CAP_ADAPTIVE_ROUTING) != 0;
+    }
+
+    static boolean supportsTransit() { return (capabilities & TandemNative.CAP_RELAY_SET) != 0; }
+
+    static TandemTransit controller(Map<String,Object> self, byte[] seed, boolean lan) {
+        if (!supportsTransit()) return null;
+        return new TandemTransit(capabilities, self, lan, true, new TandemTransit.Crypto() {
+            public String sign(String message) { return signHex(seed, message); }
+            public boolean verify(String key, String message, String proof) { return verifyHex(key, message, proof); }
+            public byte[] seal(String key, String message) {
+                var box = cryptoOp(Map.of("op", "seal", "pkHex", key, "message", message));
+                return fromHex(RuntimeBridgeJson.string(box.get("cipherHex")));
+            }
+        }, new TandemTransit.Json() {
+            public String encode(Object value) throws Exception { return RuntimeBridgeJson.stringify(value); }
+            public Map<String,Object> decode(String value) throws Exception { return RuntimeBridgeJson.object(RuntimeBridgeJson.parse(value)); }
+        });
+    }
+
+    // Scope the SDK handle to the current snapshot, including its policy and network.
+    static List<?> selectRoutes(Map<String, Object> config, List<Map<String, Object>> eligible) {
+        try {
+            byte[] cfg = RuntimeBridgeJson.stringify(config).getBytes(StandardCharsets.UTF_8);
+            byte[] req = RuntimeBridgeJson.stringify(Map.of("op", "select", "eligible", eligible,
+                "preferDirect", true, "nowMs", System.currentTimeMillis())).getBytes(StandardCharsets.UTF_8);
+            byte[] raw = execNative(() -> {
+                long handle = TandemNative.networkOpen(cfg);
+                if (handle == 0) throw new IllegalStateException("Tandem networkOpen failed");
+                try { return TandemNative.networkOp(handle, req); }
+                finally { TandemNative.networkClose(handle); }
+            });
+            if (raw == null) throw new IllegalStateException("Tandem networkOp failed");
+            Map<String, Object> result = RuntimeBridgeJson.object(RuntimeBridgeJson.parse(new String(raw, StandardCharsets.UTF_8)));
+            if (result == null || !(Boolean.TRUE.equals(result.get("ok")) || "unavailable".equals(result.get("error")))
+                || !(result.get("routes") instanceof List<?> routes)) throw new IllegalStateException("Invalid Tandem selection");
+            return routes;
+        } catch (RuntimeBridgeFailure e) {
+            throw new IllegalStateException("Invalid Tandem selection", e);
+        }
     }
 
     private static Map<String, Object> cryptoOp(Map<String, Object> req) {

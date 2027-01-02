@@ -1,4 +1,6 @@
 import type { Feature, Network } from './contracts.ts';
+import { createRuntimeModels, type RuntimeModels } from './runtime-models.ts';
+import { createModelSources, installedProviderPlugin } from './model-sources.ts';
 import { hasLocalMirror, type WorkspaceFeature } from './workspace.ts';
 import type { openDevicePolicies } from './permissions.ts';
 import { createReplica } from './replica/index.ts';
@@ -13,12 +15,19 @@ import path from 'node:path';
 import { createFleet, type SwarmFleet, type SwarmFleetOptions } from './fleet/index.ts';
 import { openSqliteDb } from '../../core/sqlite.ts';
 import { createMonitor } from './monitor/index.ts';
+import { swarmRollout } from './rollout.ts';
 import type { NetworkService } from './network/index.ts';
 import { createDesktop } from './desktop/index.ts';
 import { createNodes, type NodeUpdater } from './nodes.ts';
 import { createSwarmTasks, type SwarmTasksBindings, type SwarmTasksFeature } from './tasks/index.ts';
 
 export interface FeatureBindings {
+  runtimeModels?: {
+    configDir: string;
+    pluginInventory: () => Promise<unknown>;
+    project: (rows: Record<string, unknown>) => void;
+    attach: (models: RuntimeModels | undefined) => void;
+  };
   nodeUpdater?: NodeUpdater;
   accounts?: NetworkService;
   remoteDesktop?: Parameters<typeof createDesktop>[1];
@@ -85,42 +94,31 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     const tasksPrefix = `tasks:${spaceId}:`;
     let joining = false;
     let tasksFeature: SwarmTasksFeature | null = null;
-    const replica = await createReplica({ network, dataDir, paused: !!accounts, discoveryScope: `${catalogPrefix}projects`, authorizePeer: (peer, scope) => {
+    const canSyncScope = (_deviceId: string, scope: string) => {
       if (signal.aborted) return false;
-      const allowed = policies.read(peer.deviceId).allowedServices;
-      if (!allowed.includes('folio')) return false;
-      if (scope === 'usage') return allowed.includes('usage');
-      if (scope.startsWith(catalogPrefix)) return allowed.includes('catalog');
-      if (scope === `${tasksPrefix}catalog`) return allowed.includes('catalog');
-      if (scope === `${tasksPrefix}knowledge`) return allowed.includes('knowledge');
-      if (scope === `${tasksPrefix}node-update`) return allowed.includes('node-update');
-      if (scope === `config:${network.self.accountId}:${network.self.appId}`) return allowed.includes('config');
-      if (scope.startsWith('swarm.knowledge.')) return allowed.includes('knowledge');
-      if (scope === `swarm.automation.schedule.${network.self.networkId}`) return allowed.includes('worker');
-      return false;
-    } });
+      return scope === 'usage' || scope.startsWith(catalogPrefix) || scope.startsWith('swarm.knowledge.') ||
+        scope === `${tasksPrefix}catalog` || scope === `${tasksPrefix}knowledge` || scope === `${tasksPrefix}node-update` ||
+        scope === `config:${network.self.accountId}:${network.self.appId}` || scope === `swarm.automation.schedule.${network.self.networkId}`;
+    };
+    const { multiSource } = swarmRollout(process.env);
+    const replica = await createReplica({ network, dataDir, multiSource, paused: !!accounts, discoveryScope: `${catalogPrefix}projects`,
+      authorizePeer: (peer, scope) => canSyncScope(peer.deviceId, scope) });
     resources.push(() => replica.close());
     const isMirrorReady = () => hasLocalMirror(network, catalog.isMirrorReady());
-    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts, isMirrorReady });
+    const monitor = accounts && await createMonitor({ network, dataDir, replica, accounts, isMirrorReady, canSyncScope });
     if (monitor && accounts) {
       resources.push(() => monitor.close());
       const policy = monitor.getPolicy();
+      signal.throwIfAborted();
       await accounts.setRelayTransit(policy.allowRelayTransit);
+      if (replica.onDiagnostic) resources.push(replica.onDiagnostic(event => {
+        if (!signal.aborted) monitor.recordReplicaProgress(event);
+      }));
       resources.push(replica.onSync(summary => monitor.recordSyncResult(summary)));
       await replica.setPaused(policy.paused);
       for (const name of ['sync', 'services', 'traffic']) routes.set(name, monitor);
     }
-    resources.push(policies.onChange((deviceId, previous, next) => {
-      const scopes = ['folio', 'catalog', 'usage', 'config', 'knowledge', 'worker', 'node-update'];
-      const removed = scopes.some(s => previous.allowedServices.includes(s) && !next.allowedServices.includes(s));
-      const added = scopes.some(s => !previous.allowedServices.includes(s) && next.allowedServices.includes(s));
-      if (removed) replica.invalidatePeerAccess(deviceId);
-      if (added && next.allowedServices.includes('folio')) {
-        // The periodic reconciliation will retry if the peer is currently offline.
-        void replica.onPeerOnline({ deviceId }).catch(() => {});
-      }
-      tasksFeature?.onPolicyChanged(deviceId, previous, next);
-    }));
+    resources.push(policies.onChange(() => tasksFeature?.onPolicyChanged()));
     signal.throwIfAborted();
     const context = { network, dataDir, replica };
     const catalogNetwork: Network = {
@@ -144,21 +142,17 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     }
     if (bindings.remoteDesktop) {
       const desktop = createDesktop(network, bindings.remoteDesktop, {
-        authorizeClipboard: peer => {
-          if (signal.aborted) return false;
-          const allowed = policies.read(peer.deviceId).allowedServices;
-          return allowed.includes('desktop') && allowed.includes('clipboard');
-        },
+        authorizeClipboard: () => !signal.aborted && policies.read() === 'full',
       });
       routes.set('desktop', desktop);
       resources.push(() => desktop.close());
-      resources.push(policies.onChange((deviceId, previous, next) => {
-        if (previous.allowedServices.includes('desktop') && !next.allowedServices.includes('desktop')) {
-          desktop.disconnectDevice(deviceId);
-        }
-        desktop.setClipboardPermission(deviceId, next.allowedServices.includes('desktop') && next.allowedServices.includes('clipboard'));
+      resources.push(policies.onChange(access => {
+        const active = desktop.getActiveSession();
+        if (active && access !== 'full') desktop.disconnectDevice(active.deviceId);
       }));
     }
+    const handoff = process.env.YURI_MIRROR_HANDOFF;
+    const designated = `${spaceId}:${network.self.deviceId}:${network.self.instanceId}:`;
     const catalog = createCatalog({ network: catalogNetwork, dataDir, replica }, {
       ...bindings.catalog,
       subscribeTaskChanges: listener => tasksFeature?.subscribeChanged(listener) ?? (() => {}),
@@ -170,6 +164,18 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
         bindings.catalog?.onJoinProgress?.(progress);
       },
       ...(accounts && { isFirstDevice: () => accounts.getNetwork()?.firstDevice === true }),
+      ...(accounts && handoff?.startsWith(designated) && {
+        async handoffPeers() {
+          const status = await accounts.status();
+          if (signal.aborted || !status.connected || status.accountState !== 'active' || !status.self ||
+              deriveSpaceId(status.self) !== spaceId || status.self.instanceId !== network.self.instanceId ||
+              status.self.deviceId !== network.self.deviceId || !status.membershipEpoch ||
+              handoff !== `${designated}${status.membershipEpoch}` || status.pendingCount ||
+              !status.devices.some(d => d.deviceId === network.self.deviceId && d.role === 'approver') ||
+              status.devices.some(d => d.pending || d.role !== 'approver')) return null;
+          return status.devices.filter(d => d.deviceId !== network.self.deviceId).map(d => d.deviceId);
+        },
+      }),
       gatewayId: bindings.catalog?.gatewayId ?? network.self.instanceId,
     });
     resources.push(() => catalog.close());
@@ -179,7 +185,12 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     const usage = await createUsage(context);
     resources.push(() => usage.close());
     routes.set('usage', usage);
-    const config = createConfig(context, { configPath: path.join(dataDir, 'yuri.jsonc'), pluginHost: bindings.pluginHost });
+    let publishedModels: Set<string> | undefined;
+    const config = createConfig(context, {
+      configPath: path.join(dataDir, 'yuri.jsonc'), pluginHost: bindings.pluginHost,
+      pluginInventory: bindings.runtimeModels?.pluginInventory,
+      publishesModels: spec => publishedModels?.has(spec) === true,
+    });
     resources.push(() => config.close());
     routes.set('config', config);
     const provider = createProvider(context, { config, usage });
@@ -211,7 +222,7 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     resources.push(automation.subscribeTaskChanges(() => tasks.notifyAutomationChanged()));
     resources.push(network.publish('knowledge', { version: 1 }, async (request, caller) => {
       const pathname = new URL(request.url).pathname;
-      if (signal.aborted || !policies.read(caller.principal.deviceId).allowedServices.includes('knowledge')) {
+      if (signal.aborted) {
         return Response.json({ error: 'forbidden' }, { status: 403 });
       }
       if (!isAllowedKnowledgeRoute(request.method, pathname)) return Response.json({ error: 'not_found' }, { status: 404 });
@@ -230,6 +241,15 @@ export async function startFeatures(network: Network, dataDir: string, signal: A
     resources.push(() => bindings.setUsage?.(null));
     bindings.setConfig?.(config);
     resources.push(() => bindings.setConfig?.(null));
+    if (bindings.runtimeModels) {
+      const { configDir, project, attach } = bindings.runtimeModels;
+      const sources = createModelSources(() => config.getSnapshot().config, installedProviderPlugin(configDir));
+      publishedModels = sources.published;
+      resources.push(sources.close);
+      const models = createRuntimeModels(network, signal, sources.read, project);
+      resources.push(() => { attach(undefined); models.close(); });
+      attach(models);
+    }
     return { close, isMirrorReady: () => catalog.isMirrorReady(), async handle(request, caller) {
       const pathname = new URL(request.url).pathname;
       if (pathname === '/api/yuri/swarm/sync/trigger' && request.method === 'POST') {

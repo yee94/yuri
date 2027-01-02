@@ -18,6 +18,7 @@ import {
   parseSwarmSessionWatchFrame,
   projectSwarmCatalogForDesktop,
   readGatewaySwarmStatus,
+  reconcileSwarmSessionReceipt,
   sendSwarmSessionCommand,
   sha256Hex,
   swarmAccountScopeKey,
@@ -26,6 +27,89 @@ import {
 import { desktopChatMountKey } from './desktop-session-pool';
 
 describe('swarm-catalog-client', () => {
+  const seedCount = process.env.YURI_SWARM_NIGHTLY === '1' ? 1000 : 32;
+  for (let seed = 0; seed < seedCount; seed++) {
+    const mismatch = ['commandId', 'resourceId', 'writerEpoch', 'target'][seed & 3]!;
+    const pending = Boolean(seed & 4), completed = Boolean(seed & 8), sameTick = Boolean(seed & 16);
+    const writerEpoch = seed === 0 ? 3 : 1 + (seed * 101) % 65537;
+    const wrongEpoch = (seed & 32) || writerEpoch === 1 ? writerEpoch + 1 : writerEpoch - 1;
+    it(`YR09 seed ${seed} epoch ${writerEpoch} ${pending ? 'pending' : 'lost'} receipt, ${mismatch} mismatch, ${completed ? 'completed' : 'accepted'} ${sameTick ? 'same' : 'next'} tick`, async () => {
+      const calls: string[] = [];
+      const key = { commandId: `once-${seed}`, sid: `s-${seed % 17}` };
+      const payloads: unknown[] = [];
+      let tick = 0, late = false;
+      const request = async (path: string, _method?: string, payload?: unknown) => {
+        payloads.push(payload);
+        calls.push(`${tick}/${path.split('/').pop()}`);
+        if (path.endsWith('/command')) {
+          if (pending) return { data: { status: 'pending' } };
+          throw new Error('delivery_unknown');
+        }
+        const target = { deviceId: `owner-${seed % 11}`, gatewayId: `gateway-${seed % 7}` };
+        const receipt = { commandId: key.commandId, resourceId: key.sid, writerEpoch, target };
+        return { servingInstance: target, data: { status: completed ? 'completed' : 'accepted', receipt: late ? receipt : {
+          ...receipt, [mismatch]: mismatch === 'target' ? { ...target, [seed & 32 ? 'deviceId' : 'gatewayId']: 'peer' } : mismatch === 'writerEpoch' ? wrongEpoch : 'unrelated',
+        } } };
+      };
+      const result = await sendSwarmSessionCommand(request, { ...key, kind: 'prompt', writerEpoch, body: {} });
+      expect(result.status).toBe(pending ? 'pending' : 'unknown');
+      if (!sameTick) tick++;
+      late = true;
+      expect((await reconcileSwarmSessionReceipt(request, key, writerEpoch)).status).toBe(completed ? 'completed' : 'accepted');
+      expect(payloads).toEqual([expect.objectContaining({ ...key, writerEpoch }), key, key]);
+      expect(calls).toEqual(['0/command', '0/receipt', `${tick}/receipt`]);
+    });
+  }
+  it('YR07 exposes the gap independently of execution and never adopts live state from a replica', async () => {
+    const bodyCoverage = { writerEpoch: 2, coveredThroughTurn: 't6', targetTurn: 't6', missingBefore: 'older', complete: false, waiting: true };
+    const page = await openSwarmSessionPage(async () => ({ data: { sid: 's', readOnly: true, writerEpoch: 2, bodyCoverage,
+      executionAvailable: true, liveState: { status: 'running' }, eventCut: 100, page: [{ id: 'm', role: 'assistant', text: 'settled' }] } }),
+      { sid: 's', allowReplica: true });
+    expect(page).toMatchObject({ readOnly: true, executionAvailable: false, bodyCoverage, eventCut: null, messages: [{ text: 'settled' }] });
+    expect(page.liveState).toBeUndefined();
+  });
+  it('YR09 ignores an unrelated late receipt after a route switch and resolves the original command without replay', async () => {
+    const key = { commandId: 'original', sid: 's' };
+    let writes = 0, late = 'unrelated';
+    const request = async (path: string, _method?: string, body?: unknown) => {
+      if (path.endsWith('/command')) {
+        writes++;
+        throw new Error('delivery_unknown');
+      }
+      expect(path).toBe('/api/yuri/swarm/catalog/session/receipt');
+      expect(body).toEqual(key);
+      return { data: { status: 'completed', receipt: { commandId: late, resourceId: 's', writerEpoch: 3 } } };
+    };
+    const result = await sendSwarmSessionCommand(request, { ...key, kind: 'prompt', writerEpoch: 3, body: { text: 'one' } });
+    expect(result.status).toBe('unknown');
+    late = 'original';
+    expect((await reconcileSwarmSessionReceipt(request, key)).status).toBe('completed');
+    expect(writes).toBe(1);
+  });
+  it('YR08 keeps position 6 when a faster mirror serves position 4 on just one collection and switches at 6 with zero body requests', async () => {
+    const status = { available: true, connected: true, devices: [] };
+    let mirror = 'a', position = 6;
+    const calls: string[] = [], minimums: unknown[] = [];
+    const request = async (path: string, _method?: string, body?: unknown) => {
+      const { collection, minimumCoverage } = body as { collection: string; minimumCoverage?: unknown };
+      calls.push(path);
+      minimums.push(minimumCoverage);
+      return { servingInstance: mirror, complete: true, coverage: { main: { a: collection === 'projects' ? position : 6 } },
+        data: { items: collection === 'projects' ? [{ projectId: 'p', name: mirror }] : [] } };
+    };
+    let view = await fetchSwarmCatalogSnapshot(request, status);
+    expect(view.projects[0]?.name).toBe('a');
+    mirror = 'b';
+    for (position of [4, 5, 6, 7]) {
+      const next = await fetchSwarmCatalogSnapshot(request, status, undefined, { minimumCoverage: view.coverage });
+      expect(next.complete).toBe(position >= 6);
+      if (next.complete) view = next;
+      expect(view.projects[0]?.name).toBe(position < 6 ? 'a' : 'b');
+      expect(view.coverage.main?.a).toBe(Math.max(6, position));
+    }
+    expect(minimums.slice(3)).toEqual(Array(12).fill({ main: { a: 6 } }));
+    expect(calls).toEqual(Array(15).fill('/api/yuri/swarm/catalog/page'));
+  });
   it('reads real /api/yuri/swarm/status without fabricating connectivity and builds verified device map', async () => {
     const offline = await readGatewaySwarmStatus(async () => ({
       available: false,

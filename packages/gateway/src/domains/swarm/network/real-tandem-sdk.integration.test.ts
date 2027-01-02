@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNetworkService } from './index.ts';
+import type { Identity } from '../contracts.ts';
 import { createEncryptedFileKeyStore, ensurePersistentInstanceId } from './keystore.ts';
 import { sdkSessionKey } from './pending-join.ts';
 
@@ -27,6 +28,75 @@ afterEach(async () => {
 });
 
 describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + TCP + Encrypted Relay)', () => {
+  for (const hops of [1, 2]) {
+    it(`YR01 default device forwarding works with ${hops} relay(s) and no operator link`, async () => {
+      const { TandemDirectoryServer } = await import(pathToFileURL(REAL_SDK_PATH!).href);
+      const order: string[] = [];
+      const server = await TandemDirectoryServer.start({
+        host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: true, link: false,
+        allowRelayEdge: (a: Identity, b: Identity) => {
+          const i = order.indexOf(a.deviceId);
+          const j = order.indexOf(b.deviceId);
+          return i >= 0 && j >= 0 && Math.abs(i - j) === 1;
+        },
+      });
+      const members: ReturnType<typeof createNetworkService>[] = [];
+      const open = async (listen: boolean) => {
+        const service = createNetworkService({ dataDir: await makeTempDir(), appId: 'yuri',
+          profile: { directoryUrl: server.directoryUrl, issuerId: server.issuerId, enableDirectListen: listen },
+          sdkModulePath: REAL_SDK_PATH, nativeLibraryPath: REAL_NATIVE_LIB });
+        members.push(service);
+        return service;
+      };
+      try {
+        const a = await open(false);
+        const accountId = `default-relay-${hops}`;
+        const { networkId } = await a.account.register({ accountId });
+        const source = a.requireNetwork();
+        order.push(source.self.deviceId);
+        for (let i = 0; i <= hops; i++) {
+          const node = await open(i < hops);
+          const requestId = `admit-${i}`;
+          const status = await a.status();
+          await node.account.signIn({ accountId, networkId, requestId });
+          await a.account.approve({ joinRequestId: requestId, expectedEpoch: status.membershipEpoch! });
+          await node.account.claimDecision({ joinRequestId: requestId });
+          order.push(node.requireNetwork().self.deviceId);
+        }
+        const target = members.at(-1)!.requireNetwork();
+        let received = 0;
+        target.publish('provider', {}, async (_req, { principal }) => {
+          received++;
+          return Response.json({ from: principal.deviceId });
+        });
+        await target.flushPublications();
+        const offers = await source.syncService('provider');
+        expect(offers.map(o => o.deviceId)).toEqual([target.self.deviceId]);
+        const routes: string[] = [];
+        const response = await source.request(offers, new Request('http://swarm.local/test'), route => routes.push(route));
+        expect(await response.json()).toEqual({ from: source.self.deviceId });
+        expect(routes).toEqual(['relay']);
+        expect(received).toBe(1);
+        for (const forwarder of members.slice(1, -1)) {
+          const { relay } = await forwarder.status();
+          expect(relay?.serveRelay).toBe(true);
+          expect(relay?.wireBytesTx).toBeGreaterThan(0);
+          expect(relay?.wireBytesRx).toBeGreaterThan(0);
+        }
+        expect(source.trafficSample?.().active).toBe(0);
+        const costs = source.estimate?.(offers, { goal: 'bulk', direction: 'receive' });
+        expect(costs?.[0]?.sharedBudgetRef).toMatch(/^[\w-]{1,64}$/);
+        await a.setRelayTransit(false);
+        expect(source.estimate?.(offers, { goal: 'bulk', direction: 'receive' })).toEqual([]);
+        await expect(source.request(offers, new Request('http://swarm.local/disabled'))).rejects.toMatchObject({ code: 'unavailable' });
+        expect(received).toBe(1);
+      } finally {
+        await Promise.allSettled(members.map(node => node.close()));
+        await server.close();
+      }
+    }, 30000);
+  }
+
   it('reopens a denied saved session for login without losing the device identity', async () => {
     const { TandemDirectoryServer } = await import(pathToFileURL(REAL_SDK_PATH!).href);
     const server = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: true });
@@ -63,7 +133,9 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
     const options = { appId: 'yuri', sdkModulePath: REAL_SDK_PATH, nativeLibraryPath: REAL_NATIVE_LIB };
     const dataDir = await makeTempDir();
     let a = createNetworkService({ ...options, dataDir });
-    const b = createNetworkService({ ...options, dataDir: await makeTempDir() });
+    const secondDir = await makeTempDir();
+    const secondPin = path.join(secondDir, 'tandem-deployment', 'profile.json');
+    const b = createNetworkService({ ...options, dataDir: secondDir });
     const send = (svc: typeof a, action: string, body: object) => svc.handleHttp(new Request(`http://localhost/api/yuri/swarm/account/${action}`, {
       method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
     }));
@@ -87,15 +159,44 @@ describe.skipIf(!HAS_REAL_SDK)('Real Tandem Native SDK integration (Blood FFI + 
       expect((await a.status()).connected).toBe(true);
       expect(a.getNetwork()?.firstDevice).toBe(true);
       const input = { directoryUrl, issuerId: server.issuerId, networkId: created.networkId, accountId: created.self.accountId };
+      const previous = await TandemDirectoryServer.start({ host: '127.0.0.1', port: 0, nativeLibPath: REAL_NATIVE_LIB, allowSelfRegistration: true });
+      try {
+        expect((await send(b, 'register', { trial: true, directoryUrl: previous.directoryUrl })).ok).toBe(true);
+        expect((await send(b, 'signIn', input)).ok).toBe(false);
+        await b.account.signOut({ confirmRecoveryOrTransfer: true });
+        const saved = await readFile(secondPin, 'utf8');
+        expect((await send(b, 'signIn', { ...input, accountId: 'missing' })).ok).toBe(false);
+        expect(await readFile(secondPin, 'utf8')).toBe(saved);
+        expect((await b.status()).accountState).toBe('signed_out');
+        expect((await send(b, 'signIn', { ...input, directoryUrl: previous.directoryUrl })).ok).toBe(false);
+      } finally { await previous.close(); }
       expect((await send(b, 'signIn', { ...input, issuerId: 'f'.repeat(64) })).ok).toBe(false);
       const joined = await (await send(b, 'signIn', input)).json();
       expect(joined.state).toBe('pending');
+      expect(JSON.parse(await readFile(secondPin, 'utf8'))).toMatchObject({ directoryUrl, issuerId: server.issuerId, enrolled: true });
+      expect((await send(b, 'register', { trial: true })).ok).toBe(false);
       expect(b.getNetwork()).toBeNull();
       const joinRequestId = joined.joinRequest.requestId;
       await a.account.approve({ joinRequestId, expectedEpoch: created.membershipEpoch });
       expect((await b.account.claimDecision({ joinRequestId })).state).toBe('active');
       expect((await b.status()).self?.networkId).toBe(created.networkId);
       expect(b.getNetwork()?.firstDevice).toBe(false);
+      const legacyDir = await makeTempDir();
+      const file = path.join(legacyDir, 'tandem-deployment', 'profile.json');
+      fs.mkdirSync(path.dirname(file));
+      const trial = JSON.stringify({ directoryUrl: 'https://tandem.useyuri.top', issuerId: 'a'.repeat(64) });
+      fs.writeFileSync(file, trial + '\n');
+      vi.stubEnv('YURI_NSH_DESKTOP_APP_DATA', legacyDir);
+      const legacy = createNetworkService({ ...options, dataDir: legacyDir });
+      try {
+        expect((await send(legacy, 'signIn', input)).ok).toBe(false);
+        expect(await readFile(file, 'utf8')).toBe(trial + '\n');
+        fs.writeFileSync(file, trial);
+        expect(await (await send(legacy, 'signIn', input)).json()).toMatchObject({ state: 'pending' });
+      } finally {
+        vi.unstubAllEnvs();
+        await legacy.close();
+      }
     } finally {
       await Promise.all([a.close(), b.close()]);
       await server.close();

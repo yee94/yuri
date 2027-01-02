@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.util.DisplayMetrics;
 
 import com.longbridge.nsh.NshHostReply;
@@ -406,6 +407,8 @@ public final class RemoteDesktopBridge {
     private volatile boolean online = true;
     private volatile boolean destroyed;
     private ConnectivityManager.NetworkCallback network;
+    private volatile java.util.function.Consumer<NetworkCapabilities> swarmNetworkObserver;
+    private volatile NetworkCapabilities defaultCapabilities;
 
     private static final class Session {
         final String owner;
@@ -510,6 +513,19 @@ public final class RemoteDesktopBridge {
 
     public void setSwarmTransportFactory(SwarmTransportFactory factory) {
         this.swarmTransportFactory = factory;
+    }
+
+    // Reuse the existing default-network callback. Do not request or bind a network.
+    void setSwarmNetworkObserver(java.util.function.Consumer<NetworkCapabilities> observer) {
+        swarmNetworkObserver = observer;
+        NetworkCapabilities current = defaultCapabilities;
+        if (current != null || !online) observer.accept(current);
+    }
+
+    private void publishDefaultNetwork(NetworkCapabilities capabilities) {
+        defaultCapabilities = capabilities;
+        var observer = swarmNetworkObserver;
+        if (observer != null && !destroyed) observer.accept(capabilities);
     }
 
     private static ThreadFactory daemon(String name) {
@@ -745,6 +761,7 @@ public final class RemoteDesktopBridge {
 
     public void shutdown() {
         destroyed = true;
+        swarmNetworkObserver = null;
         ConnectivityManager manager = activity == null ? null
                 : (ConnectivityManager) activity.getSystemService(Activity.CONNECTIVITY_SERVICE);
         ConnectivityManager.NetworkCallback registered = network;
@@ -2076,8 +2093,13 @@ public final class RemoteDesktopBridge {
                     }
                 }
 
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+                    publishDefaultNetwork(capabilities);
+                }
+
                 @Override public void onLost(Network network) {
                     online = false;
+                    publishDefaultNetwork(null);
                 }
             };
             manager.registerDefaultNetworkCallback(callback);

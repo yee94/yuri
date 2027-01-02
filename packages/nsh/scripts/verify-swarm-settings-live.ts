@@ -13,6 +13,7 @@ import { formatTandemEnrollment } from '../../ui/src/lib/tandemLogin.ts';
 import { settingsDict } from '../../ui/src/lib/i18n/messages/zh-CN.settings.ts';
 
 const waitForLabel = (key: keyof typeof settingsDict) => `await app.waitFor(${JSON.stringify(`text:${settingsDict[key]}`)});`;
+const waitForRates = 'await app.waitUntil(() => { const rows = app.texts(); return ["↑ ", "↓ "].every(prefix => rows.some((text, i) => text.startsWith(prefix) && rows[i + 1]?.endsWith("B/s"))); });';
 
 function requireEnvFile(name: string): string {
   const value = process.env[name]?.trim();
@@ -143,11 +144,10 @@ async function runRealNshUiAgainstGateway(opts: {
   steps: string[];
 }) {
   const tempDir = path.join(root, `nsh-${opts.label}-${randomUUID().slice(0, 8)}`);
-  const driverDir = path.join(nshRoot, 'tests', `.live-swarm-${randomUUID().slice(0, 8)}`);
-  await mkdir(tempDir, { recursive: true });
-  await mkdir(driverDir, { recursive: true });
   try {
     const appDir = stageIsolatedNshRoot(nshRoot, tempDir);
+    const driverDir = path.join(appDir, 'tests');
+    await mkdir(driverDir, { recursive: true });
     const hostFile = path.join(appDir, 'live-gateway-host.js');
     await writeFile(
       path.join(appDir, 'nsh.json'),
@@ -326,7 +326,6 @@ mount(LiveMobileApp);
     }
     return `${stdout}\n${stderr}`;
   } finally {
-    await rm(driverDir, { recursive: true, force: true });
     await rm(tempDir, { recursive: true, force: true });
   }
 }
@@ -443,7 +442,8 @@ try {
       'await app.setViewport(1180, 820);',
       'await app.waitFor("id:swarm-sync-trial");',
       ...(screenshotDir ? [`await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'trial.png'))});`] : []),
-      'await app.press("id:swarm-sync-trial");',
+      `await app.type("id:settings-swarm-auth-invite", ${JSON.stringify(authority.directoryUrl)});`,
+      'await app.press("id:settings-swarm-auth-submit");',
       'await app.waitFor("id:swarm-copy-enrollment");',
       ...(screenshotDir ? [`await app.wait(250); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'save.png'))});`] : []),
       'await app.press("id:swarm-copy-enrollment");',
@@ -479,6 +479,7 @@ try {
       waitForLabel('settings.swarm.config.reconciledToast'),
       'await app.press("id:settings-swarm-config-import-preview");',
       'await app.waitFor("id:settings-swarm-import-item-native:provider:liveImported");',
+      'if (app.accessibility("id:settings-swarm-import-item-native:provider:liveImported").checked !== "true") await app.press("id:settings-swarm-import-item-native:provider:liveImported");',
       `expect(app.texts().join("\\n")).toContain(${JSON.stringify(settingsDict['settings.swarm.config.importStripsCredentials'])});`,
       'await app.press("id:settings-swarm-config-import-apply");',
       waitForLabel('settings.swarm.config.importAppliedToast'),
@@ -651,7 +652,6 @@ try {
   assert.equal(/^[0-9a-f]{64}$/.test(issuedTicket.issuerId), true, 'Expected 64-hex issuerId');
   assert.equal(/^[0-9a-f]{64}$/.test(issuedTicket.ticket), true, 'Expected 64-hex ticket');
   const liveLoginLink = `yuri://login?issuer=${issuedTicket.issuerId}&ticket=${issuedTicket.ticket}`;
-  const parsedTicket = issuedTicket.ticket;
 
   // Device C (signed out): rejects legacy yuri://connect link, submits a valid link directly for approval
   await runRealNshUiAgainstGateway({
@@ -676,7 +676,7 @@ try {
       // Legacy pairing link must be rejected locally without calling redeemLoginTicket
       'await app.type("id:settings-swarm-auth-invite", "yuri://connect?v=2&p=legacy");',
       'await app.press("id:settings-swarm-auth-submit");',
-      'await app.waitFor("text:登录链接无效或已过期");',
+      waitForLabel('settings.swarm.login.invalid'),
       'expect(app.shows("id:settings-swarm-login-confirm-card")).toBe(false);',
     ],
   });
@@ -768,38 +768,16 @@ try {
   assert.equal(rawSignedInRedeem.body?.code, 'already_signed_in');
   console.log(`[5/7] Verified Tandem one-time login invite QR/link -> C submit -> pending -> A approve -> C active -> signed-in 409 guard`);
 
-  // Probe whether backend permissions.ts already accepts 'clipboard' with 'desktop' (keeps live test aligned as backend merges it)
-  const probeClipboard = await gwA.http('permissions', 'PATCH', {
-    deviceId: deviceBId,
-    expectedRevision: 0,
-    access: 'off',
-    allowedServices: ['desktop', 'clipboard'],
-  });
-  const backendSupportsClipboard = probeClipboard.status === 200;
-  if (backendSupportsClipboard) {
-    // Reset to empty before UI interaction so UI drives every click from clean state
-    await gwA.http('permissions', 'PATCH', {
-      deviceId: deviceBId,
-      expectedRevision: probeClipboard.body.policyRevision,
-      access: 'off',
-      allowedServices: [],
-    });
-  }
-  const initialRev = backendSupportsClipboard ? 2 : 0;
-
-  // STEP 4: Real NSH wide UI verifies clipboard+desktop dependency, grants folio/usage/config/knowledge (+desktop/clipboard),
+  // Check that only the local device offers control settings.
   // verifies monitor /api/yuri/swarm/services + /api/yuri/swarm/traffic + /api/yuri/swarm/provider/traffic,
   // triggers sync & policy toggle, stores & grants Provider secret via /config/secrets/grants using real device directory,
   // and saves REDACTED desktop screenshots (zero accountId / recoveryKey / deviceId / plaintext secret)
   const desktopPermsShot = screenshotDir ? path.join(screenshotDir, 'UI-swarm-desktop-permissions.png') : null;
   const desktopServicesShot = screenshotDir ? path.join(screenshotDir, 'UI-swarm-desktop-services.png') : null;
   const desktopSecretsShot = screenshotDir ? path.join(screenshotDir, 'UI-swarm-desktop-secrets.png') : null;
-  const servicesToGrant = backendSupportsClipboard
-    ? ['desktop', 'clipboard', 'folio', 'usage', 'config', 'knowledge']
-    : ['desktop', 'folio', 'usage', 'config', 'knowledge'];
 
   await runRealNshUiAgainstGateway({
-    label: 'A-perms-monitor-sync-secrets',
+    label: 'A-perms-monitor-sync',
     proxyPort: gwA.proxy.port,
     token: gwA.token,
     surface: 'wide',
@@ -823,16 +801,9 @@ try {
       'await app.press("id:swarm-profile-cancel");',
       'await app.waitFor("id:swarm-profile-dialog", {state:"gone"});',
       `await app.press(${JSON.stringify(`id:settings-swarm-device-expand-${deviceBId}`)});`,
-      // Verify clipboard is disabled until desktop is authorized
-      `const clipId = "id:settings-swarm-service-" + ${JSON.stringify(deviceBId)} + "-clipboard";`,
-      'await app.waitFor(clipId);',
-      'expect(app.accessibility(clipId).disabled).toBe(true);',
-      `for (const svc of ${JSON.stringify(servicesToGrant)}) {`,
-      `  const id = "id:settings-swarm-service-" + ${JSON.stringify(deviceBId)} + "-" + svc;`,
-      `  await app.waitFor(id);`,
-      `  await app.press(id);`,
-      `  await app.waitUntil(() => app.accessibility(id).checked === "true");`,
-      `}`,
+      `await app.waitFor("id:settings-swarm-revoke-${deviceBId}");`,
+      `expect(app.shows("id:settings-swarm-service-${deviceBId}-clipboard")).toBe(false);`,
+      'expect(app.shows("id:settings-swarm-local-access")).toBe(false);',
       // Scroll account summary card (containing accountId/networkId/deviceId/instanceId) completely out of viewport before screenshot
       ...(desktopPermsShot
         ? [
@@ -850,15 +821,25 @@ try {
       'await app.press("id:settings-swarm-tab-services");',
       waitForLabel('settings.swarm.traffic.recent'),
       waitForLabel('settings.swarm.traffic.window'),
-      'await app.waitUntil(() => app.texts().some(t => t.endsWith("B/s")));',
+      waitForRates,
       'expect(app.texts()).not.toContain("folio");',
+      'await app.waitFor("id:swarm-toggle-timeline");',
+      'await app.press("id:swarm-toggle-timeline");',
       ...(desktopServicesShot
-        ? ['await app.wait(250);', `await app.screenshot(${JSON.stringify(desktopServicesShot)});`]
+        ? [`await app.screenshot(${JSON.stringify(desktopServicesShot)});`]
         : []),
+      'await app.press("id:swarm-toggle-timeline");',
+      'await app.press("id:swarm-copy-diagnostics");',
+      'await app.waitUntil(() => app.clipboard().includes("yuri.swarm.diagnostics/1"));',
+      'expect(JSON.parse(app.clipboard()).timeline.length > 0).toBe(true);',
+      `expect(app.shows(${JSON.stringify(`id:settings-swarm-offer-folio-${localDeviceId}`)})).toBe(false);`,
+      'await app.press("id:swarm-network-services");',
+      `await app.waitFor(${JSON.stringify(`id:settings-swarm-offer-folio-${localDeviceId}`)});`,
 
       // Sync tab: real POST /sync/trigger + PUT /sync/policy
       'await app.press("id:settings-swarm-tab-account");',
       `await app.press(${JSON.stringify(`id:settings-swarm-device-expand-${localDeviceId}`)});`,
+      'await app.waitFor("id:settings-swarm-local-access");',
       'await app.press("id:settings-swarm-tab-sync");',
       'await app.waitFor("id:settings-swarm-sync-now");',
       'await app.press("id:settings-swarm-sync-now");',
@@ -868,8 +849,21 @@ try {
       'await app.waitUntil(() => app.accessibility("id:settings-swarm-sync-relay-transit-off").checked === "true");',
 
       ...(screenshotDir ? [`await app.wait(250); await app.screenshot(${JSON.stringify(path.join(screenshotDir, 'sync.png'))});`] : []),
-      // Config tab: real Provider Secret write-only store + per-device /config/secrets/grants from real device directory (no plaintext, no duplicate URL)
       'await app.press("id:settings-swarm-tab-account");',
+    ],
+  });
+
+  await runRealNshUiAgainstGateway({
+    label: 'A-secrets',
+    proxyPort: gwA.proxy.port,
+    token: gwA.token,
+    surface: 'wide',
+    steps: [
+      'await app.setViewport(1180, 820);',
+      `await app.waitFor(${JSON.stringify(`id:settings-swarm-device-expand-${localDeviceId}`)});`,
+      `await app.press(${JSON.stringify(`id:settings-swarm-device-expand-${localDeviceId}`)});`,
+      'await app.waitFor("id:settings-swarm-tab-config");',
+      // Config tab: real Provider Secret write-only store + per-device /config/secrets/grants from real device directory (no plaintext, no duplicate URL)
       'await app.press("id:settings-swarm-tab-config");',
       'await app.waitFor("id:settings-swarm-secret-provider-liveImported");',
       'expect(app.texts().join("\\n")).toContain("http://127.0.0.1:4321");',
@@ -916,11 +910,10 @@ try {
   const devBPolicy = statusAAfterPerms.body.devices.find((d: { deviceId: string }) => d.deviceId === deviceBId);
   assert.equal(devBPolicy?.fleetProfile?.name, 'GPU Studio');
   assert.equal(devBPolicy?.fleetProfile?.description, 'GPU · CUDA · Docker');
-  assert.deepEqual(devBPolicy?.allowedServices, [...servicesToGrant].sort());
-  assert.equal(devBPolicy?.policyRevision, initialRev + servicesToGrant.length);
-  console.log(
-    `[5/6] Device A persisted [${devBPolicy?.allowedServices.join(', ')}] (backendClipboard=${backendSupportsClipboard}) + verified real /services, /traffic, /provider/traffic & Sync via real NSH UI`,
-  );
+  assert.equal(devBPolicy?.allowedServices, undefined);
+  assert.equal(devBPolicy?.access, undefined);
+  assert.equal(statusAAfterPerms.body.devices.find((d: { deviceId: string }) => d.deviceId === localDeviceId)?.access, 'full');
+  console.log('Verified local host controls, peer profile, traffic and sync');
 
   // Also capture a redacted mobile Services & Traffic screenshot (390x844, zero account/recovery/device IDs)
   const mobileServicesShot = screenshotDir ? path.join(screenshotDir, 'UI-swarm-mobile-services.png') : null;
@@ -938,7 +931,7 @@ try {
         'await app.press("id:settings-swarm-tab-services");',
         waitForLabel('settings.swarm.traffic.recent'),
         waitForLabel('settings.swarm.traffic.window'),
-        'await app.waitUntil(() => app.texts().some(t => t.endsWith("B/s")));',
+        waitForRates,
         'await app.wait(250);',
         `await app.screenshot(${JSON.stringify(mobileServicesShot)});`,
       ],

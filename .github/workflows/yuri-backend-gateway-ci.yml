@@ -11,6 +11,7 @@ on:
       - 'packages/gateway-native/**'
       - 'packages/relay-native/**'
       - 'packages/web/**'
+      - 'scripts/swarm-temporal/**'
       - 'scripts/bump-version.mjs'
       - 'scripts/check-repository-neutrality.mjs'
       - 'scripts/audit-legacy-brand.mjs'
@@ -25,6 +26,7 @@ on:
       - 'packages/gateway-native/**'
       - 'packages/relay-native/**'
       - 'packages/web/**'
+      - 'scripts/swarm-temporal/**'
       - '.github/workflows/yuri-backend-gateway-ci.yml'
       - '.github/workflows/relay-native-*.yml'
   workflow_dispatch:
@@ -102,12 +104,14 @@ jobs:
           set -euo pipefail
           bun run --cwd packages/gateway lint
           bun run --cwd packages/gateway type-check
+          bun test scripts/swarm-temporal/gate.test.ts
           bun run --cwd packages/gateway test
 
       - name: Build @yuriai/web gateway bundle & verify npm pack
         run: |
           set -euo pipefail
           YURI_SWARM_SDKS_REQUIRED=1 bun run --cwd packages/web build:gateway
+          bun packages/web/scripts/test-swarm-release.mjs
           YURI_SWARM_TEST_DIST="$GITHUB_WORKSPACE/packages/web/dist-gateway" bun run --cwd packages/gateway test:swarm
           (cd packages/web && npm pack --dry-run)
 

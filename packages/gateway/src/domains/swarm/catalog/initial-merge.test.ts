@@ -766,6 +766,7 @@ describe('Initial historical merge slice 4: concurrent remote receive is queryab
       { network: netA, replica: replicaA, dataDir: makeTempDir() },
       {
         deviceName: 'Mac A',
+        isFirstDevice: () => true,
         autoSyncOnStart: false,
         listLocalProjects: async () => [{ id: 'pa', path: '/repo/orders', label: 'Orders A' }],
         sessionSource: {

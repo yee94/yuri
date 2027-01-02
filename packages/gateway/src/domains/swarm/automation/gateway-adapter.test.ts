@@ -9,6 +9,7 @@ import { SqliteManagerLive } from '../../../core/sqlite.ts';
 import { LlmGateway, makeLlmGatewayFromDelegate, type GatewayLlmDelegate } from '../../llm/index.ts';
 import type { SessionUpstreamService } from '../../sessions/shared.ts';
 import { openDevicePolicies } from '../permissions.ts';
+import { testAccess } from '../test-policies.ts';
 import type { Caller, Handler, Identity, Mutation, Network, Offer, Replica } from './contracts.ts';
 import { createGatewayAutomation } from './index.ts';
 import { memoryKey, memoryScope } from './memory-policy.ts';
@@ -466,8 +467,9 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
     const srcDir = makeTempDir();
     const wrkDir = makeTempDir();
 
+    const access = testAccess('off');
     const srcPolicies = await openDevicePolicies(srcDir, mesh.createNetwork(idSrc));
-    const wrkPolicies = await openDevicePolicies(wrkDir, mesh.createNetwork(idWrk));
+    const wrkPolicies = await openDevicePolicies(wrkDir, mesh.createNetwork(idWrk), access);
 
     const upstream: SessionUpstreamService = {
       apiBaseUrl: () => 'http://opencode.internal',
@@ -536,9 +538,7 @@ describe('createGatewayAutomation: real Gateway event -> persistence check -> LL
     await source.dispatchPending();
     expect((await source.listJobs({ sid: 'ses-p1' }))[0]!.state).toBe('retry_wait');
 
-    // Grant 'worker' on both sides via real permissions.ts update()
-    srcPolicies.update({ deviceId: 'dev-wrk', access: 'delegate', allowedServices: ['worker'], expectedRevision: 0 });
-    wrkPolicies.update({ deviceId: 'dev-src', access: 'delegate', allowedServices: ['worker'], expectedRevision: 0 });
+    access.set('delegate');
 
     // Retry delay elapses -> reconcile moves retry_wait -> pending -> dispatch succeeds across permissions.ts!
     nowRef.value += 2_000;

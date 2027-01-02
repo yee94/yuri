@@ -13,7 +13,7 @@ import type { BuiltinServerHandler } from './opencode-builtin.ts';
 import type { YuriSharedConfigDocument } from '../../domains/swarm/config/types.ts';
 
 /** Only the child receives this projection. Native clients keep their own config and database. */
-export function projectPrivateOpenCodeConfig(dataDir: string, configDir: string, sharedPlugins?: YuriSharedConfigDocument['plugins']) {
+export function projectPrivateOpenCodeConfig(dataDir: string, configDir: string, sharedPlugins?: YuriSharedConfigDocument['plugins'], remoteProviders: Record<string, unknown> = {}) {
   const root = path.join(dataDir, 'private-opencode');
   const dir = path.join(root, 'config', 'opencode');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -47,7 +47,7 @@ export function projectPrivateOpenCodeConfig(dataDir: string, configDir: string,
       settings: { ...(isRecord(options.settings) ? options.settings : {}), baseURL: value.baseURL },
     } : value;
   }
-  if (Object.keys(providers).length) config.providers = providers;
+  if (Object.keys(providers).length || Object.keys(remoteProviders).length) config.providers = { ...remoteProviders, ...providers };
   const target = path.join(dir, 'opencode.jsonc');
   const contents = JSON.stringify(config);
   if (fs.existsSync(target) && fs.readFileSync(target, 'utf8') === contents) return;

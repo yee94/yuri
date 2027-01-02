@@ -151,6 +151,7 @@ describe('Risk 1: strict per-service method/path allowlists, anti-spoofing, and 
       { network: hostNet, replica: new TrackingReplica('host'), dataDir: makeTempDir() },
       {
         deviceName: 'Host',
+        isFirstDevice: () => true,
         sessionSource: {
           async loadTranscriptPage() {
             return { messages: [{ id: 'm1', text: 'secret transcript' }], next: null, contentRevision: 1, eventCut: 1 };
@@ -263,12 +264,13 @@ describe('Risk 1: strict per-service method/path allowlists, anti-spoofing, and 
     let thirdCatalogHits = 0;
     const catHost = createCatalog(
       { network: hostNet, replica: new TrackingReplica('host'), dataDir: makeTempDir() },
-      { deviceName: 'Host' },
+      { deviceName: 'Host', isFirstDevice: () => true },
     );
     const catThird = createCatalog(
       { network: thirdNet, replica: new TrackingReplica('c'), dataDir: makeTempDir() },
       {
         deviceName: 'Third C',
+        isFirstDevice: () => true,
         authorize() {
           thirdCatalogHits += 1;
           return { allowed: true };
@@ -1017,6 +1019,7 @@ describe('Risk 4: authoritative upstream-first renameSession (auth/ownership, 4x
       { network: hostNet, replica, dataDir: dir },
       {
         deviceName: 'Host',
+        isFirstDevice: () => true,
         autoSyncOnStart: false,
         listLocalProjects: async () => [{ id: 'p1', path: '/repo/orders', label: 'Orders' }],
         sessionSource: createGatewaySessionSource({
@@ -1078,7 +1081,7 @@ describe('Risk 4: authoritative upstream-first renameSession (auth/ownership, 4x
     const obsNet = new ServiceBusNetwork(idObserver, []);
     const catObserver = createCatalog(
       { network: obsNet, replica: peerReplica, dataDir: makeTempDir() },
-      { deviceName: 'Observer', autoSyncOnStart: false },
+      { deviceName: 'Observer', autoSyncOnStart: false, isFirstDevice: () => true },
     );
     cleanups.push(() => catObserver.close());
     await catObserver.ready();

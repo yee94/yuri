@@ -1,8 +1,8 @@
-import type { TandemObserveEventKind } from './sdk-types.ts';
+import type { RouteEvidence, TandemObserveEventKind } from './sdk-types.ts';
 
 export type NetworkObservationKind = TandemObserveEventKind;
 
-export interface NetworkObservationEvent {
+export interface NetworkObservationEvent extends RouteEvidence {
   readonly transferMs?: number;
   readonly streamId: string;
   readonly kind: NetworkObservationKind;
@@ -21,23 +21,28 @@ export interface NetworkObservationEvent {
   readonly queueDepth?: number;
 }
 
-export interface NetworkObservationInput {
-  readonly transferMs?: number;
-  readonly streamId: string;
-  readonly kind: NetworkObservationKind;
+export interface NetworkObservationInput extends Omit<NetworkObservationEvent, 'timestamp'> {
   readonly timestamp?: number;
-  readonly service?: string;
-  readonly peerAlias?: string;
-  readonly reason?: string;
-  readonly handshakeMs?: number;
-  readonly pathKind?: string;
-  readonly previousPathKind?: string;
-  readonly businessBytesSent?: number;
-  readonly businessBytesReceived?: number;
-  readonly wireBytesSent?: number;
-  readonly wireBytesReceived?: number;
-  readonly retransmits?: number;
-  readonly queueDepth?: number;
+}
+
+function routeEvidence(input: RouteEvidence): RouteEvidence {
+  const result: { -readonly [K in keyof RouteEvidence]: RouteEvidence[K] } = {};
+  for (const key of ['attemptRef', 'routeRef'] as const) {
+    const value = input[key];
+    if (typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value)) result[key] = value;
+  }
+  for (const key of ['goal', 'decision', 'confidence'] as const) {
+    const value = input[key];
+    if (typeof value === 'string' && /^[a-zA-Z_]{1,24}$/.test(value)) result[key] = value;
+  }
+  for (const key of ['sampleAgeMs', 'rttMs', 'goodputBps', 'queueMs', 'candidateCount', 'relayCount'] as const) {
+    const value = input[key];
+    if (value === undefined || !Number.isFinite(value) || value < 0) continue;
+    if (key === 'relayCount' && (!Number.isInteger(value) || value > 2)) continue;
+    if (key === 'candidateCount' && !Number.isSafeInteger(value)) continue;
+    result[key] = value;
+  }
+  return result;
 }
 
 export interface ObservationBusOptions {
@@ -50,6 +55,7 @@ export interface ObservationBus {
   emit(event: NetworkObservationInput): void;
   subscribe(listener: (event: NetworkObservationEvent) => void): () => void;
   snapshot(limit?: number): readonly NetworkObservationEvent[];
+  clear(): void;
   close(): void;
 }
 
@@ -111,6 +117,10 @@ export function createObservationBus(options: ObservationBusOptions = {}): Obser
           return;
         }
         lastDegradedByStream.set(input.streamId, timestamp);
+        if (lastDegradedByStream.size > maxEvents) {
+          const oldest = lastDegradedByStream.keys().next();
+          if (!oldest.done) lastDegradedByStream.delete(oldest.value);
+        }
       }
 
       if (input.kind === 'closed' || input.kind === 'revoked') {
@@ -121,6 +131,7 @@ export function createObservationBus(options: ObservationBusOptions = {}): Obser
         streamId: input.streamId,
         kind: input.kind,
         timestamp,
+        ...(input.kind === 'route_evaluated' ? routeEvidence(input) : undefined),
         ...(input.transferMs !== undefined ? { transferMs: input.transferMs } : {}),
         ...(input.service !== undefined ? { service: input.service } : {}),
         ...(input.peerAlias !== undefined ? { peerAlias: sanitizePeerAlias(input.peerAlias) } : {}),
@@ -170,9 +181,15 @@ export function createObservationBus(options: ObservationBusOptions = {}): Obser
       return buffer.slice(buffer.length - limit);
     },
 
+    clear(): void {
+      buffer.length = 0;
+      lastDegradedByStream.clear();
+    },
+
     close(): void {
       if (closed) return;
       closed = true;
+      buffer.length = 0;
       listeners.clear();
       lastDegradedByStream.clear();
     },

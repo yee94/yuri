@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SwarmNetworkErrorCode } from './errors.ts';
 
-export type ProfileSource = 'explicit_profile' | 'env' | 'packaged_vendor' | 'deployment';
+export type ProfileSource = 'explicit_profile' | 'env' | 'packaged_vendor' | 'deployment' | 'enrollment';
 
 export interface DirectoryProfileInput {
   readonly directoryUrl?: string;
@@ -244,7 +244,9 @@ function readTrustedProfile(trustedVendorDir: string, source: 'packaged_vendor' 
     }
 
     const record = parsed as Record<string, unknown>;
+    const enrolled = source === 'deployment' && record.enrolled === true;
     for (const key of Object.keys(record)) {
+      if (enrolled && key === 'enrolled') continue;
       if (!ALLOWED_PACKAGED_KEYS.has(key)) {
         return {
           found: true,
@@ -269,7 +271,7 @@ function readTrustedProfile(trustedVendorDir: string, source: 'packaged_vendor' 
 
     return {
       found: true,
-      result: validateCompleteSource(source, {
+      result: validateCompleteSource(enrolled ? 'enrollment' : source, {
         directoryUrl: typeof record.directoryUrl === 'string' ? record.directoryUrl : undefined,
         issuerId: typeof record.issuerId === 'string' ? record.issuerId : undefined,
         relayUrl: typeof record.relayUrl === 'string' ? record.relayUrl : undefined,

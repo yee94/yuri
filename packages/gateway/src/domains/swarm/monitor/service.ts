@@ -17,6 +17,7 @@ import {
   resolveHostedAdapterFromEnv,
 } from './hosted.ts';
 import {
+  diagnosticExport,
   normalizeServiceHealth,
   sanitizeDeviceLabel,
   sanitizeReason,
@@ -71,6 +72,9 @@ const DEFAULT_KNOWN_SERVICES: readonly string[] = [
 ];
 
 const DEFAULT_HOSTED_SYNC_DEBOUNCE_MS = 150;
+
+// The bus outlives a workspace. Its unscoped startup buffer can only be adopted once.
+const adoptedObservationBuffers = new WeakSet<CreateMonitorContext['accounts']>();
 
 interface OptionalReplicaControls {
   setPaused?: (paused: boolean) => void | Promise<void>;
@@ -338,6 +342,7 @@ export async function createMonitor(
   function fenceMonitor(reason: string): void {
     if (fencedReason) return;
     fencedReason = reason;
+    tracker.clear();
     clearHostedDebounceTimer(true);
     pausedDirtyHostedScopes.clear();
     fenceAbort.abort(reason);
@@ -420,8 +425,9 @@ export async function createMonitor(
 
   const unsubIdentity = accounts.onIdentityChange(handleIdentityChange);
 
-  for (const ev of accounts.getObservations()) {
-    tracker.ingestObservation(ev);
+  if (!adoptedObservationBuffers.has(accounts)) {
+    adoptedObservationBuffers.add(accounts);
+    for (const ev of accounts.getObservations()) tracker.ingestObservation(ev);
   }
   const unsubObserve = accounts.observe((ev) => {
     if (closed || fencedReason) return;
@@ -702,9 +708,15 @@ export async function createMonitor(
       }
       limit = parsed;
     }
-    const status = await safeAccountStatus();
+    const exporting = url.searchParams.get('export') === '1';
+    const local = exporting || url.searchParams.get('local') === '1';
+    const status = local ? null : await safeAccountStatus();
+    if (fencedReason || closed) return noStoreJson({ code: fencedReason ?? 'monitor_closed' }, 403);
     const { names: deviceNames } = buildDeviceMaps(status);
-    return noStoreJson(tracker.snapshot(deviceNames, limit));
+    const access = accounts.getAccessPolicy();
+    const snapshot = tracker.snapshot(deviceNames, exporting ? 500 : limit, (device, service) =>
+      !access.blockedDevices?.includes(device) && (!access.allowedServices || access.allowedServices.includes(service)), local);
+    return noStoreJson(exporting ? diagnosticExport(snapshot) : snapshot);
   }
 
   async function handleSyncStatus(signal?: AbortSignal): Promise<Response> {
@@ -742,6 +754,7 @@ export async function createMonitor(
     })();
 
     const missingSourceSet = new Set<string>();
+    const peerIds = new Set(remoteFolioOffers.map(offer => offer.deviceId));
     let hasOtherJoinedDevices = false;
     if (accountStatus) {
       for (const dev of accountStatus.devices) {
@@ -749,6 +762,7 @@ export async function createMonitor(
           continue;
         }
         hasOtherJoinedDevices = true;
+        peerIds.add(dev.deviceId);
         if (!dev.online) {
           missingSourceSet.add(deviceNames.get(dev.deviceId) ?? dev.deviceId);
         }
@@ -796,8 +810,13 @@ export async function createMonitor(
     const hasPeerSyncTarget =
       accountStatus === null || hasOtherJoinedDevices || remoteFolioOffers.length > 0;
 
+    const peers = [...peerIds];
+    const hostedTargets = new Set(policy.hostedEnabled ? hostedScopes : []);
     const scopes: SwarmSyncScopeView[] = [];
     for (const scope of [...allScopeNames].sort()) {
+      // Local writes stay in the replica for a future grant. Unknown membership is not a denial.
+      if (context.canSyncScope && accountStatus?.available && peers.length && !hostedTargets.has(scope) &&
+          !peers.some(id => context.canSyncScope!(id, scope))) continue;
       const vec = replica.vector(scope);
       const appliedEntries = sumVector(vec);
       const persisted = scopeRecords.get(scope);
@@ -805,7 +824,7 @@ export async function createMonitor(
       const gapCount = persisted ? countGapEntries(persisted.gaps) : 0;
       const syncingNow = isScopeCurrentlySyncing(scope);
       const hasScopeSyncTarget =
-        hasPeerSyncTarget || (policy.hostedEnabled && isSmallDataHostableScope(scope));
+        hasPeerSyncTarget || hostedTargets.has(scope);
 
       let scopeState: SwarmSyncScopeState;
       let reason = persisted?.reason;
@@ -986,10 +1005,11 @@ export async function createMonitor(
       }
 
       if (nextAllowRelayTransit !== prev.allowRelayTransit) {
-        await applyRelayHook(nextAllowRelayTransit);
+        if (closed || fencedReason) throw new HostedFolioError(403, fencedReason ?? 'monitor_closed', 'Workspace closed');
         rollbacks.push(async () => {
-          await applyRelayHook(prev.allowRelayTransit).catch(() => {});
+          if (!closed && !fencedReason) await applyRelayHook(prev.allowRelayTransit).catch(() => {});
         });
+        await applyRelayHook(nextAllowRelayTransit);
       }
 
       if (nextPaused !== prev.paused) {
@@ -2147,12 +2167,9 @@ export async function createMonitor(
 
       if (!res.ok && !res.skipped && res.error) {
         const cleanErr = sanitizeReason(res.error) ?? 'sync_failed';
-        if (meta.scope) {
-          errorByScope.set(meta.scope, cleanErr);
-        } else {
-          for (const sc of replica.scopes()) {
-            if (!syncedScopes.has(sc)) errorByScope.set(sc, cleanErr);
-          }
+        for (const sc of meta.scope ? [meta.scope] : replica.scopes()) {
+          if (context.canSyncScope && !context.canSyncScope(res.peerDeviceId, sc)) continue;
+          errorByScope.set(sc, cleanErr);
         }
       }
 
@@ -2195,8 +2212,8 @@ export async function createMonitor(
     for (const scope of touchedScopes) {
       const prev = scopeRecords.get(scope);
       const gaps = gapsByScope.get(scope) ?? [];
-      const err = errorByScope.get(scope);
       const synced = syncedScopes.has(scope);
+      const err = synced ? undefined : errorByScope.get(scope);
 
       let nextState: SwarmSyncScopeState;
       let nextReason: string | undefined;
@@ -2252,6 +2269,7 @@ export async function createMonitor(
     hostedAdapter?.zeroize?.();
     unsubIdentity();
     unsubObserve();
+    tracker.clear();
     unsubReplica();
     policyListeners.clear();
     activeSyncTokens.clear();
@@ -2280,6 +2298,9 @@ export async function createMonitor(
       };
     },
     beginSync,
+    recordReplicaProgress(event) {
+      if (!closed && !fencedReason) tracker.recordReplicaProgress(event);
+    },
     recordSyncResult,
     recordTraffic: (entry) => {
       if (!closed && !fencedReason) tracker.recordTraffic(entry);

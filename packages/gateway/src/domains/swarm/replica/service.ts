@@ -1,9 +1,11 @@
 import { Context, Effect, Layer, type Scope } from 'effect';
 import type { Mutation, Offer } from '../contracts.ts';
 import { ReplicaAuthController } from './auth.ts';
+import { ReplicaDiagnostics } from './diagnostics.ts';
 import { loadFolioEngine, normalizeVector } from './folio-loader.ts';
 import { ReplicaStore } from './store.ts';
 import {
+  computeVectorDiff,
   DEFAULT_MAX_BATCH_BYTES,
   DEFAULT_MAX_BATCH_OPS,
   FolioSyncTransport,
@@ -330,8 +332,8 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     const { candidate } = pending;
 
     try {
-      guard?.();
       options.faultHooks?.beforePersist?.(candidate);
+      guard?.();
 
       if (envelopes.length > 0) {
         store.commitDelta({
@@ -415,7 +417,16 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     }
   }
 
+  const diagnostics = new ReplicaDiagnostics();
   const transport = new FolioSyncTransport({
+    diagnostics,
+    openPlanner: engine.openPlanner,
+    checkpointParts: engine.checkpointParts,
+    installRecovery: (manifest, parts, guard) => installCheckpoint(manifest.scope, manifest, parts, {
+      trustedSigners: [manifest.signer], policyEpoch: manifest.policyEpoch, allowIncomparable: true,
+    }, guard),
+    multiSource: options.multiSource,
+    monotonicNow: options.monotonicNow,
     network,
     discoveryScope: options.discoveryScope,
     store,
@@ -703,6 +714,7 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     manifest: FolioCheckpointManifest,
     parts: ReadonlyMap<string, Uint8Array> | ReadonlyArray<{ readonly partId: string; readonly bytes: Uint8Array }>,
     opts?: FolioCheckpointInstallOptions,
+    recoveryGuard?: () => void,
   ): Promise<FolioCheckpointInstallResult> {
     ensureOpen();
     validateScopeName(scope);
@@ -734,6 +746,7 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
       const rt = getOrCreateScopeRuntime(scope);
       const currentVector = mapToVector(rt.vector);
 
+      recoveryGuard?.();
       // 1. Run full native F5 verification (parts, digests, signature, policyEpoch, vector coverage)
       //    BEFORE touching SQLite or existing in-memory state.
       const newHandle = engine.importCheckpoint!(manifest, partMap, {
@@ -747,6 +760,19 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
 
       let newState: FolioState;
       try {
+        if (recoveryGuard) {
+          // Rebuild unseen local branches on the isolated F5 handle before the atomic swap.
+          let progress = manifest.cut;
+          while (!coversVector(progress, currentVector)) {
+            const tail = store.readJournalRanges(scope, computeVectorDiff(currentVector, progress),
+              options.maxBatchOps ?? DEFAULT_MAX_BATCH_OPS, options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES);
+            if (tail.missing.length || !tail.ops.length) throw new FolioError(FOLIO_STATUS.ERR_INCOMPARABLE, 'incomplete local checkpoint tail');
+            const pending = newHandle.stage(`checkpoint-tail:${++batchSeq}`, progress, tail.ops);
+            pending.commit();
+            progress = pending.candidate.nextVector;
+          }
+          recoveryGuard();
+        }
         newState = newHandle.readState();
         // 2. Atomically replace durable SQLite state inside one BEGIN IMMEDIATE transaction
         store.installCheckpointState({
@@ -756,6 +782,8 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
           state: newState,
           checkpointId: manifest.checkpointId,
           manifestJson: JSON.stringify(manifest),
+          manifestDigest: engine.checkpointParts?.checkpointDigest(manifest),
+          parts: partMap,
           nowMs: now(),
         });
       } catch (err) {
@@ -828,6 +856,7 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
       periodicTimer = null;
     }
     transport.close();
+    diagnostics.close();
 
     if (activeBackgroundSyncs.size > 0) {
       await Promise.allSettled([...activeBackgroundSyncs]);
@@ -867,6 +896,8 @@ export async function createReplica(options: CreateReplicaOptions): Promise<Repl
     syncWithOffer,
     setPaused,
     onSync,
+    onDiagnostic: listener => diagnostics.subscribe(listener),
+    setMultiSourceEnabled: enabled => transport.setMultiSourceEnabled(enabled),
     onPeerOnline,
     grantPeerAccess,
     catchUp,

@@ -35,6 +35,7 @@ import {
 } from './keystore.ts';
 import {
   loadTandemSdk,
+  parseCapabilities,
   validateSdkDriver,
   type TandemSdkLoader,
 } from './loader.ts';
@@ -51,6 +52,7 @@ import type {
   TandemKeyStore,
   TandemMembership,
   TandemNetworkHandle,
+  TandemRelayStatus,
 } from './sdk-types.ts';
 
 export interface TandemProfileConfig {
@@ -63,6 +65,7 @@ export interface TandemProfileConfig {
 }
 
 export interface TandemNetworkPolicy {
+  readonly routingMode?: 'off' | 'observe' | 'adaptive';
   readonly allowLocal?: boolean;
   readonly allowLan?: boolean;
   readonly allowIpv6?: boolean;
@@ -115,6 +118,7 @@ export type AccountLifecycleState =
   | 'revoked';
 
 export interface NetworkStatus {
+  readonly relay?: TandemRelayStatus;
   readonly available: boolean;
   readonly connected: boolean;
   readonly directoryUrl?: string;
@@ -294,6 +298,7 @@ const DEFAULT_PRELOAD_SERVICES: readonly string[] = [
   'config',
   'plugin',
   'provider',
+  'models',
   'usage',
   'worker',
   'swarm.automation.source',
@@ -745,7 +750,7 @@ export function createNetworkService(
               return true;
             } catch (err) {
               const mapped = normalizeSdkError(err);
-              if (mapped.code === 'revoked' || mapped.code === 'denied') {
+              if (mapped.code === 'revoked') {
                 pendingSessionRestore = false;
                 directoryOffline = false;
                 clearReconnectTimer();
@@ -784,7 +789,7 @@ export function createNetworkService(
             return true;
           } catch (restoreErr) {
             const mapped = normalizeSdkError(restoreErr);
-            if (mapped.code === 'revoked' || mapped.code === 'denied') {
+            if (mapped.code === 'revoked') {
               pendingSessionRestore = false;
               directoryOffline = false;
               clearReconnectTimer();
@@ -870,7 +875,9 @@ export function createNetworkService(
     selfDeviceId: string,
   ): boolean {
     if (sdkStatus.reason === 'revoked') return true;
-    if (sdkStatus.available && Array.isArray(sdkStatus.devices)) {
+    // Failed account_status replies also carry an empty list. Only a successful
+    // membership snapshot can establish that the current device is absent.
+    if (sdkStatus.available && sdkStatus.connected && Array.isArray(sdkStatus.devices)) {
       return !sdkStatus.devices.some((d) => d.deviceId === selfDeviceId);
     }
     return false;
@@ -1023,7 +1030,9 @@ export function createNetworkService(
     activeNetwork = null;
     if (prevNet) {
       await prevNet.close().catch(() => {});
+      observationBus.clear();
     }
+    if (args.policy?.allowRelay === false && relayTransitAllowed) await setRelayTransit(false);
     if (currentIdentity !== null || reason === 'signed_out' || reason === 'revoked' || reason === 'expired') {
       emitIdentityChange(null, reason, currentEpoch);
     }
@@ -1038,6 +1047,7 @@ export function createNetworkService(
       throw new SwarmNetworkError({ code: 'closed', message: 'Network service is not open' });
     }
     // Bind application instance grant with SDK join() (T1: never rely on bare appId alone)
+    if (args.policy?.allowRelay === false && relayTransitAllowed) await setRelayTransit(false);
     const verifiedMembership = await sdkHandle.join(membership.principal.networkId, appInstanceGrant);
     if (verifiedMembership.expiresAt <= now()) {
       accountState = 'expired';
@@ -1053,9 +1063,11 @@ export function createNetworkService(
     if (activeNetwork) {
       await activeNetwork.close().catch(() => {});
       activeNetwork = null;
+      observationBus.clear();
     }
 
     activeNetwork = createSwarmNetworkAdapter({
+      routingMode: args.policy?.routingMode,
       handle: sdkHandle,
       self: verifiedMembership.principal,
       membershipEpoch: verifiedMembership.membershipEpoch,
@@ -1202,6 +1214,7 @@ export function createNetworkService(
           allowIpv6: args.policy?.allowIpv6 ?? true,
           allowUdp: args.policy?.allowUdp ?? true,
           allowRelay: relayTransitAllowed,
+          routingMode: args.policy?.routingMode ?? 'observe',
           allowOfflineDirect: args.policy?.allowOfflineDirect ?? false,
           offlineGrantTtlMs: args.policy?.offlineGrantTtlMs,
           maxParallelProbes: args.policy?.maxParallelProbes,
@@ -1214,6 +1227,7 @@ export function createNetworkService(
           },
         },
       );
+      if (typeof sdkHandle.capabilities === 'bigint') capabilities = parseCapabilities(sdkHandle.capabilities);
       sdkAvailable = true;
       unavailableReason = undefined;
       unavailableMessage = undefined;
@@ -1252,7 +1266,7 @@ export function createNetworkService(
               );
             } catch (restoreError) {
               const mapped = normalizeSdkError(restoreError);
-              if (mapped.code === 'revoked' || mapped.code === 'denied') {
+              if (mapped.code === 'revoked') {
                 accountState = 'revoked';
                 await keyStore?.clear?.();
               } else if (mapped.code === 'membership_expired') {
@@ -1429,11 +1443,24 @@ export function createNetworkService(
 
       const activePendingJoinRequestId =
         !isConnected && accountState === 'pending' && pendingJoin ? pendingJoin.requestId : undefined;
+      let relay: TandemRelayStatus | undefined;
+      if (isConnected && activeNetwork) {
+        try {
+          relay = sdkHandle?.relayStatus?.();
+        } catch {
+          // Relay counters are optional and cannot invalidate verified account state.
+        }
+      }
 
       return {
         available: true,
         connected: isConnected,
         ...(isConnected && currentIdentity ? { self: currentIdentity, directoryUrl: displayDirectoryUrl } : {}),
+        ...(relay && { relay: {
+          allowRelay: relay.allowRelay, serveRelay: relay.serveRelay, available: relay.available,
+          ...(relay.reason && /^[a-z_]{1,48}$/.test(relay.reason) ? { reason: relay.reason } : {}),
+          activeFlows: relay.activeFlows, wireBytesTx: relay.wireBytesTx, wireBytesRx: relay.wireBytesRx,
+        } }),
         devices,
         ...(reason ? { reason } : {}),
         accountState,
@@ -2060,12 +2087,37 @@ export function createNetworkService(
         throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment requires a signed-out device' });
       }
       const expected = trial ? undefined : input.issuerId as string;
-      if (!sdkAvailable && unavailableReason === 'profile_unconfigured') {
-        const url = enrollmentUrl(input.directoryUrl ?? trialDirectory);
+      const url = !trial && input.directoryUrl === undefined && displayDirectoryUrl
+        ? displayDirectoryUrl : enrollmentUrl(input.directoryUrl ?? trialDirectory);
+      const switching = sdkAvailable && url !== displayDirectoryUrl;
+      let previous: Parameters<typeof pinDirectory>[2];
+      if (switching) {
+        const saved = resolveDirectoryProfile({ profile: args.profile, dataDir: args.dataDir });
+        // Older desktop trials wrote an unmarked compact profile. pinDirectory also checks
+        // the exact original bytes, excluding installer profiles with a trailing newline.
+        const legacyTrial = saved.ok && saved.profile.source === 'deployment' && displayDirectoryUrl === trialDirectory &&
+          process.env.YURI_NSH_DESKTOP_APP_DATA === args.dataDir;
+        if (!saved.ok || (saved.profile.source !== 'enrollment' && !legacyTrial) || !deploymentProfile ||
+            saved.profile.directoryUrl !== displayDirectoryUrl || saved.profile.issuerId !== configuredIssuerId) {
+          throw new SwarmNetworkError({ code: 'invalid_profile', message: 'Directory does not match configured issuer' });
+        }
+        previous = legacyTrial ? deploymentProfile : { ...deploymentProfile, enrolled: true };
+        await prepareLogin();
+        if (accountState !== 'signed_out' || pendingJoin || await resolvePersistedGrant()) {
+          throw new SwarmNetworkError({ code: 'already_signed_in', message: 'Enrollment requires a signed-out device' });
+        }
+      }
+      if (switching || (!sdkAvailable && unavailableReason === 'profile_unconfigured')) {
         const profile = await discoverDirectory(url, expected);
         if (closed) throw new SwarmNetworkError({ code: 'closed', message: 'Network closed' });
-        rollback = pinDirectory(args.dataDir, profile);
-        initPromise = initialize();
+        rollback = pinDirectory(args.dataDir, profile, previous);
+        const previousHandle = sdkHandle;
+        sdkHandle = null;
+        sdkAvailable = false;
+        initPromise = (async () => {
+          await previousHandle?.close();
+          await initialize();
+        })();
         await initPromise;
         if (!sdkAvailable || configuredIssuerId !== profile.issuerId || displayDirectoryUrl !== url) {
           throw new SwarmNetworkError({ code: 'invalid_profile', message: 'Unable to pin Tandem directory' });
@@ -2082,11 +2134,11 @@ export function createNetworkService(
       const result = trial
         ? await account.register({ accountId: `yuri-${crypto.randomUUID()}` })
         : await account.signIn({ accountId: input.accountId as string, networkId: input.networkId as string });
-      rollback = undefined;
+      if (result.state === 'active' || result.state === 'pending') rollback = undefined;
       return noStoreJson({ ...result, directoryUrl: displayDirectoryUrl });
     } finally {
       try {
-        if (rollback && !activeNetwork && !await resolvePersistedGrant()) {
+        if (rollback && !activeNetwork && !pendingJoin && !await resolvePersistedGrant()) {
           await sdkHandle?.close().catch(() => {});
           sdkHandle = null;
           configuredIssuerId = null;
@@ -2095,6 +2147,8 @@ export function createNetworkService(
           unavailableReason = 'profile_unconfigured';
           accountState = 'unavailable';
           rollback();
+          initPromise = initialize();
+          await initPromise;
         }
       } finally { enrolling = false; }
     }

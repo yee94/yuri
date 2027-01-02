@@ -332,7 +332,7 @@ import CryptoKit
                         }
                         return try SwarmRemoteDesktopTransport.makeTransport(
                             target: target,
-                            credentialProvider: { [weak swarm] in swarm?.currentRemoteDesktopCredential() }
+                            credentialProvider: { [weak swarm] in swarm?.currentRemoteDesktopCredential(for: target) }
                         )
                     }
                 )

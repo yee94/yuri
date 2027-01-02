@@ -10,6 +10,7 @@ export type CatalogOperation =
   | 'catalog.read'
   | 'catalog.write'
   | 'session.read'
+  | 'session.replicate'
   | 'session.write'
   | 'session.approve'
   | 'session.takeover'
@@ -23,6 +24,7 @@ export const ALL_CATALOG_OPERATIONS: readonly CatalogOperation[] = [
   'catalog.read',
   'catalog.write',
   'session.read',
+  'session.replicate',
   'session.write',
   'session.approve',
   'session.takeover',
@@ -37,6 +39,7 @@ export const DEFAULT_PEER_OPERATIONS: readonly CatalogOperation[] = [
   'catalog.read',
   'catalog.write',
   'session.read',
+  'session.replicate',
   'session.write',
   'session.approve',
   'workspace.search',
@@ -147,6 +150,7 @@ export interface SourceMapRecord {
 }
 
 export type CommandKind =
+  | 'selection'
   | 'prompt'
   | 'steer'
   | 'queue'
@@ -178,6 +182,7 @@ export interface CommandReceiptRecord {
 }
 
 export interface SessionLiveState {
+  readonly selection?: { agent?: string; model?: { providerID: string; id: string; variant?: string } };
   readonly status: 'idle' | 'running' | 'waiting_input' | 'waiting_approval' | 'queued' | 'error' | 'unknown';
   readonly pendingPermissions?: readonly Record<string, unknown>[];
   readonly pendingQuestions?: readonly Record<string, unknown>[];
@@ -431,9 +436,11 @@ export interface CatalogOptions {
   readonly autoSyncOnStart?: boolean;
   /**
    * Authoritative first-device (epoch 1 / network creator) signal for mirror bootstrap.
-   * Defaults to `() => true` only for standalone unit tests.
+   * Without this proof, admission requires a verified merge.
    */
   readonly isFirstDevice?: () => boolean;
+  /** Live roster for an operator-designated first mirror after server provisioning. */
+  readonly handoffPeers?: () => Promise<readonly string[] | null>;
   /**
    * Optional replica synchronization handle for initial mirror merge coordination.
    * When omitted, `context.replica` is duck-typed if it implements `sync`.

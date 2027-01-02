@@ -2,6 +2,7 @@ package com.yee94.yuri.nsh;
 
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
+import dev.yee94.tandem.TandemTransit;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -93,6 +94,7 @@ public final class SwarmNetworkBridge {
     }
 
     private static final class DiscoveredOffer {
+        TandemTransit.Route transit;
         final SwarmStreamTransport.OfferKey offerKey;
         final int generation;
         final String revision;
@@ -121,7 +123,8 @@ public final class SwarmNetworkBridge {
 
         void cancel() {
             cancelled.set(true);
-            Socket s = socket[0];
+            Socket s;
+            synchronized (socket) { s = socket[0]; }
             if (s != null) {
                 try { s.close(); } catch (Exception ignored) {}
             }
@@ -140,6 +143,7 @@ public final class SwarmNetworkBridge {
     private final AtomicInteger eventsGeneration = new AtomicInteger(0);
     private volatile Thread eventsThread;
     private volatile RuntimeBridgeWebSocket eventsSocket;
+    private TandemTransit transit;
     private SwarmStreamTransport.Traffic traffic = new SwarmStreamTransport.Traffic();
     private final List<Map<String, Object>> observeSamples = new ArrayList<>();
     private final File storageDir;
@@ -148,6 +152,7 @@ public final class SwarmNetworkBridge {
     private volatile NshView view;
     private volatile Runnable onSessionRetired;
     private volatile boolean foreground;
+    private long lifecycle;
     private volatile boolean destroyed;
     private PersistedSession session;
     private TandemCrypto.Keypair keypair;
@@ -162,8 +167,12 @@ public final class SwarmNetworkBridge {
     private String netTransportType = "wifi";
     private boolean netLanAllowed = true;
     private boolean netRelayAllowed = true;
+    private boolean pathAllowsLan = true;
+    private boolean pathAllowsRelay = true;
+    private boolean relayDefault = true;
     private boolean netOfflineDirectAllowed = false;
     private boolean netExternalVpnActive = false;
+    private Map<String, Object> networkBeforeSuspension;
 
     public SwarmNetworkBridge() {
         this(null, null);
@@ -291,6 +300,7 @@ public final class SwarmNetworkBridge {
             s.deviceSeedHex = kp.seedHex();
             s.instanceId = "android-" + TandemCrypto.randomHex(6);
             s.displayName = defaultHostDeviceName();
+            s.allowRelay = relayDefault;
             s.usingBuiltInProfile = true;
             session = s;
             lastAccountState = "signed_out";
@@ -320,6 +330,9 @@ public final class SwarmNetworkBridge {
     private void loadPersistedSession() {
         if (storageDir == null) return;
         File f = new File(storageDir, SESSION_FILENAME);
+        if (!f.exists()) return;
+        relayDefault = false;
+        netRelayAllowed = false;
         if (!f.isFile()) return;
         try (FileInputStream in = new FileInputStream(f)) {
             byte[] combined = in.readAllBytes();
@@ -349,7 +362,7 @@ public final class SwarmNetworkBridge {
             s.membershipEpoch = obj.get("membershipEpoch") instanceof Number n ? n.intValue() : 0;
             s.pendingJoinRequestId = RuntimeBridgeJson.string(obj.get("pendingJoinRequestId"));
             s.allowLan = !Boolean.FALSE.equals(obj.get("allowLan"));
-            s.allowRelay = !Boolean.FALSE.equals(obj.get("allowRelay"));
+            s.allowRelay = !obj.containsKey("allowRelay") || Boolean.TRUE.equals(obj.get("allowRelay"));
             s.allowOfflineDirect = Boolean.TRUE.equals(obj.get("allowOfflineDirect"));
             s.usingBuiltInProfile = Boolean.TRUE.equals(obj.get("usingBuiltInProfile"));
             synchronized (lock) {
@@ -357,8 +370,9 @@ public final class SwarmNetworkBridge {
                     clearPersistedSessionLocked();
                     return;
                 }
-                this.session = s;
                 this.keypair = TandemCrypto.keypairFromSeed(seed);
+                this.session = s;
+                relayDefault = true;
                 this.netLanAllowed = s.allowLan;
                 this.netRelayAllowed = s.allowRelay;
                 this.netOfflineDirectAllowed = s.allowOfflineDirect;
@@ -466,17 +480,37 @@ public final class SwarmNetworkBridge {
 
     public void updateNetworkState(boolean online, String transportType, boolean lanAllowed,
                                    boolean relayAllowed, boolean offlineDirectAllowed, boolean externalVpnActive) {
+        applyNetworkPath(online, transportType, externalVpnActive, lanAllowed, relayAllowed, offlineDirectAllowed);
+    }
+
+    void onDefaultNetworkChanged(boolean online, String transportType, boolean externalVpnActive) {
+        applyNetworkPath(online, transportType, externalVpnActive, null, null, null);
+    }
+
+    private void applyNetworkPath(boolean online, String transportType, boolean externalVpnActive,
+                                  Boolean lanAllowed, Boolean relayAllowed, Boolean offlineDirectAllowed) {
         Map<String, Object> snapshot;
         boolean becameOnline;
         List<String> servicesToRefresh = Collections.emptyList();
         synchronized (lock) {
+            if (destroyed) return;
+            if (lanAllowed != null) pathAllowsLan = lanAllowed;
+            if (relayAllowed != null) pathAllowsRelay = relayAllowed;
+            boolean lan = pathAllowsLan && (session == null || session.allowLan);
+            boolean relay = pathAllowsRelay && (session == null ? relayDefault : session.allowRelay);
+            boolean offline = offlineDirectAllowed == null ? netOfflineDirectAllowed : offlineDirectAllowed;
+            String type = transportType == null ? "none" : transportType;
+            if (netOnline == online && netTransportType.equals(type) && netExternalVpnActive == externalVpnActive
+                && netLanAllowed == lan && netRelayAllowed == relay && netOfflineDirectAllowed == offline) return;
             becameOnline = !this.netOnline && online;
             this.netOnline = online;
-            this.netTransportType = transportType == null ? "none" : transportType;
-            this.netLanAllowed = lanAllowed;
-            this.netRelayAllowed = relayAllowed;
-            this.netOfflineDirectAllowed = offlineDirectAllowed;
+            netTransportType = type;
+            netLanAllowed = lan;
+            netRelayAllowed = relay;
+            netOfflineDirectAllowed = offline;
             this.netExternalVpnActive = externalVpnActive;
+            if (transit != null) transit.networkChanged(relay, lan);
+            if (!foreground) return;
             snapshot = networkSnapshotLocked();
             if (becameOnline && foreground && !destroyed && session != null && !session.appGrant.isEmpty() && !watchedServices.isEmpty()) {
                 servicesToRefresh = new ArrayList<>(watchedServices);
@@ -494,19 +528,32 @@ public final class SwarmNetworkBridge {
     }
 
     public void setForeground(boolean active) {
-        if (destroyed || foreground == active) return;
-        foreground = active;
+        Map<String, Object> changed = null;
+        synchronized (lock) {
+            if (destroyed || foreground == active) return;
+            foreground = active;
+            if (!active) {
+                lifecycle++;
+                networkBeforeSuspension = networkSnapshotLocked();
+            } else if (networkBeforeSuspension != null) {
+                Map<String, Object> current = networkSnapshotLocked();
+                if (!current.equals(networkBeforeSuspension)) changed = current;
+                networkBeforeSuspension = null;
+            }
+        }
         if (!active) {
             for (Map.Entry<String, StreamTask> entry : activeStreams.entrySet()) {
+                if (!activeStreams.remove(entry.getKey(), entry.getValue())) continue;
                 entry.getValue().cancel();
                 NshView target = view;
                 if (target != null) {
                     target.send("swarm.stream.closed", Map.of("streamId", entry.getKey(), "reason", "suspended"));
                 }
             }
-            activeStreams.clear();
             stopEventsSubscription();
         } else {
+            NshView target = view;
+            if (target != null && changed != null) target.send("swarm.network.changed", changed);
             startEventsSubscriptionIfNeeded();
         }
     }
@@ -517,7 +564,7 @@ public final class SwarmNetworkBridge {
 
     public CredentialSnapshot currentCredentialSnapshot() {
         synchronized (lock) {
-            if (session == null || keypair == null || session.appGrant == null || session.appGrant.isEmpty()
+            if (!foreground || destroyed || session == null || keypair == null || session.appGrant == null || session.appGrant.isEmpty()
                 || session.accountId == null || session.accountId.isEmpty()
                 || session.networkId == null || session.networkId.isEmpty()) {
                 return null;
@@ -528,20 +575,33 @@ public final class SwarmNetworkBridge {
             );
             return new CredentialSnapshot(
                 caller, keypair.seed.clone(), session.appGrant, session.directoryUrl,
-                session.allowLan, session.allowRelay
+                netLanAllowed, netRelayAllowed
             );
         }
     }
 
+    TandemTransit.Route desktopRelay(String device, String instance, String offer, int version, String revision) {
+        List<DiscoveredOffer> offers = cachedOffersByService.get("desktop");
+        if (offers == null) return null;
+        for (DiscoveredOffer item : offers) {
+            if (item.offerKey.deviceId.equals(device) && item.offerKey.instanceId.equals(instance)
+                && item.offerKey.offerId.equals(offer) && item.generation == version && item.revision.equals(revision)) {
+                return item.transit;
+            }
+        }
+        return null;
+    }
+
     private void retireActiveConnections(String reason) {
+        synchronized (lock) { lifecycle++; }
         for (Map.Entry<String, StreamTask> entry : activeStreams.entrySet()) {
+            if (!activeStreams.remove(entry.getKey(), entry.getValue())) continue;
             entry.getValue().cancel();
             NshView target = view;
             if (target != null) {
                 target.send("swarm.stream.closed", Map.of("streamId", entry.getKey(), "reason", reason));
             }
         }
-        activeStreams.clear();
         stopEventsSubscription();
         synchronized (lock) {
             traffic = new SwarmStreamTransport.Traffic();
@@ -569,6 +629,19 @@ public final class SwarmNetworkBridge {
         retireActiveConnections("shutdown");
         view = null;
         worker.shutdownNow();
+    }
+
+    private void revokeCurrentSession(String grant, int eventsToken) {
+        synchronized (lock) {
+            if (destroyed || session == null || session.appGrant.isEmpty()) return;
+            if (grant != null ? !grant.equals(session.appGrant) : eventsGeneration.get() != eventsToken) return;
+            session.appGrant = "";
+            clearPersistedSessionLocked();
+            lastAccountState = "revoked";
+            lastDevices = Collections.emptyList();
+            lastPendingCount = 0;
+        }
+        retireActiveConnections("revoked");
     }
 
     private interface Work { Object run() throws Exception; }
@@ -612,15 +685,12 @@ public final class SwarmNetworkBridge {
         Map<String, Object> body = RuntimeBridgeJson.object(input);
         if (body == null) body = Collections.emptyMap();
         boolean useBuiltIn = Boolean.TRUE.equals(body.get("useBuiltIn"));
-        String appId = nonEmptyOr(trimmed(RuntimeBridgeJson.string(body.get("appId"))), "yuri");
+        String requestedApp = trimmed(RuntimeBridgeJson.string(body.get("appId")));
         String defaultName;
         synchronized (lock) {
             defaultName = session != null && !session.displayName.isEmpty() ? session.displayName : defaultHostDeviceName();
         }
         String displayName = nonEmptyOr(trimmed(RuntimeBridgeJson.string(body.get("displayName"))), defaultName);
-        boolean allowLan = !Boolean.FALSE.equals(body.get("allowLan"));
-        boolean allowRelay = !Boolean.FALSE.equals(body.get("allowRelay"));
-        boolean allowOfflineDirect = Boolean.TRUE.equals(body.get("allowOfflineDirect"));
 
         String directoryUrl;
         String relayUrl;
@@ -682,6 +752,8 @@ public final class SwarmNetworkBridge {
         }
 
         boolean directoryChanged = false;
+        boolean identityChanged;
+        boolean activateTransit;
         synchronized (lock) {
             TandemCrypto.Keypair kp = ensureKeypairLocked();
             String requestedInst = trimmed(RuntimeBridgeJson.string(body.get("instanceId")));
@@ -691,27 +763,34 @@ public final class SwarmNetworkBridge {
             next.directoryUrl = directoryUrl;
             next.relayUrl = relayUrl;
             next.issuerId = issuerId;
-            next.appId = appId;
+            next.appId = nonEmptyOr(requestedApp, sameDir ? session.appId : "yuri");
             next.deviceSeedHex = kp.seedHex();
             next.instanceId = !requestedInst.isEmpty() ? requestedInst
                 : (session != null && !session.instanceId.isEmpty() ? session.instanceId : "android-" + TandemCrypto.randomHex(6));
             next.displayName = displayName;
-            if (sameDir && session != null) {
+            identityChanged = sameDir && (!next.instanceId.equals(session.instanceId) || !next.appId.equals(session.appId));
+            if ((directoryChanged || identityChanged) && transit != null) transit.invalidate();
+            if (sameDir && !identityChanged) {
                 next.accountId = session.accountId;
                 next.networkId = session.networkId;
                 next.appGrant = session.appGrant;
                 next.membershipEpoch = session.membershipEpoch;
                 next.pendingJoinRequestId = session.pendingJoinRequestId;
             }
-            next.allowLan = allowLan;
-            next.allowRelay = allowRelay;
-            next.allowOfflineDirect = allowOfflineDirect;
+            next.allowLan = body.containsKey("allowLan") ? Boolean.TRUE.equals(body.get("allowLan")) : !sameDir || session.allowLan;
+            next.allowRelay = body.containsKey("allowRelay") ? Boolean.TRUE.equals(body.get("allowRelay")) : (sameDir ? session.allowRelay : relayDefault);
+            next.allowOfflineDirect = body.containsKey("allowOfflineDirect") ? Boolean.TRUE.equals(body.get("allowOfflineDirect")) : sameDir && session.allowOfflineDirect;
             next.usingBuiltInProfile = usingBuiltIn;
             boolean hadActiveSession = session != null && !session.appGrant.isEmpty();
+            activateTransit = !netRelayAllowed && next.allowRelay && pathAllowsRelay && transit == null
+                && !next.appGrant.isEmpty() && TandemCrypto.supportsTransit();
             session = next;
-            netLanAllowed = allowLan;
-            netRelayAllowed = allowRelay;
-            netOfflineDirectAllowed = allowOfflineDirect;
+            if (transit != null && (netLanAllowed != (next.allowLan && pathAllowsLan) || netRelayAllowed != (next.allowRelay && pathAllowsRelay))) {
+                transit.networkChanged(next.allowRelay && pathAllowsRelay, next.allowLan && pathAllowsLan);
+            }
+            netLanAllowed = next.allowLan && pathAllowsLan;
+            netRelayAllowed = next.allowRelay && pathAllowsRelay;
+            netOfflineDirectAllowed = next.allowOfflineDirect;
             lastAccountState = !next.appGrant.isEmpty() ? "active" : (next.pendingJoinRequestId != null ? "pending" : "signed_out");
             if (!next.appGrant.isEmpty()) {
                 savePersistedSessionLocked();
@@ -719,8 +798,11 @@ public final class SwarmNetworkBridge {
                 clearPersistedSessionLocked();
             }
         }
-        if (directoryChanged) {
-            retireActiveConnections("directory_changed");
+        if (directoryChanged || identityChanged) {
+            retireActiveConnections(directoryChanged ? "directory_changed" : "account_switched");
+        } else if (activateTransit) {
+            stopEventsSubscription();
+            startEventsSubscriptionIfNeeded();
         }
         return fetchStatusSnapshot();
     }
@@ -773,7 +855,10 @@ public final class SwarmNetworkBridge {
         }
 
         if (accountId.isEmpty() || appGrant.isEmpty()) {
-            String state = pendingJoinId != null ? "pending" : "signed_out";
+            String state;
+            synchronized (lock) {
+                state = pendingJoinId != null ? "pending" : "revoked".equals(lastAccountState) ? "revoked" : "signed_out";
+            }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("available", true);
             out.put("connected", false);
@@ -787,7 +872,7 @@ public final class SwarmNetworkBridge {
             out.put("membershipEpoch", epoch);
             out.put("devices", Collections.emptyList());
             out.put("pendingCount", 0);
-            out.put("reason", "pending".equals(state) ? "pending_approval" : "signed_out");
+            out.put("reason", "pending".equals(state) ? "pending_approval" : state);
             if (pendingJoinId != null) out.put("pendingJoinRequestId", pendingJoinId);
             if (!accountId.isEmpty()) out.put("accountId", accountId);
             if (!networkId.isEmpty()) out.put("networkId", networkId);
@@ -838,15 +923,9 @@ public final class SwarmNetworkBridge {
                     }
                 }
                 synchronized (lock) {
-                    if (session != null) {
-                        session.membershipEpoch = newEpoch;
-                        if (selfRevoked) {
-                            session.appGrant = "";
-                            clearPersistedSessionLocked();
-                        } else {
-                            savePersistedSessionLocked();
-                        }
-                    }
+                    if (session == null || !session.appGrant.equals(appGrant) || destroyed) throw new IllegalStateException("Session retired");
+                    session.membershipEpoch = newEpoch;
+                    if (!selfRevoked) savePersistedSessionLocked();
                     lastDevices = devices;
                     lastPendingCount = pendingCount;
                     lastAccountState = selfRevoked ? "revoked" : "active";
@@ -854,10 +933,11 @@ public final class SwarmNetworkBridge {
                 connected = !selfRevoked;
                 if (selfRevoked) {
                     reason = "revoked";
-                    retireActiveConnections("revoked");
+                    revokeCurrentSession(appGrant, 0);
                 }
             } else {
                 reason = nonEmptyOr(RuntimeBridgeJson.string(res.get("error")), "unavailable");
+                if ("revoked".equals(reason)) revokeCurrentSession(appGrant, 0);
             }
         } catch (Exception e) {
             reason = "offline";
@@ -1443,6 +1523,10 @@ public final class SwarmNetworkBridge {
 
     // ---- Service Discovery (`snapshot`) ----
 
+    private void requireForeground() throws SwarmStreamTransport.SwarmException {
+        if (destroyed || !foreground) throw new SwarmStreamTransport.SwarmException("cancelled", "Swarm suspended");
+    }
+
     private Map<String, Object> handleWatch(Object input) throws SwarmStreamTransport.SwarmException {
         Map<String, Object> body = RuntimeBridgeJson.object(input);
         String service = body == null ? null : RuntimeBridgeJson.string(body.get("service"));
@@ -1451,10 +1535,11 @@ public final class SwarmNetworkBridge {
         }
         int major = body.get("major") instanceof Number n ? n.intValue() : 1;
         synchronized (lock) {
+            requireForeground();
             watchedServices.add(service);
         }
-        List<Map<String, Object>> routes = refreshServiceSnapshot(service, major);
         startEventsSubscriptionIfNeeded();
+        List<Map<String, Object>> routes = refreshServiceSnapshot(service, major);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("service", service);
         out.put("routes", routes);
@@ -1468,6 +1553,8 @@ public final class SwarmNetworkBridge {
         synchronized (lock) {
             ws = eventsSocket;
             eventsSocket = null;
+            if (transit != null) transit.invalidate();
+            transit = null;
             t = eventsThread;
             eventsThread = null;
         }
@@ -1500,6 +1587,7 @@ public final class SwarmNetworkBridge {
                 return;
             }
             gen = eventsGeneration.incrementAndGet();
+            transit = netRelayAllowed ? TandemCrypto.controller(currentPrincipalLocked().toMap(), keypair.seed, netLanAllowed) : null;
             Thread thread = new Thread(() -> runEventsLoop(gen), "yuri-nsh-swarm-events");
             thread.setDaemon(true);
             eventsThread = thread;
@@ -1516,6 +1604,7 @@ public final class SwarmNetworkBridge {
                 final String wsUrl;
                 final byte[] authFrame;
                 final String selfDeviceId;
+                final TandemTransit controller;
                 synchronized (lock) {
                     if (destroyed || !foreground || eventsGeneration.get() != gen) return;
                     SwarmStreamTransport.Principal principal = currentPrincipalLocked();
@@ -1526,8 +1615,10 @@ public final class SwarmNetworkBridge {
                     }
                     wsUrl = SwarmStreamTransport.deriveEventsUrl(session.directoryUrl);
                     if (wsUrl.isEmpty()) return;
+                    if (attempt != 0) transit = netRelayAllowed ? TandemCrypto.controller(principal.toMap(), keypair.seed, netLanAllowed) : null;
+                    controller = transit;
                     authFrame = SwarmStreamTransport.buildWsAuthFrame(
-                        "events", principal, keypair.seed, session.appGrant, "", "", ""
+                        "events", principal, keypair.seed, session.appGrant, controller == null ? "" : controller.sessionId(), "", ""
                     );
                     selfDeviceId = keypair.pkHex();
                 }
@@ -1550,17 +1641,18 @@ public final class SwarmNetworkBridge {
                             @Override
                             public void onText(String text) {
                                 if (destroyed || eventsGeneration.get() != gen) return;
-                                handleDirectoryEventText(text, selfDeviceId);
+                                handleDirectoryEventText(text, selfDeviceId, gen, controller);
                             }
 
                             @Override
                             public void onBinary(byte[] data) {
                                 if (destroyed || eventsGeneration.get() != gen) return;
-                                handleDirectoryEventText(new String(data, StandardCharsets.UTF_8), selfDeviceId);
+                                handleDirectoryEventText(new String(data, StandardCharsets.UTF_8), selfDeviceId, gen, controller);
                             }
 
                             @Override
                             public void onClosed(int code, String reason, Throwable failure) {
+                                if (code == 4003) revokeCurrentSession(null, gen);
                                 closedLatch.countDown();
                             }
                         }
@@ -1590,6 +1682,7 @@ public final class SwarmNetworkBridge {
                 } catch (Exception ignored) {
                     // Disconnect or transient failure; fall through to bounded foreground backoff.
                 } finally {
+                    if (controller != null) controller.invalidate();
                     if (ws != null) {
                         synchronized (lock) {
                             if (eventsSocket == ws) eventsSocket = null;
@@ -1620,7 +1713,7 @@ public final class SwarmNetworkBridge {
         }
     }
 
-    private void handleDirectoryEventText(String text, String selfDeviceId) {
+    private void handleDirectoryEventText(String text, String selfDeviceId, int gen, TandemTransit controller) {
         if (text == null || text.isEmpty() || destroyed) return;
         Map<String, Object> ev;
         try {
@@ -1629,16 +1722,12 @@ public final class SwarmNetworkBridge {
             return;
         }
         if (ev == null) return;
+        if (controller != null) controller.onEvent(ev);
         String type = RuntimeBridgeJson.string(ev.get("type"));
         if ("revoked".equals(type)) {
             String revokedDev = nonNull(RuntimeBridgeJson.string(ev.get("revokedDeviceId")));
             if (revokedDev.equals(selfDeviceId)) {
-                synchronized (lock) {
-                    if (session != null) session.appGrant = "";
-                    clearPersistedSessionLocked();
-                    lastAccountState = "revoked";
-                }
-                retireActiveConnections("revoked");
+                revokeCurrentSession(null, gen);
                 return;
             }
             List<String> services;
@@ -1658,9 +1747,15 @@ public final class SwarmNetworkBridge {
     private List<Map<String, Object>> refreshServiceSnapshot(String service, int major) throws SwarmStreamTransport.SwarmException {
         String dirUrl, issuerId, networkId, appId, deviceId, instanceId, appGrant;
         byte[] deviceSeed;
-        boolean lanAllowed, relayAllowed;
+        long generation;
+        SwarmStreamTransport.Principal caller;
+        TandemTransit controller;
         synchronized (lock) {
-            if (session == null || keypair == null || session.appGrant.isEmpty() || session.networkId.isEmpty()) {
+            requireForeground();
+            generation = lifecycle;
+            controller = netRelayAllowed ? transit : null;
+            caller = currentPrincipalLocked();
+            if (caller == null || session.appGrant.isEmpty()) {
                 throw new SwarmStreamTransport.SwarmException("unavailable", "Swarm account not active");
             }
             dirUrl = session.directoryUrl;
@@ -1671,14 +1766,13 @@ public final class SwarmNetworkBridge {
             deviceSeed = keypair.seed;
             instanceId = session.instanceId;
             appGrant = session.appGrant;
-            lanAllowed = netLanAllowed;
-            relayAllowed = netRelayAllowed;
         }
 
         int page = 0;
         String snapshotId = "";
         List<DiscoveredOffer> discovered = new ArrayList<>();
         while (true) {
+            synchronized (lock) { checkSnapshot(generation, service); }
             Map<String, Object> req = new LinkedHashMap<>();
             req.put("op", "snapshot");
             req.put("networkId", networkId);
@@ -1691,6 +1785,14 @@ public final class SwarmNetworkBridge {
             req.put("pageSize", 64);
             req.put("snapshotId", snapshotId);
             req.put("page", page);
+            if (controller != null) {
+                try { controller.prepareSnapshot(req); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new SwarmStreamTransport.SwarmException("cancelled", "Swarm watch retired");
+                }
+                synchronized (lock) { checkSnapshot(generation, service); }
+            }
             Map<String, Object> res = SwarmStreamTransport.postDirectoryOp(dirUrl, issuerId, deviceId, deviceSeed, req);
             if (!Boolean.TRUE.equals(res.get("ok"))) {
                 throw new SwarmStreamTransport.SwarmException(nonEmptyOr(RuntimeBridgeJson.string(res.get("error")), "unavailable"), "snapshot failed");
@@ -1702,7 +1804,14 @@ public final class SwarmNetworkBridge {
                 for (Object item : items) {
                     Map<String, Object> raw = RuntimeBridgeJson.object(item);
                     DiscoveredOffer parsed = raw != null ? parseOffer(raw) : null;
-                    if (parsed != null) discovered.add(parsed);
+                    if (parsed == null) continue;
+                    if (controller != null) {
+                        for (String[] ep : parsed.endpoints) if ("relay".equals(ep[0])) {
+                            parsed.transit = controller.route(res, parsed.offerKey.toMap(), parsed.generation, parsed.revision, ep[1]);
+                            break;
+                        }
+                    }
+                    discovered.add(parsed);
                 }
             }
             String next = RuntimeBridgeJson.string(res.get("next"));
@@ -1710,8 +1819,20 @@ public final class SwarmNetworkBridge {
             page++;
         }
 
-        cachedOffersByService.put(service, discovered);
-        List<Map<String, Object>> routes = buildRoutesJson(discovered, dirUrl, lanAllowed, relayAllowed);
+        boolean lanAllowed, relayAllowed;
+        synchronized (lock) {
+            checkSnapshot(generation, service);
+            lanAllowed = netLanAllowed;
+            relayAllowed = netRelayAllowed;
+        }
+        List<Map<String, Object>> routes = buildRoutesJson(discovered, dirUrl, lanAllowed, relayAllowed, caller);
+        synchronized (lock) {
+            checkSnapshot(generation, service);
+            if (lanAllowed != netLanAllowed || relayAllowed != netRelayAllowed) {
+                throw new SwarmStreamTransport.SwarmException("cancelled", "Swarm policy changed");
+            }
+            cachedOffersByService.put(service, discovered);
+        }
         NshView target = view;
         if (target != null) {
             Map<String, Object> ev = new LinkedHashMap<>();
@@ -1721,6 +1842,13 @@ public final class SwarmNetworkBridge {
             target.send("swarm.watch.event", ev);
         }
         return routes;
+    }
+
+    private void checkSnapshot(long generation, String service) throws SwarmStreamTransport.SwarmException {
+        requireForeground();
+        if (lifecycle != generation || !watchedServices.contains(service)) {
+            throw new SwarmStreamTransport.SwarmException("cancelled", "Swarm watch retired");
+        }
     }
 
     private DiscoveredOffer parseOffer(Map<String, Object> raw) {
@@ -1773,9 +1901,11 @@ public final class SwarmNetworkBridge {
         return new DiscoveredOffer(key, generation, revision, major, expiresAt, features, metadata, endpoints);
     }
 
-    private List<Map<String, Object>> buildRoutesJson(List<DiscoveredOffer> offers, String directoryUrl, boolean lanAllowed, boolean relayAllowed) {
+    private List<Map<String, Object>> buildRoutesJson(List<DiscoveredOffer> offers, String directoryUrl,
+            boolean lanAllowed, boolean relayAllowed, SwarmStreamTransport.Principal caller) throws SwarmStreamTransport.SwarmException {
         long now = System.currentTimeMillis();
         List<Map<String, Object>> out = new ArrayList<>();
+        List<Map<String, Object>> publicOffers = new ArrayList<>(offers.size());
         for (DiscoveredOffer off : offers) {
             Map<String, Object> offerMap = new LinkedHashMap<>();
             offerMap.put("id", off.offerKey.offerId);
@@ -1788,7 +1918,42 @@ public final class SwarmNetworkBridge {
             offerMap.put("expiresAt", off.expiresAt);
             offerMap.put("features", off.features);
             offerMap.put("metadata", off.metadata);
+            publicOffers.add(offerMap);
+        }
 
+        if (TandemCrypto.supportsNativeSelection() && !offers.isEmpty()) {
+            Map<String, Object> config = Map.of("appId", caller.appId, "issuerId", caller.issuerId, "instanceId", caller.instanceId,
+                "deviceId", caller.deviceId, "allowLan", lanAllowed, "allowRelay", relayAllowed, "allowUdp", false);
+            Map<Map<String, Object>, Integer> byKey = new LinkedHashMap<>();
+            List<Map<String, Object>> eligible = new ArrayList<>(offers.size());
+            for (int i = 0; i < offers.size(); i++) {
+                DiscoveredOffer off = offers.get(i);
+                Map<String, Object> key = off.offerKey.toMap();
+                byKey.put(key, i);
+                List<Map<String, String>> endpoints = new ArrayList<>();
+                for (String[] ep : off.endpoints) endpoints.add(Map.of("path", ep[0], "address", ep[1]));
+                eligible.add(Map.of("key", key, "generation", off.generation, "revision", off.revision,
+                    "expiresAt", off.expiresAt, "endpoints", endpoints));
+                off.endpoints.clear();
+            }
+            for (Object raw : TandemCrypto.selectRoutes(config, eligible)) {
+                Map<String, Object> route = RuntimeBridgeJson.object(raw);
+                Integer index = route == null ? null : byKey.get(route.get("offerKey"));
+                if (index == null || !(route.get("path") instanceof String path) || !(route.get("endpoint") instanceof String address)) {
+                    throw new SwarmStreamTransport.SwarmException("unavailable", "Invalid Tandem route");
+                }
+                String endpoint = "relay".equals(path) ? directoryUrl : address;
+                DiscoveredOffer off = offers.get(index);
+                if ("relay".equals(path) && off.transit != null && !off.transit.available()) continue;
+                off.endpoints.add(new String[]{path, endpoint});
+                out.add(Map.of("offer", publicOffers.get(index), "path", path, "endpoint", endpoint,
+                    "observedAt", route.getOrDefault("observedAt", now), "expiresAt", off.expiresAt));
+            }
+            return out;
+        }
+        for (int i = 0; i < offers.size(); i++) {
+            DiscoveredOffer off = offers.get(i);
+            Map<String, Object> offerMap = publicOffers.get(i);
             boolean hasRelay = false;
             for (String[] ep : off.endpoints) {
                 if ("relay".equals(ep[0])) hasRelay = true;
@@ -1835,6 +2000,7 @@ public final class SwarmNetworkBridge {
         String directoryUrl;
         boolean lanAllowed, relayAllowed;
         synchronized (lock) {
+            requireForeground();
             if (session == null || keypair == null || session.appGrant.isEmpty()) {
                 if ("revoked".equals(lastAccountState)) {
                     throw new SwarmStreamTransport.SwarmException("revoked", "Swarm device has been revoked");
@@ -1883,16 +2049,20 @@ public final class SwarmNetworkBridge {
         int generation = matched != null ? matched.generation : (body.get("generation") instanceof Number n ? n.intValue() : 1);
         String revision = matched != null ? matched.revision : nonNull(RuntimeBridgeJson.string(body.get("revision")));
 
+        String ep = null;
+        if (matched != null) {
+            for (String[] pair : matched.endpoints) {
+                if (routePath.equals(pair[0])) { ep = pair[1]; break; }
+            }
+        }
+        if (TandemCrypto.supportsNativeSelection() && (matched == null || ep == null
+            || (matched.expiresAt > 0 && matched.expiresAt <= System.currentTimeMillis()))) {
+            throw new SwarmStreamTransport.SwarmException("transportFailedBeforeDispatch", "No current Tandem route");
+        }
         String endpoint;
         if ("relay".equals(routePath)) {
             endpoint = directoryUrl;
         } else {
-            String ep = null;
-            if (matched != null) {
-                for (String[] pair : matched.endpoints) {
-                    if (routePath.equals(pair[0])) { ep = pair[1]; break; }
-                }
-            }
             if (ep == null || ep.isEmpty()) ep = trimmed(RuntimeBridgeJson.string(body.get("endpoint")));
             if (ep.isEmpty()) {
                 throw new SwarmStreamTransport.SwarmException("transportFailedBeforeDispatch", "No endpoint for route path " + routePath);
@@ -1927,6 +2097,12 @@ public final class SwarmNetworkBridge {
             routePath, endpoint, method, requestPath, headers, bodyBytes
         );
         spec.traffic = counters;
+        if ("relay".equals(routePath) && matched != null) {
+            spec.transit = matched.transit;
+            if (spec.transit != null && !spec.transit.available()) {
+                throw new SwarmStreamTransport.SwarmException("transportFailedBeforeDispatch", "Tandem route retired");
+            }
+        }
         return spec;
     }
 
@@ -1960,16 +2136,20 @@ public final class SwarmNetworkBridge {
         SwarmStreamTransport.ServiceRequestSpec spec = buildServiceRequestSpec(body, "GET");
         SwarmStreamTransport.validateServiceRequest(spec);
 
-        StreamTask prev = activeStreams.remove(streamId);
-        if (prev != null) prev.cancel();
         StreamTask task = new StreamTask();
-        activeStreams.put(streamId, task);
+        synchronized (lock) {
+            requireForeground();
+            if (spec.traffic != traffic) throw new SwarmStreamTransport.SwarmException("cancelled", "Swarm session retired");
+            StreamTask prev = activeStreams.put(streamId, task);
+            if (prev != null) prev.cancel();
+        }
 
         worker.execute(() -> {
             try {
                 SwarmStreamTransport.openServiceStream(spec, task.cancelled, task.socket, new SwarmStreamTransport.SseListener() {
                     @Override
                     public void onReady() {
+                        if (activeStreams.get(streamId) != task) return;
                         recordObserve(spec.traffic, "ready", spec.offerKey.service, spec.routePath, 0, 0, 0, 0, 0, "stream_ready", 0);
                         NshView target = view;
                         if (target != null) target.send("swarm.stream.event", Map.of("streamId", streamId, "ready", true));
@@ -1977,6 +2157,7 @@ public final class SwarmNetworkBridge {
 
                     @Override
                     public void onEvent(String eventType, Map<String, Object> data) {
+                        if (activeStreams.get(streamId) != task) return;
                         NshView target = view;
                         if (target != null) {
                             Map<String, Object> payload = new LinkedHashMap<>();
@@ -1987,13 +2168,13 @@ public final class SwarmNetworkBridge {
                         }
                     }
                 });
-                activeStreams.remove(streamId, task);
+                if (!activeStreams.remove(streamId, task)) return;
                 NshView target = view;
                 if (target != null && !task.cancelled.get()) {
                     target.send("swarm.stream.closed", Map.of("streamId", streamId, "reason", "eof"));
                 }
             } catch (SwarmStreamTransport.SwarmException e) {
-                activeStreams.remove(streamId, task);
+                if (!activeStreams.remove(streamId, task)) return;
                 NshView target = view;
                 if (target != null && !task.cancelled.get()) {
                     target.send("swarm.stream.closed", Map.of("streamId", streamId, "reason", e.code));

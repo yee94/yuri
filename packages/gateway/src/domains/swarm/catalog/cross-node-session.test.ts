@@ -158,6 +158,7 @@ describe('Cross-node non-local writer routing (watch, command, receipt, create, 
       { network: netB, replica, dataDir: makeTempDir('b-') },
       {
         deviceName: 'Writer B',
+        isFirstDevice: () => true,
         sessionSource: {
           async loadTranscriptPage() {
             return { messages: [{ id: 'm1', text: 'from B' }], next: null, contentRevision: 2, eventCut: 10 };
@@ -200,7 +201,7 @@ describe('Cross-node non-local writer routing (watch, command, receipt, create, 
     );
     const catC = createCatalog(
       { network: netC, replica, dataDir: makeTempDir('c-') },
-      { deviceName: 'Client C' },
+      { deviceName: 'Client C', isFirstDevice: () => true },
     );
     cleanups.push(() => catB.close(), () => catC.close());
     await Promise.all([catB.ready(), catC.ready()]);
@@ -481,7 +482,7 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
         const method =
           input === undefined
             ? 'GET'
-            : routePath === 'permissions'
+            : routePath === '/api/hosts/self/metadata'
               ? 'PATCH'
               : routePath === 'sync/policy'
                 ? 'PUT'
@@ -531,19 +532,9 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
     ).body;
     expect(statusC.workspaceReady).toBe(true);
 
-    // Phase 1: Grant ONLY folio + catalog (NO 'session' service yet!)
-    await gwB.call('permissions', {
-      deviceId: statusC.self.deviceId,
-      access: 'off',
-      allowedServices: ['folio', 'catalog'],
-      expectedRevision: 0,
-    }, 200);
-    await gwC.call('permissions', {
-      deviceId: statusB.self.deviceId,
-      access: 'off',
-      allowedServices: ['folio', 'catalog'],
-      expectedRevision: 0,
-    }, 200);
+    // Catalog replication stays available while both hosts deny remote commands.
+    await gwB.call('/api/hosts/self/metadata', { agentAccess: 'off' }, 200);
+    await gwC.call('/api/hosts/self/metadata', { agentAccess: 'off' }, 200);
 
     // Register a real project on B
     const regProj = (
@@ -572,7 +563,7 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
     }
     expect(cHasProject).toBe(true);
 
-    // Without 'session' permission, C trying to create session on B MUST get 403!
+    // Without delegation permission, C trying to create a session on B MUST get 403!
     const deniedCreate = await gwC.call('catalog/session/command', {
       projectId,
       locationId,
@@ -582,16 +573,11 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
     });
     expect(deniedCreate.status).toBe(403);
 
-    // Phase 2: Grant 'session' service on B for C
-    await gwB.call('permissions', {
-      deviceId: statusC.self.deviceId,
-      access: 'off',
-      allowedServices: ['folio', 'catalog', 'session'],
-      expectedRevision: 1,
-    }, 200);
+    // Phase 2: allow delegated session commands on B.
+    await gwB.call('/api/hosts/self/metadata', { agentAccess: 'delegate' }, 200);
 
     // 1. C creates a real OpenCode builtin session on B over Tandem!
-    const createOk = await gwC.call<{ servingInstance: { deviceId: string }; data: { sid: string } }>('catalog/session/command', {
+    const createOk = await gwC.call<{ servingInstance: { deviceId: string }; data: { sid: string; nativeInputId: string } }>('catalog/session/command', {
       projectId,
       locationId,
       commandId: 'cmd-real-create-1',
@@ -599,6 +585,7 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
       body: { title: 'Real Cross-Node Session' },
     }, 200);
     expect(createOk.body.servingInstance.deviceId).toBe(statusB.self.deviceId);
+    expect(createOk.body.data.nativeInputId).toMatch(/^ses_/);
     const sid = createOk.body.data.sid;
     expect(sid).toBeTruthy();
 
@@ -712,13 +699,8 @@ describe.skipIf(!hasRealSdks)('Real two-gateway + Tandem + Folio cross-node sess
     expect(receipt.body.servingInstance.deviceId).toBe(statusB.self.deviceId);
     expect(receipt.body.data.status).toBe('accepted');
 
-    // 7. Revoke 'session' permission on B -> C immediately receives 403!
-    await gwB.call('permissions', {
-      deviceId: statusC.self.deviceId,
-      access: 'off',
-      allowedServices: ['folio', 'catalog'],
-      expectedRevision: 2,
-    }, 200);
+    // 7. Revoke delegation on B -> C immediately receives 403!
+    await gwB.call('/api/hosts/self/metadata', { agentAccess: 'off' }, 200);
     const afterRevoke = await gwC.call('catalog/session/command', {
       sid,
       commandId: 'cmd-after-revoke',

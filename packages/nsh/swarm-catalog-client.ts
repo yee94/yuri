@@ -35,7 +35,7 @@ import type {
   RemoteSidebarStatusProjection,
 } from './desktop-sidebar-remote';
 import { createGatewaySwarmBridge, parseSwarmStatus } from './swarm-bridge';
-import { mergeScopeVectors } from './swarm-vector';
+import { checkScopeCoverage, mergeScopeVectors } from './swarm-vector';
 import type {
   SwarmCatalogCollection,
   SwarmCatalogSessionRow,
@@ -115,6 +115,7 @@ export const EMPTY_SWARM_CATALOG_SNAPSHOT: SwarmCatalogSnapshot = Object.freeze(
 });
 
 export type SwarmSessionLiveState = Readonly<{
+  selection?: Row;
   status: 'idle' | 'running' | 'waiting_input' | 'waiting_approval' | 'queued' | 'error' | 'unknown';
   pendingPermissions?: readonly Row[];
   pendingQuestions?: readonly Row[];
@@ -132,11 +133,21 @@ export type SwarmSessionOpenResult = Readonly<{
   eventCut: number | null;
   liveState?: SwarmSessionLiveState;
   readOnly: boolean;
+  executionAvailable?: boolean;
+  bodyCoverage?: Readonly<{
+    writerEpoch: number;
+    coveredThroughTurn?: string;
+    targetTurn?: string;
+    missingBefore?: string | null;
+    complete: boolean;
+    waiting: boolean;
+  }>;
   sourceDeviceName?: string;
   servingInstance?: SwarmServingInstance;
 }>;
 
 export type SwarmSessionCommandKind =
+  | 'selection'
   | 'prompt'
   | 'steer'
   | 'queue'
@@ -580,6 +591,7 @@ async function fetchAllCatalogPages(
   collection: SwarmCatalogCollection,
   maxPages = Infinity,
   limit = 100,
+  minimumCoverage?: SwarmScopeVectors,
 ): Promise<{
   items: Row[];
   revision: number;
@@ -600,7 +612,7 @@ async function fetchAllCatalogPages(
 
   for (let page = 0; page < pageLimit; page++) {
     const body = afterAnchor ? { collection, limit, afterAnchor } : { collection, limit };
-    const raw = record(await request('/api/yuri/swarm/catalog/page', 'POST', body));
+    const raw = record(await request('/api/yuri/swarm/catalog/page', 'POST', minimumCoverage ? { ...body, minimumCoverage } : body));
     const rev = finiteNumber(raw.revision);
     if (rev > revision) revision = rev;
     if (raw.complete !== true) complete = false;
@@ -619,6 +631,16 @@ async function fetchAllCatalogPages(
         }
       }
       pageCov[scope] = parsedVec;
+    }
+    // Validate each page before merging. A faster collection must not conceal a stale one.
+    if (minimumCoverage) {
+      const check = checkScopeCoverage(pageCov, minimumCoverage);
+      if (!check.covers) {
+        complete = false;
+        for (const gap of check.gaps) missingSet.add(gap.scope);
+        for (const scope of check.missingScopes) missingSet.add(scope);
+        break;
+      }
     }
     coverage = mergeScopeVectors(coverage, pageCov);
     const data = record(raw.data);
@@ -672,7 +694,7 @@ export async function fetchSwarmCatalogSnapshot(
   request: GatewayRequestFn,
   status: SwarmStatus,
   verifiedDeviceNames?: ReadonlyMap<string, string>,
-  options: { maxPages?: number; limit?: number } = {},
+  options: { maxPages?: number; limit?: number; minimumCoverage?: SwarmScopeVectors } = {},
 ): Promise<SwarmCatalogSnapshot> {
   if (!status.available || !status.connected) {
     return EMPTY_SWARM_CATALOG_SNAPSHOT;
@@ -681,9 +703,9 @@ export async function fetchSwarmCatalogSnapshot(
   const limit = options.limit ?? 100;
   try {
     const [projectsPage, sessionsPage, tasksPage] = await Promise.all([
-      fetchAllCatalogPages(request, 'projects', maxPages, limit),
-      fetchAllCatalogPages(request, 'sessions', maxPages, limit),
-      fetchAllCatalogPages(request, 'tasks', maxPages, limit).catch(() => ({
+      fetchAllCatalogPages(request, 'projects', maxPages, limit, options.minimumCoverage),
+      fetchAllCatalogPages(request, 'sessions', maxPages, limit, options.minimumCoverage),
+      fetchAllCatalogPages(request, 'tasks', maxPages, limit, options.minimumCoverage).catch(() => ({
         items: [] as Row[],
         revision: 0,
         complete: false,
@@ -1108,6 +1130,7 @@ function parseLiveState(raw: unknown): SwarmSessionLiveState | undefined {
   }
   return {
     status: st,
+    ...(r.selection && typeof r.selection === 'object' ? { selection: record(r.selection) } : {}),
     ...(Array.isArray(r.pendingPermissions) ? { pendingPermissions: r.pendingPermissions.map(record) } : {}),
     ...(Array.isArray(r.pendingQuestions) ? { pendingQuestions: r.pendingQuestions.map(record) } : {}),
     ...(typeof r.queueDepth === 'number' && Number.isFinite(r.queueDepth) ? { queueDepth: r.queueDepth } : {}),
@@ -1171,6 +1194,10 @@ export async function openSwarmSessionPage(
   const envelope = record(await request('/api/yuri/swarm/catalog/session/open', 'POST', payload));
   const data = record(envelope.data);
   const sid = text(data.sid).trim() || input.sid;
+  if ((data.readOnly === true && sid !== input.sid) || envelope.error) throw new Error(text(record(envelope.error).code) || 'session_source_unavailable');
+  const writerEpoch = Math.max(1, Math.floor(finiteNumber(data.writerEpoch, 1)));
+  const coverage = record(data.bodyCoverage);
+  const readOnly = data.readOnly === true || data.executionAvailable === false;
   const messages = parseSwarmTranscriptMessages(data.page);
   const nextRaw = text(data.next).trim();
   const sourceDeviceName = normalizeSourceDeviceName(text(data.sourceDeviceName) || undefined);
@@ -1179,11 +1206,18 @@ export async function openSwarmSessionPage(
     messages,
     unchanged: data.unchanged === true,
     next: nextRaw || null,
-    writerEpoch: Math.max(1, Math.floor(finiteNumber(data.writerEpoch, 1))),
+    writerEpoch,
     contentRevision: finiteNumber(data.contentRevision),
-    eventCut: typeof data.eventCut === 'number' && Number.isFinite(data.eventCut) ? data.eventCut : null,
-    liveState: parseLiveState(data.liveState),
-    readOnly: data.readOnly === true,
+    eventCut: !readOnly && typeof data.eventCut === 'number' && Number.isFinite(data.eventCut) ? data.eventCut : null,
+    liveState: readOnly ? undefined : parseLiveState(data.liveState),
+    readOnly,
+    executionAvailable: !readOnly,
+    ...(coverage.writerEpoch === writerEpoch && { bodyCoverage: {
+      writerEpoch, complete: coverage.complete === true, waiting: coverage.waiting === true,
+      ...(typeof coverage.coveredThroughTurn === 'string' && { coveredThroughTurn: coverage.coveredThroughTurn }),
+      ...(typeof coverage.targetTurn === 'string' && { targetTurn: coverage.targetTurn }),
+      ...(typeof coverage.missingBefore === 'string' || coverage.missingBefore === null ? { missingBefore: coverage.missingBefore } : {}),
+    } }),
     ...(sourceDeviceName ? { sourceDeviceName } : {}),
     ...(envelope.servingInstance ? { servingInstance: envelope.servingInstance as SwarmServingInstance } : {}),
   };
@@ -1194,9 +1228,24 @@ export async function reconcileSwarmSessionReceipt(
   input:
     | { sid: string; commandId: string }
     | { projectId: string; locationId?: string; createId: string },
+  expectedWriterEpoch?: number,
 ): Promise<{ status: SwarmSessionReceiptStatus; receipt?: Row }> {
   const envelope = record(await request('/api/yuri/swarm/catalog/session/receipt', 'POST', input));
   const data = record(envelope.data);
+  const receipt = record(data.receipt);
+  const commandId = 'sid' in input ? input.commandId : input.createId;
+  const resource = 'sid' in input ? input.sid : input.projectId;
+  const target = record(receipt.target);
+  const serving = record(envelope.servingInstance);
+  if ((receipt.commandId !== undefined && receipt.commandId !== commandId) ||
+      (receipt.resourceId !== undefined && receipt.resourceId !== resource) ||
+      (expectedWriterEpoch !== undefined && receipt.writerEpoch !== undefined && receipt.writerEpoch !== expectedWriterEpoch) ||
+      (target.deviceId && serving.deviceId && target.deviceId !== serving.deviceId) ||
+      (target.gatewayId && serving.gatewayId && target.gatewayId !== serving.gatewayId) ||
+      (receipt.scopeKind !== undefined && receipt.scopeKind !== ('sid' in input ? 'session' : 'project')) ||
+      (!data.receipt && (data.status === 'accepted' || data.status === 'completed'))) {
+    return { status: 'unknown' };
+  }
   const rawStatus = text(data.status);
   const status: SwarmSessionReceiptStatus =
     rawStatus === 'accepted' ||
@@ -1689,6 +1738,11 @@ export async function sendSwarmSessionCommand(
     const rawStatus = text(data.status);
     const receipt = data.receipt && typeof data.receipt === 'object' ? record(data.receipt) : undefined;
     const nativeInputId = text(data.nativeInputId) || undefined;
+    if (receipt && ((receipt.commandId !== undefined && receipt.commandId !== input.commandId) ||
+        (receipt.resourceId !== undefined && receipt.resourceId !== input.sid) ||
+        (receipt.writerEpoch !== undefined && input.writerEpoch !== undefined && receipt.writerEpoch !== input.writerEpoch))) {
+      return { status: 'unknown' };
+    }
     if (rawStatus === 'admitted' || rawStatus === 'duplicate') {
       return { status: rawStatus, nativeInputId, receipt };
     }
@@ -1696,7 +1750,7 @@ export async function sendSwarmSessionCommand(
       const checked = await reconcileSwarmSessionReceipt(request, {
         sid: input.sid,
         commandId: input.commandId,
-      }).catch(() => ({ status: 'pending' as const, receipt }));
+      }, input.writerEpoch).catch(() => ({ status: 'pending' as const, receipt }));
       if (checked.status === 'accepted' || checked.status === 'completed') {
         return { status: 'admitted', nativeInputId, receipt: checked.receipt ?? receipt, reconciled: true };
       }
@@ -1730,7 +1784,7 @@ export async function sendSwarmSessionCommand(
       const checked = await reconcileSwarmSessionReceipt(request, {
         sid: input.sid,
         commandId: input.commandId,
-      });
+      }, input.writerEpoch);
       if (checked.status === 'accepted' || checked.status === 'completed') {
         return { status: 'admitted', receipt: checked.receipt, reconciled: true };
       }

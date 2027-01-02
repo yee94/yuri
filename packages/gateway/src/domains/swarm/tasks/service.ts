@@ -15,7 +15,6 @@ import {
   parseFolioTaskSummary,
   partitionForKind,
   requiredControlServiceForKind,
-  requiredReadServiceForKind,
   sanitizePeerLiveTask,
   toFolioTaskSummary,
   validateAndSanitizeLocalPush,
@@ -33,7 +32,8 @@ import {
 const PARTITIONS: readonly TaskFolioPartition[] = ['catalog', 'knowledge', 'node-update'];
 const TASK_KEY_PREFIX = 'task/';
 const MEMORY_RUNS_LIMIT = 50;
-const DEFAULT_PEER_TIMEOUT_MS = 5_000;
+// Tandem may spend 5s plus staggered probes on direct routes before opening the relay.
+const DEFAULT_PEER_TIMEOUT_MS = 10_000;
 const DEFAULT_PEER_CACHE_TTL_MS = 1_500;
 const MAX_PEER_CONCURRENCY = 4;
 
@@ -406,50 +406,14 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     return titles;
   }
 
-  function callerPermissions(caller: Caller, isSelfCaller: boolean) {
-    if (isSelfCaller) {
-      return {
-        canReadCatalog: true,
-        canReadKnowledge: true,
-        canReadNodeUpdate: true,
-        canControlKnowledge: true,
-        canControlNodeUpdate: true,
-        isDefaultOnly: false,
-      };
-    }
-    const grant = policies.read(caller.principal.deviceId);
-    const has = (service: string) => grant.allowedServices.includes(service);
-    const explicit = grant.policyRevision > 0;
-    return {
-      canReadCatalog: has('catalog'),
-      canReadKnowledge: has('knowledge'),
-      canReadNodeUpdate: has('node-update'),
-      canControlKnowledge: explicit && has('knowledge'),
-      canControlNodeUpdate: explicit && has('node-update'),
-      isDefaultOnly: !explicit,
-    };
-  }
-
-  function canReadKind(kind: TaskKind, perms: ReturnType<typeof callerPermissions>): boolean {
-    const required = requiredReadServiceForKind(kind);
-    if (required === 'knowledge') return perms.canReadKnowledge;
-    if (required === 'node-update') return perms.canReadNodeUpdate;
-    return perms.canReadCatalog;
-  }
-
-  function canControlKind(kind: TaskKind, perms: ReturnType<typeof callerPermissions>, isSelfCaller: boolean): boolean {
-    if (isSelfCaller) return true;
-    const required = requiredControlServiceForKind(kind);
-    if (required === 'knowledge') return perms.canControlKnowledge;
-    if (required === 'node-update') return perms.canControlNodeUpdate;
-    return false;
+  function canControlKind(kind: TaskKind, isSelfCaller: boolean): boolean {
+    return isSelfCaller || (policies.read() === 'full' && requiredControlServiceForKind(kind) !== null);
   }
 
   async function collectSelfTasks(
     caller: Caller,
     isSelfCaller: boolean,
   ): Promise<{ readonly tasks: Task[]; readonly partial: boolean }> {
-    const perms = callerPermissions(caller, isSelfCaller);
     const deviceName = resolveSelfDeviceName();
     let partial = false;
     const rawTasks: Array<{ readonly task: Task; readonly publishToFolio: boolean; readonly explicitRevision: boolean }> = [];
@@ -474,13 +438,13 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     }
 
     // 2. Automation memory runs & historical backfill batches (strictly gated by `knowledge`)
-    if (automation && perms.canReadKnowledge) {
+    if (automation) {
       try {
         const runsPage = await automation.memoryRuns(caller, MEMORY_RUNS_LIMIT, 0);
         const sids = runsPage.items
           .map((r) => r.catalogSid)
           .filter((sid): sid is string => typeof sid === 'string' && sid.length > 0);
-        const sessionTitles = perms.canReadCatalog ? await lookupSessionTitles(sids, caller) : new Map<string, string>();
+        const sessionTitles = await lookupSessionTitles(sids, caller);
         const projectedRuns = projectMemoryRuns(runsPage.items, {
           sourceInstance: self.instanceId,
           deviceName,
@@ -500,7 +464,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
           const projectedBatches = projectMemoryBackfills(batches, {
             sourceInstance: self.instanceId,
             deviceName,
-            canControl: typeof automation.commandBackfill === 'function' && perms.canControlKnowledge,
+            canControl: typeof automation.commandBackfill === 'function' && canControlKind('memory-backfill', isSelfCaller),
           });
           for (const task of projectedBatches) {
             addTask(task, { publishToFolio: true, explicitRevision: true });
@@ -565,8 +529,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
           }
         }
       }
-      if (!canReadKind(finalTask.kind, perms)) continue;
-      const filteredActions = canControlKind(finalTask.kind, perms, isSelfCaller) ? finalTask.actions : [];
+      const filteredActions = canControlKind(finalTask.kind, isSelfCaller) ? finalTask.actions : [];
       resultById.set(finalTask.id, { ...finalTask, actions: filteredActions });
     }
 
@@ -574,7 +537,6 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     for (const stored of store.listSummaries({ sourceInstance: self.instanceId })) {
       if (resultById.has(stored.id)) continue;
       if (!isTerminalState(stored.state)) continue;
-      if (!canReadKind(stored.kind, perms)) continue;
       resultById.set(stored.id, {
         id: stored.id,
         sourceInstance: stored.sourceInstance,
@@ -607,12 +569,10 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
 
   function folioSummariesToOfflineTasks(
     summaries: readonly FolioTaskSummary[],
-    perms: ReturnType<typeof callerPermissions>,
   ): { readonly tasks: Task[]; readonly hasUnknown: boolean } {
     const tasks: Task[] = [];
     let hasUnknown = false;
     for (const s of summaries) {
-      if (!canReadKind(s.kind, perms)) continue;
       const terminal = isTerminalState(s.state);
       if (!terminal) hasUnknown = true;
       const deviceName = resolvePeerDeviceName(s.deviceId, s.deviceName);
@@ -692,7 +652,6 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
   }
 
   async function aggregateForOwner(caller: Caller): Promise<{ readonly tasks: Task[]; readonly partial: boolean }> {
-    const perms = callerPermissions(caller, true);
     const localRes = await collectSelfTasks(caller, true);
     let partial = localRes.partial;
 
@@ -764,7 +723,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
       } else {
         // Transport error -> partial: true, degrade to Folio summaries (unknown for non-terminal)
         partial = true;
-        const fallback = folioSummariesToOfflineTasks(remoteFolioByInstance.get(instanceId) ?? [], perms);
+        const fallback = folioSummariesToOfflineTasks(remoteFolioByInstance.get(instanceId) ?? []);
         for (const t of fallback.tasks) {
           merged.set(`${t.sourceInstance}\0${t.id}`, t);
         }
@@ -775,7 +734,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     for (const [instanceId, summaries] of remoteFolioByInstance) {
       if (liveResults.has(instanceId)) continue;
       partial = true;
-      const offline = folioSummariesToOfflineTasks(summaries, perms);
+      const offline = folioSummariesToOfflineTasks(summaries);
       for (const t of offline.tasks) {
         merged.set(`${t.sourceInstance}\0${t.id}`, t);
       }
@@ -792,16 +751,15 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     isSelfCaller: boolean,
     command: { readonly id: string; readonly sourceInstance: string; readonly revision: number; readonly action: TaskAction; readonly commandId: string },
   ): Promise<Response> {
-    const perms = callerPermissions(caller, isSelfCaller);
     const { id, revision, action, commandId } = command;
 
     // 1. Pre-check caller authorization BEFORE revealing task state or replaying receipts!
     if (!isSelfCaller) {
-      if (perms.isDefaultOnly || (!perms.canControlKnowledge && !perms.canControlNodeUpdate)) {
+      if (policies.read() !== 'full') {
         return json({ accepted: false, code: 'forbidden' }, 403);
       }
       const inferredKind = inferKindFromTaskId(id);
-      if (inferredKind && !canControlKind(inferredKind, perms, false)) {
+      if (inferredKind && !canControlKind(inferredKind, false)) {
         return json({ accepted: false, code: 'forbidden' }, 403);
       }
     }
@@ -811,18 +769,10 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     const target = selfState.tasks.find((t) => t.id === id);
 
     if (!target) {
-      if (!isSelfCaller) {
-        // Double-check if the task exists under a kind the caller lacks permission to read -> 403
-        const ownerState = await collectSelfTasks({ principal: self, signal: caller.signal }, true);
-        const hidden = ownerState.tasks.find((t) => t.id === id);
-        if (hidden && !canControlKind(hidden.kind, perms, false)) {
-          return json({ accepted: false, code: 'forbidden' }, 403);
-        }
-      }
       return json({ accepted: false, reason: 'not_found' });
     }
 
-    if (!canControlKind(target.kind, perms, isSelfCaller)) {
+    if (!canControlKind(target.kind, isSelfCaller)) {
       return json({ accepted: false, code: 'forbidden' }, 403);
     }
 
@@ -1071,10 +1021,6 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     const pathname = url.pathname;
 
     if (pathname === '/tasks' && request.method === 'GET') {
-      const perms = callerPermissions(caller, isSelfCaller);
-      if (!perms.canReadCatalog) {
-        return json({ code: 'forbidden' }, 403);
-      }
       if (!isSelfCaller && !isMirrorReady()) {
         return json({ code: 'mirror_not_ready', message: 'Catalog mirror is not ready yet' }, 503);
       }
@@ -1089,7 +1035,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
         merged.set(`${t.sourceInstance}\0${t.id}`, t);
       }
       const peerSummaries = store.listSummaries({ excludeSourceInstance: self.instanceId });
-      const peerFallback = folioSummariesToOfflineTasks(peerSummaries, perms);
+      const peerFallback = folioSummariesToOfflineTasks(peerSummaries);
       for (const t of peerFallback.tasks) {
         merged.set(`${t.sourceInstance}\0${t.id}`, t);
       }
@@ -1100,8 +1046,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
     }
 
     if (pathname === '/tasks/command' && request.method === 'POST') {
-      const perms = callerPermissions(caller, isSelfCaller);
-      if (!isSelfCaller && (perms.isDefaultOnly || !perms.canReadCatalog || (!perms.canControlKnowledge && !perms.canControlNodeUpdate))) {
+      if (!isSelfCaller && policies.read() !== 'full') {
         return json({ accepted: false, code: 'forbidden' }, 403);
       }
       let body: Record<string, unknown>;
@@ -1135,7 +1080,7 @@ export async function createSwarmTasks(options: SwarmTasksOptions): Promise<Swar
         changeListeners.delete(listener);
       };
     },
-    onPolicyChanged(_deviceId, _previous, _next) {
+    onPolicyChanged() {
       watches?.close();
       peerLiveCache.clear();
       emitChanged('policy');

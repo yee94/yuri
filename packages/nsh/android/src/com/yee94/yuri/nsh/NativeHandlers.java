@@ -1,6 +1,7 @@
 package com.yee94.yuri.nsh;
 
 import android.app.Activity;
+import android.net.NetworkCapabilities;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
@@ -80,16 +81,24 @@ public final class NativeHandlers {
     public void wireSwarmRemoteDesktop(SwarmNetworkBridge swarmBridge) {
         if (swarmBridge == null || remoteDesktop == null) return;
         final RemoteDesktopBridge desktopOwner = remoteDesktop;
+        desktopOwner.setSwarmNetworkObserver(caps -> {
+            String type = caps == null ? "none" : caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
+                : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular"
+                : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "wired" : "other";
+            swarmBridge.onDefaultNetworkChanged(caps != null, type, caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+        });
         desktopOwner.setSwarmTransportFactory(rawTarget -> {
             SwarmRemoteDesktopTransport.TargetSpec target = SwarmRemoteDesktopTransport.parseTarget(rawTarget);
             if (target == null) throw RemoteDesktopFailure.of("invalid_message");
             return SwarmRemoteDesktopTransport.createTransport(target, () -> {
                 SwarmNetworkBridge.CredentialSnapshot snap = swarmBridge.currentCredentialSnapshot();
                 if (snap == null) return null;
-                return new SwarmRemoteDesktopTransport.Credential(
+                var credential = new SwarmRemoteDesktopTransport.Credential(
                     snap.caller, snap.deviceSeed, snap.callerGrant, snap.directoryUrl,
                     snap.allowLan, snap.allowRelay
                 );
+                credential.transit = swarmBridge.desktopRelay(target.deviceId, target.instanceId, target.offerId, target.generation, target.revision);
+                return credential;
             });
         });
         swarmBridge.setOnSessionRetired(() -> post(desktopOwner::invalidate));

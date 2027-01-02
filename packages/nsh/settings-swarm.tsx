@@ -6,7 +6,7 @@ import { isCameraScanCancelled } from './mobile-init-model';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { assistantQRMatrix } from './assistants-qr';
-import { NetworkRates } from './settings-swarm-traffic';
+import { NetworkRates, RouteDetails, SyncTimeline } from './settings-swarm-traffic';
 import { MobileDownloadHint, SyncCopyField, SyncDialog, SyncIntro, SyncLoginHelp, SyncSecurity } from './settings-swarm-intro';
 import { nativeAccountLane } from './settings-swarm-native';
 import { AddDeviceMenu, createSwarmUpdates } from './settings-swarm-nodes';
@@ -65,10 +65,8 @@ import {
   parseSwarmLoginLink,
   sanitizeSwarmLoginErrorMessage,
   shortSwarmIssuerFingerprint,
-  SWARM_AUTHORIZABLE_SERVICES,
   swarmDeviceIcon,
   swarmTabForTarget,
-  toggleAllowedServicePreservingExisting,
   validateSwarmConfigJsonc,
   type SwarmAuthorizedService,
   type SwarmConfigSyncState,
@@ -633,6 +631,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
       } else void updates.refresh();
       return;
     }
+    if (tab === 'services' && ui.showServices()) void lane.controller.refreshServices();
     await lane.controller.refreshSection(tab);
   }
 
@@ -719,8 +718,8 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
         setUi({ loginLinkDraft: '' });
         await lane.controller.refreshStatus();
         if (!signedIn() && !reconnecting() && !hasPendingJoin()) showError(t('settings.swarm.toast.actionFailed'));
-      } else if (kind === 'invalid') {
-        setUi({ loginLinkDraft: '', loginLinkError: t('settings.swarm.login.invalid') });
+      } else if (kind === 'invalid' || kind === 'directory' || kind === 'linkExpired') {
+        setUi({ loginLinkDraft: '', loginLinkError: t(`settings.swarm.login.${kind}`) });
       } else {
         showError(sanitizeSwarmLoginErrorMessage(error) || t('settings.swarm.toast.actionFailed'));
       }
@@ -822,33 +821,9 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
   }
 
   async function handleUpdateAccess(device: SwarmDevice, nextAccess: AgentHostAccess) {
-    if (nextAccess === device.access) return;
+    if (nextAccess === device.access || device.deviceId !== selfDeviceId() || lane.lifetime.operation()?.scope?.hostID !== 'local') return;
     try {
-      await lane.controller.updateDevicePermission(device.deviceId, {
-        access: nextAccess,
-        allowedServices: [...device.allowedServices],
-      });
-      showNotice(t('settings.swarm.permissions.updatedToast'));
-    } catch (error) {
-      if (asRecord(error).status === 409) {
-        showError(t('settings.swarm.permissions.conflictToast'));
-      } else {
-        showError(userErrorMessage(error));
-      }
-    }
-  }
-
-  async function handleToggleService(device: SwarmDevice, service: SwarmAuthorizedService) {
-    if (service === 'clipboard' && !device.allowedServices.includes('clipboard') && !device.allowedServices.includes('desktop')) {
-      showError(t('settings.swarm.permissions.clipboardRequiresDesktop'));
-      return;
-    }
-    const nextAllowed = toggleAllowedServicePreservingExisting(device.allowedServices, service);
-    try {
-      await lane.controller.updateDevicePermission(device.deviceId, {
-        access: device.access,
-        allowedServices: nextAllowed,
-      });
+      await lane.controller.updateLocalAccess(nextAccess);
       showNotice(t('settings.swarm.permissions.updatedToast'));
     } catch (error) {
       if (asRecord(error).status === 409) {
@@ -1369,7 +1344,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
               </SettingsGroup>
             </If>
 
-            {/* Concise device list with on-demand per-device permissions */}
+            {/* Device details and local host controls */}
             <If when={st().statusPhase !== 'unavailable' && signedIn()}>
               <SettingsGroup alignWithRows label={t('settings.swarm.devices.section')} actions={
                 <View class="flex-row items-center gap-2">
@@ -1488,52 +1463,23 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                             onPress={() => openSection('sync')} />
                           <NavEntryRow testID="settings-swarm-tab-config" separated label={t('settings.swarm.traffic.models')} onPress={() => openSection('config')} />
                           <If when={isDesktop() && lane.lifetime.operation()?.scope?.hostID === 'local'}>
+                            <If when={workspaceReady() && device().approvalState === 'approved'}>
+                              <SettingsSelectRow
+                                testID="settings-swarm-local-access"
+                                separated
+                                label={t('settings.swarm.permissions.localAccess')}
+                                value={device().access}
+                                items={accessItems()}
+                                disabled={busy()}
+                                onChange={next => { void handleUpdateAccess(device(), next as AgentHostAccess); }}
+                              />
+                            </If>
                             <LocalDeviceSettings active={pageActive} operation={lane.lifetime.operation()!} />
                           </If>
                         </If>
                         <If when={expanded() && !isSelf()}>
                           <If when={device().online && device().approvalState === 'approved' && device().services.includes('desktop')}>
                             <DeviceDesktopActions deviceId={device().deviceId} active={pageActive()} operation={lane.lifetime.operation()} onOpen={props.onOpenDesktop} />
-                          </If>
-                          <If when={!mobile}>
-                          <SettingsSelectRow
-                            testID={`settings-swarm-access-${device().deviceId}`}
-                            separated
-                            label={t('settings.swarm.permissions.fleetAccess')}
-                            value={device().access}
-                            items={accessItems()}
-                            disabled={busy()}
-                            onChange={next => { void handleUpdateAccess(device(), next as AgentHostAccess); }}
-                          />
-
-                          <SettingsRow
-                            separated
-                            layout="stacked"
-                            label={t('settings.swarm.devices.permissions')}
-                          >
-                            <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
-                              <Each of={SWARM_AUTHORIZABLE_SERVICES} key={svc => svc}>
-                                {svc => {
-                                  const checked = () => device().allowedServices.includes(svc());
-                                  const hasDesktop = () => device().allowedServices.includes('desktop');
-                                  const lockedClipboard = () => svc() === 'clipboard' && !checked() && !hasDesktop();
-                                  const disabled = () => busy() || lockedClipboard();
-                                  return (
-                                    <ToggleChip
-                                      testID={`settings-swarm-service-${device().deviceId}-${svc()}`}
-                                      label={t(SERVICE_LABEL_KEY[svc()])}
-                                      checked={checked()}
-                                      disabled={disabled()}
-                                      compact={compact()}
-                                      accessibilityHint={lockedClipboard() ? t('settings.swarm.permissions.clipboardRequiresDesktop') : undefined}
-                                      onPress={() => { void handleToggleService(device(), svc()); }}
-                                    />
-                                  );
-                                }}
-                              </Each>
-                            </View>
-                          </SettingsRow>
-
                           </If>
                           <SettingsActionRow
                             testID={`settings-swarm-revoke-${device().deviceId}`}
@@ -1568,6 +1514,9 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
           <SettingsTarget id="swarm.services" target={props.target} onReveal={reveal}>
             <NetworkRates operation={mobile ?? lane.lifetime.operation()} active={pageActive() && !!st().status?.connected}
               refreshLog={() => lane.controller.refreshTraffic(true)} />
+            <If when={!!st().traffic?.timeline?.length}>
+              <SyncTimeline steps={st().traffic?.timeline ?? []} />
+            </If>
             <SettingsGroup label={t('settings.swarm.traffic.recent')}>
               <If when={!!st().traffic?.entries.length}>
                 <SettingsRow layout="stacked">
@@ -1687,6 +1636,7 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
                               </Text>
                             </If>
                           </View>
+                          <RouteDetails entry={entry()} />
                         </SettingsRow>
                       </If>
                     </View>
@@ -1695,8 +1645,19 @@ export function SettingsSwarm(props: Pick<SettingsCallbacks, 'onOpenDesktop' | '
               </Each>
             </SettingsGroup>
             <SettingsGroup>
+              <If when={!!st().status?.connected && (!mobile || !!st().traffic)}>
+                <SettingsActionRow testID="swarm-copy-diagnostics" disabled={busy()} label={t('settings.swarm.diagnostics.copy')}
+                  onPress={() => {
+                    void lane.controller.copyDiagnostics(text => Clipboard.writeText(text), !!mobile).then(copied => {
+                      if (copied) showNotice(t('settings.swarm.account.copiedToast'));
+                    }).catch(() => showError(t('settings.swarm.toast.actionFailed')));
+                  }} />
+              </If>
               <NavEntryRow testID="swarm-network-services" label={t('settings.swarm.traffic.health')}
-                expanded={ui.showServices()} onPress={() => setUi('showServices', !ui.showServices())} />
+                expanded={ui.showServices()} onPress={() => {
+                  if (!ui.showServices()) void lane.controller.refreshServices();
+                  setUi('showServices', !ui.showServices());
+                }} />
               <If when={ui.showServices()}>
               <If when={st().servicesPhase === 'unavailable'}>
                 <SettingsRow label={t('settings.swarm.status.unavailable')} />

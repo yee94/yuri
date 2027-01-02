@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { swarmDiagnosticKey } from './settings-swarm-core';
 import { settingsDict as en } from '../ui/src/lib/i18n/messages/en.settings';
 import { settingsDict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN.settings';
 import { settingsDict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW.settings';
@@ -110,6 +111,7 @@ const SWARM_SUFFIXES = [
   'devices.revokeConfirmDescription',
   'devices.revokedToast',
   'permissions.fleetAccess',
+  'permissions.localAccess',
   'permissions.fleetAccessHint',
   'permissions.syncScopeHint',
   'permissions.clipboardRequiresDesktop',
@@ -145,6 +147,10 @@ const SWARM_SUFFIXES = [
   'transport.udp',
   'transport.unknown',
   'traffic.section',
+  ...['timeline', 'copy', 'sourceChange', 'routeChange', 'gaps', 'staleSample', 'unverified', 'relays', 'candidates',
+    'stalled', 'flapping', 'durable', 'pending', 'missing', 'waiting', 'storage', 'lost', 'noSource', 'attempt', 'source',
+    'queued', 'more', 'body', 'inFlight', 'staged', 'duplicate', 'reassigned', 'verify', 'commit', 'handshake',
+    'predicted', 'adopted', 'retained', 'rejected', 'localReady', 'mirrorReady'].map(key => `diagnostics.${key}`),
   'traffic.up', 'traffic.down', 'traffic.window', 'traffic.recent', 'traffic.average',
   'traffic.health', 'traffic.sync', 'traffic.models', 'traffic.stale',
   'traffic.empty',
@@ -258,6 +264,30 @@ const IDENTICAL_ALLOWED = new Set([
   'settings.swarm.transport.udp',
   'settings.swarm.config.editorSection',
 ]);
+
+const diagnosticCodes = {
+  waitReason: 'source_lost no_source dependency verification storage permission paused upstream_ack network unknown',
+  decision: 'predicted validated adopted selected retained rejected switched fallback keep switch reject failed',
+  confidence: 'high medium low unknown stale unverified verified fresh expired',
+  reason: 'switched insufficient_samples failed policy_denied no_exit over_quota hold_down healthy direct_healthy faster better_path lower_cost lower_rtt higher_goodput cooldown hysteresis stale unverified expired policy budget timeout unavailable degraded network_changed source_lost denied revoked delivery_unknown transportFailedBeforeDispatch',
+};
+
+test.each(Object.entries({ en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, fr, es, pl, 'pt-BR': ptBR, uk }))(
+  'YR10 %s translates all sync waits, route decisions, reasons and confidence labels', (locale, dictionary) => {
+    const messages: Record<string, string> = dictionary;
+    const source: Record<string, string> = en;
+    for (const field of Object.keys(diagnosticCodes) as (keyof typeof diagnosticCodes)[]) {
+      for (const code of diagnosticCodes[field].split(' ')) {
+        const key = swarmDiagnosticKey(field, code);
+        const label = key && messages[key];
+        expect(label?.trim(), `${locale} ${field} ${code}`).toBeTruthy();
+        expect(label).not.toBe(code);
+        if (locale !== 'en') expect(label, `${locale} ${key}`).not.toBe(source[key!]);
+      }
+      for (const raw of ['private_label', '__proto__', 'constructor', 'toString', 1]) expect(swarmDiagnosticKey(field, raw)).toBeUndefined();
+    }
+  },
+);
 
 test.each(
   Object.entries({ en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, fr, es, pl, 'pt-BR': ptBR, uk }),

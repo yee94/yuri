@@ -39,7 +39,75 @@ export interface SwarmTrafficSummary {
   readonly retransmits: number;
 }
 
+/** Host-local, never replicated. Refs are temporary and unique within a workspace.
+ * Counters are cumulative within a work item. elapsedMs is monotonic from run start. */
+export interface ReplicaProgressInput {
+  readonly runRef: string;
+  readonly workRef: string;
+  readonly attemptRef?: string;
+  readonly streamId?: string;
+  readonly transferRef?: string;
+  readonly callId?: string;
+  readonly sourceDeviceId?: string;
+  readonly scopeClass: 'catalog' | 'body' | 'config' | 'knowledge' | 'other';
+  readonly state: 'started' | 'local_ready' | 'mirror_ready' | 'receiving' | 'waiting' | 'verifying' | 'committing' | 'applied' | 'completed' | 'failed' | 'cancelled';
+  readonly elapsedMs: number;
+  readonly waitReason?: 'source_lost' | 'no_source' | 'dependency' | 'verification' | 'storage' | 'permission' | 'paused' | 'upstream_ack' | 'network' | 'unknown';
+  readonly gaps?: number;
+  readonly inFlightBytes?: number;
+  readonly stagedBytes?: number;
+  readonly receivedBytes?: number;
+  readonly duplicateBytes?: number;
+  readonly appliedOps?: number;
+  readonly pendingAcks?: number;
+  readonly missingSources?: number;
+  readonly lastDurableMs?: number;
+  readonly verifyMs?: number;
+  readonly commitMs?: number;
+  readonly reassigned?: number;
+  readonly reassignedBytes?: number;
+  /** Only a real reconciliation cycle can advance the stall counter. */
+  readonly cycle?: number;
+  readonly sourceAvailable?: boolean;
+  readonly paused?: boolean;
+}
+
+export interface SyncTimelineEntry extends Omit<ReplicaProgressInput, 'runRef' | 'workRef' | 'attemptRef' | 'streamId' | 'sourceDeviceId' | 'transferRef' | 'callId' | 'cycle' | 'sourceAvailable' | 'paused'> {
+  readonly run: number;
+  readonly work: number;
+  readonly stream?: number;
+  readonly attempt?: number;
+  readonly source?: number;
+  readonly transfer?: number;
+  readonly call?: number;
+  readonly sourceChanged?: boolean;
+  readonly stalled?: boolean;
+}
+
+export interface TrafficRouteSegment {
+  readonly stream?: number;
+  readonly segment: number;
+  readonly transport: SwarmTrafficTransport;
+  readonly attempt?: number;
+  readonly route?: number;
+  readonly relayCount?: number;
+  readonly candidateCount?: number;
+  readonly sampleAgeMs?: number;
+  readonly rttMs?: number;
+  readonly goodputBps?: number;
+  readonly queueMs?: number;
+  readonly handshakeMs?: number;
+  readonly goal?: string;
+  readonly decision?: string;
+  readonly confidence?: string;
+  readonly reason?: string;
+  readonly bytesSent?: number;
+  readonly bytesReceived?: number;
+  readonly flapping?: boolean;
+}
+
 export interface SwarmTrafficEntry {
+  readonly routes?: readonly TrafficRouteSegment[];
   readonly callId: string;
   readonly operation: string;
   readonly sourceDevice: string;
@@ -57,6 +125,7 @@ export interface SwarmTrafficEntry {
 }
 
 export interface SwarmTrafficResponse {
+  readonly timeline?: readonly SyncTimelineEntry[];
   readonly summary: SwarmTrafficSummary;
   readonly entries: readonly SwarmTrafficEntry[];
 }
@@ -304,6 +373,7 @@ export interface SyncResultMeta {
 }
 
 export interface CreateMonitorContext {
+  readonly canSyncScope?: (deviceId: string, scope: string) => boolean;
   readonly isMirrorReady?: () => boolean;
   readonly network: Network;
   readonly replica: ReplicaInstance;
@@ -331,6 +401,7 @@ export interface MonitorOptions {
 }
 
 export interface SwarmMonitorFeature extends Feature {
+  recordReplicaProgress(event: ReplicaProgressInput): void;
   getPolicy(): SwarmSyncPolicySnapshot;
   onPolicyChange(listener: (policy: SwarmSyncPolicySnapshot) => void): () => void;
   beginSync(scope?: string): () => void;

@@ -69,8 +69,8 @@ describe('mobile initialization state machine & connect error mapping', () => {
   test('maps login ticket errors and detects already-signed-in Swarm accounts', () => {
     expect(loginTicketErrorKey(new Error('already_signed_in'))).toBe('settings.swarm.login.alreadySignedIn');
     expect(loginTicketErrorKey({ code: 'already_signed_in', message: 'already signed in' })).toBe('settings.swarm.login.alreadySignedIn');
-    expect(loginTicketErrorKey(new Error('issuer_mismatch'))).toBe('settings.swarm.login.invalid');
-    expect(loginTicketErrorKey(new Error('ticket_expired'))).toBe('settings.swarm.login.invalid');
+    expect(loginTicketErrorKey(new Error('issuer_mismatch'))).toBe('settings.swarm.login.directory');
+    expect(loginTicketErrorKey(new Error('ticket_expired'))).toBe('settings.swarm.login.linkExpired');
     expect(loginTicketErrorKey({ code: 'denied', message: 'denied' })).toBe('settings.swarm.login.invalid');
     expect(loginTicketErrorKey(new Error('camera_denied'))).toBe('mobile.connect.scan.permissionDenied');
     expect(loginTicketErrorKey(new Error('camera_unavailable'))).toBe('mobile.connect.scan.unsupported');

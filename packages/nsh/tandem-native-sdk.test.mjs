@@ -393,11 +393,13 @@ with tarfile.open(sys.argv[1], 'w:gz') as tf:
       await expect(fs.stat(path.join(iosRoot, 'ios-arm64/libtandem_sdk.a'))).resolves.toBeDefined();
       await expect(fs.stat(path.join(iosRoot, 'ios-sim-arm64/libtandem_sdk.a'))).resolves.toBeDefined();
       await expect(fs.stat(path.join(iosRoot, 'bindings/swift/Package.swift'))).resolves.toBeDefined();
+      await expect(fs.readFile(path.join(iosRoot, 'bindings/swift/Sources/Tandem/TandemTransit.swift'), 'utf8')).resolves.toContain('class TandemTransit');
 
       const androidRoot = await resolveTandemNativeSdk('android', {
         env: { YURI_TANDEM_MOBILE_SDK_DIR: REAL_MOBILE_DIST_DIR, YURI_SWARM_SDKS_CACHE_DIR: cacheDir },
       });
       expect(path.basename(androidRoot)).toBe('Tandem-SDK-android-arm64');
+      await expect(fs.readFile(path.join(androidRoot, 'bindings/android/java/dev/yee94/tandem/TandemTransit.java'), 'utf8')).resolves.toContain('class TandemTransit');
       await expect(fs.stat(path.join(androidRoot, 'include/tandem.h'))).resolves.toBeDefined();
       await expect(fs.stat(path.join(androidRoot, 'jniLibs/arm64-v8a/libtandem_sdk.so'))).resolves.toBeDefined();
       await expect(fs.stat(path.join(androidRoot, 'jniLibs/arm64-v8a/libtandem_jni.so'))).resolves.toBeDefined();

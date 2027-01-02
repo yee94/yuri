@@ -1,5 +1,7 @@
 package com.yee94.yuri.nsh;
 
+import dev.yee94.tandem.TandemTransit;
+
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -146,6 +148,7 @@ public final class SwarmStreamTransport {
     }
 
     public static final class ServiceRequestSpec {
+        TandemTransit.Route transit;
         Traffic traffic;
         public final Principal caller;
         public final byte[] deviceSeed;
@@ -405,6 +408,7 @@ public final class SwarmStreamTransport {
     }
 
     private static final class TcpFramedLeg implements FramedLeg {
+        private TandemTransit.Admission admission;
         private final Socket socket;
         private final InputStream in;
         private final OutputStream out;
@@ -446,12 +450,13 @@ public final class SwarmStreamTransport {
     }
 
     private static Socket connectSocket(String host, int port) throws SwarmException {
+        Socket socket = new Socket();
         try {
-            Socket socket = new Socket();
             socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
             socket.setTcpNoDelay(true);
             return socket;
         } catch (IOException e) {
+            try { socket.close(); } catch (IOException ignored) {}
             throw new SwarmException("transportFailedBeforeDispatch", e.getMessage() == null ? "connect failed" : e.getMessage());
         }
     }
@@ -477,19 +482,40 @@ public final class SwarmStreamTransport {
         throw new SwarmException("transportFailedBeforeDispatch", "Invalid direct endpoint: " + endpoint);
     }
 
-    private static FramedLeg dialLeg(ServiceRequestSpec spec, Socket[] socketSlot) throws SwarmException {
+    private static void attachSocket(Socket[] slot, Socket socket, AtomicBoolean cancelled) throws SwarmException {
+        if (slot == null) return;
+        synchronized (slot) {
+            if (cancelled != null && cancelled.get()) {
+                try { socket.close(); } catch (IOException ignored) {}
+                throw new SwarmException("cancelled", "Swarm stream retired");
+            }
+            slot[0] = socket;
+        }
+    }
+
+    private static FramedLeg dialLeg(ServiceRequestSpec spec, Socket[] socketSlot, AtomicBoolean cancelled) throws SwarmException {
+        if (cancelled != null && cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
         if ("relay".equals(spec.routePath)) {
             Map<String, Object> payload = spec.caller.toMap();
             payload.put("op", "open_link");
             payload.put("appGrant", spec.callerGrant);
             payload.put("targetDeviceId", spec.offerKey.deviceId);
             payload.put("targetInstanceId", spec.offerKey.instanceId);
+            if (spec.transit != null) {
+                try {
+                    return spec.transit.open(candidate -> dialTransit(spec, candidate, payload, socketSlot, cancelled));
+                } catch (Exception error) {
+                    if (error instanceof SwarmException e) throw e;
+                    throw new SwarmException(error instanceof TandemTransit.Unavailable ? "transportFailedBeforeDispatch" : "denied", "Tandem admission failed");
+                }
+            }
             Map<String, Object> match = postDirectoryOp(spec.endpoint, spec.caller.issuerId, spec.caller.deviceId, spec.deviceSeed, payload);
             if (!Boolean.TRUE.equals(match.get("ok")) || !(match.get("port") instanceof Number port) || port.intValue() <= 0 || port.intValue() > 65535) {
                 throw new SwarmException("denied".equals(match.get("error")) ? "denied" : "unavailable", "Link unavailable");
             }
+            if (cancelled != null && cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
             Socket socket = connectSocket(URI.create(spec.endpoint).getHost(), port.intValue());
-            if (socketSlot != null) socketSlot[0] = socket;
+            attachSocket(socketSlot, socket, cancelled);
             try {
                 socket.setSoTimeout(CONNECT_TIMEOUT_MS);
                 TcpFramedLeg leg = new TcpFramedLeg(socket);
@@ -514,12 +540,44 @@ public final class SwarmStreamTransport {
             throw new SwarmException("transportFailedBeforeDispatch", "Invalid direct port");
         }
         Socket socket = connectSocket(hp[0], port);
-        if (socketSlot != null) socketSlot[0] = socket;
+        attachSocket(socketSlot, socket, cancelled);
         try {
             return new TcpFramedLeg(socket);
         } catch (IOException e) {
             try { socket.close(); } catch (Exception ignored) {}
             throw new SwarmException("transportFailedBeforeDispatch", "Direct stream init failed: " + e.getMessage());
+        }
+    }
+
+    private static TcpFramedLeg dialTransit(ServiceRequestSpec spec, TandemTransit.Route candidate,
+            Map<String,Object> payload, Socket[] socketSlot, AtomicBoolean cancelled) throws Exception {
+        if (cancelled != null && cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
+        candidate.prepareOpen(payload);
+        var response = postDirectoryOp(spec.endpoint, spec.caller.issuerId, spec.caller.deviceId, spec.deviceSeed, payload);
+        var admission = candidate.admit(response);
+        if (cancelled != null && cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
+        Socket socket = null;
+        boolean ready = false;
+        try {
+            socket = connectSocket(admission.host, admission.port);
+            attachSocket(socketSlot, socket, cancelled);
+            socket.setSoTimeout(admission.timeout(CONNECT_TIMEOUT_MS));
+            TcpFramedLeg leg = new TcpFramedLeg(socket);
+            leg.sendFrame(admission.attach);
+            admission.accept(leg.receiveFrame());
+            admission.check();
+            if (cancelled != null && cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
+            leg.admission = admission;
+            ready = true;
+            return leg;
+        } catch (SwarmException error) {
+            if ("transportFailedBeforeDispatch".equals(error.code)) throw new TandemTransit.Unavailable();
+            throw error;
+        } catch (IOException error) {
+            if (cancelled != null && cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
+            throw new TandemTransit.Unavailable();
+        } finally {
+            if (!ready && socket != null) try { socket.close(); } catch (IOException ignored) {}
         }
     }
 
@@ -542,10 +600,14 @@ public final class SwarmStreamTransport {
     }
 
     private static EstablishedStream establishEncryptedStream(ServiceRequestSpec spec, Socket[] socketSlot) throws SwarmException {
+        return establishEncryptedStream(spec, socketSlot, null);
+    }
+
+    private static EstablishedStream establishEncryptedStream(ServiceRequestSpec spec, Socket[] socketSlot, AtomicBoolean cancelled) throws SwarmException {
         long start = System.currentTimeMillis();
         String openId = "open-" + start + "-" + TandemCrypto.randomHex(4);
         String streamId = "str-" + openId;
-        FramedLeg leg = dialLeg(spec, socketSlot);
+        FramedLeg leg = dialLeg(spec, socketSlot, cancelled);
         try {
             TandemCrypto.EphemeralPair eph = TandemCrypto.generateEphemeral();
             String purpose = "yuri." + spec.offerKey.service;
@@ -569,7 +631,9 @@ public final class SwarmStreamTransport {
             hello.put("caller", spec.caller.toMap());
             hello.put("ephPkHex", eph.pkHex());
             hello.put("sigHex", sigHex);
-            byte[] helloBytes = RuntimeBridgeJson.stringify(hello).getBytes(StandardCharsets.UTF_8);
+            String encoded = RuntimeBridgeJson.stringify(hello);
+            var admission = leg instanceof TcpFramedLeg tcp ? tcp.admission : null;
+            byte[] helloBytes = admission == null ? encoded.getBytes(StandardCharsets.UTF_8) : admission.sealHello(encoded);
             try {
                 leg.sendFrame(helloBytes);
             } catch (IOException e) {
@@ -607,6 +671,10 @@ public final class SwarmStreamTransport {
                 throw new SwarmException("denied", "Target ready signature verification failed");
             }
             TandemCrypto.SessionKeys kx = TandemCrypto.deriveClientSessionKeys(eph, peerEphPkHex);
+            if (admission != null) {
+                admission.check();
+                ((TcpFramedLeg) leg).socket.setSoTimeout(0);
+            }
             int ms = (int) Math.max(0L, System.currentTimeMillis() - start);
             return new EstablishedStream(leg, streamId, kx.rxKey, kx.txKey, ms);
         } catch (SwarmException e) {
@@ -862,8 +930,9 @@ public final class SwarmStreamTransport {
 
     public static void openServiceStream(ServiceRequestSpec spec, AtomicBoolean cancelled, Socket[] socketSlot, SseListener listener) throws SwarmException {
         validateServiceRequest(spec);
-        EstablishedStream stream = establishEncryptedStream(spec, socketSlot);
+        EstablishedStream stream = establishEncryptedStream(spec, socketSlot, cancelled);
         try {
+            if (cancelled.get()) throw new SwarmException("cancelled", "Swarm stream retired");
             dispatchHttpRequest(stream, spec);
             EncryptedHttpStreamReader reader = new EncryptedHttpStreamReader(stream.leg, stream.rxKey, spec.traffic);
             DecodedHttpFrame first = reader.nextFrame();

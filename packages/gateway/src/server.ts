@@ -67,6 +67,7 @@ import { registerScriptRoutes } from './domains/scripts/routes.ts';
 import { createHostUpdateTaskSource, createSessionIndexTaskSource, registerSwarmRoutes } from './domains/swarm/index.ts';
 import { createGatewaySessionSource } from './domains/swarm/catalog/index.ts';
 import { createProviderSlot } from './domains/swarm/provider/index.ts';
+import { withRuntimeModels, type RuntimeModels } from './domains/swarm/runtime-models.ts';
 import { createScriptGenerator } from './domains/scripts/generate.ts';
 import { runImportSession } from './domains/gui-customization/projects-import.ts';
 import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
@@ -86,6 +87,7 @@ import {
 } from './domains/gui-customization/index.ts';
 import { runHostExec } from './domains/remote-hosts/host-exec.ts';
 import { readFleetCatalog } from './domains/remote-delegation/models.ts';
+import { loadConnectedCatalog } from './domains/llm/catalog.ts';
 import { registerSessionWaitRoute, type SessionWaitSnapshot } from './domains/remote-hosts/session-wait.ts';
 import { observeSessionForWait } from './domains/remote-hosts/session-observation.ts';
 import {
@@ -1229,8 +1231,10 @@ export async function startGatewayServer(
     if (migration.status === 'failed') console.warn('[gateway] Yuri configuration import pending', migration.error?.code);
   }
   let privatePlugins: Parameters<typeof projectPrivateOpenCodeConfig>[2];
+  let privateProviders: Record<string, unknown> = {};
+  let runtimeModels: RuntimeModels | undefined;
   const supervisorLayer = makeRuntimeSupervisorLive({
-    providerTransport: providerSlot.transport,
+    providerTransport: privateRuntime ? withRuntimeModels(providerSlot.transport, () => runtimeModels) : providerSlot.transport,
     ...(privateRuntime ? { privateOpenCodeConfigDir: yuriConfigDir, privatePluginOptions: () => privatePlugins } : {}),
     ...options.runtimeOptions,
   }).pipe(Layer.provide(coreLayer));
@@ -1239,7 +1243,7 @@ export async function startGatewayServer(
     onRuntimeConfigChange: privateRuntime ? active => {
       try {
         privatePlugins = active?.getSnapshot().config.plugins;
-        projectPrivateOpenCodeConfig(config.dataDir, yuriConfigDir, privatePlugins);
+        projectPrivateOpenCodeConfig(config.dataDir, yuriConfigDir, privatePlugins, privateProviders);
       } catch {
         console.warn('[gateway] Could not refresh private runtime configuration');
       }
@@ -1336,6 +1340,7 @@ export async function startGatewayServer(
     ? makeLlmGatewayFromDelegate(options.llmDelegate)
     : makeLlmGatewayLive({
         providerTransport: providerSlot.transport,
+        loadCatalog: (client, input) => runtimeModels ? runtimeModels.connected(input?.signal) : loadConnectedCatalog(client, input),
         upstream: {
           apiBaseUrl: () => null,
           fetch: builtinFetch,
@@ -2315,12 +2320,27 @@ export async function startGatewayServer(
   const beforeHistoryScan = async () => {
     if (!await localUpgradeBackfillPromise) throw new Error('local_history_incomplete');
   };
+  const localFleetCatalog = (directory?: string, signal?: AbortSignal) => runtimeModels
+    ? runtimeModels.fleet(signal) : readFleetCatalog(openCodeClient(), directory, signal);
   const registerSwarm = () => registerSwarmRoutes(router, services.auth, {
     dataDir: config.dataDir,
     pluginHost: services.pluginHost,
     setUsage: workspaceReg.ops.setSwarmUsage,
     nodeUpdater: workspaceReg.ops.hostUpdate,
     setConfig: workspaceReg.configService.setSwarmConfig,
+    runtimeModels: {
+      configDir: yuriConfigDir,
+      pluginInventory: () => workspaceReg.configService.runtime('/api/plugin'),
+      project(rows) {
+        if (!privateRuntime) return;
+        projectPrivateOpenCodeConfig(config.dataDir, yuriConfigDir, privatePlugins, rows);
+        privateProviders = rows;
+      },
+      attach(models) {
+        runtimeModels = models;
+        workspaceReg.configService.setRuntimeModels(models);
+      },
+    },
     remoteDesktop: workspaceReg.ops.remoteDesktop,
     setProvider: providerSlot.setProvider,
     setFleet: active => { fleetAdapterRef = active ?? fleetAdapter; },
@@ -2328,7 +2348,7 @@ export async function startGatewayServer(
       version: yuriVersion,
       getSelfProfile: workspaceReg.remoteHosts.getLocalFleetProfile,
       getSelfAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
-      listLocalModels: async (directory, signal) => [...(await readFleetCatalog(openCodeClient(), directory, signal)).keys()],
+      listLocalModels: async (directory, signal) => [...(await localFleetCatalog(directory, signal)).keys()],
       localDelegation: remoteDelegation,
       isDelegatedSession,
       resolveCallerModel,
@@ -2349,7 +2369,7 @@ export async function startGatewayServer(
       autoDispatch: true,
       autoRecover: true,
     },
-    hostAccess: async () => (await workspaceReg.remoteHosts.getAnnotations('self')).agentAccess,
+    hostAccess: workspaceReg.remoteHosts.selfAccess,
     catalog: {
       runtimeId: services.supervisor.defaultInstanceId(),
       listLocalProjects: async () => localProjects(await workspaceReg.settings.read()),
@@ -2523,7 +2543,7 @@ export async function startGatewayServer(
     observeSession: (lease, sessionID, since, signal) => observeSessionForWait(
       lease ? makeRemoteTaskOpenCodeClient(lease) : openCodeClient(), extractMessageText, sessionID, since, signal,
     ),
-    catalog: (lease, directory, signal) => readFleetCatalog(lease ? makeRemoteTaskOpenCodeClient(lease) : openCodeClient(), directory, signal),
+    catalog: (lease, directory, signal) => lease ? readFleetCatalog(makeRemoteTaskOpenCodeClient(lease), directory, signal) : localFleetCatalog(directory, signal),
     db: workspaceReg.remoteHostsDb,
     getFleet: standaloneFleet,
     resolveHost: resolveStandaloneHost,
@@ -2578,7 +2598,7 @@ export async function startGatewayServer(
         }
         const lease = node.id === 'self' ? undefined : await workspaceReg.remoteHosts.acquireTask(node.id, { instanceId: node.instanceId });
         try {
-          const catalog = await readFleetCatalog(lease ? makeRemoteTaskOpenCodeClient(lease) : openCodeClient(), node.annotations.defaultWorkdir);
+          const catalog = await (lease ? readFleetCatalog(makeRemoteTaskOpenCodeClient(lease), node.annotations.defaultWorkdir) : localFleetCatalog(node.annotations.defaultWorkdir));
           return { host: node, models: [...catalog.keys()], defaultModel: node.annotations.defaultModel };
         } finally {
           lease?.release();

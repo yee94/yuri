@@ -47,7 +47,7 @@ interface ServiceState {
 }
 
 export function offerKeyString(key: TandemOfferKey): string {
-  return `${key.issuerId}|${key.accountId}|${key.networkId}|${key.appId}|${key.deviceId}|${key.instanceId}|${key.service}|${key.offerId}`;
+  return JSON.stringify([key.issuerId, key.accountId, key.networkId, key.appId, key.deviceId, key.instanceId, key.service, key.offerId]);
 }
 
 export function decodeOpaqueMetadata(opaque: Uint8Array | Record<string, unknown> | string): Record<string, unknown> {
@@ -404,53 +404,25 @@ export function createOfferDirectory(self: Identity, options: OfferDirectoryOpti
         return { ok: false, reason: 'expired' } as const;
       }
 
-      const matchKey = (candidate: TandemOffer) =>
-        candidate.key.service === offer.service &&
-        candidate.key.instanceId === offer.instanceId &&
-        candidate.key.deviceId === offer.deviceId &&
-        candidate.key.offerId === offer.id;
-
       // Prefer directory state when it has a newer generation/endpoints (e.g. after updateEndpoints)
       const state = services.get(offer.service);
-      let dirMatch: { readonly key: string; readonly item: TandemOffer } | undefined;
-      if (state) {
-        for (const [k, item] of state.offers) {
-          if (matchKey(item)) {
-            dirMatch = { key: k, item };
-            break;
-          }
-        }
-      }
-
-      let localMatch: { readonly key: string; readonly item: TandemOffer } | undefined;
-      for (const [k, local] of localOffers) {
-        if (matchKey(local)) {
-          localMatch = { key: k, item: local };
-          break;
-        }
-      }
-
-      const chosen =
-        dirMatch && localMatch
-          ? dirMatch.item.generation >= localMatch.item.generation
-            ? { item: dirMatch.item, compat: state!.compatibleRevisions.get(dirMatch.key) }
-            : { item: localMatch.item, compat: localCompatibleRevisions.get(localMatch.key) }
-          : dirMatch
-            ? { item: dirMatch.item, compat: state!.compatibleRevisions.get(dirMatch.key) }
-            : localMatch
-              ? { item: localMatch.item, compat: localCompatibleRevisions.get(localMatch.key) }
-              : undefined;
+      const key = offerKeyString({ ...self, deviceId: offer.deviceId, instanceId: offer.instanceId,
+        service: offer.service, offerId: offer.id });
+      const remote = state?.offers.get(key);
+      const local = localOffers.get(key);
+      const chosen = remote && (!local || remote.generation >= local.generation) ? remote : local;
 
       if (!chosen) {
         return { ok: false, reason: 'not_found' } as const;
       }
-      if (!isOfferActive(chosen.item)) {
+      if (!isOfferActive(chosen)) {
         return { ok: false, reason: 'expired' } as const;
       }
-      if (!isRevisionCompatible(chosen.item, offer, chosen.compat)) {
+      const compat = chosen === remote ? state?.compatibleRevisions.get(key) : localCompatibleRevisions.get(key);
+      if (!isRevisionCompatible(chosen, offer, compat)) {
         return { ok: false, reason: 'stale_offer' } as const;
       }
-      return { ok: true, tandemOffer: chosen.item } as const;
+      return { ok: true, tandemOffer: chosen } as const;
     },
 
     getWatchMeta(service: string): ServiceWatchMeta {

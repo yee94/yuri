@@ -97,7 +97,7 @@ function mergeChronologicalMessages(base: readonly Message[], incoming: readonly
 export function createSwarmDesktopChat(
   target: ChatTarget,
   dependencies: SwarmDesktopChatDependencies = {},
-): DesktopChatController & { sourceOffline: () => boolean } {
+): DesktopChatController & { sourceOffline: () => boolean; selection: () => Row; saveSelection: (choice: Row) => Promise<void> } {
   const sid = resolveSwarmSessionSid(target) ?? target.id;
   const boundRuntime = resolveActiveHostRuntime();
   const chatConnection = () => (boundRuntime ? boundRuntime.connection() : app.connection());
@@ -193,6 +193,22 @@ export function createSwarmDesktopChat(
 
   const currentScope = (): RuntimeScope | null => runtimeScopeFrom(chatRuntimeScope());
   const makeRequest = () => bindRequest(currentScope());
+  const selection = signal<Row>({});
+  let selectionVersion = 0;
+  const saveSelection = async (choice: Row) => {
+    const scope = currentScope();
+    if (!scope || !alive || untracked(isWriteBlocked)) throw new Error('page_operation_stale');
+    const version = ++selectionVersion;
+    const result = await sendSwarmSessionCommand(makeRequest(), {
+      sid, writerEpoch, commandId: generateId(), kind: 'selection', body: choice,
+    });
+    if (!alive || version !== selectionVersion || !sameRuntimeScope(currentScope(),scope) ||
+        (result.status !== 'admitted' && result.status !== 'duplicate') || result.receipt?.status !== 'completed') {
+      throw new Error('session_selection_failed');
+    }
+    selectionVersion++;
+    selection.set({...untracked(selection), ...choice});
+  };
   const isCurrent = () => alive && !retiredSig();
   const activeFirstSendLeases = new Map<string, () => boolean>();
   const hasActiveFirstSendLease = () => {
@@ -613,8 +629,10 @@ export function createSwarmDesktopChat(
     const work = (async () => {
       if (showSpinner && !untracked(resolvedSig)) loading.set(true);
       try {
+        const version = selectionVersion;
         const res = await openSwarmSessionPage(req, { sid, limit: 20 });
         if (!alive || seq !== loadSeq) return;
+        if (version === selectionVersion && res.liveState?.selection) selection.set(res.liveState.selection);
         writerEpoch = res.writerEpoch;
         contentRevision = Math.max(contentRevision, res.contentRevision);
         lastEventCut = res.eventCut;
@@ -1300,5 +1318,5 @@ export function createSwarmDesktopChat(
     dispose,
   };
 
-  return Object.assign(controller as unknown as DesktopChatController, { sourceOffline: isSourceOffline });
+  return Object.assign(controller as unknown as DesktopChatController, { sourceOffline: isSourceOffline, selection, saveSelection });
 }

@@ -18,6 +18,7 @@ export function nativeAccountLane(active: () => boolean): SettingsRequestLane | 
         case '/api/yuri/swarm/status': return refreshSwarmStatus();
         case '/api/yuri/swarm/account/pending': return swarmAccountAction('listPending');
         case '/api/yuri/swarm/traffic?sample=1': return native('swarm.observe', { sample: true });
+        case '/api/yuri/swarm/traffic?local=1':
         case '/api/yuri/swarm/traffic': return { entries: nativeTrafficEntries(await native('swarm.observe', {})) };
       }
     }

@@ -20,17 +20,29 @@ export type Offer = {
 
 export type Caller = { principal: Identity; signal: AbortSignal };
 export type Handler = (request: Request, caller: Caller) => Promise<Response>;
+export type RouteListener = (transport: 'local' | 'direct' | 'relay', streamId?: string) => void;
 export type Publication = (() => void) & { update?(metadata: Record<string, unknown>): Promise<void> };
+
+export interface TransferCost {
+  readonly instanceId: string;
+  readonly setupMs?: number;
+  readonly rttMs?: number;
+  readonly goodputBps?: number;
+  readonly queueMs?: number;
+  readonly sharedBudgetRef?: string;
+}
 
 export interface Network {
   self: Identity;
+  /** Local measurements only. An absent estimate leaves the source eligible. */
+  estimate?(offers: readonly Offer[], intent: { goal: 'bulk'; direction: 'receive' }): readonly TransferCost[];
   /** Local service frames since this network opened, including unfinished streams. */
   trafficSample?(): { epoch: string; at: number; sent: number; received: number; active: number };
   list(service: string): readonly Offer[];
   syncService?(service: string): Promise<readonly Offer[]>;
   publish(service: string, metadata: Record<string, unknown>, handler: Handler): Publication;
   /** Report the established path before business dispatch, independently of peer-supplied response metadata. */
-  request(eligible: readonly Offer[], request: Request, onRoute?: (transport: 'local' | 'direct' | 'relay') => void): Promise<Response>;
+  request(eligible: readonly Offer[], request: Request, onRoute?: RouteListener): Promise<Response>;
 }
 
 export type Mutation = { key: string; value: string | null };

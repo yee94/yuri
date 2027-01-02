@@ -1,9 +1,113 @@
 import { Canvas, cleanup, computed, effect, signal, Text, View } from 'nsh';
 import { t } from './i18n';
 import { createInterval } from './kit';
-import { SettingsGroup, SettingsRow, settingsPalette, settingsType } from './settings-controls';
+import { SettingsActionRow, SettingsGroup, SettingsRow, settingsPalette, settingsType } from './settings-controls';
 import type { SettingsRequestLane } from './settings-protocol';
-import { formatSwarmBytes, readTrafficSample, trafficRate, type TrafficRate, type TrafficSample } from './settings-swarm-core';
+import { formatSwarmBytes, readTrafficSample, swarmDiagnosticKey, trafficRate, type SwarmTrafficEntry, type SwarmTrafficSnapshot, type TrafficRate, type TrafficSample } from './settings-swarm-core';
+
+type Step = NonNullable<SwarmTrafficSnapshot['timeline']>[number];
+
+function stepLabel(step: Step) {
+  if (step.stalled) return t('settings.swarm.diagnostics.stalled');
+  const waitKey = swarmDiagnosticKey('waitReason', step.waitReason);
+  if (step.state === 'waiting') return t(waitKey ?? 'settings.swarm.diagnostics.waiting');
+  if (waitKey && (step.waitReason === 'storage' || step.waitReason === 'source_lost' || step.waitReason === 'no_source')) return t(waitKey);
+  if (step.state === 'completed' || step.state === 'failed') return t(`settings.swarm.traffic.status.${step.state}`);
+  switch (step.state) {
+    case 'local_ready': return t('settings.swarm.diagnostics.localReady');
+    case 'mirror_ready': return t('settings.swarm.diagnostics.mirrorReady');
+    case 'verifying': return t('settings.swarm.diagnostics.verify');
+    case 'committing': return t('settings.swarm.diagnostics.commit');
+    case 'applied': return t('settings.swarm.diagnostics.durable');
+    case 'cancelled': return t('chat.statusRow.todo.status.cancelled');
+    default: return t('settings.swarm.sync.state.syncing');
+  }
+}
+
+function scopeLabel(scope: string) {
+  if (scope === 'body') return t('settings.swarm.diagnostics.body');
+  if (scope === 'catalog' || scope === 'knowledge' || scope === 'config') return t(`settings.swarm.permissions.service.${scope}`);
+  return '';
+}
+
+export function SyncTimeline(props: { steps: readonly Step[] }) {
+  const full = signal(false);
+  const rows = computed(() => {
+    if (!full()) return props.steps.slice(-1);
+    // Keep each run chronological while putting the most recently active run first.
+    const runs = new Map<number, Step[]>();
+    for (const step of props.steps) {
+      const batch = runs.get(step.run) ?? [];
+      batch.push(step);
+      runs.delete(step.run);
+      runs.set(step.run, batch);
+    }
+    return [...runs.values()].reverse().flat();
+  });
+  return <SettingsGroup label={t('settings.swarm.diagnostics.timeline')}>
+    <Each of={rows()} key={(_, i) => i}>{step => {
+      const detail = computed(() => [
+          step().source && `${t('settings.swarm.diagnostics.source')} ${step().source}`,
+          step().attempt && `${t('settings.swarm.diagnostics.attempt')} ${step().attempt}`,
+          step().gaps !== undefined && `${t('settings.swarm.diagnostics.gaps')} ${step().gaps}`,
+          step().missingSources !== undefined && `${t('settings.swarm.diagnostics.missing')} ${step().missingSources}`,
+          step().pendingAcks !== undefined && `${t('settings.swarm.diagnostics.pending')} ${step().pendingAcks}`,
+          step().receivedBytes !== undefined && `${t('settings.swarm.traffic.received')} ${formatSwarmBytes(step().receivedBytes)}`,
+          step().inFlightBytes !== undefined && `${t('settings.swarm.diagnostics.inFlight')} ${formatSwarmBytes(step().inFlightBytes)}`,
+          step().stagedBytes !== undefined && `${t('settings.swarm.diagnostics.staged')} ${formatSwarmBytes(step().stagedBytes)}`,
+          step().duplicateBytes !== undefined && `${t('settings.swarm.diagnostics.duplicate')} ${formatSwarmBytes(step().duplicateBytes)}`,
+          step().reassignedBytes !== undefined && `${t('settings.swarm.diagnostics.reassigned')} ${formatSwarmBytes(step().reassignedBytes)}`,
+          step().commitMs !== undefined && `${t('settings.swarm.diagnostics.commit')} ${step().commitMs} ms`,
+          step().verifyMs !== undefined && `${t('settings.swarm.diagnostics.verify')} ${step().verifyMs} ms`,
+          step().appliedOps !== undefined && `${t('settings.swarm.diagnostics.durable')} ${step().appliedOps}`,
+          step().lastDurableMs !== undefined && `+${step().lastDurableMs} ms`,
+      ].filter(Boolean).join(' · '));
+      return <SettingsRow layout="stacked" separated>
+        <Text style={{ ...settingsType('label'), color: settingsPalette().label }}>
+          {[`#${step().run}.${step().work}`, `+${Math.round(step().elapsedMs)} ms`, scopeLabel(step().scopeClass),
+            step().sourceChanged && t('settings.swarm.diagnostics.sourceChange'), stepLabel(step())].filter(Boolean).join(' · ')}
+        </Text>
+        <If when={!!detail()}>
+          <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{detail()}</Text>
+        </If>
+      </SettingsRow>;
+    }}</Each>
+    <If when={props.steps.length > 1}>
+      <SettingsActionRow testID="swarm-toggle-timeline" separated label={full() ? t('inlineComment.actions.showLess') : t('settings.swarm.diagnostics.more')}
+        onPress={() => full.set(!full())} />
+    </If>
+  </SettingsGroup>;
+}
+
+export function RouteDetails(props: { entry: SwarmTrafficEntry }) {
+  return <Each of={props.entry.routes ?? []} key={sample => sample.segment}>{sample => {
+    const description = () => {
+      const row = sample();
+      const decision = swarmDiagnosticKey('decision', row.decision);
+      const reason = swarmDiagnosticKey('reason', row.reason);
+      const confidence = swarmDiagnosticKey('confidence', row.confidence);
+      const change = row.segment > 1 ? 'settings.swarm.diagnostics.routeChange' : undefined;
+      return [row.attempt && `${t('settings.swarm.diagnostics.attempt')} ${row.attempt}`,
+        change && t(change), `#${row.segment}`,
+        t(`settings.swarm.transport.${row.transport}`),
+        row.relayCount !== undefined && `${t('settings.swarm.diagnostics.relays')} ${row.relayCount}`,
+        row.candidateCount !== undefined && `${t('settings.swarm.diagnostics.candidates')} ${row.candidateCount}`,
+        decision && decision !== change && t(decision),
+        reason && reason !== change && reason !== decision && t(reason),
+        row.flapping && t('settings.swarm.diagnostics.flapping'),
+        confidence && confidence !== reason && t(confidence),
+        row.handshakeMs !== undefined && `${t('settings.swarm.diagnostics.handshake')} ${row.handshakeMs} ms`,
+        row.sampleAgeMs !== undefined && `Δt ${row.sampleAgeMs} ms`,
+        row.rttMs !== undefined && `RTT ${row.rttMs} ms`,
+        row.queueMs !== undefined && `${t('settings.swarm.diagnostics.queued')} ${row.queueMs} ms`,
+        row.goodputBps !== undefined && `${row.goodputBps} bps`,
+        row.bytesSent !== undefined && `↑ ${formatSwarmBytes(row.bytesSent)}`,
+        row.bytesReceived !== undefined && `↓ ${formatSwarmBytes(row.bytesReceived)}`,
+      ].filter(Boolean).join(' · ');
+    };
+    return <Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{description()}</Text>;
+  }}</Each>;
+}
 
 const historyLength = 30;
 

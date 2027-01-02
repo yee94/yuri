@@ -47,11 +47,12 @@ import UIKit
         let expiresAt: Double
         let features: [String]
         let metadata: [String: Any]
-        let endpoints: [(path: String, address: String)]
+        var endpoints: [(path: String, address: String)]
         let onlineOnly: Bool
+        var transit: TandemTransit.Route?
     }
 
-    struct NetworkState {
+    struct NetworkState: Equatable {
         var online: Bool = true
         var transportType: String = "wifi"
         var lanAllowed: Bool = true
@@ -83,7 +84,13 @@ import UIKit
     private var session: PersistedSession?
     private var keypair: TandemCrypto.Keypair?
     private var networkState = NetworkState()
-    private var activeStreams: [String: Task<Void, Never>] = [:]
+    private var networkBeforeSuspension: NetworkState?
+    private var pathAllowsLan = true
+    private var relayDefault = true
+    private var activeStreams: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var lifecycle: UInt64 = 0
+    private var eventsSocket: URLSessionWebSocketTask?
+    private var transit: TandemTransit?
     private var watchedServices: Set<String> = []
     private var cachedOffersByService: [String: [DiscoveredOffer]] = [:]
     private var eventsTask: Task<Void, Never>?
@@ -110,11 +117,12 @@ import UIKit
         registerHandlers(on: app)
     }
     #else
-    init(app: NshAppView, persistToKeychain: Bool = false, builtInProfile: BuiltInProfile? = nil) {
+    init(app: NshAppView, persistToKeychain: Bool = false, builtInProfile: BuiltInProfile? = nil, persistedSessionForTesting: Data? = nil) {
         self.app = app
         self.persistToKeychain = persistToKeychain
         self.builtInProfile = Self.validateBuiltInProfile(builtInProfile ?? Self.loadBundledProfile())
-        if persistToKeychain { loadPersistedSession() }
+        if let persistedSessionForTesting { restorePersistedSession(persistedSessionForTesting) }
+        else if persistToKeychain { loadPersistedSession() }
         applyBuiltInProfileIfNeeded()
         startNetworkMonitor()
         registerHandlers(on: app)
@@ -230,7 +238,7 @@ import UIKit
             membershipEpoch: 0,
             pendingJoinRequestId: nil,
             allowLan: true,
-            allowRelay: true,
+            allowRelay: relayDefault,
             allowOfflineDirect: false,
             usingBuiltInProfile: true
         )
@@ -250,9 +258,20 @@ import UIKit
         ]
         var out: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &out)
-        guard status == errSecSuccess,
-              let data = out as? Data,
-              let loaded = try? JSONDecoder().decode(PersistedSession.self, from: data),
+        if status == errSecItemNotFound { return }
+        guard status == errSecSuccess, let data = out as? Data else {
+            relayDefault = false
+            networkState.relayAllowed = false
+            return
+        }
+        restorePersistedSession(data)
+    }
+
+    private func restorePersistedSession(_ data: Data) {
+        // A stored policy must be readable before the fresh-install default can apply.
+        relayDefault = false
+        networkState.relayAllowed = false
+        guard let loaded = try? JSONDecoder().decode(PersistedSession.self, from: data),
               let seed = TandemCrypto.fromHex(loaded.deviceSeedHex),
               let kp = try? TandemCrypto.keypair(fromSeed: seed) else {
             return
@@ -262,6 +281,7 @@ import UIKit
             return
         }
         self.session = loaded
+        relayDefault = true
         self.keypair = kp
         self.networkState.lanAllowed = loaded.allowLan
         self.networkState.relayAllowed = loaded.allowRelay
@@ -337,62 +357,76 @@ import UIKit
             }
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutdown else { return }
-                let wasOnline = self.networkState.online
-                self.networkState.online = online
-                self.networkState.transportType = type
-                self.networkState.externalVpnActive = externalVpn
-                self.app?.send("swarm.network.changed", self.networkState.publicValue)
-                if !wasOnline && online && self.isForeground, let s = self.session, !s.appGrant.isEmpty {
-                    self.startEventsSubscriptionIfNeeded()
-                    let services = Array(self.watchedServices)
-                    if !services.isEmpty {
-                        Task { @MainActor [weak self] in
-                            guard let self, !self.isShutdown else { return }
-                            for svc in services {
-                                _ = try? await self.refreshServiceSnapshot(service: svc)
-                            }
-                        }
-                    }
-                }
+                self.applyNetworkPath(online: online, transportType: type, externalVpnActive: externalVpn)
             }
         }
         pathMonitor.start(queue: pathQueue)
     }
 
     func updateNetworkPolicyForTesting(online: Bool, transportType: String, lanAllowed: Bool, externalVpnActive: Bool) {
+        pathAllowsLan = lanAllowed
+        applyNetworkPath(online: online, transportType: transportType, externalVpnActive: externalVpnActive)
+    }
+
+    private func applyNetworkPath(online: Bool, transportType: String, externalVpnActive: Bool) {
+        let previous = networkState
         networkState.online = online
         networkState.transportType = transportType
-        networkState.lanAllowed = lanAllowed
+        networkState.lanAllowed = pathAllowsLan && session?.allowLan != false
         networkState.externalVpnActive = externalVpnActive
+        guard previous != networkState else { return }
+        transit?.networkChanged(allowRelay: networkState.relayAllowed, allowLan: networkState.lanAllowed)
+        guard isForeground else { return }
         app?.send("swarm.network.changed", networkState.publicValue)
+        guard !previous.online, online, session?.appGrant.isEmpty == false else { return }
+        startEventsSubscriptionIfNeeded()
+        let services = Array(watchedServices)
+        guard !services.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            for svc in services {
+                _ = try? await self?.refreshServiceSnapshot(service: svc)
+            }
+        }
     }
 
     func setForeground(_ active: Bool) {
         guard !isShutdown, active != isForeground else { return }
         isForeground = active
         if !active {
-            for (streamId, task) in activeStreams {
-                task.cancel()
-                app?.send("swarm.stream.closed", ["streamId": streamId, "reason": "suspended"])
+            networkBeforeSuspension = networkState
+            stopStreams(reason: "suspended")
+        } else {
+            if let previous = networkBeforeSuspension, previous != networkState {
+                app?.send("swarm.network.changed", networkState.publicValue)
             }
-            activeStreams.removeAll()
-            eventsTask?.cancel()
-            eventsTask = nil
-        } else if let s = session, !s.appGrant.isEmpty {
-            startEventsSubscriptionIfNeeded()
+            networkBeforeSuspension = nil
+            if session?.appGrant.isEmpty == false { startEventsSubscriptionIfNeeded() }
         }
+    }
+
+    private func stopStreams(reason: String) {
+        lifecycle &+= 1
+        for (streamId, entry) in activeStreams {
+            entry.task.cancel()
+            app?.send("swarm.stream.closed", ["streamId": streamId, "reason": reason])
+        }
+        activeStreams.removeAll()
+        stopEventsSubscription()
+    }
+
+    private func stopEventsSubscription() {
+        eventsTask?.cancel()
+        eventsTask = nil
+        eventsSocket?.cancel(with: .normalClosure, reason: nil)
+        eventsSocket = nil
+        transit?.invalidate()
+        transit = nil
     }
 
     private func retireActiveConnections(reason: String) {
         traffic = SwarmStreamTransport.Traffic()
         observeSamples.removeAll()
-        for (streamId, task) in activeStreams {
-            task.cancel()
-            app?.send("swarm.stream.closed", ["streamId": streamId, "reason": reason])
-        }
-        activeStreams.removeAll()
-        eventsTask?.cancel()
-        eventsTask = nil
+        stopStreams(reason: reason)
         watchedServices.removeAll()
         cachedOffersByService.removeAll()
         onSessionRetired?()
@@ -401,9 +435,19 @@ import UIKit
         }
     }
 
+    private func revokeCurrentSession() {
+        guard session?.appGrant.isEmpty == false else { return }
+        session?.appGrant = ""
+        clearPersistedSession()
+        lastAccountState = "revoked"
+        lastDevices = []
+        lastPendingCount = 0
+        retireActiveConnections(reason: "revoked")
+    }
+
     #if os(iOS)
-    func currentRemoteDesktopCredential() -> SwarmRemoteDesktopCredential? {
-        guard let s = session, let kp = keypair, !s.appGrant.isEmpty,
+    func currentRemoteDesktopCredential(for target: SwarmRemoteDesktopTarget) -> SwarmRemoteDesktopCredential? {
+        guard isForeground, !isShutdown, let s = session, let kp = keypair, !s.appGrant.isEmpty,
               !s.accountId.isEmpty, !s.networkId.isEmpty else { return nil }
         let principal = SwarmStreamTransport.Principal(
             issuerId: s.issuerId,
@@ -413,13 +457,18 @@ import UIKit
             deviceId: kp.pkHex,
             instanceId: s.instanceId
         )
+        let selected = cachedOffersByService["desktop"]?.first {
+            $0.offerKey.deviceId == target.deviceId && $0.offerKey.instanceId == target.instanceId &&
+            $0.offerKey.offerId == target.offerId && $0.generation == target.generation && $0.revision == target.revision
+        }
         return SwarmRemoteDesktopCredential(
             caller: principal,
             deviceSeed: kp.seed,
             callerGrant: s.appGrant,
             directoryUrl: s.directoryUrl,
-            allowLan: s.allowLan,
-            allowRelay: s.allowRelay
+            allowLan: networkState.lanAllowed,
+            allowRelay: networkState.relayAllowed,
+            transit: selected?.transit
         )
     }
     #endif
@@ -474,7 +523,7 @@ import UIKit
         app.handle("swarm.stream.close") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
             if let body = input as? [String: Any], let streamId = body["streamId"] as? String {
-                self.activeStreams.removeValue(forKey: streamId)?.cancel()
+                self.activeStreams.removeValue(forKey: streamId)?.task.cancel()
             }
             return true
         }
@@ -498,11 +547,8 @@ import UIKit
     private func handleConfigure(_ input: Any?) async throws -> [String: Any] {
         let body = (input as? [String: Any]) ?? [:]
         let useBuiltIn = (body["useBuiltIn"] as? Bool) == true
-        let appId = (body["appId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "yuri"
+        let requestedApp = (body["appId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let displayName = (body["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? session?.displayName ?? Self.defaultHostDeviceName()
-        let allowLan = (body["allowLan"] as? Bool) ?? true
-        let allowRelay = (body["allowRelay"] as? Bool) ?? true
-        let allowOfflineDirect = (body["allowOfflineDirect"] as? Bool) ?? false
 
         let directoryUrl: String
         let relayUrl: String
@@ -570,8 +616,14 @@ import UIKit
             ?? session?.instanceId ?? defaultInst
 
         let sameDirectory = session?.directoryUrl == directoryUrl && session?.issuerId == issuerId
-        if !sameDirectory && session != nil {
-            retireActiveConnections(reason: "directory_changed")
+        let appId = requestedApp ?? (sameDirectory ? session?.appId : nil) ?? "yuri"
+        let sameIdentity = sameDirectory && session?.appId == appId && session?.instanceId == instanceId
+        let previous = sameDirectory ? session : nil
+        let allowLan = body["allowLan"] == nil ? (previous?.allowLan ?? true) : (body["allowLan"] as? Bool == true)
+        let allowRelay = body["allowRelay"] == nil ? (previous?.allowRelay ?? relayDefault) : (body["allowRelay"] as? Bool == true)
+        let allowOfflineDirect = body["allowOfflineDirect"] == nil ? (previous?.allowOfflineDirect ?? false) : (body["allowOfflineDirect"] as? Bool == true)
+        if !sameIdentity && session != nil {
+            retireActiveConnections(reason: sameDirectory ? "account_switched" : "directory_changed")
         }
         let next = PersistedSession(
             directoryUrl: directoryUrl,
@@ -581,24 +633,32 @@ import UIKit
             deviceSeedHex: kp.seedHex,
             instanceId: instanceId,
             displayName: displayName,
-            accountId: sameDirectory ? (session?.accountId ?? "") : "",
-            networkId: sameDirectory ? (session?.networkId ?? "") : "",
-            appGrant: sameDirectory ? (session?.appGrant ?? "") : "",
-            membershipEpoch: sameDirectory ? (session?.membershipEpoch ?? 0) : 0,
-            pendingJoinRequestId: sameDirectory ? session?.pendingJoinRequestId : nil,
+            accountId: sameIdentity ? (session?.accountId ?? "") : "",
+            networkId: sameIdentity ? (session?.networkId ?? "") : "",
+            appGrant: sameIdentity ? (session?.appGrant ?? "") : "",
+            membershipEpoch: sameIdentity ? (session?.membershipEpoch ?? 0) : 0,
+            pendingJoinRequestId: sameIdentity ? session?.pendingJoinRequestId : nil,
             allowLan: allowLan,
             allowRelay: allowRelay,
             allowOfflineDirect: allowOfflineDirect,
             usingBuiltInProfile: usingBuiltIn
         )
         let hadActiveSession = !(session?.appGrant.isEmpty ?? true)
+        let activateTransit = !networkState.relayAllowed && allowRelay && transit == nil && TandemCrypto.supportsTransit
         self.session = next
-        self.networkState.lanAllowed = allowLan
+        if networkState.lanAllowed != (allowLan && pathAllowsLan) || networkState.relayAllowed != allowRelay {
+            transit?.networkChanged(allowRelay: allowRelay, allowLan: allowLan && pathAllowsLan)
+        }
+        self.networkState.lanAllowed = allowLan && pathAllowsLan
         self.networkState.relayAllowed = allowRelay
         self.networkState.offlineDirectAllowed = allowOfflineDirect
         self.lastAccountState = !next.appGrant.isEmpty ? "active" : (next.pendingJoinRequestId != nil ? "pending" : "signed_out")
         if !next.appGrant.isEmpty {
             savePersistedSession()
+            if activateTransit {
+                stopEventsSubscription()
+                startEventsSubscriptionIfNeeded()
+            }
         } else if hadActiveSession {
             clearPersistedSession()
         }
@@ -643,7 +703,7 @@ import UIKit
         }
 
         if s.accountId.isEmpty || s.appGrant.isEmpty {
-            let state = s.pendingJoinRequestId != nil ? "pending" : "signed_out"
+            let state = s.pendingJoinRequestId != nil ? "pending" : (lastAccountState == "revoked" ? "revoked" : "signed_out")
             lastAccountState = state
             var out: [String: Any] = [
                 "available": true,
@@ -658,7 +718,7 @@ import UIKit
                 "membershipEpoch": s.membershipEpoch,
                 "devices": [],
                 "pendingCount": 0,
-                "reason": state == "pending" ? "pending_approval" : "signed_out",
+                "reason": state == "pending" ? "pending_approval" : state,
                 "vpnFree": true,
             ]
             if let pendingId = s.pendingJoinRequestId {
@@ -683,10 +743,11 @@ import UIKit
                     "appGrant": s.appGrant,
                 ]
             )
+            guard session?.appGrant == s.appGrant, !isShutdown else { throw CancellationError() }
             if (res["ok"] as? Bool) == true {
                 if let epoch = res["membershipEpoch"] as? Int {
                     s.membershipEpoch = epoch
-                    self.session = s
+                    self.session?.membershipEpoch = epoch
                     savePersistedSession()
                 }
                 let rawDevs = (res["devices"] as? [[String: Any]]) ?? []
@@ -717,11 +778,7 @@ import UIKit
                 lastDevices = devices
                 lastPendingCount = (res["pendingCount"] as? Int) ?? 0
                 if selfRevoked {
-                    s.appGrant = ""
-                    self.session = s
-                    clearPersistedSession()
-                    lastAccountState = "revoked"
-                    retireActiveConnections(reason: "revoked")
+                    revokeCurrentSession()
                     connected = false
                     reason = "revoked"
                 } else {
@@ -731,6 +788,7 @@ import UIKit
             } else {
                 connected = false
                 reason = (res["error"] as? String) ?? "unavailable"
+                if reason == "revoked" { revokeCurrentSession() }
             }
         } catch {
             connected = false
@@ -1251,6 +1309,7 @@ import UIKit
     // MARK: - Service Discovery (`snapshot` + `/v1/events`)
 
     private func handleWatch(_ input: Any?) async throws -> [String: Any] {
+        try requireForeground()
         guard let body = input as? [String: Any],
               let service = body["service"] as? String,
               SwarmStreamTransport.allowedServices.contains(service) else {
@@ -1258,21 +1317,30 @@ import UIKit
         }
         let major = (body["major"] as? Int) ?? 1
         watchedServices.insert(service)
-        let routes = try await refreshServiceSnapshot(service: service, major: major)
         startEventsSubscriptionIfNeeded()
+        let routes = try await refreshServiceSnapshot(service: service, major: major)
         return ["service": service, "routes": routes]
     }
 
+    private func requireForeground() throws {
+        guard isForeground, !isShutdown, !Task.isCancelled else {
+            throw SwarmBridgeError(code: "cancelled", message: "Swarm suspended")
+        }
+    }
+
     private func refreshServiceSnapshot(service: String, major: Int = 1) async throws -> [[String: Any]] {
+        try requireForeground()
+        let generation = lifecycle
         guard let s = session, let kp = keypair, !s.appGrant.isEmpty, !s.networkId.isEmpty else {
             throw SwarmBridgeError(code: "unavailable", message: "Swarm account not active")
         }
         var page = 0
         var snapshotId = ""
         var discovered: [DiscoveredOffer] = []
+        let controller = networkState.relayAllowed ? transit : nil
 
         while true {
-            let res = try await postSignedDirectoryOp(s, kp, payload: [
+            var payload: [String: Any] = [
                 "op": "snapshot",
                 "networkId": s.networkId,
                 "appId": s.appId,
@@ -1284,14 +1352,22 @@ import UIKit
                 "pageSize": 64,
                 "snapshotId": snapshotId,
                 "page": page,
-            ])
+            ]
+            await controller?.prepareSnapshot(&payload)
+            guard generation == lifecycle, watchedServices.contains(service) else { throw CancellationError() }
+            let res = try await postSignedDirectoryOp(s, kp, payload: payload)
+            guard generation == lifecycle, watchedServices.contains(service) else { throw CancellationError() }
             guard (res["ok"] as? Bool) == true else {
                 throw SwarmBridgeError(code: (res["error"] as? String) ?? "unavailable", message: "snapshot failed: \(res["error"] ?? "unavailable")")
             }
             snapshotId = (res["snapshotId"] as? String) ?? snapshotId
             if let items = res["items"] as? [[String: Any]] {
                 for raw in items {
-                    if let parsed = parseOffer(raw) {
+                    if var parsed = parseOffer(raw) {
+                        if let ep = parsed.endpoints.first(where: { $0.path == "relay" }) {
+                            parsed.transit = try controller?.route(page: res, key: parsed.offerKey.dictionary,
+                                version: parsed.generation, revision: parsed.revision, endpoint: ep.address)
+                        }
                         discovered.append(parsed)
                     }
                 }
@@ -1301,8 +1377,12 @@ import UIKit
             page += 1
         }
 
-        cachedOffersByService[service] = discovered
-        let routes = buildRoutesJson(offers: discovered, session: s)
+        let policy = networkState
+        let selected = try await Self.buildRoutesJson(offers: discovered, session: s, deviceId: kp.pkHex, networkState: policy)
+        guard lifecycle == generation, watchedServices.contains(service),
+              policy.lanAllowed == networkState.lanAllowed, policy.relayAllowed == networkState.relayAllowed else { throw CancellationError() }
+        cachedOffersByService[service] = selected.offers
+        let routes = selected.routes
         app?.send("swarm.watch.event", [
             "type": "snapshot",
             "service": service,
@@ -1359,11 +1439,12 @@ import UIKit
         )
     }
 
-    private func buildRoutesJson(offers: [DiscoveredOffer], session: PersistedSession) -> [[String: Any]] {
+    private nonisolated static func buildRoutesJson(offers: [DiscoveredOffer], session: PersistedSession, deviceId: String,
+                                                    networkState: NetworkState) async throws -> (offers: [DiscoveredOffer], routes: [[String: Any]]) {
         let nowMs = Int(Date().timeIntervalSince1970 * 1000)
         var out: [[String: Any]] = []
-        for off in offers {
-            let offerDict: [String: Any] = [
+        let publicOffers: [[String: Any]] = offers.map { off in
+            [
                 "id": off.offerKey.offerId,
                 "service": off.offerKey.service,
                 "instanceId": off.offerKey.instanceId,
@@ -1375,6 +1456,35 @@ import UIKit
                 "features": off.features,
                 "metadata": off.metadata,
             ]
+        }
+        if TandemCrypto.supportsNativeSelection && !offers.isEmpty {
+            let config: [String: Any] = ["appId": session.appId, "issuerId": session.issuerId, "instanceId": session.instanceId,
+                "deviceId": deviceId, "allowLan": networkState.lanAllowed, "allowRelay": networkState.relayAllowed,
+                "allowOfflineDirect": networkState.offlineDirectAllowed, "allowUdp": false]
+            var byKey: [[String: String]: Int] = [:]
+            var selected = offers
+            let eligible: [[String: Any]] = offers.enumerated().map { index, offer in
+                let key = offer.offerKey.dictionary
+                if let strings = key as? [String: String] { byKey[strings] = index }
+                selected[index].endpoints = []
+                return ["key": key, "generation": offer.generation, "revision": offer.revision, "expiresAt": offer.expiresAt,
+                        "endpoints": offer.endpoints.map { ["path": $0.path, "address": $0.address] }]
+            }
+            for route in try TandemCrypto.selectRoutes(config: config, eligible: eligible) {
+                guard let key = route["offerKey"] as? [String: String], let index = byKey[key],
+                      let path = route["path"] as? String, let address = route["endpoint"] as? String else {
+                    throw SwarmBridgeError(code: "unavailable", message: "Invalid Tandem route")
+                }
+                let endpoint = path == "relay" ? session.directoryUrl : address
+                if path == "relay", selected[index].transit?.available == false { continue }
+                selected[index].endpoints.append((path, endpoint))
+                out.append(["offer": publicOffers[index], "path": path, "endpoint": endpoint,
+                            "observedAt": route["observedAt"] ?? nowMs, "expiresAt": offers[index].expiresAt])
+            }
+            return (selected, out)
+        }
+        for (index, off) in offers.enumerated() {
+            let offerDict = publicOffers[index]
             var hasRelay = false
             for ep in off.endpoints {
                 if ep.path == "relay" { hasRelay = true }
@@ -1398,7 +1508,12 @@ import UIKit
                 ])
             }
         }
-        return out
+        return (offers, out)
+    }
+
+    private func makeTransitController() -> TandemTransit? {
+        guard networkState.relayAllowed, let principal = currentPrincipal(), let kp = keypair else { return nil }
+        return TandemCrypto.controller(principal.dictionary, seed: kp.seed, lan: networkState.lanAllowed)
     }
 
     private func startEventsSubscriptionIfNeeded() {
@@ -1406,11 +1521,14 @@ import UIKit
               let initialSession = session, !initialSession.appGrant.isEmpty else {
             return
         }
+        transit = makeTransitController()
         eventsTask = Task { [weak self] in
             var backoffNs: UInt64 = 1_000_000_000
             let maxBackoffNs: UInt64 = 15_000_000_000
             var attempt = 0
             while !Task.isCancelled {
+                if attempt != 0 { self?.transit = self?.makeTransitController() }
+                let controller = self?.transit
                 let connParams: (URL, Data, Bool)? = await MainActor.run { [weak self] in
                     guard let self, !self.isShutdown, self.isForeground,
                           let s = self.session, let kp = self.keypair,
@@ -1420,21 +1538,24 @@ import UIKit
                             role: "events",
                             principal: principal,
                             deviceSeed: kp.seed,
-                            appGrant: s.appGrant
+                            appGrant: s.appGrant,
+                            sessionId: try controller?.sessionId() ?? ""
                           ) else {
                         return nil
                     }
                     return (wsUrl, authFrame, attempt > 0)
                 }
-                guard let (wsUrl, authFrame, isReconnect) = connParams else {
+                guard !Task.isCancelled, let (wsUrl, authFrame, isReconnect) = connParams else {
                     break
                 }
                 attempt += 1
                 let task = URLSession.shared.webSocketTask(with: wsUrl)
+                self?.eventsSocket = task
                 task.resume()
                 var opened = false
                 do {
                     try await task.send(.string(String(decoding: authFrame, as: UTF8.self)))
+                    try Task.checkCancellation()
                     opened = true
                     backoffNs = 1_000_000_000
                     if isReconnect {
@@ -1453,6 +1574,7 @@ import UIKit
                     }
                     while !Task.isCancelled {
                         let msg = try await task.receive()
+                        try Task.checkCancellation()
                         let text: String
                         switch msg {
                         case .string(let s): text = s
@@ -1462,18 +1584,13 @@ import UIKit
                         guard let data = text.data(using: .utf8),
                               let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                               let type = ev["type"] as? String else { continue }
+                        controller?.onEvent(ev)
                         await MainActor.run { [weak self] in
-                            guard let self, !self.isShutdown else { return }
+                            guard let self, !self.isShutdown, !Task.isCancelled else { return }
                             if type == "revoked" {
                                 let revokedDev = (ev["revokedDeviceId"] as? String) ?? ""
                                 if revokedDev == self.keypair?.pkHex {
-                                    if var current = self.session {
-                                        current.appGrant = ""
-                                        self.session = current
-                                    }
-                                    self.clearPersistedSession()
-                                    self.lastAccountState = "revoked"
-                                    self.retireActiveConnections(reason: "revoked")
+                                    self.revokeCurrentSession()
                                 } else {
                                     Task { @MainActor in
                                         for svc in self.watchedServices {
@@ -1492,7 +1609,11 @@ import UIKit
                     }
                 } catch {
                     // Disconnect or transient failure; fall through to bounded foreground backoff.
+                    if !Task.isCancelled, task.closeCode.rawValue == 4003, self?.eventsSocket === task {
+                        self?.revokeCurrentSession()
+                    }
                 }
+                controller?.invalidate()
                 task.cancel(with: .normalClosure, reason: nil)
                 if Task.isCancelled { break }
                 let shouldRetry = await MainActor.run { [weak self] in
@@ -1508,7 +1629,9 @@ import UIKit
                 try? await Task.sleep(nanoseconds: wait)
             }
             await MainActor.run { [weak self] in
+                guard !Task.isCancelled else { return }
                 self?.eventsTask = nil
+                self?.eventsSocket = nil
             }
         }
     }
@@ -1516,6 +1639,7 @@ import UIKit
     // MARK: - Encrypted Service Request & Stream Open
 
     private func buildServiceRequestSpec(from body: [String: Any], defaultMethod: String) throws -> SwarmStreamTransport.ServiceRequestSpec {
+        try requireForeground()
         guard let s = session, let kp = keypair, let principal = currentPrincipal(), !s.appGrant.isEmpty else {
             if lastAccountState == "revoked" {
                 throw SwarmBridgeError(code: "revoked", message: "Swarm device has been revoked")
@@ -1535,6 +1659,12 @@ import UIKit
         let matched = cachedOffersByService[service]?.first {
             $0.offerKey.offerId == offerId && $0.offerKey.deviceId == deviceId && $0.offerKey.instanceId == instanceId
         }
+        let selected = matched?.endpoints.first(where: { $0.path == routePath })
+        if TandemCrypto.supportsNativeSelection {
+            guard let matched, selected != nil, matched.expiresAt <= 0 || matched.expiresAt > Date().timeIntervalSince1970 * 1000 else {
+                throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "No current Tandem route")
+            }
+        }
         let offerKey = matched?.offerKey ?? SwarmStreamTransport.OfferKey(
             issuerId: s.issuerId, accountId: s.accountId, networkId: s.networkId,
             appId: s.appId, deviceId: deviceId, instanceId: instanceId,
@@ -1545,7 +1675,7 @@ import UIKit
         let endpoint: String
         if routePath == "relay" {
             endpoint = s.directoryUrl
-        } else if let ep = matched?.endpoints.first(where: { $0.path == routePath })?.address {
+        } else if let ep = selected?.address {
             endpoint = ep
         } else if let ep = (body["endpoint"] as? String)?.nilIfEmpty {
             endpoint = ep
@@ -1558,6 +1688,9 @@ import UIKit
         }
         if routePath == "relay" && !networkState.relayAllowed {
             throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Relay route disabled by policy")
+        }
+        if routePath == "relay", matched?.transit?.available == false {
+            throw SwarmBridgeError(code: "transportFailedBeforeDispatch", message: "Tandem route retired")
         }
 
         let method = ((body["method"] as? String) ?? defaultMethod).uppercased()
@@ -1583,7 +1716,7 @@ import UIKit
             method: method,
             requestPath: requestPath,
             headers: headers,
-            body: bodyData, traffic: traffic
+            body: bodyData, traffic: traffic, transit: routePath == "relay" ? matched?.transit : nil
         )
     }
 
@@ -1629,7 +1762,8 @@ import UIKit
         let spec = try buildServiceRequestSpec(from: body, defaultMethod: "GET")
         try SwarmStreamTransport.validateServiceRequest(spec)
 
-        activeStreams[streamId]?.cancel()
+        activeStreams[streamId]?.task.cancel()
+        let id = UUID()
         weak let weakSelf = self
         let task = Task {
             do {
@@ -1637,13 +1771,14 @@ import UIKit
                     spec,
                     onReady: {
                         Task { @MainActor in
-                            guard spec.traffic === weakSelf?.traffic else { return }
+                            guard weakSelf?.activeStreams[streamId]?.id == id else { return }
                             weakSelf?.recordObserve(kind: "ready", service: spec.offerKey.service, path: spec.routePath, handshakeMs: 0, appBytesTx: 0, appBytesRx: 0, wireBytesTx: 0, wireBytesRx: 0, reason: "stream_ready")
                             weakSelf?.app?.send("swarm.stream.event", ["streamId": streamId, "ready": true])
                         }
                     },
                     onEvent: { eventType, eventData in
                         Task { @MainActor in
+                            guard weakSelf?.activeStreams[streamId]?.id == id else { return }
                             weakSelf?.app?.send("swarm.stream.event", [
                                 "streamId": streamId,
                                 "type": eventType,
@@ -1652,27 +1787,19 @@ import UIKit
                         }
                     }
                 )
-                await MainActor.run {
-                    guard let self = weakSelf else { return }
-                    self.activeStreams.removeValue(forKey: streamId)
-                    self.app?.send("swarm.stream.closed", ["streamId": streamId, "reason": "eof"])
-                }
-            } catch let err as SwarmBridgeError {
-                await MainActor.run {
-                    guard let self = weakSelf else { return }
-                    self.activeStreams.removeValue(forKey: streamId)
-                    self.app?.send("swarm.stream.closed", ["streamId": streamId, "reason": err.code])
-                }
+                weakSelf?.finishStream(streamId, id, reason: "eof")
             } catch {
-                await MainActor.run {
-                    guard let self = weakSelf else { return }
-                    self.activeStreams.removeValue(forKey: streamId)
-                    self.app?.send("swarm.stream.closed", ["streamId": streamId, "reason": "closed"])
-                }
+                weakSelf?.finishStream(streamId, id, reason: (error as? SwarmBridgeError)?.code ?? "closed")
             }
         }
-        activeStreams[streamId] = task
+        activeStreams[streamId] = (id, task)
         return ["streamId": streamId, "opened": true]
+    }
+
+    private func finishStream(_ streamId: String, _ id: UUID, reason: String) {
+        guard activeStreams[streamId]?.id == id else { return }
+        activeStreams.removeValue(forKey: streamId)
+        app?.send("swarm.stream.closed", ["streamId": streamId, "reason": reason])
     }
 
     private func recordObserve(
